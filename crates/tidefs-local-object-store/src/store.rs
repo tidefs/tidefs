@@ -4223,8 +4223,13 @@ impl LocalObjectStore {
                 reason: "pending receipt-bound enqueue must not include a replacement receipt",
             });
         }
-        let inserted = self.dead_object_reclaim_queue.enqueue(entry);
+        let inserted = self
+            .dead_object_reclaim_queue
+            .entry(&entry.object_id)
+            .is_none();
         if inserted {
+            self.preflight_pool_member_reclaim_delta(&[entry], &[])?;
+            self.dead_object_reclaim_queue.enqueue(entry);
             self.stage_dead_object_reclaim_queue_delta(&[entry], &[])?;
         } else if self.dead_object_reclaim_queue_dirty {
             self.stage_dead_object_reclaim_queue_delta(&[], &[])?;
@@ -4252,7 +4257,7 @@ impl LocalObjectStore {
     ) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("enqueue pending receipt-bound dead objects")?;
-        let mut changed = Vec::new();
+        let mut changed = BTreeMap::new();
         for entry in entries {
             // The lifetime index intentionally retains historical identities
             // until their reclaim rows are acknowledged. Resolve only the
@@ -4264,11 +4269,19 @@ impl LocalObjectStore {
                 .is_some_and(|lifetime| {
                     self.index.get(&lifetime.logical_object_key).copied() == Some(lifetime.location)
                 });
-            if owned_current_lifetime {
-                if self.dead_object_reclaim_queue.enqueue(*entry) {
-                    changed.push(*entry);
-                }
+            if owned_current_lifetime
+                && self
+                    .dead_object_reclaim_queue
+                    .entry(&entry.object_id)
+                    .is_none()
+            {
+                changed.entry(entry.object_id).or_insert(*entry);
             }
+        }
+        let changed = changed.into_values().collect::<Vec<_>>();
+        self.preflight_pool_member_reclaim_delta(&changed, &[])?;
+        for entry in &changed {
+            self.dead_object_reclaim_queue.enqueue(*entry);
         }
         let mut first_error = if !changed.is_empty() {
             self.stage_dead_object_reclaim_queue_delta(&changed, &[])
@@ -4733,6 +4746,55 @@ impl LocalObjectStore {
         self.merge_dead_object_reclaim_pending_delta(&upserts, &removals)
     }
 
+    /// Price a unique, disjoint candidate delta without changing the live
+    /// queue or the prior pending write set. Only append-only members use
+    /// this check: legacy private compaction still needs the staged queue.
+    fn preflight_pool_member_reclaim_delta(
+        &mut self,
+        upserts: &[DeadObjectEntry],
+        removals: &[ReclaimObjectKey],
+    ) -> Result<()> {
+        if !self.requires_append_only_raw_member() {
+            return Ok(());
+        }
+        let mut bytes = self.dead_object_reclaim_pending_upsert_record_bytes;
+        let mut deletes = self.dead_object_reclaim_pending_removals.len();
+        for id in upserts.iter().map(|entry| &entry.object_id).chain(removals) {
+            if let Some(entry) = self.dead_object_reclaim_pending_upserts.get(id) {
+                bytes = bytes
+                    .checked_sub(self.dead_object_reclaim_entry_record_bytes(*entry)?)
+                    .ok_or(StoreError::InvalidDeadObjectReceipt {
+                        reason: "dead-object reclaim pending reserve underflow",
+                    })?;
+            }
+        }
+        for entry in upserts {
+            if self
+                .dead_object_reclaim_pending_removals
+                .contains(&entry.object_id)
+            {
+                deletes -= 1;
+            }
+            if self
+                .durable_dead_object_reclaim_queue
+                .entry(&entry.object_id)
+                != Some(*entry)
+            {
+                bytes = bytes
+                    .checked_add(self.dead_object_reclaim_entry_record_bytes(*entry)?)
+                    .ok_or(StoreError::NoSpace)?;
+            }
+        }
+        for id in removals {
+            if !self.dead_object_reclaim_pending_removals.contains(id)
+                && self.durable_dead_object_reclaim_queue.entry(id).is_some()
+            {
+                deletes = deletes.checked_add(1).ok_or(StoreError::NoSpace)?;
+            }
+        }
+        self.ensure_block_device_dead_object_queue_delta_space(bytes, deletes)
+    }
+
     fn stage_dead_object_reclaim_queue_delta(
         &mut self,
         upserts: &[DeadObjectEntry],
@@ -5017,20 +5079,24 @@ impl LocalObjectStore {
                 reason: "replacement receipt does not authorize this object",
             });
         }
-        let updated = self
+        let candidate = self
             .dead_object_reclaim_queue
-            .publish_replacement_receipt(object_id, receipt);
-        if updated {
-            let entry = self.dead_object_reclaim_queue.entry(object_id).ok_or(
-                StoreError::InvalidDeadObjectReceipt {
-                    reason: "replacement receipt update lost its queue entry",
-                },
-            )?;
-            self.stage_dead_object_reclaim_queue_delta(&[entry], &[])?;
+            .entry(object_id)
+            .filter(|entry| {
+                entry
+                    .replacement_receipt
+                    .is_none_or(|old| receipt.receipt_generation > old.receipt_generation)
+            });
+        if let Some(entry) = candidate {
+            let next = entry.with_replacement_receipt(receipt);
+            self.preflight_pool_member_reclaim_delta(&[next], &[])?;
+            self.dead_object_reclaim_queue
+                .publish_replacement_receipt(object_id, receipt);
+            self.stage_dead_object_reclaim_queue_delta(&[next], &[])?;
         } else if self.dead_object_reclaim_queue_dirty {
             self.stage_dead_object_reclaim_queue_delta(&[], &[])?;
         }
-        Ok(updated)
+        Ok(candidate.is_some())
     }
 
     pub(crate) fn publish_dead_object_replacement_receipts_pool_internal(
@@ -5053,19 +5119,30 @@ impl LocalObjectStore {
     ) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("publish dead-object replacement receipts")?;
-        let mut changed = Vec::new();
+        let mut changed = BTreeMap::<_, DeadObjectEntry>::new();
         for (object_id, receipt) in receipts {
-            if self
-                .dead_object_reclaim_queue
-                .publish_replacement_receipt(object_id, *receipt)
+            if let Some(entry) = changed
+                .get(object_id)
+                .copied()
+                .or_else(|| self.dead_object_reclaim_queue.entry(object_id))
             {
-                let entry = self.dead_object_reclaim_queue.entry(object_id).ok_or(
-                    StoreError::InvalidDeadObjectReceipt {
-                        reason: "replacement receipt update lost its queue entry",
-                    },
-                )?;
-                changed.push(entry);
+                if entry
+                    .replacement_receipt
+                    .is_none_or(|old| receipt.receipt_generation > old.receipt_generation)
+                {
+                    changed.insert(*object_id, entry.with_replacement_receipt(*receipt));
+                }
             }
+        }
+        let changed = changed.into_values().collect::<Vec<_>>();
+        self.preflight_pool_member_reclaim_delta(&changed, &[])?;
+        for entry in &changed {
+            self.dead_object_reclaim_queue.publish_replacement_receipt(
+                &entry.object_id,
+                entry
+                    .replacement_receipt
+                    .expect("candidate includes replacement receipt"),
+            );
         }
         let mut first_error = if !changed.is_empty() {
             self.stage_dead_object_reclaim_queue_delta(&changed, &[])
@@ -5450,6 +5527,7 @@ impl LocalObjectStore {
             });
         }
 
+        self.preflight_pool_member_reclaim_delta(&[], &acknowledged)?;
         if self.dead_object_reclaim_queue.ack_reclaimed(&acknowledged) != acknowledged.len() {
             return Err(StoreError::InvalidOptions {
                 reason: "block-device reclaim queue acknowledgement was not exact",
@@ -12935,6 +13013,110 @@ mod block_device_open_tests {
             .resolve_receipt_bound_physical_lifetime(&obsolete.reclaim_object_id)
             .expect("resolve reopened ENOSPC queued lifetime")
             .is_some());
+    }
+
+    #[test]
+    fn full_pool_member_refuses_reclaim_delta_without_dirtying_prior_authority() {
+        let dir = tempdir().expect("tempdir");
+        let image = create_block_image(&dir);
+        let open = || {
+            LocalObjectStore::open_block_device_writable_existing(
+                &image,
+                StoreOptions::test_fast(),
+                block_test_identity(),
+            )
+            .expect("open bound append-only member")
+        };
+        let mut store = open();
+        let first = ObjectKey::from_name(b"bound-full/one");
+        let second = ObjectKey::from_name(b"bound-full/two");
+        store.put(first, b"first value").unwrap();
+        store.put(second, b"second value").unwrap();
+        let entry_for = |key| {
+            DeadObjectEntry::new(
+                store
+                    .current_receipt_bound_physical_lifetime_pool_internal(key)
+                    .unwrap()
+                    .reclaim_object_id,
+                block_test_identity().pool_guid,
+                1,
+                true,
+                1,
+            )
+        };
+        let (one, two) = (entry_for(first), entry_for(second));
+        let row_bytes = store.dead_object_reclaim_entry_record_bytes(one).unwrap();
+        let (_, remaining) = store.pool_member_append_capacity().unwrap();
+        let mut to_fill = remaining - row_bytes;
+        let overhead = LocalObjectStore::checked_record_total_len_u64(0);
+        let max_record =
+            LocalObjectStore::checked_record_total_len_u64(store.options.max_object_bytes());
+        let filler = vec![0xb7; store.options.max_object_bytes() as usize];
+        let mut idx = 0u64;
+        while to_fill > 0 {
+            let mut size = to_fill.min(max_record);
+            let leftover = to_fill - size;
+            if leftover != 0 && leftover < overhead {
+                size -= overhead - leftover;
+            }
+            store
+                .put_direct(
+                    ObjectKey::from_name(&idx.to_le_bytes()),
+                    &filler[..(size - overhead) as usize],
+                )
+                .unwrap();
+            to_fill -= size;
+            idx += 1;
+        }
+        store.sync_strict_pool_authority().unwrap();
+        assert_eq!(store.pool_member_append_capacity().unwrap().1, row_bytes);
+        let committed = std::fs::read(&image).unwrap();
+
+        assert!(matches!(
+            store.enqueue_pending_receipt_bound_dead_objects_pool_internal(&[one, two]),
+            Err(StoreError::NoSpace)
+        ));
+        assert!(store.dead_object_reclaim_queue.is_empty());
+        assert!(!store.dead_object_reclaim_queue_dirty);
+        store.sync_strict_pool_authority().unwrap();
+        assert!(std::fs::read(&image).unwrap() == committed);
+
+        assert!(store
+            .enqueue_pending_receipt_bound_dead_object_pool_internal(one)
+            .unwrap());
+        assert!(matches!(
+            store.enqueue_pending_receipt_bound_dead_object_pool_internal(two),
+            Err(StoreError::NoSpace)
+        ));
+        assert_eq!(
+            store.dead_object_reclaim_queue.entry(&one.object_id),
+            Some(one)
+        );
+        assert!(store
+            .dead_object_reclaim_queue
+            .entry(&two.object_id)
+            .is_none());
+        store.sync_strict_pool_authority().unwrap();
+        assert!(!store.dead_object_reclaim_queue_dirty);
+        drop(store);
+
+        let store = open();
+        assert_eq!(
+            store.dead_object_reclaim_queue.entry(&one.object_id),
+            Some(one)
+        );
+        assert!(store
+            .dead_object_reclaim_queue
+            .entry(&two.object_id)
+            .is_none());
+        assert_eq!(
+            store.get(first).unwrap().as_deref(),
+            Some(&b"first value"[..])
+        );
+        assert_eq!(
+            store.get(second).unwrap().as_deref(),
+            Some(&b"second value"[..])
+        );
     }
 
     #[test]
