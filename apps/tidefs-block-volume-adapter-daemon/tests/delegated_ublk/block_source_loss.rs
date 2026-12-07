@@ -152,6 +152,30 @@ async fn sink() {
     else {
         panic!("writer bypassed readers")
     };
+    let (_, Some(before)) = exact(async |i| w.c.writer_wait(i, &w.h, ticket).await).await else {
+        panic!("lost writer ticket")
+    };
+    assert_eq!(before.blockers.len(), 2);
+    let local = before
+        .blockers
+        .iter()
+        .find(|r| r.holder == o.scope.holder)
+        .unwrap();
+    assert_eq!(
+        (local.incarnation, local.serial),
+        (o.scope.incarnation, o.serial)
+    );
+    assert!(
+        before
+            .blockers
+            .iter()
+            .all(|r| r.mode == Access::Read && r.recall_requested)
+    );
+    let source = *before
+        .blockers
+        .iter()
+        .find(|r| r.holder == [45; 16])
+        .unwrap();
     assert!(matches!(
         exact(async |i| n.c.poll_recall(i, &n.h, o.serial).await)
             .await
@@ -172,6 +196,15 @@ async fn sink() {
             .await
             .1,
         QueueResult::Waiting(ticket)
+    );
+    let (_, Some(after)) = exact(async |i| w.c.writer_wait(i, &w.h, ticket).await).await else {
+        panic!("lost blocked ticket")
+    };
+    assert!(after.applied_index >= idx && after.applied_index > before.applied_index);
+    assert_eq!(after.blockers, [source]);
+    println!(
+        "five guests: wait report at {} names only dead source reader {} incarnation {}, still recalling",
+        after.applied_index, source.serial, source.incarnation
     );
     println!(
         "five guests: O_DIRECT EIO left 4096 bytes unchanged and frame 5 missing; sink return {idx} after consumer exit; writer ticket {ticket} still waits for dead source"
