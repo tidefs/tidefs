@@ -172,16 +172,6 @@ impl EpochService {
             .unwrap_or_default()
     }
 
-    /// Set the epoch counter to match a snapshot epoch during crash recovery.
-    ///
-    /// Only valid when called immediately after bootstrap (epoch 0).
-    /// Delegates to [`EpochStateMachine::set_snapshot_epoch`].
-    pub(crate) fn set_snapshot_epoch(&mut self, epoch: u64) {
-        // Only safe when called before any transitions are recorded
-        debug_assert!(self.transition_history.is_empty());
-        self.state_machine.set_snapshot_epoch(epoch);
-    }
-
     pub fn current_epoch(&self) -> &MembershipEpoch {
         self.state_machine.current_epoch()
     }

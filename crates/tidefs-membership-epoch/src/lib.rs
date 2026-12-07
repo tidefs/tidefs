@@ -58,7 +58,6 @@ pub mod journal_wire;
 pub mod leave_coordinator;
 pub mod member_lifecycle;
 pub mod membership_quorum_tracker;
-pub mod persistence;
 pub mod pool_scan_gate;
 pub mod proposal;
 pub mod proposal_idempotency;
@@ -2174,14 +2173,6 @@ impl EpochStateMachine {
             },
             next_epoch_id: 1,
         }
-    }
-
-    /// Set the epoch counter to match a snapshot epoch during crash recovery.
-    ///
-    /// Only valid when called immediately after bootstrap (epoch 0).
-    pub(crate) fn set_snapshot_epoch(&mut self, epoch: u64) {
-        self.current.epoch_id = epoch;
-        self.next_epoch_id = epoch + 1;
     }
 
     /// Return the current membership epoch.
