@@ -16735,14 +16735,19 @@ impl PoolDatasetOwner {
     fn resolve_parts(&self, parts: &[Vec<u8>], full_path: &str) -> Result<InodeId> {
         let mut current = ROOT_INODE_ID;
         for (idx, name) in parts.iter().enumerate() {
-            let prefix = render_path(&parts[..idx]);
-            let directory = self.directory(current, &prefix)?;
-            let entry = directory
-                .get(name)
-                .ok_or_else(|| FileSystemError::NotFound {
-                    path: full_path.to_string(),
-                })?;
-            current = entry.inode_id;
+            // Live directories are already authoritative. Borrow the single
+            // entry instead of cloning an entire cached map per component.
+            let next = if let Some(directory) = self.filesystem.state.directories.get(&current) {
+                directory.get(name).map(|entry| entry.inode_id)
+            } else {
+                let prefix = render_path(&parts[..idx]);
+                self.directory(current, &prefix)?
+                    .get(name)
+                    .map(|entry| entry.inode_id)
+            };
+            current = next.ok_or_else(|| FileSystemError::NotFound {
+                path: full_path.to_string(),
+            })?;
         }
         Ok(current)
     }

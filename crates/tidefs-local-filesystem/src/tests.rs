@@ -1363,6 +1363,43 @@ fn read_file_range_clips_eof_and_crosses_chunk_boundary() {
 }
 
 #[test]
+fn lookup_live_directory_components_follow_renames_and_preserve_errors() {
+    let root = temp_root("lookup-live-directory-components");
+    let check = |fs: &LocalFileSystem, file: InodeId| {
+        assert_eq!(fs.lookup("/tree/moved/file").unwrap(), file);
+        assert_eq!(fs.read_file("/tree/moved/file").unwrap(), b"contents");
+        assert!(matches!(
+            fs.lookup("/tree/old/file"),
+            Err(FileSystemError::NotFound { path }) if path == "/tree/old/file"
+        ));
+        assert!(matches!(
+            fs.lookup("/tree/moved/file/extra"),
+            Err(FileSystemError::NotDirectory { path }) if path == "/tree/moved/file"
+        ));
+        assert!(matches!(
+            fs.lookup("/tree/dangling/extra"),
+            Err(FileSystemError::NotDirectory { path }) if path == "/tree/dangling"
+        ));
+    };
+    let file = {
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+        fs.create_dir("/tree", 0o755).unwrap();
+        fs.create_dir("/tree/old", 0o755).unwrap();
+        let file = fs.create_file("/tree/old/file", 0o644).unwrap().inode_id;
+        fs.write_file("/tree/old/file", 0, b"contents").unwrap();
+        fs.create_symlink("/tree/dangling", b"nowhere").unwrap();
+        assert_eq!(fs.lookup("/tree/old/file").unwrap(), file);
+        fs.rename("/tree/old", "/tree/moved", false).unwrap();
+        check(&fs, file);
+        fs.sync_all().unwrap();
+        file
+    };
+    let fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    check(&fs, file);
+    cleanup(&root);
+}
+
+#[test]
 fn rename_and_truncate_survive_reopen() {
     let root = temp_root("rename-truncate");
     {
