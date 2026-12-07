@@ -18739,118 +18739,82 @@ mod orphan_index_integration_tests {
         assert_eq!(dest_attr.size, 2048, "/new size must match old content");
     }
 
-    /// Legacy reclaim queue fail-closed verification:
-    /// unlink → local reclaim queue → tick_background_services Duty 2 →
-    /// store.delete() → object-store legacy reclaim queue →
-    /// drain_dead_segments() leaves physical segments allocated.
-    ///
-    /// Surviving objects must remain reachable after reopen.
     #[test]
     fn legacy_reclaim_chain_unlink_to_drain_dead_segments_reopen_readback() {
-        let root = std::env::temp_dir().join("reclaim_chain_full");
-        if root.exists() {
-            let _ = std::fs::remove_dir_all(&root);
+        let keep = [0xbb; 4096];
+        let removed = [0xaa; 4096];
+        for snapshot in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let open = || LocalFileSystem::open(root.path()).unwrap();
+            let mut fs = open();
+            fs.create_file("/keep", 0o644).unwrap();
+            fs.write_file("/keep", 0, &keep).unwrap();
+            fs.create_file("/drop", 0o644).unwrap();
+            fs.write_file("/drop", 0, &removed).unwrap();
+            fs.sync_all().unwrap();
+            if snapshot {
+                fs.create_snapshot("hold").unwrap();
+            }
+            let committed = fs.selected_current_root_summary().unwrap();
+            let record = fs.stat("/drop").unwrap();
+            assert_eq!(fs.reclaim_queue_depth(), 0);
+            fs.set_auto_commit(false).unwrap();
+            fs.unlink("/drop").unwrap();
+            assert!(fs.reclaim_queue_depth() >= 2);
+            fs.tick_background_services().unwrap();
+
+            // The namespace edit is still private. Read via the committed inode
+            // and Pool receipts, not the live namespace or the page cache.
+            assert_eq!(fs.selected_committed_root_summary().unwrap(), committed);
+            assert!(fs.reclaim_queue_depth() > 0);
+            assert_eq!(
+                fs.mounted_content_reader()
+                    .read_all(record.inode_id, &record)
+                    .unwrap(),
+                removed
+            );
+            fs.do_commit().unwrap();
+            assert_eq!(fs.reclaim_queue_depth() > 0, snapshot);
+            drop(fs);
+
+            let mut fs = open();
+            assert_eq!(fs.read_file("/keep").unwrap(), keep);
+            assert!(
+                matches!(fs.read_file("/drop"), Err(FileSystemError::NotFound {path}) if path == "/drop")
+            );
+            if snapshot {
+                assert!(fs.reclaim_queue_depth() > 0);
+                assert_eq!(
+                    fs.extract_snapshot_file_from_open_pool("hold", "/drop")
+                        .unwrap(),
+                    removed
+                );
+                fs.delete_snapshot("hold").unwrap();
+                fs.tick_background_services().unwrap();
+            }
+            assert_eq!(fs.reclaim_queue_depth(), 0);
+            // Logical handoff is not a clearance receipt. The lower queue can be empty.
+            let stats = fs
+                .store
+                .pool_mut()
+                .raw_primary_store_mut()
+                .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
+                .unwrap();
+            assert_eq!(stats.entries_processed, 0);
+            assert_eq!(stats.segments_reclaimed, 0);
+            drop(fs);
+            let fs = open();
+            assert_eq!(fs.read_file("/keep").unwrap(), keep);
+            assert!(
+                matches!(fs.read_file("/drop"), Err(FileSystemError::NotFound {path}) if path == "/drop")
+            );
         }
-
-        // ---- Phase 1: create and populate two files ----
-        let mut fs = LocalFileSystem::open(&root).expect("open");
-        fs.create_file("/keep", 0o644).expect("create keep");
-        fs.write_file("/keep", 0, &[0xBBu8; 4096])
-            .expect("write keep");
-        fs.create_file("/drop", 0o644).expect("create drop");
-        fs.write_file("/drop", 0, &[0xAAu8; 4096])
-            .expect("write drop");
-        fs.do_commit().expect("commit");
-
-        // Both files must be reachable pre-op.
-        let s_keep = fs.stat("/keep").expect("stat keep");
-        assert_eq!(s_keep.size, 4096);
-        let s_drop = fs.stat("/drop").expect("stat drop");
-        assert_eq!(s_drop.size, 4096);
-
-        // ---- Phase 2: unlink /drop, verify reclaim deltas recorded ----
-        assert!(
-            fs.reclaim_queue_depth() == 0,
-            "reclaim queue must be empty before unlink"
-        );
-
-        // Disable auto-commit BEFORE unlink so record_reclaim_delta+record_inode_tombstone
-        // populate the queue without do_commit->tick_background_services
-        // draining it immediately.
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.unlink("/drop").expect("unlink drop");
-
-        let post_unlink_depth = fs.reclaim_queue_depth();
-        assert!(
-            post_unlink_depth >= 2,
-            "reclaim queue should have entries after unlink (extent + inode tombstone), got {post_unlink_depth}"
-        );
-
-        // ---- Phase 3: retain work until the unlink is committed and every
-        // fallback root that references /drop has left the root ring. ----
-        fs.tick_background_services()
-            .expect("tick background services");
-
-        assert!(
-            fs.reclaim_queue_depth() > 0,
-            "uncommitted unlink must not reclaim content from the current committed root"
-        );
-
-        fs.do_commit().expect("commit unlink");
-        assert!(
-            fs.reclaim_queue_depth() > 0,
-            "the pre-unlink fallback root must retain content reclaim work"
-        );
-        for index in 0..FILESYSTEM_ROOT_SLOT_COUNT.saturating_sub(1) {
-            fs.create_file(format!("/root-advance-{index}"), 0o644)
-                .expect("advance fallback ring");
-            fs.do_commit().expect("commit fallback-ring advance");
-        }
-        assert_eq!(
-            fs.reclaim_queue_depth(),
-            0,
-            "local reclaim queue must drain after the referencing fallback root retires"
-        );
-
-        // ---- Phase 4: inspect object-store reclaim queue ----
-        let drain_stats = fs
-            .store
-            .pool_mut()
-            .raw_primary_store_mut()
-            .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
-            .expect("drain_dead_segments");
-
-        assert_eq!(
-            drain_stats.entries_processed, 0,
-            "legacy queue drain must fail closed without receipt-bound clearance"
-        );
-        assert_eq!(drain_stats.segments_reclaimed, 0);
-        assert!(
-            drain_stats.reclaim_queue_depth > 0,
-            "legacy object-store reclaim queue should remain queued"
-        );
-
-        // ---- Phase 5: reopen and verify surviving file ----
-        drop(fs);
-        let fs2 = LocalFileSystem::open(&root).expect("reopen");
-
-        // /keep must still exist and be readable with correct size.
-        let s_keep2 = fs2.stat("/keep").expect("stat keep after reopen");
-        assert_eq!(s_keep2.size, 4096, "/keep must survive reclaim and reopen");
-
-        // /drop must be gone.
-        assert!(
-            fs2.stat("/drop").is_err(),
-            "/drop must be absent after unlink and reclaim"
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn committed_burst_unlinks_drain_local_reclaim_in_one_tick() {
-        let (_root, mut fs) = make_test_fs("reclaim_burst_commit_tick").expect("open");
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
         fs.set_auto_commit(false)
             .expect("test setup mutation must be admitted");
         fs.set_max_uncommitted_mutations(1_000)
@@ -18869,10 +18833,20 @@ mod orphan_index_integration_tests {
             "initial create/write commit must not leave reclaim work queued"
         );
 
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
+        let mut content_keys = Vec::new();
         for i in 0..180_u64 {
             let path = format!("/drop_{i}");
+            let record = fs.stat(&path).unwrap();
+            let key = fs
+                .object_keyspace()
+                .content(record.inode_id, record.data_version);
+            assert!(fs
+                .store
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, key)
+                .unwrap()
+                .is_some());
+            content_keys.push(key);
             fs.unlink(&path).expect("unlink");
         }
 
@@ -18886,22 +18860,25 @@ mod orphan_index_integration_tests {
             "test setup must stay inside the normal background-service tick budget, got {queued_before_commit}"
         );
 
+        let before = fs.reclaim_stats();
         fs.do_commit().expect("unlink commit");
-
-        assert!(
-            fs.reclaim_queue_depth() > 0,
-            "the committed burst must remain pending while its prior root is mountable"
-        );
-        for index in 0..FILESYSTEM_ROOT_SLOT_COUNT.saturating_sub(1) {
-            fs.create_file(format!("/burst-root-advance-{index}"), 0o644)
-                .expect("advance burst fallback ring");
-            fs.do_commit().expect("commit burst fallback-ring advance");
-        }
+        let after = fs.reclaim_stats();
+        assert_eq!(after.reclaim_queue_entries, 0);
+        assert_eq!(after.total_reclaim_drains - before.total_reclaim_drains, 1);
         assert_eq!(
-            fs.reclaim_queue_depth(),
-            0,
-            "one bounded tick per later commit must drain the burst after fallback retirement"
+            after.total_reclaim_entries_drained - before.total_reclaim_entries_drained,
+            queued_before_commit as u64
         );
+        // A drained counter can include already-absent keys. The live content
+        // objects observed above must also have lost their current placements.
+        for key in content_keys {
+            assert!(fs
+                .store
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, key)
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[test]
