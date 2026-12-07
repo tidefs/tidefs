@@ -523,32 +523,6 @@ impl PlacementRuntime {
         Ok(())
     }
 
-    pub fn retire_excess(
-        &mut self,
-        excess: &[PlacementExcess],
-        byte_cost_per_subject: u64,
-    ) -> Vec<PlacementExcess> {
-        let mut retired = Vec::new();
-
-        for ex in excess {
-            for &member_ref in &ex.excess {
-                self.placement_state
-                    .retire_placement(ex.subject_ref, member_ref);
-
-                if let Some(budget) = self.budget_tracker.budgets.get_mut(&member_ref) {
-                    budget.retire_capacity(byte_cost_per_subject);
-                }
-            }
-            retired.push(ex.clone());
-        }
-
-        if let Some(ref mut cycle) = self.current_cycle {
-            cycle.over_replicated.clear();
-        }
-
-        retired
-    }
-
     /// Build DeviceHealthCapacity records from cluster members for
     /// constraint-based pre-flight validation.
     #[must_use]
@@ -1089,36 +1063,6 @@ mod tests {
             .get(&reservation.reservation_id)
             .unwrap();
         assert!(r.released, "uncommitted reservations should be released");
-    }
-
-    #[test]
-    fn test_retire_excess_frees_budget() {
-        let mut rt = PlacementRuntime::new(MemberId::new(1), EpochId::new(1));
-        rt.seed_budgets(BTreeMap::from([(MemberId::new(2), 1_000_000)]));
-        let s1 = ReplicatedSubjectId::new(100);
-
-        rt.budget_tracker
-            .budgets
-            .get_mut(&MemberId::new(2))
-            .unwrap()
-            .used_bytes = 8192;
-        rt.placement_state.record_placement(s1, MemberId::new(2));
-
-        let excess = PlacementExcess {
-            chunk_id: s1.0,
-            subject_ref: s1,
-            desired: BTreeSet::new(),
-            actual: [MemberId::new(2)].iter().copied().collect(),
-            excess: [MemberId::new(2)].iter().copied().collect(),
-        };
-
-        let retired = rt.retire_excess(&[excess], 4096);
-        assert_eq!(retired.len(), 1);
-        let budget = rt.budget_tracker.get_budget(MemberId::new(2)).unwrap();
-        assert_eq!(
-            budget.used_bytes, 4096,
-            "excess retirement should reduce used_bytes"
-        );
     }
 
     #[test]
