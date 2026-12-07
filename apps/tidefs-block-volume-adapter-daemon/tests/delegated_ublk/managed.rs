@@ -72,7 +72,20 @@ async fn socket_recall_closes_partial_client_before_handoff() {
         operate(&old_name, 1, 8, None).unwrap_err().raw_os_error(),
         Some(libc::EINVAL)
     );
-    assert_eq!(possible().len(), 1);
+    let [(minor, _)] = possible().try_into().expect("only the managed stub");
+    assert!(owns(minor, std::process::id()));
+    let control = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(CONTROL)
+        .unwrap();
+    let refusal =
+        tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::remove_nondelegated(
+            control, minor,
+        )
+        .unwrap_err();
+    assert_eq!(refusal.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(operate(&old_name, 1, 5, None).unwrap().unwrap(), payload);
     let mut partial = connect(&old_name);
     partial.write_all(&header(2, 5)).unwrap();
     partial.write_all(&[0xbb; 31]).unwrap();

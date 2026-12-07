@@ -201,3 +201,26 @@ Proof.
   intros D E. apply (consumer_detach_needs_both q phase _ D) in E.
   destruct E as [P [J N]]. destruct joined; simpl in J; [auto | discriminate].
 Qed.
+
+(* Numeric delete classifies the current slot while its control inode is
+   exclusively locked. External removal can empty the slot, and untagged
+   allocation can replace it; delegated allocation needs a shared lock and
+   cannot occur until numeric delete releases the exclusive lock. *)
+Inductive slot_kind := Vacant | Standalone | Delegated.
+Inductive concurrent_slot_event := RemoveSlot | AddStandalone | AttemptDelegated.
+Definition under_numeric_lock slot ev :=
+ match ev, slot with
+ | RemoveSlot, _ => Vacant
+ | AddStandalone, Vacant => Standalone
+ | _, _ => slot
+ end.
+Definition numeric_delete slot := match slot with Standalone => true | _ => false end.
+Lemma numeric_lock_excludes_delegated events slot :
+ slot <> Delegated -> fold_left under_numeric_lock events slot <> Delegated.
+Proof.
+ revert slot. induction events as [|e es IH]; intros slot H; simpl; [exact H|].
+ apply IH. destruct e, slot; try discriminate; exact H.
+Qed.
+Theorem numeric_delete_never_retargets_delegated events slot :
+ numeric_delete slot=true -> fold_left under_numeric_lock events slot <> Delegated.
+Proof. intro H. apply numeric_lock_excludes_delegated. destruct slot; discriminate. Qed.

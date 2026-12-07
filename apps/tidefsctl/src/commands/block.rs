@@ -1027,37 +1027,15 @@ fn handle_detach(device_id: u32) -> Result<(), String> {
 }
 
 fn detach_at_control(device_id: u32, control_path: &Path) -> Result<(), String> {
-    use std::fs::OpenOptions;
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::FileTypeExt;
+    use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::remove_nondelegated;
 
-    let meta = std::fs::metadata(control_path)
-        .map_err(|e| format!("cannot access {}: {e}", control_path.display()))?;
-    if !meta.file_type().is_char_device() {
-        return Err(format!(
-            "{} is not a character device",
-            control_path.display()
-        ));
-    }
-
-    let control_fd = OpenOptions::new()
+    let control = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(control_path)
-        .map_err(|e| format!("cannot open {}: {e}", control_path.display()))?;
-
-    use tidefs_block_volume_adapter_ublk_control_runtime::{issue_del_dev, UblkControlDelDevInput};
-
-    let input = UblkControlDelDevInput { dev_id: device_id };
-    let fd = control_fd.as_fd();
-
-    let outcome =
-        issue_del_dev(fd, input).map_err(|e| format!("UBLK_CMD_DEL_DEV failed: {e:?}"))?;
-
-    eprintln!(
-        "tidefsctl block detach: device {} removed (dev_id={})",
-        device_id, outcome.dev_id
-    );
+        .map_err(|e| format!("cannot access {}: {e}", control_path.display()))?;
+    remove_nondelegated(control, device_id).map_err(|e| e.to_string())?;
+    eprintln!("tidefsctl block detach: device {device_id} removed (dev_id={device_id})");
 
     Ok(())
 }

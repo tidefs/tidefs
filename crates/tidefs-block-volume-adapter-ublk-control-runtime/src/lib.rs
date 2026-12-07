@@ -115,6 +115,7 @@
 #![warn(missing_docs)]
 pub mod device;
 pub mod block_sysfs;
+pub mod control_slot_guard;
 mod device_slot;
 pub mod fixed_receipt;
 pub mod mount_probe;

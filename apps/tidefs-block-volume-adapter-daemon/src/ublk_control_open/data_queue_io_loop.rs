@@ -638,6 +638,15 @@ fn run_ublk_data_queue_io_loop_impl(
                         Ok(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlAddDevOutcome::from_dev_info(
                             reconnect_dev_info.expect("named recovery retained GET_DEV_INFO2")
                         ))
+                    } else if require_no_openers {
+                        // Use the short-lived control description only for tagged
+                        // allocation. A live delegated device must not bar numeric
+                        // detach of other slots.
+                        let allocation = open_control_device_file(&inputs.control_path)
+                            .map_err(|e| AppError::new(format!("open delegated ublk allocation: {}", e.as_str())))?;
+                        Ok(tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::allocate_delegated(
+                            allocation, add_dev_input,
+                        ).map_err(|e| AppError::new(format!("allocate delegated ublk slot: {e}")))?)
                     } else {
                         // Live and bounded exports both own a new slot. An occupied
                         // control slot need not have a visible block disk.

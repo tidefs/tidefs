@@ -310,6 +310,13 @@ named Pool volume. This does not yet establish a remote block protocol,
 automated ublk failover, placement/replication, reserve escrow, or cross-node
 flush/FUA continuity.
 
+Numeric `tidefsctl block detach DEVICE_ID` does not stop a quorum-delegated
+ublk attachment. Its slot is tagged from allocation until removal. This
+includes a slot whose owner died before completing teardown. Stop the attach
+owner and wait for quorum return; numeric detach cannot return its grant.
+This guard covers TideFS commands using the same `/dev/ublk-control` inode,
+not privileged raw ublk commands or separately created control nodes.
+
 ### Existing Source Disposition For This Architecture
 
 - **Keep and factor:** Pool device/object I/O; the canonical

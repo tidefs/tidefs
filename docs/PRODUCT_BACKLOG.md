@@ -311,7 +311,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2728 | Switch clustered block attach to quorum and remove Pool-lease export |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
 | #2735 | Keep clustered reader startup and cold frame loads stable across voter route loss |
-| #2737 | Keep numeric block detach from deleting a quorum-managed ublk slot |
+| #2737 | Numeric `block detach` refuses a quorum-managed ublk slot. Linux tests verify exact I/O after refusal, clean handoff, and successful numeric detach after the same slot is reused for an ordinary device. |
 | #2743 | Resolve unknown outcomes after voter response loss before a client retries a write. |
 | #2750 | `df35b30f`/`eb060ae1` stopped rewriting the committed voter prefix; bounded checkpoint, replay and physical reuse still need sustained overwrite coverage. |
 | #2756 | Attach usable canonical cluster volumes with bounded authenticated reads |
