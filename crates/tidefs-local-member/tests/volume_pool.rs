@@ -229,6 +229,12 @@ fn batched_verification_checks_snapshot_only_frames_before_an_intent() {
     v.complete_block_write(0, &current).unwrap();
     let last = v.flush().unwrap();
 
+    // Prime the exact checked structure for this generation. Damage must
+    // still be observed on the next write with the same roots and frontier.
+    let pending = [0x62; FRAME_BYTES];
+    v.complete_block_write(24576, &pending).unwrap();
+    assert_eq!(v.read(24576, FRAME_BYTES).unwrap(), pending);
+
     let f = OpenOptions::new().write(true).open(&path).unwrap();
     let mut image = std::fs::read(&path).unwrap();
     let offset = image[LABEL_AREA_BYTES as usize..image.len() - LABEL_AREA_BYTES as usize]
@@ -254,6 +260,11 @@ fn batched_verification_checks_snapshot_only_frames_before_an_intent() {
     f.write_all_at(&old[..1], offset as u64).unwrap();
     f.sync_all().unwrap();
     drop(v);
+    let mut again =
+        tidefs_local_member::AttachedVolume::open(&path, ID, VOL, last.generation.get()).unwrap();
+    assert_eq!(again.read(24576, FRAME_BYTES).unwrap(), pending);
+    let last = again.flush().unwrap();
+    drop(again);
     let reader = MemberReader::open(&path, ID).unwrap();
     let view = reader.recover_pool(last.generation.get()).unwrap();
     assert_eq!(view.stamp(), last);
