@@ -15,7 +15,7 @@ static void mark(const char *p) {
     int fd = open(p,O_CREAT|O_EXCL|O_WRONLY,0600); if(fd<0 || close(fd))fail(p);
 }
 int main(int argc,char **argv){
-    if(argc!=3)return 2;
+    if(argc!=4)return 2;
     int stage=!strcmp(argv[2],"prepared"), count=0;
     if(!stage && strcmp(argv[2],"renamed"))return 2;
     int f=fanotify_init(FAN_CLASS_CONTENT|FAN_CLOEXEC,O_RDONLY|O_LARGEFILE);
@@ -25,7 +25,7 @@ int main(int argc,char **argv){
         if(n<0 && errno==EINTR)continue;
         if(n!=sizeof e || e.vers!=FANOTIFY_METADATA_VERSION || e.fd<0 || e.event_len!=sizeof e)fail("event");
         char proc[64],path[PATH_MAX+1];snprintf(proc,sizeof proc,"/proc/self/fd/%d",e.fd);ssize_t len=readlink(proc,path,PATH_MAX);if(len<0)fail("readlink");path[len]=0;
-        char *base=strrchr(path,'/');if(base && !strcmp(base+1,stage?".tidefs-authority-stage":"tidefs-authority-1.tpack") && ++count==(stage?2:1)){mark("/run/gate-hit");for(;;)pause();}
+        char *base=strrchr(path,'/');if(base && !strcmp(base+1,argv[3]) && ++count==(stage?2:1)){mark("/run/gate-hit");for(;;)pause();}
         struct fanotify_response r={.fd=e.fd,.response=FAN_ALLOW};if(write(f,&r,sizeof r)!=sizeof r)fail("allow");close(e.fd);
     }
 }

@@ -25,10 +25,20 @@ fn root(f: &Fixture, g: u64) -> String {
 fn two_disk_power() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER")
         .expect("run validation/pack-power in its isolated VM");
-    assert!(matches!(
-        point.as_str(),
-        "prepared" | "renamed" | "published"
-    ));
+    let transition = point.strip_prefix("group-").unwrap_or(&point);
+    let grouped = transition != point;
+    assert!(matches!(transition, "prepared" | "renamed" | "published"));
+    let target = grouped.then_some(2);
+    let final_name = if grouped {
+        "tidefs-bank-0.tpack"
+    } else {
+        FINAL
+    };
+    let stage_name = if grouped {
+        ".tidefs-bank-stage-0"
+    } else {
+        STAGE
+    };
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("job.sock");
     fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -45,13 +55,13 @@ fn two_disk_power() {
     );
     let cold = std::env::var("TIDEFS_TEST_POWER_DIGEST").ok();
     if let Some(digest) = cold {
-        let published = point == "published";
+        let published = transition == "published";
         let g = if published { 8 } else { 7 };
         assert_eq!(root(&f, g), digest);
-        let named = f.tier.join(FINAL);
-        let stage = f.tier.join(STAGE);
+        let named = f.tier.join(final_name);
+        let stage = f.tier.join(stage_name);
         assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 1);
-        if point == "prepared" {
+        if transition == "prepared" {
             assert!(stage.exists() && !named.exists());
         } else if published {
             assert!(named.exists() && !stage.exists());
@@ -63,7 +73,7 @@ fn two_disk_power() {
         };
         let ino = fs::metadata(&original).unwrap().ino();
         let bytes = fs::read(&original).unwrap();
-        assert_eq!(bytes.len(), 8192);
+        assert_eq!(bytes.len(), if grouped { 12288 } else { 8192 });
         assert_eq!(&bytes[..8], b"TIDEPK01");
         let (srv, dev, direct) = f.attach(g, &digest);
         let mut page = Page([0; 4096]);
@@ -73,18 +83,31 @@ fn two_disk_power() {
         let token = st["instance"].as_str().unwrap();
         let mut end = g + 1;
         if !published {
-            f.job("recycle-one", Some(token));
+            f.job_with_frames("recycle-one", Some(token), target);
             assert_eq!(f.wait("complete")["generation"], g + 2);
             end += 1;
         }
         assert_eq!(fs::metadata(&named).unwrap().ino(), ino);
         assert_eq!(fs::read(&named).unwrap(), bytes);
         assert!(!stage.exists());
+        if grouped {
+            f.job_with_frames("recycle-one", Some(token), target);
+            end += 1;
+            assert_eq!(f.wait("complete")["generation"], end);
+            assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 1);
+            assert_eq!(fs::read(&named).unwrap(), bytes);
+        }
         direct.write_all_at(&Page([0x61; 4096]).0, 0).unwrap();
         direct.write_all_at(&Page([0x62; 4096]).0, 0).unwrap();
         end += 2;
-        f.job("recycle-one", Some(token));
-        assert_eq!(f.wait("blocked")["generation"], end);
+        f.job_with_frames("recycle-one", Some(token), target);
+        if grouped {
+            end += 1;
+            assert_eq!(f.wait("complete")["generation"], end);
+            assert!(f.tier.join("tidefs-bank-1.tpack").exists());
+        } else {
+            assert_eq!(f.wait("blocked")["generation"], end);
+        }
         assert_eq!(fs::metadata(&named).unwrap().ino(), ino);
         drop(direct);
         drop(dev);
@@ -106,7 +129,11 @@ fn two_disk_power() {
     } else {
         fs::create_dir(&f.tier).unwrap();
         fs::set_permissions(&f.tier, fs::Permissions::from_mode(0o700)).unwrap();
-        let vol = f.provision();
+        let vol = if grouped {
+            f.provision_with_slots(Some(2))
+        } else {
+            f.provision()
+        };
         let (_srv, _dev, direct) = f.attach(
             vol["generation"].as_u64().unwrap(),
             vol["root_digest"].as_str().unwrap(),
@@ -122,10 +149,15 @@ fn two_disk_power() {
         for path in [Path::new("/member"), Path::new("/tier")] {
             File::open(path).unwrap().sync_all().unwrap();
         }
-        let _gate = if point != "published" {
+        let _gate = if transition != "published" {
             let c = Command::new("/gate")
                 .arg(&f.tier)
-                .arg(&point)
+                .arg(transition)
+                .arg(if transition == "prepared" {
+                    stage_name
+                } else {
+                    final_name
+                })
                 .spawn()
                 .unwrap();
             wait_file("/run/gate-ready");
@@ -133,8 +165,8 @@ fn two_disk_power() {
         } else {
             None
         };
-        f.job("recycle-one", Some(token));
-        let g = if point == "published" {
+        f.job_with_frames("recycle-one", Some(token), target);
+        let g = if transition == "published" {
             assert_eq!(f.wait("complete")["generation"], 8);
             8
         } else {

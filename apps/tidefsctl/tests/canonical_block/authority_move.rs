@@ -140,11 +140,22 @@ impl Fixture {
         (srv, dev, direct)
     }
     fn job(&self, name: &str, tok: Option<&str>) -> serde_json::Value {
+        self.job_with_frames(name, tok, None)
+    }
+    fn job_with_frames(
+        &self,
+        name: &str,
+        tok: Option<&str>,
+        frames: Option<u8>,
+    ) -> serde_json::Value {
         let path = self.sock.to_str().unwrap();
         let end = Instant::now() + Duration::from_secs(8);
         loop {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
             cmd.args(["block", "reclaim", name, "--json", "--socket", path]);
+            if let Some(n) = frames {
+                cmd.arg("--pack-frames").arg(n.to_string());
+            }
             if let Some(token) = tok {
                 cmd.args(["--instance", token]);
             }

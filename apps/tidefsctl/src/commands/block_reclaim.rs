@@ -59,6 +59,9 @@ pub struct Args {
     /// Attachment ID returned by status. Required for every change.
     #[arg(long,value_parser=super::super::pool::canonical_id)]
     instance: Option<[u8; 16]>,
+    /// Maximum 4 KiB data frames in a new format-5 pack; only one placement is published per job.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(2..=17))]
+    pack_frames: Option<u8>,
     /// Export the live job observation as JSON.
     #[arg(long)]
     json: bool,
@@ -287,18 +290,21 @@ fn serve_one(
         3 => Some(Action::Cancel),
         4 => Some(Action::CompactOne),
         5 => Some(Action::RecycleOne),
+        6 if (2..=17).contains(&q[9]) => Some(Action::CompactOne),
+        7 if (2..=17).contains(&q[9]) => Some(Action::RecycleOne),
         _ => None,
     };
     match op {
         Some(a)
             if &q[..8] == MAGIC
-                && q[9..16] == [0; 7]
+                && (q[8] >= 6 || q[9] == 0)
+                && q[10..16] == [0; 6]
                 && (a != Action::Status || q[16..] == [0; 16]) =>
         {
             if include!("job_instance.in") {
                 b[8] = 1
             } else {
-                match control.apply(a) {
+                match control.apply_with_frames(a, if q[8] >= 6 { q[9] } else { 1 }) {
                     Ok(st) => payload(&mut b, st),
                     Err(Error::MemberBusy) => b[8] = 4,
                     Err(_) => b[8] = 3,
@@ -315,7 +321,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 pub(super) fn client(args: Args) -> io::Result<()> {
-    let code = args.action.code();
+    let mut code = args.action.code();
+    if args.pack_frames.is_some() {
+        if !matches!(code, 4 | 5) {
+            return Err(bad("--pack-frames requires compact-one or recycle-one"));
+        }
+        code += 2;
+    }
     if (code != 0) != args.instance.is_some() {
         return Err(bad(
             "status takes no instance; changes require --instance from live status",
@@ -327,6 +339,7 @@ pub(super) fn client(args: Args) -> io::Result<()> {
     let mut q = [0; REQUEST];
     q[..8].copy_from_slice(MAGIC);
     q[8] = code;
+    q[9] = args.pack_frames.unwrap_or(0);
     if let Some(instance) = args.instance {
         q[16..].copy_from_slice(&instance)
     }

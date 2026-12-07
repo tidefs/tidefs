@@ -4426,6 +4426,7 @@ dependencies = [
  "tidefs-dataset-properties",
  "tidefs-encryption",
  "tidefs-guest-block",
+ "tidefs-linux-fsverity",
  "tidefs-local-filesystem",
  "tidefs-local-member",
  "tidefs-local-object-store",

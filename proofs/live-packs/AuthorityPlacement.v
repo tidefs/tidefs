@@ -133,4 +133,42 @@ Definition emit o := match o with
  | Unmarked => "marks.is_some_and(|bits| bits & (1u16 << slot) == 0)" end.
 Redirect "authority_mark" Eval vm_compute in (emit Mark).
 Redirect "authority_unmarked" Eval vm_compute in (emit Unmarked).
+(* The table is built by hashing the complete pinned body and each page.
+   The map supplies the expected identity; index is the first matching page
+   in physical order (pack_header::page). Collision resistance and fs-verity
+   are assumptions, not facts about untrusted header fields. *)
+Fixpoint page (body:list N) (key:N) : option nat := match body with
+ | [] => None | d::rest => if N.eqb d key then Some 0 else option_map S (page rest key) end.
+Lemma page_sound body key n : page body key=Some n -> nth_error body n=Some key.
+Proof. revert n;induction body as [|d rest IH];simpl;intros n E;try discriminate.
+ destruct (N.eqb d key) eqn:B.
+ - apply N.eqb_eq in B;inversion E;subst;reflexivity.
+ - destruct (page rest key) eqn:P;simpl in E;try discriminate. inversion E;subst;simpl. apply IH;reflexivity. Qed.
+Lemma page_exists body key : In key body -> exists n, page body key=Some n.
+Proof. induction body as [|d rest IH];simpl;intros H;[contradiction|].
+ destruct (N.eqb d key) eqn:B;[exists 0;reflexivity|]. apply N.eqb_neq in B;destruct H as [E|H];[contradiction|].
+ destruct (IH H) as [n P];rewrite P;exists (S n);reflexivity. Qed.
+Definition binds_all (pack:N->list N) (edges:list (N*N)) :=
+ forall s k, In (s,k) edges -> In k (pack s).
+Theorem cold_after_slot_change pack edges slot replacement : binds_all pack edges ->
+ (binds_all (fun i=>if N.eq_dec slot i then replacement else pack i) edges <->
+  forall k, In (slot,k) edges -> In k replacement).
+Proof. intros before;split.
+ - intros after k edge;specialize (after slot k edge);cbv beta in after.
+   destruct (N.eq_dec slot slot);[exact after|contradiction].
+ - intros matching i k edge;destruct (N.eq_dec slot i) as [->|D];auto. Qed.
+(* A missing page can invalidate a retained root even if another page in that
+   same inode still verifies. In particular snapshot-only edges pin the slot. *)
+Example one_page_not_both : ~binds_all (fun _=>[1%N]) [(0%N,1%N);(0%N,2%N)].
+Proof. intro H;specialize (H 0%N 2%N);simpl in H;intuition discriminate. Qed.
+Theorem replace_crash_closure table edges slot : binds_all table edges ->
+ free (Some (mark (map fst edges))) slot=true -> forall disk_after:list N,
+ binds_all (fun i=>if N.eq_dec slot i then disk_after else table i) edges.
+Proof. intros before F after i k edge;destruct (N.eq_dec slot i) as [->|D];simpl.
+ - rewrite free_exact in F. exfalso;apply F,in_map_iff. exists (i,k);auto.
+ - exact (before i k edge). Qed.
+(* Iterator::position implements the same first-match recursion as [page].
+   The proof assumes collision resistance, sealed inode custody, and the full
+   canonical key/payload verification at the selected physical offset. *)
+Redirect "authority_page" Eval vm_compute in "digests.position(|d| d == expected)".
 End Bank.

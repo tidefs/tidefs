@@ -119,17 +119,9 @@ impl PackDirectory {
             return Err(Error::InvalidPackTarget);
         }
         let count = frames.len() as u32;
-        let mut body = blake3::Hasher::new();
-        for (r, b) in frames {
-            verify(r, b)?;
-            body.update(b);
-        }
-        let mut h = [0; FRAME_BYTES];
-        h[..8].copy_from_slice(b"TIDEPK01");
-        h[8..12].copy_from_slice(&count.to_le_bytes());
-        h[16..32].copy_from_slice(&pool);
-        File::open("/dev/urandom")?.read_exact(&mut h[32..48])?;
-        h[48..80].copy_from_slice(body.finalize().as_bytes());
+        let mut nonce = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let h = crate::pack_header::encode(pool, nonce, frames)?;
         let id = PackId(*blake3::hash(&h).as_bytes());
         let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;
         for (i, (_, b)) in frames.iter().enumerate() {
@@ -203,19 +195,13 @@ impl PackDirectory {
         let f = self.object(id, OFlags::RDONLY)?;
         let mut h = [0; FRAME_BYTES];
         f.read_exact_at(&mut h, 0)?;
-        if blake3::hash(&h).as_bytes() != &id.0
-            || &h[..8] != b"TIDEPK01"
-            || h[12..16] != [0; 4]
-            || h[80..].iter().any(|b| *b != 0)
-        {
+        if blake3::hash(&h).as_bytes() != &id.0 {
             return Err(Error::InvalidPack);
         }
-        let count = u32::from_le_bytes(h[8..12].try_into().unwrap());
-        let size = (u64::from(count) + 1) * BLOCK;
-        PackTarget::from_bytes(size)?;
-        if size != f.metadata()?.len() {
-            return Err(Error::InvalidPack);
-        }
+        let len = f.metadata()?.len();
+        let target = PackTarget::from_bytes(len)?;
+        let count =
+            crate::pack_header::count(&h, len, target.frames()).ok_or(Error::InvalidPack)? as u32;
         Ok((f, count))
     }
     fn raw(f: &File, count: u32, p: &PackedFrame) -> Result<[u8; FRAME_BYTES], Error> {

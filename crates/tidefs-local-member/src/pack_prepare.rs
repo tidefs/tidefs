@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Physical preparation of one canonical v4 pack. The exclusive store owner
+//! Physical preparation of one member-scoped immutable pack. The exclusive store owner
 //! supplies the expected immutable frame. No member root, grants, or unlink.
 use super::*;
 use rustix::fs::{linkat, openat, AtFlags, Mode, OFlags, CWD};
@@ -15,22 +15,19 @@ enum Part {
 
 pub(super) fn stage(
     dir: &File,
-    stage_name: &str,
+    name: &str,
     id: MemberIdentity,
-    expected: &FrameRef,
-    bytes: &[u8; FRAME_BYTES],
+    frames: &[(FrameRef, [u8; FRAME_BYTES])],
 ) -> Result<(File, bool), Error> {
-    verify(expected, bytes)?;
-    let mut header = [0; FRAME_BYTES];
-    header[..8].copy_from_slice(b"TIDEPK01");
-    header[8..16].copy_from_slice(&1u64.to_le_bytes());
-    header[16..32].copy_from_slice(&id.pool);
-    header[32..48].copy_from_slice(&id.member);
-    header[48..80].copy_from_slice(&expected.digest);
+    if frames.is_empty() || frames.len() > crate::pack_header::BANK_FRAMES {
+        return Err(Error::InvalidPackTarget);
+    }
+    let count = frames.len() as u64;
+    let header = crate::pack_header::encode(id.pool, id.member, frames)?;
     let open = || {
         openat(
             dir,
-            stage_name,
+            name,
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
         )
@@ -51,7 +48,11 @@ pub(super) fn stage(
             );
             for part in include!("pack_prepare_order.in") {
                 match part {
-                    Part::Body => w.write_all_at(bytes, BLOCK)?,
+                    Part::Body => {
+                        for (i, (_, bytes)) in frames.iter().enumerate() {
+                            w.write_all_at(bytes, (1 + i as u64) * BLOCK)?;
+                        }
+                    }
                     Part::Header => w.write_all_at(&header, 0)?,
                     Part::Sync => w.sync_all()?,
                     // The pinned proc fd bridge works without CAP_DAC_READ_SEARCH.
@@ -60,7 +61,7 @@ pub(super) fn stage(
                         CWD,
                         format!("/proc/self/fd/{}", w.as_raw_fd()),
                         dir,
-                        stage_name,
+                        name,
                         AtFlags::SYMLINK_FOLLOW,
                     )
                     .map_err(io::Error::from)?,
@@ -81,7 +82,7 @@ pub(super) fn stage(
         || m.nlink() != 1
         || m.uid() != rustix::process::geteuid().as_raw()
         || m.mode() & 0o077 != 0
-        || m.len() != 2 * BLOCK
+        || m.len() != (count + 1) * BLOCK
     {
         return Err(Error::InvalidPack);
     }
@@ -91,9 +92,11 @@ pub(super) fn stage(
         if got != header {
             return Err(Error::InvalidPack);
         }
-        ro.read_exact_at(&mut got, BLOCK)?;
-        if &got != bytes {
-            return Err(Error::InvalidPack);
+        for (i, (_, bytes)) in frames.iter().enumerate() {
+            ro.read_exact_at(&mut got, (1 + i as u64) * BLOCK)?;
+            if &got != bytes {
+                return Err(Error::InvalidPack);
+            }
         }
         Ok(())
     };

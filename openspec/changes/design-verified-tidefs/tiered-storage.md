@@ -358,7 +358,7 @@ keeps its existing name and single-slot behavior. Use the same private
 `--authoritative-pack-dir`, pinned volume creation and writable ublk attachment
 described above. Do not share that directory with another member or member copy.
 
-Each slot holds one 4 KiB frame in an 8 KiB sealed file named
+By default, each slot holds one 4 KiB frame in an 8 KiB sealed file named
 `tidefs-bank-0.tpack`, `tidefs-bank-1.tpack`, and so on. The writer uses the
 matching slot if it already holds the selected frame, otherwise an empty slot.
 Only `recycle-one` can replace an occupied slot, and only if that operation
@@ -370,5 +370,13 @@ slot leaves the request `blocked`; it does not evict snapshot data.
 A missing unused slot is normal. A missing referenced slot or two packs
 exchanged between referenced slots fails retained-root verification, even if
 the correct bytes are elsewhere in the directory. Copy the member and all
-referenced slots together for recovery. This format adds independently reusable
-slots, not multiple frames per pack or remote placement authority.
+referenced slots together for recovery. To group frames, add `--pack-frames N` to a `block reclaim compact-one` or
+`recycle-one` request, with the current attachment token. Choose 2 through 17
+frames (at most 72 KiB including the header). This applies only to the current
+request, on a format-5 member; older single-frame packs remain readable.
+
+Each job commits **one** changed mapping. Extra frames copied into the same
+sealed inode are not new placements until a later job publishes their mappings.
+A reference to any one frame, including a snapshot-only reference, pins the
+whole slot. Other slots remain independently recyclable. Grouping neither
+grants space for other member frames nor confers remote placement authority.

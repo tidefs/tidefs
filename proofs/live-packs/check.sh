@@ -38,3 +38,4 @@ check authority_unlink crates/tidefs-local-member/src/authority_unlink.in
 check pack_prepare_order crates/tidefs-local-member/src/pack_prepare_order.in
 check authority_mark crates/tidefs-local-member/src/authority_mark.in
 check authority_unmarked crates/tidefs-local-member/src/authority_unmarked.in
+check authority_page crates/tidefs-local-member/src/authority_page.in
