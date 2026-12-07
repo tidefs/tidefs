@@ -12304,6 +12304,66 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_member_never_clears_a_key_on_a_torn_delete_header() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        file.set_len(4 * raw_span::TARGET).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(2 * raw_span::TARGET);
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let key = ObjectKey::from_name(b"physical lifetime before torn delete");
+        let mut owner = open().unwrap();
+        owner.put(key, b"protected bytes").unwrap();
+        owner.sync_data().unwrap();
+        let delete_start = owner.current_offset;
+        owner.delete(key).unwrap();
+        let delete_end = owner.current_offset;
+        owner.sync_data().unwrap();
+        drop(owner);
+        assert_eq!(open().unwrap().get(key).unwrap(), None);
+
+        let offset = delete_start + RECORD_HEADER_LEN_U64;
+        let mut footer = [0; RECORD_FOOTER_LEN];
+        file.read_exact_at(&mut footer, offset).unwrap();
+        file.write_all_at(&[0; RECORD_FOOTER_LEN], offset).unwrap();
+        file.sync_all().unwrap();
+        let recovered = open().unwrap();
+        assert_eq!(recovered.current_offset, delete_start);
+        assert_eq!(
+            recovered.get(key).unwrap().as_deref(),
+            Some(&b"protected bytes"[..])
+        );
+        assert!(recovered.verify_pool_member_append_end(delete_end).is_err());
+        drop(recovered);
+
+        file.write_all_at(&footer, offset).unwrap();
+        file.sync_all().unwrap();
+        let mut owner = open().unwrap();
+        assert_eq!(owner.get(key).unwrap(), None);
+        let large = ObjectKey::from_name(b"seal and select span containing delete");
+        owner
+            .put(large, &vec![0x4d; raw_span::TARGET as usize])
+            .unwrap();
+        owner.sync_data().unwrap();
+        assert_eq!(owner.current_offset, owner.raw_span.unwrap().start);
+        drop(owner);
+        assert_eq!(open().unwrap().get(key).unwrap(), None);
+        // After selection the same tear is loss of committed span data,
+        // not an incomplete active-tail write that can be ignored.
+        let trailer_offset = offset + RECORD_FOOTER_LEN_U64;
+        file.write_all_at(&[0; 8], trailer_offset).unwrap();
+        file.sync_all().unwrap();
+        assert!(matches!(open(), Err(StoreError::CorruptHeader { .. })));
+    }
+
+    #[test]
     fn block_device_replay_records_each_physical_version_once() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);
