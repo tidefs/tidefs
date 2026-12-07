@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(target_os = "linux")]
+
+use serde_json::Value;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const KEY: &str = "TIDEFS_ROOT_AUTHENTICATION_KEY_HEX";
+
+fn ctl() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    command.env(KEY, "42".repeat(32));
+    command
+}
+
+fn success(output: Output) -> Vec<u8> {
+    assert!(output.status.success(), "{output:?}");
+    output.stdout
+}
+
+fn json(command: &mut Command) -> Value {
+    let stdout = success(command.arg("--json").output().unwrap());
+    serde_json::from_slice(&stdout)
+        .unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&stdout)))
+}
+
+struct Pool<'a> {
+    name: String,
+    member: PathBuf,
+    mount: PathBuf,
+    temp: &'a Path,
+    child: Option<Child>,
+}
+
+impl<'a> Pool<'a> {
+    fn new(temp: &'a Path, suffix: &str) -> Self {
+        let name = format!(
+            "cli-{}-{suffix}",
+            temp.file_name().unwrap().to_string_lossy()
+        );
+        let member = temp.join(format!("{suffix}.img"));
+        let mount = temp.join(format!("{suffix}-mnt"));
+        File::create(&member).unwrap().set_len(256 << 20).unwrap();
+        Self {
+            name,
+            member,
+            mount,
+            temp,
+            child: None,
+        }
+    }
+
+    fn create(&self) -> Command {
+        let mut command = ctl();
+        command
+            .args(["pool", "create", &self.name, "--file-devices", "--devices"])
+            .arg(&self.member);
+        command
+    }
+
+    fn export(&self) {
+        success(ctl().args(["pool", "export", &self.name]).output().unwrap());
+    }
+
+    fn mount_again(&mut self) {
+        let log = File::create(self.temp.join("remount.log")).unwrap();
+        self.child = Some(
+            ctl()
+                .args(["pool", "mount", &self.name])
+                .arg(&self.mount)
+                .arg("--devices")
+                .arg(&self.member)
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let status = ctl().args(["pool", "status", &self.name]).output().unwrap();
+            if status.status.success() {
+                return;
+            }
+            assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            assert!(
+                Instant::now() < deadline,
+                "remount did not become ready: {status:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Pool<'_> {
+    fn drop(&mut self) {
+        let _ = ctl().args(["pool", "export", &self.name]).output();
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        if Command::new("mountpoint")
+            .arg("-q")
+            .arg(&self.mount)
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            let result = Command::new("umount").arg(&self.mount).status();
+            assert!(
+                result.is_ok_and(|status| status.success()),
+                "cannot unmount {}",
+                self.mount.display()
+            );
+        }
+        let _ = fs::remove_dir(&self.mount);
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn create_mounts_and_unqualified_inventory_follows_live_owners() {
+    // Never recursively delete the contents of a stuck test mount on failure.
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let mut a = Pool::new(&work, "a");
+        let mut b = Pool::new(&work, "b");
+        let offline = Pool::new(&work, "offline");
+        assert_eq!(
+            json(offline.create().arg("--no-mount"))["state"],
+            "EXPORTED"
+        );
+        let refused = b
+            .create()
+            .arg("--mountpoint")
+            .arg(&b.mount)
+            .env_remove(KEY)
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(!b.mount.exists());
+        let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&b.member));
+        assert_eq!(scan["devices"][0]["has_tidefs_label"], false);
+
+        let created = json(a.create().arg("--mountpoint").arg(&a.mount));
+        assert_eq!(created["state"], "ACTIVE");
+        assert_eq!(created["mountpoint"], a.mount.to_str().unwrap());
+        assert!(created["owner_pid"].as_u64().unwrap() > 0);
+        let created = json(&mut b.create());
+        assert_eq!(created["state"], "ACTIVE");
+        b.mount = PathBuf::from(created["mountpoint"].as_str().unwrap());
+        assert!(b.mount.starts_with("/run/tidefs/automatic-mounts"));
+        let file = File::create(a.mount.join("fixture")).unwrap();
+        std::io::Write::write_all(&mut &file, b"persisted").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        success(
+            ctl()
+                .args([
+                    "volume",
+                    "create",
+                    &format!("{}/vol", a.name),
+                    "--size",
+                    "1048576",
+                ])
+                .output()
+                .unwrap(),
+        );
+        let listed = json(ctl().args(["pool", "list"]));
+        let status = json(ctl().args(["pool", "status"]));
+        let dataset = json(ctl().args(["dataset", "list"]));
+        for pool in [&a, &b] {
+            assert!(listed["pools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["pool_name"] == pool.name));
+            assert!(status["pools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["pool_name"] == pool.name && row["status"]["owner_kind"] == "fuse"));
+            assert!(dataset["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == format!("{}/root", pool.name)));
+        }
+        assert!(dataset["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == format!("{}/vol", a.name)));
+        assert!(!listed["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["pool_name"] == offline.name));
+        let volumes = json(ctl().args(["volume", "list"]));
+        assert!(volumes["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == format!("{}/vol", a.name)));
+        a.export();
+        let listed = json(ctl().args(["pool", "list"]));
+        assert!(!listed["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["pool_name"] == a.name));
+        let after = json(ctl().args(["dataset", "list"]));
+        assert!(after["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["pool"] != a.name));
+        a.mount_again();
+        assert_eq!(fs::read(a.mount.join("fixture")).unwrap(), b"persisted");
+        a.export();
+        b.export();
+    }
+    fs::remove_dir_all(work).unwrap();
+}
