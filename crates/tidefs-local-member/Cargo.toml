@@ -16,7 +16,7 @@ sha2.workspace = true
 tidefs-background-scheduler.workspace = true
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
-blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
+blake3 = { version = "=1.5.5", default-features = false }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

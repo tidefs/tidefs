@@ -12,4 +12,4 @@ authors.workspace = true
 description = "Encode and verify the 4 KiB TideFS immutable storage frame"
 
 [dependencies]
-blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
+blake3 = { version = "=1.5.5", default-features = false }
