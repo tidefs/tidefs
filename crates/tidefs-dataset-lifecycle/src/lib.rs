@@ -51,8 +51,6 @@ use tidefs_derived_catalog::DerivedCatalog;
 #[cfg(feature = "alloc")]
 pub use notification::PoisonNotification;
 #[cfg(feature = "alloc")]
-pub mod consensus;
-#[cfg(feature = "alloc")]
 pub mod destroy_worker;
 
 #[cfg(feature = "alloc")]
