@@ -1522,11 +1522,7 @@ impl LocalPool {
         let capacity = mount_selection::volume(&self.catalog, id)?.capacity;
         range(capacity, at, data.len())?;
         loop {
-            if self
-                .intent
-                .as_ref()
-                .is_some_and(|b| b.dataset != id || b.writes.len() >= volume_intent::LIMIT)
-            {
+            if self.intent.as_ref().is_some_and(|b| b.dataset != id) {
                 self.checkpoint_intents()?;
             }
             let mut prior = self.intent.take();
@@ -1534,7 +1530,7 @@ impl LocalPool {
                 .iter()
                 .flat_map(|b| b.writes.iter())
                 .map(|w| (w.offset, w.bytes.as_slice()));
-            let (mut edit, _, _, frames) =
+            let (mut edit, staged, map, frames) =
                 self.intent_edit(id, writes.chain(std::iter::once((at, data))))?;
             if !self.member.can_batch(frames) {
                 self.intent = prior;
@@ -1560,11 +1556,24 @@ impl LocalPool {
                 Ok(()) => (),
             }
             let base = self.member.head.ok_or(Error::NoPublishedRoot)?.0;
-            let batch = prior.get_or_insert_with(|| volume_intent::Batch::new(base, id));
-            if batch.base != base {
+            if prior.as_ref().is_some_and(|b| b.base != base) {
                 self.member.fence();
                 return Err(Error::InvalidVolumeIntent);
             }
+            // Fold this request directly into the checkpoint at rotation. The
+            // old root can still replay its entire acknowledged prefix if the
+            // checkpoint tears; the successor includes this unlogged request.
+            if prior
+                .as_ref()
+                .is_some_and(|b| b.writes.len() == volume_intent::LIMIT)
+            {
+                let g = edit.generation;
+                return self
+                    .publish_volume_edit(edit, id, staged, map, frames, g)
+                    .map(|_| ())
+                    .inspect_err(|_| self.member.fence());
+            }
+            let batch = prior.get_or_insert_with(|| volume_intent::Batch::new(base, id));
             batch
                 .append(
                     self.member.reader(),
