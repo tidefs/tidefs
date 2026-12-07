@@ -202,10 +202,15 @@ returned exact bytes, but 512 KiB Zstd reads regressed at the median (2.8 to
 7.6 ms) and LZ4 p95 regressed (22 to 51 ms). That prototype did not remove
 the blocked member-read dependency and is not shipped.
 
-**Taken — write worker bounds (snajpagent):** let Pool policy and a node's
-mount configuration cap complete-file write preparation; size the active
-lane from the amount of eligible chunk work already held by the writer.
-This is not a shared cluster-wide scheduler or an I/O queue.
+The complete-file write lane now grows from eligible chunk demand under
+`perf.write-workers` (durable Pool property, default four) and
+`pool mount --node-write-workers` (a local owner cap). Zero or one keeps
+preparation inline. Linux FUSE verified lazy activation, 2-to-4 worker
+growth, a three-worker node cap, live disable/reduce, persisted policy on
+reopen and byte-exact writes. Three alternating 12 MiB matched writes on
+four CPUs put median file fsync at 1.21 s before and 1.20 s after; median
+write plus both syncs was 1.91 s and 1.47 s. These results do not qualify
+other workloads, cluster-wide scheduling, or OpenZFS parity.
 
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE

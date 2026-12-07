@@ -152,6 +152,19 @@ current fast serial path for small requests if it wins; parallelism must not be
 required to preserve correctness. An `async fn` calling blocking syscalls
 under the same mutex does not change any of these boundaries.
 
+## Mounted write preparation controls
+
+`pool set <pool> perf.write-workers=<0..8>` sets the persistent ceiling
+(default 4). `pool mount <pool> <path> --node-write-workers <0..8>` can
+lower it for the owner on that node. The effective cap also cannot exceed
+that process's available CPU count. At a cap of 0 or 1, preparation stays
+inline. The owner starts a new lane only for enough independent chunks in
+an already admitted complete-file write. It keeps idle workers for reuse,
+and joins any lane it retires before lowering the cap or growing a
+replacement. It does not change affinity, placement, or durability.
+The node option is local to this mounted owner, not a budget shared
+across several Pools or a replicated worker count.
+
 ## How to measure and qualify it
 
 - Use a disposable Pool and the exact installed build, kernel, members and
