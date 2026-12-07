@@ -62,6 +62,20 @@ export/import is not equivalent to a TideFS owner kill, and neither exercises
 loss of the guest or device power. The checker neither creates mounts nor
 injects the fault. The shell example alone does not qualify crash recovery.
 
+On TideFS `e1034757`, the full Linux 7.0 tree again survived an immediate
+owner kill after the final directory fsync. Both fresh writable mount passes
+matched 99,132 paths, types, sizes and link targets, and all 1,568,394,719 file
+bytes. That checker did not compare mode bits; the repository checker above
+does. TideFS took 3,692.751 s to extract and explicitly sync, against
+32.169 s for the preceding OpenZFS run (same Linux 6.8.0-147 guest, single
+sparse 12 GiB file members, same archive and sync sequence). TideFS reopened
+in 399.886 s. Its two byte passes took 1,569.261 s and 1,288.389 s and clean
+export took 549.594 s; these later phases overlapped low-priority builds.
+Samples during readback showed idle reclaim walking protected roots while
+holding the live owner lock needed by FUSE. This is a separate bottleneck
+from write publication, and no part of this run establishes performance
+parity or device-power-loss recovery.
+
 On TideFS `5e29761`, an owner kill immediately after the final directory fsync
 recovered all 99,132 paths and all 1,568,394,719 file bytes of Linux 7.0 on two
 passes, plus a third pass after clean export/reopen. The mount took 294 s after
