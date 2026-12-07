@@ -2,12 +2,14 @@
 use super::*;
 use std::{
     fs,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
+use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
 use tidefs_dataset_catalog::{DatasetFlags, DatasetId, SyncGuarantee};
 use tidefs_delegation_rpc::authority::WriteStatus;
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
-use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant};
+use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant, READ_ALPN};
 use tidefs_pool_runtime::{CommittedVolumeWrite, PoolRuntime};
 
 fn owner(dir: &Path, file: &Path) -> PoolRuntime {
@@ -19,6 +21,24 @@ fn owner(dir: &Path, file: &Path) -> PoolRuntime {
         &StoreOptions::default(),
     )
     .unwrap()
+}
+
+// Keep unused space in the regular-file members sparse, as on a fresh device.
+fn copy_member(src: &Path, dst: &Path) {
+    let mut input = fs::File::open(src).unwrap();
+    let mut output = fs::File::create(dst).unwrap();
+    let len = input.metadata().unwrap().len();
+    output.set_len(len).unwrap();
+    let mut chunk = [0; 65536];
+    for at in (0..len).step_by(chunk.len()) {
+        let n = (len - at).min(chunk.len() as u64) as usize;
+        input.read_exact(&mut chunk[..n]).unwrap();
+        if chunk[..n].iter().any(|&v| v != 0) {
+            output.seek(SeekFrom::Start(at)).unwrap();
+            output.write_all(&chunk[..n]).unwrap();
+        }
+    }
+    output.sync_all().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
@@ -50,7 +70,7 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     drop(pool);
     let members: [PathBuf; 3] = std::array::from_fn(|i| {
         let p = dir.join(format!("member-{i}"));
-        fs::copy(&seed, &p).unwrap();
+        copy_member(&seed, &p);
         p
     });
     let (roots, creds, _) = credentials();
@@ -68,6 +88,17 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
         creds[3].key.clone_key(),
     )
     .unwrap();
+    let reader_scopes = [[92; 16], [93; 16]].map(|holder| Scope { holder, ..scope });
+    let readers = std::array::from_fn::<_, 2, _>(|i| {
+        Holder::start(
+            dir,
+            reader_scopes[i],
+            roots.clone(),
+            vec![creds[4 + i].cert.clone()],
+            creds[4 + i].key.clone_key(),
+        )
+        .unwrap()
+    });
     let open = |create, reject_last| {
         let (d, roots, creds, members) = (&d, &roots, &creds, &members);
         async move {
@@ -129,13 +160,19 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
                     creds[6 + i].key.clone_key(),
                 )
                 .unwrap()
-                .with_enrollment(vec![Enrollment {
-                    holder: EnrolledHolder {
-                        scope,
-                        leaf: creds[3].cert.clone(),
-                    },
-                    maximum: Access::Write,
-                }])
+                .with_enrollment(
+                    [scope, reader_scopes[0], reader_scopes[1]]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, scope)| Enrollment {
+                            holder: EnrolledHolder {
+                                scope,
+                                leaf: creds[3 + i].cert.clone(),
+                            },
+                            maximum: if i == 0 { Access::Write } else { Access::Read },
+                        })
+                        .collect(),
+                )
                 .unwrap();
                 nodes.insert(slot, v.clone());
                 let control = v.clone();
@@ -215,8 +252,8 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     // Slot 1 already applied. Slot 2 has the same committed journal but the
     // Pool at the pre-apply cut. Slot 3 has a plausible index and identical
     // data, but its selected physical entry stamp is from a different write.
-    fs::copy(&seed, &members[1]).unwrap();
-    fs::copy(&seed, &members[2]).unwrap();
+    copy_member(&seed, &members[1]);
+    copy_member(&seed, &members[2]);
     let mut wrong = owner(dir, &members[2]);
     assert_eq!(
         wrong
@@ -237,7 +274,7 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     drop(wrong);
     let boundary = dir.join("voter-2/image");
     let before = fs::read(&boundary).unwrap();
-    let (nodes, tasks, client, _) = open(false, true).await;
+    let (mut nodes, tasks, client, service_peers) = open(false, true).await;
     assert_eq!(fs::read(boundary).unwrap(), before);
     let new = leader(&nodes).await;
     assert_eq!(
@@ -268,12 +305,210 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
         .await
         .is_err());
     assert_eq!(dst, [0x56; 4096]);
+    let permit = client
+        .prepare_return(new, &h, grant.serial)
+        .await
+        .unwrap()
+        .unwrap();
+    client.finish_return(new, &permit).await.unwrap();
+    let reader_client = |i: usize, domain: Domain| {
+        Client::new(
+            domain,
+            service_peers.clone(),
+            roots.clone(),
+            vec![creds[4 + i].cert.clone()],
+            creds[4 + i].key.clone_key(),
+        )
+        .unwrap()
+    };
+    let a = reader_client(0, d.clone());
+    let b = reader_client(1, d.clone());
+    let TryGrant::Granted(ra) = a
+        .try_acquire(new, &readers[0], Access::Read, Nz::MIN)
+        .await
+        .unwrap()
+    else {
+        panic!("first reader not granted")
+    };
+    let TryGrant::Granted(rb) = b
+        .try_acquire(new, &readers[1], Access::Read, Nz::MIN)
+        .await
+        .unwrap()
+    else {
+        panic!("second reader not granted")
+    };
+    assert_ne!(ra.view.applied_index, rb.view.applied_index);
+    assert_eq!(ra.view.root_digest, result.root);
+    let block = at / 4096;
+    let refs = a
+        .canonical_block_witness(new, &readers[0], ra, block)
+        .await
+        .unwrap();
+    assert_eq!(
+        b.canonical_block_witness(new, &readers[1], rb, block)
+            .await
+            .unwrap(),
+        refs
+    );
+    let mut frame = [0; FRAME_BYTES];
+    for (i, (r, part)) in refs.iter().zip(bytes.chunks(MAX_PAYLOAD)).enumerate() {
+        assert_eq!(r.key.ordinal, 2 * block + i as u64);
+        assert_eq!(*r, encode_into(r.key, part, &mut frame).unwrap());
+    }
+    let last = d.volume_bytes / 4096 - 1;
+    let hole = a
+        .canonical_block_witness(new, &readers[0], ra, last)
+        .await
+        .unwrap();
+    for (i, (r, part)) in hole.iter().zip([0; 4096].chunks(MAX_PAYLOAD)).enumerate() {
+        assert_eq!(r.key.ordinal, 2 * last + i as u64);
+        assert_eq!(*r, encode_into(r.key, part, &mut frame).unwrap());
+    }
+    assert!(a
+        .canonical_block_witness(new, &readers[0], ra, last + 1)
+        .await
+        .is_err());
+    assert!(a
+        .canonical_block_witness(new, &readers[0], rb, block)
+        .await
+        .is_err());
+    let wrong = reader_client(
+        0,
+        Domain {
+            volume_bytes: d.volume_bytes + 4096,
+            ..d.clone()
+        },
+    );
+    assert!(wrong
+        .canonical_block_witness(new, &readers[0], ra, block)
+        .await
+        .is_err());
+
+    let peer = &service_peers[new as usize - 1];
+    let raw = |q, key| witness_wire(&d, peer, new, &roots, &creds[key], q, block);
+    let wire = raw(ra, 4).await;
+    assert_eq!(
+        wire.len(),
+        84 + 96,
+        "a witness reply contains two digests, not block bytes"
+    );
+    assert_eq!(&wire[116..148], &refs[0].digest);
+    assert_eq!(&wire[148..180], &refs[1].digest);
+    let mut bad = ra;
+    bad.view.applied_index = rb.view.applied_index;
+    assert!(raw(bad, 4).await.is_empty(), "wrong applied grant index");
+    bad.view = ra.view;
+    bad.view.root_digest = d.root;
+    assert!(raw(bad, 4).await.is_empty(), "old Pool root");
+    assert!(raw(ra, 5).await.is_empty(), "other enrolled leaf");
+    let permit = a
+        .prepare_return(new, &readers[0], ra.serial)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        raw(ra, 4).await.is_empty(),
+        "recalling row must not serve a witness"
+    );
+    assert!(a
+        .canonical_block_witness(new, &readers[0], ra, block)
+        .await
+        .is_err());
+    a.finish_return(new, &permit).await.unwrap();
+    assert!(
+        raw(ra, 4).await.is_empty(),
+        "returned row must not serve a witness"
+    );
+    assert_eq!(
+        b.canonical_block_witness(new, &readers[1], rb, block)
+            .await
+            .unwrap(),
+        refs
+    );
+    // Two members after replay are still a majority of the fixed three.
+    // Stop the only other live voter without stopping the holder listener.
+    let follower = *nodes.keys().find(|&&id| id != new).unwrap();
+    nodes.remove(&follower).unwrap().stop().await.unwrap();
+    assert!(timeout(
+        Duration::from_secs(4),
+        b.canonical_block_witness(new, &readers[1], rb, block),
+    )
+    .await
+    .expect("a minority read must end within the holder RPC budget")
+    .is_err());
     stop(nodes, tasks).await;
     for member in &members[..2] {
         let pool = owner(dir, member);
         assert_eq!(pool.replicated_volume_history().unwrap().len(), 1);
         assert_eq!(pool.dataset_root(id).unwrap().digest, result.root);
     }
+}
+
+// Bypass the honest client's local gate so the test exercises the voter
+// authority check over the actual mutually authenticated TLS interface.
+async fn witness_wire(
+    d: &Domain,
+    peer: &Peer,
+    slot: u64,
+    roots: &RootCertStore,
+    key: &Cred,
+    offer: tidefs_delegation_rpc::GrantOffer,
+    block: u64,
+) -> Vec<u8> {
+    use tidefs_delegation_rpc::envelope::header;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+    use tokio_rustls::{rustls::ClientConfig, TlsConnector};
+    timeout(Duration::from_secs(3), async {
+        let mut cfg = ClientConfig::builder()
+            .with_root_certificates(roots.clone())
+            .with_client_auth_cert(vec![key.cert.clone()], key.key.clone_key())
+            .unwrap();
+        cfg.alpn_protocols = vec![READ_ALPN.to_vec()];
+        let mut s = TlsConnector::from(std::sync::Arc::new(cfg))
+            .connect(
+                peer.name.clone(),
+                TcpStream::connect(peer.addr).await.unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(s.get_ref().1.peer_certificates().unwrap()[0], peer.leaf);
+        let h = header(
+            d.pool,
+            offer.scope.holder,
+            offer.scope.incarnation,
+            Nz::MIN,
+            0x0313,
+            120,
+        );
+        let mut request = d.dataset.to_vec();
+        for value in [
+            slot,
+            peer.incarnation.get(),
+            offer.serial.get(),
+            offer.view.applied_index.get(),
+        ] {
+            request.extend(value.to_le_bytes());
+        }
+        request.extend(offer.view.root_digest);
+        request.extend(block.to_le_bytes());
+        let mut domain = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
+        domain.update(&d.root);
+        domain.update(&d.volume_bytes.to_le_bytes());
+        request.extend(domain.finalize().as_bytes());
+        s.write_all(&h).await.unwrap();
+        s.write_all(&request).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        if let Err(e) = s.read_to_end(&mut response).await {
+            assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof, "{e}");
+        }
+        response
+    })
+    .await
+    .unwrap()
 }
 
 async fn stop(
