@@ -205,7 +205,8 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if mode in ('source', 'read-cut', 'read-leader-cut') else sp.DEVNULL,
+            serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-drain')
+            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
             self.stack.callback(p.stdin.close)
@@ -334,6 +335,8 @@ def run(opts, tmp):
             mode = 'read-cut'
         elif opts.leader_cut:
             mode = 'read-leader-cut'
+        elif opts.failed_drain:
+            mode = 'read-drain'
         elif opts.handoff:
             mode = 'read-handoff'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
@@ -377,6 +380,23 @@ def run(opts, tmp):
                 lab.wait('queued writer withdrawal', lambda: 7 not in lab.vm, 40, holders=(7,))
                 require(lab.has(7, 'CUT-WRITER-WITHDRAWN') and
                         not lab.has(source, 'grant returned at committed index'), 'withdrawal must not release the source')
+        elif opts.failed_drain:
+            lab.wait('exact cold read and retained opener', lambda: lab.has(6, 'CUT-DRAIN-ARM'), 900)
+            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
+                    lab.roce[source, 6] and lab.roce[6, source], 'no exact cold RXE read before failed drain')
+            lab.spawn(7, 'drain-waiter')
+            lab.wait('source return and explicit failed drain', lambda: lab.has(6, 'CUT-DRAIN-REFUSED') and
+                     lab.has(source, 'cluster frame source: grant returned at committed index'), 60)
+            require(lab.vm[7].poll() is None, 'writer not waiting when reader drain failed')
+            lab.wait('writer withdrawal after failed reader drain', lambda: 7 not in lab.vm, 40, holders=(7,))
+            require(lab.has(7, 'CUT-WRITER-WITHDRAWN'), 'writer did not withdraw without attachment')
+            with lab.vm[6].stdin as commands:
+                commands.write(b'CLOSE-OPENER\n')
+            lab.wait('reader test guest poweroff', lambda: 6 not in lab.vm, 30, holders=(6,))
+            with lab.vm[source].stdin as commands:
+                commands.write(b'STOP-SOURCE\n')
+            lab.wait('source clean stop', lambda: source not in lab.vm, 30, holders=(source,))
+            require(lab.has(source, 'CUT-SOURCE-DONE'), 'no clean source stop')
         elif opts.handoff:
             lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
@@ -403,6 +423,8 @@ def run(opts, tmp):
         require(len(lab.boot_ids) == opts.guests + 3, f'missing independent Linux boots: {lab.boot_ids}')
         if opts.leader_cut:
             print('PASS: live reader recovered exact cold RXE bytes after elected voter kernel loss', flush=True)
+        elif opts.failed_drain:
+            print('PASS: retained Linux opener refused reader drain and forced writer withdrawal', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
         elif opts.rxe_cut:
@@ -426,6 +448,7 @@ def main():
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
+    parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
     require(not opts.rxe_cut or opts.rxe_root, '--rxe-cut requires --rxe-root')
@@ -434,7 +457,9 @@ def main():
     require(not opts.withdraw or opts.rxe_cut, '--withdraw requires --rxe-cut')
     require(not opts.leader_cut or (opts.rxe_root and not opts.rxe_cut and not opts.handoff and opts.blocks >= 2),
             '--leader-cut requires healthy RXE and at least two blocks')
-    opts.guests = 7 if opts.handoff or opts.withdraw else 6
+    require(not opts.failed_drain or (opts.rxe_root and not (opts.rxe_cut or opts.handoff or opts.leader_cut)),
+            '--failed-drain requires healthy RXE and no other fault or handoff option')
+    opts.guests = 7 if opts.handoff or opts.withdraw or opts.failed_drain else 6
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for all six journals, three fully populated members, and staging.

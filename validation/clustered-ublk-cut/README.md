@@ -116,3 +116,10 @@ fresh majority, the same reader must fetch a previously unread block over
 RXE and verify all written blocks. Both read grants must then return on the
 surviving quorum. This tests reads after a new election, not a read issued
 while no leader is available.
+
+With `--rxe-root`, add `--failed-drain` to hold a real block descriptor
+outside the managed reader. A distinct writer queues and triggers recall.
+The source must return through quorum, but the reader must refuse drain
+when Linux `TRY_STOP_DEV` times out on the retained opener. The writer must
+withdraw without serving a socket or device. The guest closes the test
+opener only after that refusal; the test does not recover the reader grant.

@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut|read-leader-cut|read-handoff|handoff|withdraw)
+write|probe|read|read-cut|read-leader-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -86,9 +86,12 @@ write|probe|read|read-cut|read-leader-cut|read-handoff|handoff|withdraw)
         echo 'CUT-LONE-REFUSED'
         poweroff -f
     fi
-    if [ "$mode" = withdraw ]; then
-        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 4 >/withdraw.log 2>&1; then
-            fail 'queued writer obtained a device despite pinned source'
+    if [ "$mode" = withdraw ] || [ "$mode" = drain-waiter ]; then
+        seconds=4
+        # Keep the ticket pending beyond the reader's 30-second drain budget.
+        [ "$mode" != drain-waiter ] || seconds=45
+        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout "$seconds" >/withdraw.log 2>&1; then
+            fail 'queued writer obtained a device despite an unreturned grant'
         fi
         cat /withdraw.log
         grep -q 'queued writer ticket' /withdraw.log || fail 'writer did not queue'
@@ -141,6 +144,22 @@ write|probe|read|read-cut|read-leader-cut|read-handoff|handoff|withdraw)
         IFS= read -r action </dev/ttyS0 || fail 'missing post-election read command'
         [ "$action" = READ-AFTER-ELECTION ] || fail 'invalid post-election read command'
         consumer read-one "$socket" "$count" || { cat /holder.log; fail 'post-election cold read'; }
+    fi
+    if [ "$mode" = read-drain ]; then
+        consumer read "$socket" "$count" || { cat /holder.log; fail 'exact read before failed drain'; }
+        # PID 1 holds this opener independently of the managed consumer.
+        exec 3</dev/ublkb0
+        echo 'CUT-DRAIN-ARM'
+        if wait "$pid"; then cat /holder.log; fail 'reader returned with a live opener'; fi
+        cat /holder.log
+        grep -Fq 'delegated ublk close refused: Linux block openers prevented TRY_STOP_DEV' /holder.log || fail 'not an opener drain failure'
+        ! grep -q 'reader grant returned' /holder.log || fail 'reader returned despite failed drain'
+        [ ! -S "$socket" ] && [ -b /proc/$$/fd/3 ] || fail 'missing retained opener or stale socket'
+        echo 'CUT-DRAIN-REFUSED'
+        IFS= read -r action </dev/ttyS0 || fail 'missing opener close command'
+        [ "$action" = CLOSE-OPENER ] || fail 'invalid opener close command'
+        exec 3<&-
+        poweroff -f
     fi
     if [ "$mode" = read-handoff ]; then
         consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }

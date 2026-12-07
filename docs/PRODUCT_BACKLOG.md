@@ -1678,10 +1678,14 @@ dropped 80 source datagrams; the reader returned, but the uncertain SEND
 kept the source grant pinned. Fault console archive SHA-256:
 `973f9d3ee931370b5e4c28ec40da35e0337212ecff56484876bac5f456ba3a2b`.
 
-**Taken — session nine:** exercise a real retained Linux block opener through
-failed drain on the clustered reader CLI. Verify the fence against a distinct
-enrolled writer. This does not claim ordinary ublk detach, recovery of a
-stranded grant, or writer-operation reply recovery.
+The same `00069985b` CLI passed the `--failed-drain` case. A separate Linux
+opener outlived recall and the reader's 30-second stop budget. The frame
+source returned at index 16, but the reader reported that openers prevented
+`TRY_STOP_DEV` and did not return. Writer ticket 15 remained queued and
+confirmed withdrawal without serving a socket or device. The guest closed
+the test descriptor only after this refusal. Console archive SHA-256:
+`6f0c410f6fc1485acf0a868b77dd99970dc1a38af0a94c8126b5282c068a2bb9`.
+This verifies refusal, not recovery of the retained reader grant.
 
 ### Unreleased cutover and removal of unused paths
 
