@@ -862,7 +862,7 @@ initialized filesystem root; the selector change does not remove that dependency
 | #2734 | Diagnose mirrored directory-store preflight refusing the replica before marker comparison |
 | #2740 | Avoid separate per-root slot sets during canonical retained verification |
 | #2745 | Keep protected local reclaim entries in place during foreground commit |
-| #2749 | Avoid two backing reads per small strict receipt record at Pool reopen |
+| #2749 | **Taken — adaptive pool delivery:** coalesce the header and tail read for small raw placement receipts. Keep both strict authority observations, payload, footer and trailer validation and the original path for a short or failed combined read. No change to volume geometry, raw payload reads, or caching. Compare descriptor calls at ordinary EC FUSE reopen and warm read with exact corruption refusal. |
 | #2751 | Avoid rebuilding an entire retained-object union for each foreground reclaim batch |
 | #2752 | Ordinary busy FUSE export was fixed in `f90087c6`. Offline export and destroy now share the Pool import exclusion. In the mounted regression on `0fbd9914`, both commands refused while a snapshot was mounted, including with `--force`; the mount, lock, and label bytes were unchanged. Manual unmount allowed offline export and fresh writable reopen, with exact current bytes. |
 | #2753 | Scrub the selected committed root of an ordinary mounted filesystem. Shipped in a9e477e2 and verified on that exact build for the root and a named filesystem; recheck the combined build, including retained snapshot verification. |
