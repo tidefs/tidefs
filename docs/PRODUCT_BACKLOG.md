@@ -1385,6 +1385,14 @@ guest and booting cold. The mounted owner then refused snapshot rollback with
 `ENOSPC` after releasing the export. This run establishes neither snapshot
 byte recovery under exhaustion nor physical reuse by the original attachment.
 
+`9055ba90` fixes that rollback refusal on an ordinary single-copy raw Pool.
+Rollback uses the existing checkpoint reservation for its fixed-size semantic
+root, which points to the map the snapshot already retains. Data writes still
+have to pass payload admission. On a copy of the exact 8 MiB member, the
+landed binary preserved all 424 acknowledged overwrites across a guest cut
+before the rollback checkpoint receipt, then restored and verified the
+snapshot through the mounted owner. This does not reclaim overwritten data.
+
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
 Replay stops at a stale record or a PUT missing its matching footer on the
