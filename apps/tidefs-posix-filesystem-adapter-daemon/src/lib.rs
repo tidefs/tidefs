@@ -352,6 +352,8 @@ pub struct MountRuntimeOptions {
     pub drain_timeout_secs: u64,
     /// Bounded mounted scrub interval; zero disables the service.
     pub background_scrub_interval_secs: u64,
+    /// Optional node ceiling for extra write preparation workers.
+    pub node_write_workers: Option<u8>,
     /// Optional per-object compression configuration.
     pub compression: Option<tidefs_local_object_store::CompressionConfig>,
     /// Enable the mounted dataset's dedup feature.
@@ -382,6 +384,7 @@ impl Default for MountRuntimeOptions {
             writeback_cache_timeout_secs: 60,
             drain_timeout_secs: 0,
             background_scrub_interval_secs: 0,
+            node_write_workers: None,
             compression: None,
             enable_dedup: false,
             enable_reclaim: false,
@@ -1857,6 +1860,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
             recovery_policy
         };
         let mut lfs = open_owner(effective_mode, open_recovery_policy)?;
+        lfs.configure_write_workers(config.runtime.node_write_workers);
 
         let catalog_read_only = lfs
             .mounted_access_readonly()

@@ -76,6 +76,13 @@ pub const SNAPSHOT_PRUNE_CADENCE_SECONDS_PROPERTY_NAME: &str = "snapshot.prune.c
 /// Canonical property name admitting destructive scheduled snapshot pruning.
 pub const SNAPSHOT_PRUNE_ALLOW_DESTRUCTIVE_PROPERTY_NAME: &str = "snapshot.prune.allow_destructive";
 
+/// Maximum extra workers on the ordinary Pool write preparation lane.
+pub const MAX_WRITE_WORKERS: u8 = 8;
+/// Default Pool ceiling for ordinary write preparation.
+pub const DEFAULT_WRITE_WORKERS: u8 = 4;
+/// Durable Pool execution control, independent of placement and recovery.
+pub const WRITE_WORKERS_PROPERTY: &str = "perf.write-workers";
+
 // ---------------------------------------------------------------------------
 // PropertyType — wire-type discriminant
 // ---------------------------------------------------------------------------
@@ -237,6 +244,8 @@ pub enum PropertyScope {
     Dataset = 0x00,
     /// Property applies to a directory within a dataset.
     Directory = 0x01,
+    /// Property applies to the whole Pool, not a dataset.
+    Pool = 0x02,
 }
 
 // ---------------------------------------------------------------------------
@@ -1531,6 +1540,24 @@ pub fn build_registry() -> Vec<PropertyDefinitionV1> {
         snapshot_prune_cadence_seconds_definition(),
         snapshot_prune_allow_destructive_definition(),
     ]
+}
+
+/// Build the registry exposed by the Pool property interface.
+#[must_use]
+pub fn build_pool_registry() -> Vec<PropertyDefinitionV1> {
+    let mut registry = build_registry();
+    let mut workers = PropertyDefinitionV1::new(
+        PropertyKey::new(WRITE_WORKERS_PROPERTY),
+        PropertyType::U64,
+        PropertyValue::U64(u64::from(DEFAULT_WRITE_WORKERS)),
+        InheritanceMode::None_,
+        ChangePolicy::Always,
+        PropertyScope::Pool,
+        PropertyFamily::Performance,
+    );
+    workers.range = Some((0, u64::from(MAX_WRITE_WORKERS)));
+    registry.push(workers);
+    registry
 }
 
 /// Look up a property definition in a registry slice.

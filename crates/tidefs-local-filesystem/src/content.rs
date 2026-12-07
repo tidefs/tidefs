@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
-use std::sync::OnceLock;
+use std::thread::{self, JoinHandle};
 use std::vec;
 
 use rayon::prelude::*;
@@ -367,7 +367,7 @@ pub(crate) struct WriteChunkedContentPatchBatch<'a, S: ContentWriteStore> {
     #[cfg(feature = "quorum-write")]
     pub quorum_store: Option<&'a mut tidefs_quorum_write_runtime::QuorumObjectStore>,
     pub compression_policy: &'a ContentCompressionPolicy,
-    pub workers: Option<&'a WriteChunkWorkers>,
+    pub workers: Option<&'a mut WriteChunkWorkers>,
 }
 
 pub(crate) struct PunchHoleContent<'a, S: ContentWriteStore> {
@@ -2011,22 +2011,91 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
 
 // Owned by the imported Pool, not by each dataset. A caller already holds
 // the shared owner, so at most one complete image per Pool enters this lane.
-#[derive(Debug, Default)]
-pub(crate) struct WriteChunkWorkers(OnceLock<Option<rayon::ThreadPool>>);
+const WRITE_WORK_ITEMS: usize = 2 * tidefs_dataset_properties::MAX_WRITE_WORKERS as usize;
+
+#[derive(Debug)]
+pub(crate) struct WriteChunkWorkers {
+    available: usize,
+    node_limit: usize,
+    pool_limit: usize,
+    executor: Option<rayon::ThreadPool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Default for WriteChunkWorkers {
+    fn default() -> Self {
+        Self {
+            available: thread::available_parallelism().map_or(1, usize::from),
+            node_limit: usize::from(tidefs_dataset_properties::MAX_WRITE_WORKERS),
+            pool_limit: usize::from(tidefs_dataset_properties::DEFAULT_WRITE_WORKERS),
+            executor: None,
+            threads: Vec::new(),
+        }
+    }
+}
 
 impl WriteChunkWorkers {
-    fn pool(&self) -> Option<&rayon::ThreadPool> {
-        self.0.get_or_init(|| {
-            let threads = std::thread::available_parallelism().ok()?.get().min(4);
-            if threads < 2 {
-                return None;
+    pub(crate) fn set_node_limit(&mut self, node_limit: Option<u8>) {
+        let max = tidefs_dataset_properties::MAX_WRITE_WORKERS;
+        self.node_limit = usize::from(node_limit.unwrap_or(max).min(max));
+        self.enforce_limit();
+    }
+
+    pub(crate) fn set_pool_limit(&mut self, pool_limit: u64) {
+        self.pool_limit =
+            pool_limit.min(u64::from(tidefs_dataset_properties::MAX_WRITE_WORKERS)) as usize;
+        self.enforce_limit();
+    }
+
+    fn ceiling(&self) -> usize {
+        self.pool_limit.min(self.node_limit).min(self.available)
+    }
+
+    fn enforce_limit(&mut self) {
+        if self.threads.len() > self.ceiling() {
+            self.stop();
+        }
+    }
+
+    fn stop(&mut self) {
+        // Never start a replacement lane while the retired workers remain
+        // alive. All work has joined before the owner can call this method.
+        drop(self.executor.take());
+        for worker in self.threads.drain(..) {
+            let _ = worker.join();
+        }
+    }
+
+    fn pool(&mut self, ready_chunks: usize) -> Option<&rayon::ThreadPool> {
+        let target = (ready_chunks.min(WRITE_WORK_ITEMS) / 2).min(self.ceiling());
+        if target < 2 {
+            return None;
+        }
+        if self.threads.len() < target {
+            self.stop();
+            let executor = rayon::ThreadPoolBuilder::new()
+                .num_threads(target)
+                .spawn_handler(|worker| {
+                    self.threads.push(
+                        thread::Builder::new()
+                            .name(format!("tidefs-write-{}", worker.index()))
+                            .spawn(|| worker.run())?,
+                    );
+                    Ok(())
+                })
+                .build();
+            match executor {
+                Ok(executor) => self.executor = Some(executor),
+                Err(_) => self.stop(),
             }
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(|id| format!("tidefs-write-{id}"))
-                .build()
-                .ok()
-        }).as_ref()
+        }
+        self.executor.as_ref()
+    }
+}
+
+impl Drop for WriteChunkWorkers {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -2040,19 +2109,19 @@ fn prepare_complete_sparse_batch(
     bytes: &[u8],
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<(Vec<ChunkPayload>, Vec<ChunkDescriptor>)> {
-    const WORK_ITEMS: usize = 8;
     let chunk_size = content_chunk_size() as usize;
     let mut batch = Vec::new();
     let mut descriptors = Vec::new();
-    for (group_index, group) in bytes.chunks(WORK_ITEMS * chunk_size).enumerate() {
+    for (group_index, group) in bytes.chunks(WRITE_WORK_ITEMS * chunk_size).enumerate() {
         let prepared: Vec<_> = group
             .par_chunks(chunk_size)
+            .with_min_len(2)
             .enumerate()
             .map(|(slot, chunk)| {
                 if chunk.iter().all(|&byte| byte == 0) {
                     return Ok(None);
                 }
-                let index = (group_index * WORK_ITEMS + slot) as u64;
+                let index = (group_index * WRITE_WORK_ITEMS + slot) as u64;
                 let encoded = encode_content_chunk(record, index, chunk, compression_policy)?;
                 let checksum = checksum64(&encoded);
                 let key = content_chunk_object_key_for_version(
@@ -2609,7 +2678,8 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
                 && patch.bytes.len() as u64 == new_record.size
                 && patch.bytes.len() >= (4 * chunk_size).max(512 * 1024)
             {
-                if let Some(pool) = workers.and_then(WriteChunkWorkers::pool) {
+                let ready_chunks = patch.bytes.len().div_ceil(chunk_size);
+                if let Some(pool) = workers.and_then(|worker| worker.pool(ready_chunks)) {
                     let (batch, descriptors) = pool.install(|| {
                         prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
                     })?;

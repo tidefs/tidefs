@@ -2074,7 +2074,7 @@ fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str) {
         )]),
     );
 
-    let registry = tidefs_dataset_properties::build_registry();
+    let registry = tidefs_dataset_properties::build_pool_registry();
     let key = tidefs_dataset_properties::PropertyKey::new(property);
 
     if tidefs_dataset_properties::lookup_property(&registry, &key).is_none() {
@@ -2128,7 +2128,7 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
         process::exit(1);
     }
 
-    let registry = tidefs_dataset_properties::build_registry();
+    let registry = tidefs_dataset_properties::build_pool_registry();
     let key = tidefs_dataset_properties::PropertyKey::new(prop_name);
 
     let def = match tidefs_dataset_properties::lookup_property(&registry, &key) {
@@ -2194,7 +2194,7 @@ fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Optio
         )]),
     );
 
-    let registry = tidefs_dataset_properties::build_registry();
+    let registry = tidefs_dataset_properties::build_pool_registry();
 
     let defs: Vec<_> = if let Some(family_str) = family {
         let family = match family_str.to_lowercase().as_str() {

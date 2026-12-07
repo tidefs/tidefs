@@ -2884,7 +2884,13 @@ impl VfsLocalFileSystem {
                 )
             }
         };
-        live_property_table(&format!("{object_label} list-props"), &props, family, units)
+        live_property_table(
+            &format!("{object_label} list-props"),
+            &props,
+            &tidefs_dataset_properties::build_registry(),
+            family,
+            units,
+        )
     }
 
     fn live_snapshot_create(
@@ -3589,7 +3595,7 @@ impl SharedPoolDatasetOwner {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
         };
-        let registry = tidefs_dataset_properties::build_registry();
+        let registry = tidefs_dataset_properties::build_pool_registry();
         let key = tidefs_dataset_properties::PropertyKey::new(property);
         let Some(def) = tidefs_dataset_properties::lookup_property(&registry, &key) else {
             return live_admin_error(1, format!("pool get: unknown property '{property}'"));
@@ -3625,7 +3631,7 @@ impl SharedPoolDatasetOwner {
             return live_admin_error(1, "pool set: property name must not be empty");
         }
 
-        let registry = tidefs_dataset_properties::build_registry();
+        let registry = tidefs_dataset_properties::build_pool_registry();
         let key = tidefs_dataset_properties::PropertyKey::new(prop_name);
         let def = match tidefs_dataset_properties::lookup_property(&registry, &key) {
             Some(def) => def,
@@ -3677,7 +3683,13 @@ impl SharedPoolDatasetOwner {
     fn live_pool_list_props(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
         let family = live_admin_optional_arg(args, "family");
         let fs = self.borrow();
-        live_property_table("pool list-props", fs.pool_properties(), family, units)
+        live_property_table(
+            "pool list-props",
+            fs.pool_properties(),
+            &tidefs_dataset_properties::build_pool_registry(),
+            family,
+            units,
+        )
     }
 
     fn live_pool_scrub(&self, pool: &str, wants_json: bool) -> LivePoolAdminResponse {
@@ -6757,10 +6769,10 @@ fn live_property_text(value: &tidefs_dataset_properties::PropertyValue, units: B
 fn live_property_table(
     operation: &str,
     props: &tidefs_dataset_properties::PropertySet,
+    registry: &[tidefs_dataset_properties::PropertyDefinitionV1],
     family: Option<&str>,
     units: ByteUnits,
 ) -> LivePoolAdminResponse {
-    let registry = tidefs_dataset_properties::build_registry();
     let defs: Vec<_> = if let Some(family_str) = family {
         let Some(family) = property_family_from_str(family_str) else {
             return live_admin_error(
@@ -6770,7 +6782,7 @@ fn live_property_table(
                 ),
             );
         };
-        tidefs_dataset_properties::filter_registry_by_family(&registry, family)
+        tidefs_dataset_properties::filter_registry_by_family(registry, family)
     } else {
         registry.iter().collect()
     };

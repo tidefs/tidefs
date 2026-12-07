@@ -3928,6 +3928,26 @@ impl PoolDatasetOwner {
         Ok(self.store.pool_properties_mut()?)
     }
 
+    /// Configure only this node's mounted write workers; never changes media.
+    pub fn configure_write_workers(&mut self, node_limit: Option<u8>) {
+        self.write_chunk_workers.set_node_limit(node_limit);
+        self.apply_write_worker_policy();
+    }
+
+    fn apply_write_worker_policy(&mut self) {
+        use tidefs_dataset_properties::{
+            PropertyKey, PropertyValue, DEFAULT_WRITE_WORKERS, WRITE_WORKERS_PROPERTY,
+        };
+        let key = PropertyKey::new(WRITE_WORKERS_PROPERTY);
+        let limit = match self.pool_properties().get(&key).map(|entry| &entry.value) {
+            Some(PropertyValue::U64(limit)) => *limit,
+            None => u64::from(DEFAULT_WRITE_WORKERS),
+            // A malformed persisted value cannot raise the execution budget.
+            _ => 0,
+        };
+        self.write_chunk_workers.set_pool_limit(limit);
+    }
+
     /// Persist the pool properties to the pool store after mutation.
     pub fn persist_pool_properties(&mut self) -> Result<()> {
         self.ensure_mutation_allowed("persist pool properties")?;
@@ -3939,6 +3959,7 @@ impl PoolDatasetOwner {
             });
         }
         self.store.publish_metadata()?;
+        self.apply_write_worker_policy();
         Ok(())
     }
 
@@ -5180,6 +5201,7 @@ impl PoolDatasetOwner {
             secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
         };
+        fs.apply_write_worker_policy();
 
         if !pending_replicated_repair_reconciliations.is_empty() {
             fs.reconcile_pending_replicated_repairs_before_owner(
@@ -10104,7 +10126,7 @@ impl PoolDatasetOwner {
                     #[cfg(feature = "quorum-write")]
                     quorum_store: self.filesystem.quorum_store.as_mut(),
                     compression_policy: &self.filesystem.content_compression_policy,
-                    workers: Some(&self.write_chunk_workers),
+                    workers: Some(&mut self.write_chunk_workers),
                 })?
             };
             self.rewrite_side_state_after_content_write(
