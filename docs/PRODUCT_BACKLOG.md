@@ -1450,14 +1450,18 @@ and both guard views after a whole-guest cut at 320 MiB. An earlier unpruned
 build refused the 269th MiB write; the first pruned build still refused the
 406th. This is not a sustainable-capacity or throughput result.
 
-Session three is removing filesystem metadata growth on the same workload.
-The selected inventory after about 310 MiB held 618 versions (3.8 MB of payloads)
-of the orphan index: a last-link unlink with no live handle leaves a marker
-for an inode it already removed. Keep recovery markers for retained zero-link
-inodes, while closed-file unlinks continue to durably enqueue exact reclaim
-work before their root advances. Verify closed-file turnover and the
-open-unlinked/last-close and cold-recovery cases on FUSE. This does not change
-write admission or take over named-volume retirement.
+In the older build, the selected inventory after about 310 MiB held 618
+versions (3.8 MB of payloads) of the orphan index: a last-link unlink with no
+live handle left a marker for an inode it already removed. `507321414` now
+keeps markers for retained zero-link inodes only. It also makes last close
+publish the deletion even when no directory entry changes, before retiring
+its marker. Closed-file unlinks still enqueue reclaim before root publication.
+The 101 focused filesystem tests and both FUSE tests passed on the same
+source: handle reads survived unlink, last close left only the root at
+read-only reopen without recovery, and a member checkpoint omitted the deleted
+payload but preserved the snapshot. The exact `67f19975` revision separately
+passed the 320 MiB FUSE run, the three named ublk tests, and the 320 MiB
+whole-guest cut. A longer run with the orphan fix is still in progress.
 
 Named-volume overwrites still do not retire superseded payloads. Sustained
 mixed workloads need bounded retirement and reclaim work before this can
