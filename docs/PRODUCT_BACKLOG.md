@@ -88,9 +88,10 @@ file. Keep dirty data visible and ordered, surface writeback failures, and
 preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse. Also reduce redundant authenticated filesystem
-content lookups during healthy pressure commits. This concerns content
-references in the mounted filesystem successor manifest, not generic Pool root
-publication, cold import, or the named-volume path.
+object lookups during healthy pressure commits. Use the existing exact Pool
+batch readback for the filesystem successor manifest and its staged metadata;
+keep independent cold verification and the existing publication barrier. This
+is not generic Pool root publication, cold import, or the named-volume path.
 
 Live batch reservations now extend the receipt ceiling through the same sync
 and exact marker readback used by immediate writes, without scanning the
