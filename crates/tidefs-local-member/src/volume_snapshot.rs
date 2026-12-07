@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Immutable snapshots of individual volumes, scoped by (source, snapshot ID).
+//! Immutable snapshots of individual datasets, scoped by (source, snapshot ID).
 use super::*;
 
 type Id = ([u8; 16], [u8; 16]);
-pub(super) type Snapshots = BTreeMap<Id, (NonZeroU64, Volume)>;
+pub(super) type Snapshots = BTreeMap<Id, (NonZeroU64, Dataset)>;
 
+// 1 is not an admitted volume capacity. Existing volume rows retain their encoding.
+const NAMESPACE: u64 = 1;
+impl Dataset {
+    fn snapshot_edge(&self) -> (u64, FramePlacement) {
+        match self {
+            Self::Volume(v) => (v.capacity, v.manifest),
+            Self::Filesystem(f) => (NAMESPACE, f.manifest),
+        }
+    }
+}
 impl Walk<'_> {
-    // Only volume edges, derived from the source ID and logical ordinal, may
+    // Dataset edges derived from their exact source and role may
     // share. A matching address alone is not evidence of a shared frame.
-    pub(super) fn volume_frame(&mut self, p: FramePlacement) -> Result<bool, Error> {
+    pub(super) fn shared_frame(&mut self, p: FramePlacement) -> Result<bool, Error> {
         if self.seen.contains(&p.offset) {
             return if self.retained.places.get(&p.offset) == Some(&p) {
                 Ok(false)
@@ -35,33 +45,44 @@ impl Walk<'_> {
                 let source = DatasetId(row[0..16].try_into().unwrap());
                 let id = (source.0, row[16..32].try_into().unwrap());
                 let captured = NonZeroU64::new(u64_at(row, 32)).ok_or(Error::InvalidLeaf)?;
-                let capacity = u64_at(row, 40);
-                valid_capacity(capacity)?;
+                let tag = u64_at(row, 40);
                 if captured.get() >= leaf.frame.key.version
                     || table.last_key_value().is_some_and(|(k, _)| *k >= id)
-                    || !matches!(catalog.get(&source.0), Some(Dataset::Volume(_)))
                 {
                     return Err(Error::InvalidLeaf);
                 }
-                let manifest = decode_ref(&row[48..], self.reader.identity, captured.get(), |v| {
-                    key(source, Kind::Metadata, 0, v)
-                })?;
+                let manifest = match catalog.get(&source.0) {
+                    Some(Dataset::Filesystem(_)) if tag == NAMESPACE => {
+                        decode_ref(&row[48..], self.reader.identity, captured.get(), |v| {
+                            namespace::meta_key(source, Tree::FsRoot, v)
+                        })?
+                    }
+                    Some(Dataset::Volume(_)) => {
+                        valid_capacity(tag)?;
+                        decode_ref(&row[48..], self.reader.identity, captured.get(), |v| {
+                            key(source, Kind::Metadata, 0, v)
+                        })?
+                    }
+                    _ => return Err(Error::InvalidLeaf),
+                };
                 if let Some(view) = prior {
                     let expected = match view.snapshots.get(&id) {
-                        Some((g, v)) if *g == captured => v,
-                        None if captured == view.root.stamp.generation => {
-                            match view.catalog.get(&source.0) {
-                                Some(Dataset::Volume(v)) => v,
-                                _ => return Err(Error::InvalidLeaf),
-                            }
+                        Some((g, v)) if include!("existing_capture.in") => v,
+                        None if include!("new_capture.in") => {
+                            view.catalog.get(&source.0).ok_or(Error::InvalidLeaf)?
                         }
                         _ => return Err(Error::InvalidLeaf),
                     };
-                    if expected.capacity != capacity || expected.manifest != manifest {
+                    if expected.snapshot_edge() != (tag, manifest) {
                         return Err(Error::InvalidLeaf);
                     }
                 }
-                table.insert(id, (captured, self.volume(source, capacity, manifest)?));
+                let d = if tag == NAMESPACE {
+                    Dataset::Filesystem(self.filesystem(source, manifest)?)
+                } else {
+                    Dataset::Volume(self.volume(source, tag, manifest)?)
+                };
+                table.insert(id, (captured, d));
             }
             if table.is_empty() {
                 return Err(Error::InvalidLeaf);
@@ -92,10 +113,20 @@ impl PoolView<'_> {
     /// Source ID, source-scoped snapshot ID, captured generation and logical bytes.
     pub fn volume_snapshots(
         &self,
-    ) -> impl ExactSizeIterator<Item = (DatasetId, [u8; 16], NonZeroU64, u64)> + '_ {
+    ) -> impl Iterator<Item = (DatasetId, [u8; 16], NonZeroU64, u64)> + '_ {
         self.snapshots
             .iter()
-            .map(|((src, snap), (g, v))| (DatasetId(*src), *snap, *g, v.capacity))
+            .filter_map(|((src, snap), (g, d))| match d {
+                Dataset::Volume(v) => Some((DatasetId(*src), *snap, *g, v.capacity)),
+                _ => None,
+            })
+    }
+    pub fn filesystem_snapshots(
+        &self,
+    ) -> impl Iterator<Item = (DatasetId, [u8; 16], NonZeroU64)> + '_ {
+        self.snapshots.iter().filter_map(|((src, snap), (g, d))| {
+            matches!(d, Dataset::Filesystem(_)).then_some((DatasetId(*src), *snap, *g))
+        })
     }
     pub fn read_volume_snapshot(
         &self,
@@ -108,6 +139,9 @@ impl PoolView<'_> {
             .snapshots
             .get(&(source.0, snapshot))
             .ok_or(Error::SnapshotNotFound)?;
+        let Dataset::Volume(v) = v else {
+            return Err(Error::ExpectedVolume);
+        };
         range(v.capacity, offset, len)?;
         // A hole must be bound to the captured map, not the current catalog.
         if self.reader.read_frame(&self.root.roots.lifecycle)? != encode_snapshots(&self.snapshots)?
@@ -124,14 +158,15 @@ impl PoolView<'_> {
     }
 }
 
-fn encode_snapshots(table: &Snapshots) -> Result<Vec<u8>, Error> {
+pub(super) fn encode_snapshots(table: &Snapshots) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for ((src, snap), (g, v)) in table {
         rows.extend_from_slice(src);
         rows.extend_from_slice(snap);
         rows.extend_from_slice(&g.get().to_le_bytes());
-        rows.extend_from_slice(&v.capacity.to_le_bytes());
-        push_ref(&mut rows, &v.manifest);
+        let (tag, manifest) = v.snapshot_edge();
+        rows.extend_from_slice(&tag.to_le_bytes());
+        push_ref(&mut rows, &manifest);
     }
     Tree::VolumeSnapshots.encode(&rows)
 }
@@ -143,15 +178,39 @@ impl LocalPool {
         source: DatasetId,
         snapshot: [u8; 16],
     ) -> Result<RootStamp, Error> {
+        Self::capture(path, member, expectation.into(), source, snapshot, true)
+    }
+    pub fn snapshot_dataset_offline(
+        path: &Path,
+        member: MemberIdentity,
+        expectation: impl Into<RootExpectation>,
+        source: DatasetId,
+        snapshot: [u8; 16],
+    ) -> Result<RootStamp, Error> {
+        Self::capture(path, member, expectation.into(), source, snapshot, false)
+    }
+    fn capture(
+        path: &Path,
+        member: MemberIdentity,
+        expectation: RootExpectation,
+        source: DatasetId,
+        snapshot: [u8; 16],
+        volume_only: bool,
+    ) -> Result<RootStamp, Error> {
         let (mut owner, bytes) = Self::import_using(
             path,
             member,
             expectation,
             2,
             |view| {
-                let Some(Dataset::Volume(volume)) = view.catalog.get(&source.0) else {
-                    return Err(Error::VolumeNotFound);
-                };
+                let dataset = view.catalog.get(&source.0).ok_or(if volume_only {
+                    Error::VolumeNotFound
+                } else {
+                    Error::SnapshotSourceNotFound
+                })?;
+                if volume_only && !matches!(dataset, Dataset::Volume(_)) {
+                    return Err(Error::ExpectedVolume);
+                }
                 let id = (source.0, snapshot);
                 if view.snapshots.contains_key(&id) {
                     return Err(Error::SnapshotExists);
@@ -166,7 +225,7 @@ impl LocalPool {
                     .checked_add(1)
                     .ok_or(Error::RootGenerationExhausted)?;
                 let mut table = view.snapshots.clone();
-                table.insert(id, (capture, volume.clone()));
+                table.insert(id, (capture, dataset.clone()));
                 encode_snapshots(&table)
             },
             Ok,
@@ -197,8 +256,11 @@ impl LocalPool {
             |view| {
                 view.snapshots
                     .get(&(source.0, snapshot))
-                    .map(|(_, v)| v.clone())
                     .ok_or(Error::SnapshotNotFound)
+                    .and_then(|(_, d)| match d {
+                        Dataset::Volume(v) => Ok(v.clone()),
+                        _ => Err(Error::ExpectedVolume),
+                    })
             },
             Ok,
             JoinedMember::new,

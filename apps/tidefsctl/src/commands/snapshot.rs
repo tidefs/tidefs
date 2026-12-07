@@ -255,7 +255,7 @@ pub enum SnapshotCommand {
 
 #[derive(Args, Debug, Default)]
 struct CanonicalSnapshotMember {
-    /// Use one offline canonical member file; pool, volume and snapshot IDs are 32 hex digits.
+    /// Use one offline canonical member file; pool, dataset and snapshot IDs are 32 hex digits.
     #[arg(long, requires = "devices")]
     canonical_member: Option<String>,
     /// Refuse a recovered root below this independently known generation.
@@ -1599,7 +1599,7 @@ fn canonical_snapshot(
     let (src, snap) = target
         .target
         .split_once('@')
-        .ok_or("expected VOLUME_ID@SNAPSHOT_ID")?;
+        .ok_or("expected DATASET_ID@SNAPSHOT_ID")?;
     let id = MemberIdentity {
         pool: canonical_id(&target.pool)?,
         member: canonical_id(member)?,
@@ -1609,7 +1609,7 @@ fn canonical_snapshot(
         expected_digest: options.expected_root_digest.map(|d| *d.as_bytes()),
     };
     let run = match op {
-        CanonicalSnapshotOp::Create => LocalPool::snapshot_volume_offline,
+        CanonicalSnapshotOp::Create => LocalPool::snapshot_dataset_offline,
         CanonicalSnapshotOp::Rollback => LocalPool::rollback_volume_offline,
     };
     run(
@@ -1634,7 +1634,7 @@ fn handle_create(args: SnapshotCreateArgs) {
         );
         match result {
             Ok(stamp) => println!(
-                "Volume snapshot create: verified generation {}",
+                "Snapshot created at verified generation {}",
                 stamp.generation
             ),
             Err(e) => {

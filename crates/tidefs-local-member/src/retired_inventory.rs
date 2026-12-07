@@ -63,6 +63,7 @@ pub struct PoolInventory {
     pub member_bytes: u64,
     pub remaining_append_bytes: u64,
     pub recovery: Option<AppendRecovery>,
+    pub filesystem_snapshots: Vec<(DatasetId, [u8; 16], NonZeroU64)>,
     pub volume_snapshots: Vec<(DatasetId, [u8; 16], NonZeroU64, u64)>,
     pub datasets: Vec<(DatasetId, DatasetInventory)>,
     pub retired: Vec<(DatasetId, Retirement)>,
@@ -92,6 +93,7 @@ impl MemberReader {
             recovery: check_append_space
                 .then(|| view.inspect_append_recovery())
                 .transpose()?,
+            filesystem_snapshots: view.filesystem_snapshots().collect(),
             volume_snapshots: view.volume_snapshots().collect(),
             datasets: view.dataset_inventory().collect(),
             retired: records

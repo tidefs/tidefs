@@ -168,6 +168,7 @@ pub enum Error {
     VolumeNotFound,
     SnapshotExists,
     SnapshotNotFound,
+    SnapshotSourceNotFound,
     SnapshotUnconfirmed {
         published: RootStamp,
         cause: Box<Error>,

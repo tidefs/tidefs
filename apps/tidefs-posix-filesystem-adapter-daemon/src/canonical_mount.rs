@@ -12,8 +12,16 @@ pub struct CanonicalMount {
     dataset: DatasetId,
     expectation: RootExpectation,
     edit: bool,
+    snapshot: Option<[u8; 16]>,
 }
 impl CanonicalMount {
+    pub fn with_snapshot(mut self, snapshot: Option<[u8; 16]>) -> Result<Self, String> {
+        if self.edit && snapshot.is_some() {
+            return Err("a filesystem snapshot is read-only".into());
+        }
+        self.snapshot = snapshot;
+        Ok(self)
+    }
     pub fn new(
         member: PathBuf,
         mountpoint: PathBuf,
@@ -42,6 +50,7 @@ impl CanonicalMount {
                 member: id(member_id, "member ID")?,
             },
             dataset: DatasetId(id(dataset, "filesystem ID")?),
+            snapshot: None,
             expectation: expectation.into(),
             edit,
         })
@@ -687,13 +696,24 @@ mod linux {
                 "mountpoint must be an existing empty directory outside the member path".into(),
             );
         }
-        let (ns, worker) = AttachedNamespace::open_scheduled(
-            &c.member,
-            c.identity,
-            c.dataset,
-            c.expectation,
-            c.edit,
-        )
+        let (ns, worker) = if let Some(snap) = c.snapshot {
+            AttachedNamespace::read_view(
+                &c.member,
+                c.identity,
+                c.dataset,
+                c.expectation,
+                Some(snap),
+            )
+            .map(|ns| (std::sync::Arc::new(std::sync::Mutex::new(ns)), None))
+        } else {
+            AttachedNamespace::open_scheduled(
+                &c.member,
+                c.identity,
+                c.dataset,
+                c.expectation,
+                c.edit,
+            )
+        }
         .map_err(|e| format!("canonical mount admission: {e}"))?;
         let adapter = Adapter {
             view: View(ns),

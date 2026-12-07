@@ -209,6 +209,9 @@ pub enum PoolCommand {
         /// Mount the bounded canonical filesystem for exclusive editing.
         #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
         canonical_edit: bool,
+        /// Show this captured filesystem instead of the current filesystem.
+        #[arg(long, requires_all=["canonical_member","read_only"], value_parser=canonical_id)]
+        filesystem_snapshot: Option<[u8; 16]>,
         /// Refuse a recovered canonical root below this independently known generation.
         #[arg(long, requires = "canonical_member")]
         minimum_generation: Option<u64>,
@@ -589,6 +592,7 @@ pub fn handle_pool(cmd: PoolCommand) {
         PoolCommand::Mount {
             canonical_member,
             canonical_edit,
+            filesystem_snapshot,
             minimum_generation,
             expected_root_digest,
             pool_name,
@@ -666,7 +670,9 @@ pub fn handle_pool(cmd: PoolCommand) {
                         },
                         canonical_edit,
                     )?;
-                    tidefs_posix_filesystem_adapter_daemon::run_mount(config)
+                    tidefs_posix_filesystem_adapter_daemon::run_mount(
+                        config.with_snapshot(filesystem_snapshot)?,
+                    )
                 })();
                 if let Err(e) = result {
                     eprintln!("tidefsctl: {e}");
@@ -2760,7 +2766,7 @@ fn canonical_status(
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
             "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,
-            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired,"volume_snapshots":snapshots
+            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired,"volume_snapshots":snapshots,"filesystem_snapshots":view.filesystem_snapshots.iter().map(|(src,snap,g)|serde_json::json!({"source_filesystem_id":canonical_hex(src.0),"snapshot_id":canonical_hex(*snap),"captured_generation":g.get()})).collect::<Vec<_>>()
         });
         if let Some(space) = recovery {
             report["append_recovery"] = serde_json::json!({
@@ -2796,6 +2802,13 @@ fn canonical_status(
                     println!("  volume {id}: {capacity} logical bytes ({mapped_bytes} mapped, {hole_bytes} holes)")
                 }
             }
+        }
+        for (src, snap, g) in &view.filesystem_snapshots {
+            println!(
+                "  filesystem snapshot {}@{}: generation {g}",
+                canonical_hex(src.0),
+                canonical_hex(*snap)
+            );
         }
         for (src, snap, g, size) in &view.volume_snapshots {
             println!(

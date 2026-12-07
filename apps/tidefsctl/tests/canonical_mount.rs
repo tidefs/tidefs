@@ -61,11 +61,13 @@ fn mount_dataset(
     dataset: DatasetId,
     digest: Option<&str>,
 ) -> MountGuard {
+    let cmd = mount_command(dir.path(), edit, floor, dataset, digest);
+    spawn_mount(dir, cmd)
+}
+fn spawn_mount(dir: tempfile::TempDir, mut cmd: Command) -> MountGuard {
     let point = dir.path().join("mounted");
     let before_mount_dev = fs::metadata(&point).unwrap().dev();
-    let child = mount_command(dir.path(), edit, floor, dataset, digest)
-        .spawn()
-        .unwrap();
+    let child = cmd.spawn().unwrap();
     let mut guard = MountGuard {
         child,
         dir: Some(dir),
@@ -1937,3 +1939,6 @@ fn full_mount_reuses_slots_while_an_unlinked_file_stays_open() {
     ));
     eprintln!("same FUSE file descriptors: 80 writes, {refused} ENOSPC episodes followed by success; detached inode {ino} preserved");
 }
+
+#[path = "canonical_mount/filesystem_snapshot.rs"]
+mod filesystem_snapshot;

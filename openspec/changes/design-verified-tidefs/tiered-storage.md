@@ -172,8 +172,8 @@ the job paused; it does not revoke slots the writer has already verified. A
 failed foreground request stays failed. After resume, retry it explicitly.
 A busy writer refuses a control request rather than delaying I/O. Status on
 a format-1 writer reports `disabled`; its append-only behavior is unchanged.
-These controls do not manage auxiliary pack copies or cluster jobs. Filesystem snapshots,
-native-kernel reuse and cluster handoff remain separate integration steps.
+These controls do not manage auxiliary pack copies or cluster jobs. Native-kernel
+reuse and cluster handoff remain separate integration steps.
 
 The Linux `canonical_block` test
 `reuse_crash::torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write`
@@ -211,5 +211,20 @@ includes snapshot maps and all their payloads, including pages that have long
 since disappeared from the live volume. Only an identical verified placement
 can be shared. Capture uses a bounded lifecycle leaf, distinct from catalog
 retirement records. Nonempty intent leaves are not interpreted as snapshots.
-This path does not yet create a snapshot through a serving writer, delete a
-snapshot, or snapshot a filesystem.
+
+### Filesystem snapshots during live member reuse
+
+`snapshot create` also accepts `POOL/FILESYSTEM@SNAPSHOT`. It captures the
+names, inode table, hard-link relationships and file data from the same root.
+The source dataset scopes the snapshot ID: a filesystem and a volume may each
+have a snapshot with the same ID. Capture still requires exclusive access;
+a later writable mount can reclaim slots without unmounting.
+
+To inspect the captured directory, use `pool mount POOL MOUNTPOINT --read-only
+--filesystem FILESYSTEM --filesystem-snapshot SNAPSHOT --canonical-member MEMBER
+--devices PATH`. The mount holds a shared lock, rechecks the lifecycle leaf on
+reads, and reports inode counts from the captured table, not today's live one.
+A damaged lifecycle leaf causes an I/O error, even on an already-open file.
+`pool status` lists the captured generation under `filesystem_snapshots`.
+Snapshot deletion, filesystem rollback and capture through a serving writer
+are not part of this path.
