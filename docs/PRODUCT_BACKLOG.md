@@ -81,6 +81,12 @@ candidate runs verified paths, metadata and file bytes after export and
 read-only reopen. This is a smaller workload, not a Linux-tree or OpenZFS
 comparison. Readback and recovery time still need separate measurements.
 
+On the same Linux `7.0.0-44-generic` QA guest, an OpenZFS mirror of two
+4 GiB loop members extracted the pinned Linux 7.0 archive in 72.24 s.
+Explicit file and directory fsync took another 6.39 s. Three readbacks
+across two orderly imports verified every path and file hash. This is one
+reference run, not a paired comparison or a power-cut check.
+
 ### Share the last free space across mounted datasets
 
 On `7da98386`, two ordinary named ublk volumes attached to the same FUSE
@@ -158,7 +164,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink. Crash/reopen and new durable symlink verified on f90087c6; retain those checks in the combined run. |
 | #2722 | Avoid whole-tree logical capacity projection on every write to an uncapped local pool |
 | #2732 | Avoid whole-namespace quota lineage walks when no directory quotas exist |
-| #2733 | Avoid one member sync per retired intent object on mounted commit. On f90087c6, create 65,536 stalled for 661 s (the whole 71,601-name crash/readback passed). Trace located per-entry intent barriers. Candidate 8dc1350e passed 77 intent-log tests and still needs the timed mounted run and recovery cuts on the combined head. |
+| #2733 | **Taken — session four:** bound the mounted raw intent retirement and publication path; preserve the replay fence on failure. Candidate `b41875f6` reduced the longest create from 661 s (`f90087c6`) to 37.49 s at create 65,536; final directory fsync took 10.16 s. Both owner-loss and clean reopen verified all 71,601 names and the fsynced sentinel. Qualify the combined revision and trace the remaining stall. This is not parity and does not cover directory lookup, idle reclaim or member allocation. |
 | #2736 | Resolve one mounted pathname component without cloning its live directory |
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | Resolve committed extent-map ownership once per inode during mount recovery |
