@@ -59,7 +59,8 @@
                 hash = "sha256-gsDeo4c577KtukZLgbJDw9sfbhcuI1vdedK6GECVVow=";
               }) ./nix/vm/xfstests-atime-capture.patch ./nix/vm/xfstests-symlinks-capture.patch ./nix/vm/xfstests-permname-capture.patch ./nix/vm/xfstests-nametest-capture.patch ./nix/vm/xfstests-zerorange-capture.patch ./nix/vm/xfstests-extentmap-capture.patch ./nix/vm/xfstests-dbrecords-capture.patch ./nix/vm/xfstests-dirstress-capture.patch ./nix/vm/xfstests-collapse-capture.patch ./nix/vm/xfstests-fsstress-capture.patch ./nix/vm/xfstests-companion.patch ];
             };
-            postPatch = (old.postPatch or "") + ''
+            # The pinned xfstests patchPhase does not run the postPatch hook.
+            patchPhase = old.patchPhase + ''
               cp ${./nix/vm/xfstests-fsstress-observer.h} ltp/tidefs-fsstress-observer.h
               bash ${./proofs/xfstests/test_nametest_namespace.sh} "$PWD"
             '';
