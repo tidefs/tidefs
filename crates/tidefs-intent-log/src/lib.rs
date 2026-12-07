@@ -65,8 +65,6 @@ extern crate std;
 
 #[cfg(feature = "std")]
 mod buffer;
-#[cfg(feature = "std")]
-pub mod compaction;
 mod frame;
 #[cfg(feature = "kernel-io")]
 pub mod kernel_reader;
@@ -91,8 +89,6 @@ pub mod replication_bridge;
 
 #[cfg(feature = "std")]
 pub use buffer::IntentLogBuffer;
-#[cfg(feature = "std")]
-pub use compaction::{compact_on_disk, CompactionResult, CompactionStats, IntentLogCompactor};
 pub use frame::IntentLogFrame;
 #[cfg(feature = "kernel-io")]
 pub use kernel_reader::{

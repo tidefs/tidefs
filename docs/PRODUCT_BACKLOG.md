@@ -604,8 +604,9 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused directory-segment compactor
-from `tidefs-intent-log`. Keep replay, checkpoints, and trimming.
+Removed the unused directory-segment compactor from `tidefs-intent-log`.
+Replay, checkpoints, and trimming are unchanged. Fix the pre-existing unused
+imports that block the standalone `kernel-io` feature build.
 
 Removed the obsolete loopback integrity envelope and its tests. Live message
 framing and authentication are unchanged.
