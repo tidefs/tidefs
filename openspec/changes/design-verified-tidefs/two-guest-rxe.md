@@ -223,3 +223,19 @@ return still govern the writer handoff.
 This applies only to `ConnectionRefused` from the connect call. A TLS failure,
 a broken established stream or an uncertain receive is not a recoverable cache
 miss. The device does not retry the failed read or fetch payload over TCP.
+
+### Resume teardown of a stopped peer reader
+
+Pair `process_trio::two_guest::transfer::unsent_frame_source` on A with
+`remote_reader::resumed_frame_sink` on B. As above, A observes the posted
+receive but never submits a send. The direct read fails without copying bytes.
+After kernel teardown, `serve_peer_read_device` returns a `StoppedPeerReader`.
+The owner lets two `finish_until` deadlines expire before polling the discard.
+Even if the completion is already queued, neither expired wait confirms
+external consumers or releases the device pin. The writer requests recall;
+the reader still reports `Draining`. The owner resumes the same discard, then
+confirms consumers separately. Only the committed return permits the writer.
+
+This handle does not reopen the block device, retry I/O, or survive process
+exit. Dropping it unfinished is not a fence. The one-shot `run_peer_read_device`
+remains available to callers that accept stranding a pin on teardown failure.

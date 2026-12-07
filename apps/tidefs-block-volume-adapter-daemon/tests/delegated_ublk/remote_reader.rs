@@ -13,7 +13,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tidefs_block_volume_adapter_daemon::delegated_device::{
-    run_delegated_read_device, run_peer_read_device, PeerSource, ReaderDevice,
+    run_delegated_read_device, run_peer_read_device, serve_peer_read_device, PeerSource,
+    ReaderDevice,
 };
 use tidefs_delegation_rpc::{authority::pairing::Lookup, Scope, VolumeCache};
 use tidefs_pool_log::{transport::Peer, Domain};
@@ -188,6 +189,11 @@ async fn disconnected_peer_sink() {
 async fn unsent_frame_sink() {
     run_block_sink(Profile::Unsent).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: resume discard after bounded waits on a stopped peer reader"]
+async fn resumed_frame_sink() {
+    run_block_sink(Profile::Resume).await
+}
 fn control(which: u8) -> io::Result<u8> {
     let mut s =
         TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?;
@@ -216,10 +222,14 @@ enum Profile {
     RefusedDial,
     Disconnect,
     Unsent,
+    Resume,
 }
 async fn run_block_sink(profile: Profile) {
     let mid_read = profile == Profile::MidRead;
-    let peer_failure = matches!(profile, Profile::Disconnect | Profile::Unsent);
+    let peer_failure = matches!(
+        profile,
+        Profile::Disconnect | Profile::Unsent | Profile::Resume
+    );
     let retire = profile == Profile::Retired;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
@@ -330,6 +340,8 @@ async fn run_block_sink(profile: Profile) {
     });
     let armed_calls = Arc::new(AtomicUsize::new(0));
     let (deleted, teardown) = mpsc::channel();
+    let (expired, stopped) = mpsc::channel();
+    let (resume, next_wait) = mpsc::channel();
     let (confirmed, permit) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let srv = {
@@ -350,18 +362,35 @@ async fn run_block_sink(profile: Profile) {
                 permit.recv_timeout(WAIT).map_err(io::Error::other)
             };
             let Some(pair) = diagnostic_pair else {
-                return run_peer_read_device(
-                    spec,
-                    PeerSource {
-                        scope: src,
-                        local_identity: &idn,
-                        addr,
-                        name: "localhost",
-                        gids,
-                    },
-                    stop,
-                    confirm,
+                let source = PeerSource {
+                    scope: src,
+                    local_identity: &idn,
+                    addr,
+                    name: "localhost",
+                    gids,
+                };
+                if profile != Profile::Resume {
+                    return run_peer_read_device(spec, source, stop, confirm);
+                }
+                let mut device = serve_peer_read_device(spec, source, stop)?;
+                for _ in 0..2 {
+                    // The WC may already be queued; the owner has not observed it.
+                    let e = device
+                        .finish_until(Instant::now(), || panic!("confirmed before discard"))
+                        .unwrap_err();
+                    assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                }
+                expired.send(()).unwrap();
+                next_wait.recv_timeout(WAIT).unwrap();
+                device.finish_until(Instant::now() + WAIT, confirm)?;
+                assert_eq!(
+                    device
+                        .finish_until(Instant::now() + WAIT, || panic!("duplicate confirmation"))
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
                 );
+                return Ok(());
             };
             let pending = RefCell::new(None);
             run_delegated_read_device(
@@ -503,9 +532,15 @@ async fn run_block_sink(profile: Profile) {
     } else if !peer_failure {
         request_writer().unwrap();
     }
-    teardown
-        .recv_timeout(WAIT)
-        .expect("device did not reach consumer confirmation");
+    if profile == Profile::Resume {
+        stopped
+            .recv_timeout(WAIT)
+            .expect("owner did not retain the stopped reader");
+    } else {
+        teardown
+            .recv_timeout(WAIT)
+            .expect("device did not reach consumer confirmation");
+    }
     assert!(possible().is_empty());
     if peer_failure {
         // No writer has requested recall. Only the peer error can have
@@ -516,7 +551,7 @@ async fn run_block_sink(profile: Profile) {
                 .1,
             RecallPoll::NoRecall
         ));
-        if profile == Profile::Unsent {
+        if matches!(profile, Profile::Unsent | Profile::Resume) {
             // A identifies the exact ordinal from the confirmed setup, not
             // from assumptions about partition probing on this Linux build.
             let ord = u64::from(control(6).unwrap());
@@ -548,6 +583,19 @@ async fn run_block_sink(profile: Profile) {
     })
     .await
     .unwrap();
+    if profile == Profile::Resume {
+        resume.send(()).unwrap();
+        teardown
+            .recv_timeout(WAIT)
+            .expect("resumed discard never reached confirmation");
+        assert!(matches!(
+            exact(async |id| c.poll_recall(id, &h, o.serial).await)
+                .await
+                .1,
+            RecallPoll::Draining
+        ));
+        println!("two kernels: resumed discard after two expired waits; writer still blocked at consumer confirmation");
+    }
     confirmed.send(()).unwrap();
     srv.join().unwrap().unwrap();
     let (_, RecallPoll::Ready(p)) = exact(async |id| c.poll_recall(id, &h, o.serial).await).await
