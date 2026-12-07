@@ -957,9 +957,8 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the mock-only liveness tracker in
-`tidefs-replica-health`. Keep authenticated probes, quorum checks, and
-repair-evidence tests.
+Removed the mock-only liveness tracker from `tidefs-replica-health`.
+Authenticated probes, quorum checks, and repair-evidence tests are unchanged.
 
 Removed the unused peer-health scorer from `tidefs-membership-live`.
 The live peer tracker and membership decisions are unchanged.

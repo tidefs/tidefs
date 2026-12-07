@@ -25,7 +25,6 @@ pub mod health_state;
 pub mod health_tracker;
 pub mod lag;
 pub mod notifier;
-pub mod probe;
 pub mod propagation;
 pub mod scoring;
 pub mod state_machine;
