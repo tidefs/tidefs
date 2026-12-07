@@ -1,0 +1,95 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+(* An ARC lane is observed in MRU-to-LRU order. The keyed unlink and link
+   operations must preserve that order for every other inode. This models the
+   order/identity and weight contracts, not Rust hashing or link memory. *)
+From Coq Require Import List Arith Lia.
+Import ListNotations.
+
+Definition entry := (nat * nat)%type. (* inode key, weight *)
+Definition lane := list entry.
+Definition key (item : entry) := fst item.
+Definition others (inode : nat) (xs : lane) :=
+  filter (fun e => negb (Nat.eqb inode (key e))) xs.
+Definition lookup (inode : nat) (xs : lane) :=
+  find (fun e => Nat.eqb inode (key e)) xs.
+
+(* The old ordered array removes the first matching position. *)
+Fixpoint array_take (inode : nat) (xs : lane) : option entry * lane :=
+  match xs with
+  | [] => (None, [])
+  | e :: tail =>
+    if Nat.eqb inode (key e) then (Some e, tail)
+    else let '(hit, rest) := array_take inode tail in (hit, e :: rest)
+  end.
+
+Lemma absent_preserves_order : forall xs inode,
+  ~ In inode (map key xs) -> others inode xs = xs.
+Proof.
+  induction xs as [|e tail IH]; intros inode H; [reflexivity|].
+  simpl in H. unfold others in *. simpl.
+  destruct (Nat.eqb inode (key e)) eqn:Eq.
+  - apply Nat.eqb_eq in Eq. exfalso. apply H. left. symmetry. exact Eq.
+  - simpl. rewrite IH; [reflexivity|]. intro Hit. apply H. now right.
+Qed.
+
+Theorem keyed_unlink_matches_array : forall xs inode,
+  NoDup (map key xs) -> array_take inode xs = (lookup inode xs, others inode xs).
+Proof.
+  induction xs as [|e tail IH]; intros inode H; [reflexivity|].
+  simpl in H. inversion H as [|? ? NotIn Unique]; subst.
+  unfold lookup, others in *. simpl.
+  destruct (Nat.eqb inode (key e)) eqn:Eq.
+  - simpl. apply Nat.eqb_eq in Eq. subst inode.
+    change ((Some e, tail) = (Some e, others (key e) tail)); rewrite absent_preserves_order by assumption. reflexivity.
+  - simpl. rewrite IH by assumption. reflexivity.
+Qed.
+
+Definition promote (take : nat -> lane -> option entry * lane)
+    (inode : nat) (t1 t2 : lane) : option entry * (lane * lane) :=
+  match take inode t1 with
+  | (Some e, rest) => (Some e, (rest, e :: t2))
+  | (None, _) =>
+    match take inode t2 with
+    | (Some e, rest) => (Some e, (t1, e :: rest))
+    | (None, _) => (None, (t1, t2))
+    end
+  end.
+
+Theorem indexed_promotion_preserves_hit_and_both_lanes : forall inode t1 t2,
+  NoDup (map key t1) -> NoDup (map key t2) ->
+  promote array_take inode t1 t2 =
+  promote (fun id xs => (lookup id xs, others id xs)) inode t1 t2.
+Proof.
+  intros. unfold promote. rewrite (keyed_unlink_matches_array t1 inode) by assumption.
+  destruct (lookup inode t1); [reflexivity|].
+  now rewrite (keyed_unlink_matches_array t2 inode) by assumption.
+Qed.
+
+Definition weight (xs : lane) := fold_right (fun e total => snd e + total) 0 xs.
+
+Theorem unlink_subtracts_only_the_found_weight : forall xs inode hit rest,
+  array_take inode xs = (hit, rest) ->
+  weight xs = weight rest + match hit with Some e => snd e | None => 0 end.
+Proof.
+  induction xs as [|e tail IH]; intros inode hit rest H; simpl in H.
+  - inversion H. reflexivity.
+  - destruct (Nat.eqb inode (key e)).
+    + inversion H; subst. unfold weight. simpl. lia.
+    + destruct (array_take inode tail) as [found kept] eqn:Take.
+      inversion H; subst. specialize (IH inode hit kept Take).
+      unfold weight in *; simpl. lia.
+Qed.
+
+Theorem evict_tail_or_rotate_preserves_prefix : forall (prefix : lane) e,
+  rev (prefix ++ [e]) = e :: rev prefix /\
+  weight (e :: prefix) = weight (prefix ++ [e]).
+Proof.
+  intros. split; [now rewrite rev_app_distr|].
+  unfold weight. rewrite fold_right_app. simpl.
+  induction prefix as [|x tail IH]; simpl in *; lia.
+Qed.
+
+Print Assumptions keyed_unlink_matches_array.
+Print Assumptions indexed_promotion_preserves_hit_and_both_lanes.
+Print Assumptions unlink_subtracts_only_the_found_weight.
+Print Assumptions evict_tail_or_rotate_preserves_prefix.

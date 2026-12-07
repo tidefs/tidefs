@@ -6,7 +6,7 @@
 //! general-purpose data cache.  It does not hold dirty data.  The canonical
 //! cache authority table is at `docs/cache-authority-model.md`.
 //!
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tidefs_cache_core::{
     budget_category_for_cache_level, BudgetCategory, BudgetPartitionKey, CacheBudgetLevel, Governor,
@@ -14,8 +14,7 @@ use tidefs_cache_core::{
 use tidefs_types_vfs_core::InodeId;
 
 use tidefs_types_cache_lattice_core::{
-    CacheClass, CacheEntryHeader, CacheLatticeReport, DirtyStateClass, EvictabilityClass,
-    MemoryDomain, PoisonState, RebuildCostClass, ReserveGuardClass, ValidityToken,
+    CacheClass, CacheLatticeReport, DirtyStateClass, MemoryDomain, ReserveGuardClass,
 };
 
 use crate::types::*;
@@ -30,7 +29,7 @@ use crate::types::*;
 // a second store read.  Weight-aware: capacity measured in bytes, ghost
 // lists carry eviction weights, adaptive p balances by weight.
 //
-// Four lists in LRU order (index 0 = MRU, last = LRU):
+// Four lanes in MRU-to-LRU order:
 //   T1  – resident entries accessed exactly once recently
 //   T2  – resident entries accessed at least twice recently
 //   B1  – ghost (inode_id, weight) for entries evicted from T1
@@ -43,18 +42,202 @@ pub(crate) struct CachedInode {
     pub directory: Option<BTreeMap<Vec<u8>, NamespaceEntry>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResidentLane {
+    T1,
+    T2,
+}
+
+// A slot stores a one-based cell index and is reused only after unlinking.
+type Slot = std::num::NonZeroUsize;
+
+#[derive(Clone, Copy, Debug)]
+struct Recency {
+    lane: ResidentLane,
+    newer: Option<Slot>,
+    older: Option<Slot>,
+}
+
+#[derive(Debug, Default)]
+struct Ends {
+    newest: Option<Slot>,
+    oldest: Option<Slot>,
+    len: usize,
+}
+
 #[derive(Debug)]
 struct ArcEntry {
-    inode_id: InodeId,
+    inode: InodeId,
     cached: CachedInode,
-    header: CacheEntryHeader,
+    recency: Recency,
+    weight: u64,
+    dirty_state: DirtyStateClass,
+    reserve_guard: ReserveGuardClass,
+}
+
+#[derive(Debug)]
+enum Cell {
+    Used(ArcEntry),
+    Free(Option<Slot>),
+}
+
+// Keep inode payloads dense rather than putting them in sparsely used hash
+// buckets. Tiny caches avoid index allocation. Once indexed, even churn below
+// the cutoff uses the index. Hits only update links; they never move payloads.
+#[derive(Debug, Default)]
+struct Residents {
+    cells: Vec<Cell>,
+    index: HashMap<InodeId, Slot>,
+    free: Option<Slot>,
+    index_limit: usize,
+    lanes: [Ends; 2],
+}
+
+impl Residents {
+    const LINEAR_LIMIT: usize = 8;
+
+    fn ends(&self, lane: ResidentLane) -> &Ends {
+        &self.lanes[lane as usize]
+    }
+
+    fn find(&self, inode: InodeId) -> Option<Slot> {
+        if self.index_limit != 0 {
+            return self.index.get(&inode).copied();
+        }
+        self.cells
+            .iter()
+            .enumerate()
+            .find_map(|(i, cell)| match cell {
+                Cell::Used(e) if e.inode == inode => Slot::new(i + 1),
+                _ => None,
+            })
+    }
+
+    fn entry(&self, slot: Slot) -> &ArcEntry {
+        match &self.cells[slot.get() - 1] {
+            Cell::Used(entry) => entry,
+            Cell::Free(_) => unreachable!("linked slot must be in use"),
+        }
+    }
+
+    fn entry_mut(&mut self, slot: Slot) -> &mut ArcEntry {
+        match &mut self.cells[slot.get() - 1] {
+            Cell::Used(entry) => entry,
+            Cell::Free(_) => unreachable!("linked slot must be in use"),
+        }
+    }
+
+    fn unlink(&mut self, recency: Recency) {
+        if let Some(newer) = recency.newer {
+            self.entry_mut(newer).recency.older = recency.older;
+        } else {
+            self.lanes[recency.lane as usize].newest = recency.older;
+        }
+        if let Some(older) = recency.older {
+            self.entry_mut(older).recency.newer = recency.newer;
+        } else {
+            self.lanes[recency.lane as usize].oldest = recency.newer;
+        }
+        self.lanes[recency.lane as usize].len -= 1;
+    }
+
+    fn link_newest(&mut self, slot: Slot, lane: ResidentLane) {
+        let ends = &mut self.lanes[lane as usize];
+        let older = ends.newest.replace(slot);
+        if older.is_none() {
+            ends.oldest = Some(slot);
+        }
+        ends.len += 1;
+        if let Some(older) = older {
+            self.entry_mut(older).recency.newer = Some(slot);
+        }
+        self.entry_mut(slot).recency = Recency {
+            lane,
+            newer: None,
+            older,
+        };
+    }
+
+    fn move_to_newest(&mut self, slot: Slot, prev: Recency, lane: ResidentLane) {
+        if prev.lane != lane || prev.newer.is_some() {
+            self.unlink(prev);
+            self.link_newest(slot, lane);
+        }
+    }
+
+    fn insert_new(&mut self, inode: InodeId, cached: CachedInode, weight: u64, limit: usize) {
+        let lane = ResidentLane::T1;
+        let cell = Cell::Used(ArcEntry {
+            inode,
+            cached,
+            weight,
+            recency: Recency {
+                lane,
+                newer: None,
+                older: None,
+            },
+            dirty_state: DirtyStateClass::Clean,
+            reserve_guard: ReserveGuardClass::Soft,
+        });
+        let slot = if let Some(slot) = self.free {
+            let Cell::Free(next) = std::mem::replace(&mut self.cells[slot.get() - 1], cell) else {
+                unreachable!("free slot must not be linked");
+            };
+            self.free = next;
+            slot
+        } else {
+            let len = self.cells.len();
+            if len == self.cells.capacity() {
+                let size = len.saturating_mul(4).max(4).min(limit.max(len + 1));
+                self.cells.reserve_exact(size - len);
+            }
+            self.cells.push(cell);
+            Slot::new(len + 1).expect("new slot is nonzero")
+        };
+        if self.index_limit != 0 {
+            let len = self.index.len();
+            if len == self.index_limit {
+                self.index_limit = len.saturating_mul(4).min(limit.max(len + 1));
+                self.index.reserve(self.index_limit - len);
+            }
+            self.index.insert(inode, slot);
+        } else if self.cells.len() > Self::LINEAR_LIMIT {
+            self.index_limit = 24.min(limit.max(self.cells.len()));
+            self.index.reserve(self.index_limit);
+            for (i, cell) in self.cells.iter().enumerate() {
+                if let Cell::Used(e) = cell {
+                    self.index
+                        .insert(e.inode, Slot::new(i + 1).expect("nonzero slot"));
+                }
+            }
+        }
+        self.link_newest(slot, lane);
+    }
+
+    fn remove(&mut self, slot: Slot) -> (InodeId, u64) {
+        let Cell::Used(entry) =
+            std::mem::replace(&mut self.cells[slot.get() - 1], Cell::Free(self.free))
+        else {
+            unreachable!("removed slot must be in use");
+        };
+        self.unlink(entry.recency);
+        self.index.remove(&entry.inode);
+        self.free = Some(slot);
+        (entry.inode, entry.weight)
+    }
+
+    fn clear(&mut self) {
+        self.index.clear();
+        self.cells.clear();
+        self.free = None;
+        self.lanes = [Ends::default(), Ends::default()];
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct InodeCache {
     policy: InodeCachePolicy,
-    t1: Vec<ArcEntry>,
-    t2: Vec<ArcEntry>,
+    resident: Residents,
     b1: Vec<(InodeId, u64)>,
     b2: Vec<(InodeId, u64)>,
     adaptive_p: u64,
@@ -76,7 +259,6 @@ pub(crate) struct InodeCache {
     admission_rejected_reserve: u64,
     admission_rejected_dirty_state: u64,
     poisoned_on_validate: u64,
-    monotonic_counter: u64,
     governor: Option<Governor>,
     budget_partition: Option<BudgetPartitionKey>,
 }
@@ -115,8 +297,7 @@ impl InodeCache {
     pub(crate) fn new(policy: InodeCachePolicy) -> Self {
         Self {
             policy,
-            t1: Vec::new(),
-            t2: Vec::new(),
+            resident: Residents::default(),
             b1: Vec::new(),
             b2: Vec::new(),
             adaptive_p: 0,
@@ -137,7 +318,6 @@ impl InodeCache {
             admission_rejected_reserve: 0,
             admission_rejected_dirty_state: 0,
             poisoned_on_validate: 0,
-            monotonic_counter: 0,
             governor: None,
             budget_partition: None,
         }
@@ -212,7 +392,7 @@ impl InodeCache {
         self.b1.len() + self.b2.len()
     }
     fn total_resident(&self) -> usize {
-        self.t1.len() + self.t2.len()
+        self.resident.ends(ResidentLane::T1).len + self.resident.ends(ResidentLane::T2).len
     }
 
     fn total_resident_weight(&self) -> u64 {
@@ -229,37 +409,6 @@ impl InodeCache {
 
     fn total_ghost_weight(&self) -> u64 {
         self.ghost_weight_b1() + self.ghost_weight_b2()
-    }
-
-    fn next_counter(&mut self) -> u64 {
-        self.monotonic_counter = self.monotonic_counter.wrapping_add(1);
-        self.monotonic_counter
-    }
-
-    fn header(&mut self, entry_size_bytes: u64) -> CacheEntryHeader {
-        let c = self.next_counter();
-        CacheEntryHeader {
-            cache_class: CacheClass::PosixNamespaceMirror,
-            memory_domain: MemoryDomain::AdapterServingHot,
-            entry_key_digest: 0,
-            anchor_vector_ref: 0,
-            freshness_fence_vector_ref: 0,
-            policy_revision_ref: 0,
-            budget_domain_buf: [0u8; 64],
-            budget_domain_len: 0,
-            reserve_guard: ReserveGuardClass::Soft,
-            dirty_state: DirtyStateClass::Clean,
-            entry_size_bytes,
-            birth_counter: c,
-            last_hit_counter: c,
-            rebuild_cost: RebuildCostClass::Trivial,
-            evictability: EvictabilityClass::LruTail,
-            poison_state: PoisonState::Clean,
-            validation_link_ref: 0,
-            exactness_class: 0,
-            freshness_class: 0,
-            validity_token: ValidityToken::default(),
-        }
     }
 
     fn adapt_p_up(&mut self) {
@@ -310,42 +459,52 @@ impl InodeCache {
         if self.total_resident() == 0 {
             return None;
         }
-        let evict_from_t1 = !self.t1.is_empty()
-            && (self.total_resident_weight() >= self.adaptive_p.max(1) || self.t2.is_empty());
-        let evict_from_t1 = evict_from_t1 || (self.t2.is_empty() && !self.t1.is_empty());
-        let primary_is_t1 = evict_from_t1;
-        if let Some(len) = self.try_evict_from(primary_is_t1) {
-            return Some(len);
-        }
-        self.try_evict_from(!primary_is_t1)
+        let t1_nonempty = self.resident.ends(ResidentLane::T1).len != 0;
+        let t2_empty = self.resident.ends(ResidentLane::T2).len == 0;
+        let primary = if t1_nonempty
+            && (self.total_resident_weight() >= self.adaptive_p.max(1) || t2_empty)
+        {
+            ResidentLane::T1
+        } else {
+            ResidentLane::T2
+        };
+        self.try_evict_from(primary).or_else(|| {
+            self.try_evict_from(match primary {
+                ResidentLane::T1 => ResidentLane::T2,
+                ResidentLane::T2 => ResidentLane::T1,
+            })
+        })
     }
 
-    fn try_evict_from(&mut self, is_t1: bool) -> Option<u64> {
-        let list = if is_t1 { &mut self.t1 } else { &mut self.t2 };
-        let original_len = list.len();
-        for _ in 0..original_len {
-            let entry = list.pop()?;
-            if entry.header.dirty_state.is_dirty() {
+    fn try_evict_from(&mut self, lane: ResidentLane) -> Option<u64> {
+        for _ in 0..self.resident.ends(lane).len {
+            let slot = self.resident.ends(lane).oldest?;
+            let entry = self.resident.entry(slot);
+            let recency = entry.recency;
+            if entry.dirty_state.is_dirty() {
                 self.admission_rejected_dirty_state =
                     self.admission_rejected_dirty_state.saturating_add(1);
-                list.insert(0, entry);
+                self.resident.move_to_newest(slot, recency, lane);
                 continue;
             }
             if matches!(
-                entry.header.reserve_guard,
+                entry.reserve_guard,
                 ReserveGuardClass::Hard | ReserveGuardClass::Pinned
             ) {
                 self.admission_rejected_reserve = self.admission_rejected_reserve.saturating_add(1);
-                list.insert(0, entry);
+                self.resident.move_to_newest(slot, recency, lane);
                 continue;
             }
-            let len = approx_entry_size(&entry.cached);
-            if is_t1 {
-                self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
-                self.b1.insert(0, (entry.inode_id, len));
-            } else {
-                self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
-                self.b2.insert(0, (entry.inode_id, len));
+            let (inode, len) = self.resident.remove(slot);
+            match lane {
+                ResidentLane::T1 => {
+                    self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
+                    self.b1.insert(0, (inode, len));
+                }
+                ResidentLane::T2 => {
+                    self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
+                    self.b2.insert(0, (inode, len));
+                }
             }
             self.resident_bytes = self.resident_bytes.saturating_sub(len);
             self.evictions = self.evictions.saturating_add(1);
@@ -360,24 +519,16 @@ impl InodeCache {
     // ── Public API ──────────────────────────────────────────────────────
     /// Promote a cache hit and let the caller copy only the fields it needs.
     pub(crate) fn get(&mut self, inode_id: InodeId) -> Option<&CachedInode> {
-        let now = self.next_counter();
-
-        if let Some(idx) = self.t1.iter().position(|e| e.inode_id == inode_id) {
-            let mut entry = self.t1.remove(idx);
-            entry.header.last_hit_counter = now;
-            self.t1_hits = self.t1_hits.saturating_add(1);
+        if let Some(slot) = self.resident.find(inode_id) {
+            let recency = self.resident.entry(slot).recency;
+            match recency.lane {
+                ResidentLane::T1 => self.t1_hits = self.t1_hits.saturating_add(1),
+                ResidentLane::T2 => self.t2_hits = self.t2_hits.saturating_add(1),
+            }
             self.hits = self.hits.saturating_add(1);
-            self.t2.insert(0, entry);
-            return Some(&self.t2[0].cached);
-        }
-
-        if let Some(idx) = self.t2.iter().position(|e| e.inode_id == inode_id) {
-            let mut entry = self.t2.remove(idx);
-            entry.header.last_hit_counter = now;
-            self.t2_hits = self.t2_hits.saturating_add(1);
-            self.hits = self.hits.saturating_add(1);
-            self.t2.insert(0, entry);
-            return Some(&self.t2[0].cached);
+            self.resident
+                .move_to_newest(slot, recency, ResidentLane::T2);
+            return Some(&self.resident.entry(slot).cached);
         }
 
         if let Some(idx) = self.b1.iter().position(|(k, _w)| *k == inode_id) {
@@ -400,45 +551,24 @@ impl InodeCache {
     pub(crate) fn insert(&mut self, inode_id: InodeId, cached: CachedInode) {
         let entry_size = approx_entry_size(&cached);
 
-        // Check T1 — promote to T2
-        if let Some(idx) = self.t1.iter().position(|e| e.inode_id == inode_id) {
-            let old_size = approx_entry_size(&self.t1[idx].cached);
+        if let Some(slot) = self.resident.find(inode_id) {
+            let entry = self.resident.entry(slot);
+            let old_size = entry.weight;
+            let recency = entry.recency;
             if !self.resize_budget(old_size, entry_size) {
                 return;
             }
-            self.resident_bytes = self.resident_bytes.saturating_sub(old_size);
-            self.t1.remove(idx);
-            let hdr = self.header(entry_size);
-            self.resident_bytes = self.resident_bytes.saturating_add(entry_size);
-            self.t2.insert(
-                0,
-                ArcEntry {
-                    inode_id,
-                    cached,
-                    header: hdr,
-                },
-            );
-            return;
-        }
-
-        // Check T2 — update in-place
-        if let Some(idx) = self.t2.iter().position(|e| e.inode_id == inode_id) {
-            let old_size = approx_entry_size(&self.t2[idx].cached);
-            if !self.resize_budget(old_size, entry_size) {
-                return;
-            }
-            self.resident_bytes = self.resident_bytes.saturating_sub(old_size);
-            self.t2.remove(idx);
-            let hdr = self.header(entry_size);
-            self.resident_bytes = self.resident_bytes.saturating_add(entry_size);
-            self.t2.insert(
-                0,
-                ArcEntry {
-                    inode_id,
-                    cached,
-                    header: hdr,
-                },
-            );
+            let entry = self.resident.entry_mut(slot);
+            entry.cached = cached;
+            entry.weight = entry_size;
+            entry.dirty_state = DirtyStateClass::Clean;
+            entry.reserve_guard = ReserveGuardClass::Soft;
+            self.resident_bytes = self
+                .resident_bytes
+                .saturating_sub(old_size)
+                .saturating_add(entry_size);
+            self.resident
+                .move_to_newest(slot, recency, ResidentLane::T2);
             return;
         }
 
@@ -460,38 +590,23 @@ impl InodeCache {
             }
         }
 
-        // Admit to T1 — header is constructed first to avoid borrow conflict
-        let hdr = self.header(entry_size);
         if !self.admit_budget(entry_size) {
             return;
         }
         self.resident_bytes = self.resident_bytes.saturating_add(entry_size);
-        self.t1.insert(
-            0,
-            ArcEntry {
-                inode_id,
-                cached,
-                header: hdr,
-            },
-        );
+        let limit = self.entry_capacity();
+        self.resident
+            .insert_new(inode_id, cached, entry_size, limit);
         self.insertions = self.insertions.saturating_add(1);
         self.enforce_ghost_cap();
         self.enforce_ghost_entry_cap();
     }
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
-        if let Some(idx) = self.t1.iter().position(|e| e.inode_id == inode_id) {
-            let s = approx_entry_size(&self.t1[idx].cached);
-            self.resident_bytes = self.resident_bytes.saturating_sub(s);
-            self.t1.remove(idx);
-            self.release_budget(s);
-            return;
-        }
-        if let Some(idx) = self.t2.iter().position(|e| e.inode_id == inode_id) {
-            let s = approx_entry_size(&self.t2[idx].cached);
-            self.resident_bytes = self.resident_bytes.saturating_sub(s);
-            self.t2.remove(idx);
-            self.release_budget(s);
+        if let Some(slot) = self.resident.find(inode_id) {
+            let (_, weight) = self.resident.remove(slot);
+            self.resident_bytes = self.resident_bytes.saturating_sub(weight);
+            self.release_budget(weight);
             return;
         }
         self.b1.retain(|(k, _w)| *k != inode_id);
@@ -505,8 +620,7 @@ impl InodeCache {
 
     pub(crate) fn clear(&mut self) {
         self.release_budget(self.resident_bytes);
-        self.t1.clear();
-        self.t2.clear();
+        self.resident.clear();
         self.b1.clear();
         self.b2.clear();
         self.adaptive_p = 0;
@@ -749,10 +863,10 @@ mod tests {
         let mut cache = InodeCache::new(policy());
         let id = InodeId::new(1);
         cache.insert(id, cached(1));
-        assert_eq!(cache.t1.len(), 1);
+        assert_eq!(cache.resident.ends(ResidentLane::T1).len, 1);
         cache.get(id);
-        assert_eq!(cache.t1.len(), 0);
-        assert_eq!(cache.t2.len(), 1);
+        assert_eq!(cache.resident.ends(ResidentLane::T1).len, 0);
+        assert_eq!(cache.resident.ends(ResidentLane::T2).len, 1);
     }
 
     #[test]
@@ -797,7 +911,7 @@ mod tests {
 
         cache.insert(k1, cached(1));
         cache.insert(k2, cached(2));
-        assert_eq!(cache.t1.len(), 2);
+        assert_eq!(cache.resident.ends(ResidentLane::T1).len, 2);
 
         // Evict k1 by inserting k3.
         cache.insert(k3, cached(3));
