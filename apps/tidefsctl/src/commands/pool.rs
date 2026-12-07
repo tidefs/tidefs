@@ -377,6 +377,16 @@ pub enum PoolCommand {
         /// Device paths for pool-label, committed-root, and intent-log checks
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
+
+        /// Verify one offline canonical member file; pool must be its 32-hex ID.
+        #[arg(long, requires = "devices", conflicts_with_all = ["backing_dir", "max_records", "max_bytes"])]
+        canonical_member: Option<String>,
+        /// Reject a selected canonical root older than this generation.
+        #[arg(long, requires = "canonical_member")]
+        minimum_generation: Option<u64>,
+        /// Confirm the selected canonical root against an independently known digest.
+        #[arg(long, requires = "canonical_member")]
+        expected_root_digest: Option<blake3::Hash>,
     },
 
     /// Scrub current mounted filesystem content through the live Pool owner
@@ -735,8 +745,24 @@ pub fn handle_pool(cmd: PoolCommand) {
             max_records,
             max_bytes,
             devices,
+            canonical_member,
+            minimum_generation,
+            expected_root_digest,
         } => {
-            handle_pool_integrity_check(pool, backing_dir, json, max_records, max_bytes, devices);
+            if let Some(member) = canonical_member {
+                check_canonical_integrity(
+                    &pool,
+                    &member,
+                    devices.as_deref().unwrap_or(&[]),
+                    tidefs_local_member::RootExpectation {
+                        minimum_generation: minimum_generation.unwrap_or(0),
+                        expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
+                    },
+                    json,
+                );
+            } else {
+                handle_pool_integrity_check(pool, backing_dir, json, max_records, max_bytes, devices);
+            }
         }
         PoolCommand::Scrub { pool, json } => handle_pool_scrub(pool, json),
         PoolCommand::Repair {
@@ -2751,6 +2777,58 @@ pub(super) fn canonical_inventory_reader(
         member: canonical_id(member)?,
     };
     MemberReader::open(path, id).map_err(|e| e.to_string())
+}
+
+fn check_canonical_integrity(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+    expectation: tidefs_local_member::RootExpectation,
+    json: bool,
+) {
+    // This is the same locked, retirement-aware graph check used by status,
+    // without scanning the uncommitted append suffix or changing custody.
+    let inspected = canonical_inventory_reader(pool, member, devices).and_then(|reader| {
+        reader
+            .inspect_inventory(expectation, false)
+            .map_err(|e| e.to_string())
+    });
+    let view = match inspected {
+        Ok(view) => view,
+        Err(error) => exit_offline_integrity_error(pool, devices.len(), json, &error),
+    };
+    let pass = view.missing_root_copies == Some(0);
+    let digest = blake3::Hash::from_bytes(view.stamp.digest).to_hex();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "pool": pool.to_ascii_lowercase(),
+                "member_id": member.to_ascii_lowercase(),
+                "pass": pass,
+                "state_source": "offline-explicit-devices",
+                "inspection_state": "read-only",
+                "device_count": 1,
+                "generation": view.stamp.generation.get(),
+                "root_digest": digest.as_str(),
+                "root_copies_match": pass,
+                "missing_root_copies": view.missing_root_copies,
+            })
+        );
+    } else {
+        println!(
+            "Verified retained data at generation {} ({digest}) on member {member}",
+            view.stamp.generation
+        );
+        match view.missing_root_copies {
+            Some(0) => println!("Root descriptor copies agree"),
+            Some(n) => println!("Root descriptor copies missing: {n}"),
+            None => println!("Root descriptor rotation incomplete"),
+        }
+    }
+    if !pass {
+        process::exit(1);
+    }
 }
 
 fn canonical_status(
