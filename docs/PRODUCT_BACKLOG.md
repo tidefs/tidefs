@@ -1072,6 +1072,9 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused transport delivery-confirmation
+prototype. Keep session acknowledgments, framing, and close receipts.
+
 Removed the unused replica-health polling task and its Tokio dependency.
 The tracker's staleness checks and health transitions are unchanged.
 
