@@ -15,9 +15,6 @@ description = "source-owned data_copy_6 chunk shipper: stage, stream, and receiv
 [dependencies]
 tidefs-replication-model = { workspace = true }
 tidefs-membership-epoch = { workspace = true }
-tidefs-binary_schema-framing = { workspace = true }
-tidefs-binary_schema-core = { workspace = true }
-tidefs-transport = { workspace = true }
 tidefs-send-stream = { workspace = true }
 tidefs-receive-stream = { workspace = true }
 blake3 = "1"
@@ -27,5 +24,6 @@ serde = { version = "1", features = ["derive"] }
 path = "src/lib.rs"
 
 [dev-dependencies]
+tidefs-transport = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt"] }
 serde_json = { workspace = true }

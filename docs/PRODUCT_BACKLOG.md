@@ -896,8 +896,8 @@ the inline fixture is not a fallback for that volume.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused chunk-shipper framing prototype.
-Keep the aggregate digest and active transfer paths.
+Removed the unused chunk-shipper framing prototype. The aggregate digest and
+active transfer paths are unchanged.
 
 Removed the test-only Pool label writer from `tidefs-local-filesystem`.
 The CLI still uses `PoolCreator`, and the label format is unchanged.

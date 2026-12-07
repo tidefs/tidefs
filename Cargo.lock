@@ -2453,8 +2453,6 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
- "tidefs-binary_schema-core",
- "tidefs-binary_schema-framing",
  "tidefs-membership-epoch",
  "tidefs-receive-stream",
  "tidefs-replication-model",
