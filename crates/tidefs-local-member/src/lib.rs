@@ -152,6 +152,11 @@ pub enum Error {
         generation: u64,
     },
     InvalidAllocation,
+    UnretainedPrefixSlot {
+        generation: NonZeroU64,
+        offset: u64,
+        previous: u64,
+    },
     InvalidAllocatorSuffix {
         generation: NonZeroU64,
         start: u64,
@@ -249,6 +254,8 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "member I/O: {e}"),
             Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
                 "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
+            Self::UnretainedPrefixSlot { generation, offset, previous } => write!(f,
+                "generation {generation} references unretained byte {offset} below the previous allocator frontier {previous}"),
             Self::InvalidAllocatorSuffix { generation, start, bytes } => write!(f,
                 "generation {generation} has invalid allocator suffix at byte {start} with length {bytes}"),
             Self::InvalidRetirementHistory => f.write_str("inconsistent dataset retirement between retained catalog roots"),

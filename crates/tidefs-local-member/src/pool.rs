@@ -421,14 +421,17 @@ struct Walk<'a> {
 }
 impl Walk<'_> {
     fn live(&mut self, p: FramePlacement) -> Result<bool, Error> {
-        if p.offset >= self.frontier
-            || !self.reader.layout.accepts(&p)
-            || (p.offset < self.previous_frontier
-                && !self.previous.contains(&p.offset)
-                && !(self.reader.layout.format.supports_reuse()
-                    && p.allocation_generation == self.generation))
-            || !self.seen.insert(p.offset)
-        {
+        if p.offset >= self.frontier || !self.reader.layout.accepts(&p) {
+            return Err(Error::InvalidAllocation);
+        }
+        if !include!("prior_slot.inc") {
+            return Err(Error::UnretainedPrefixSlot {
+                generation: self.generation,
+                offset: p.offset,
+                previous: self.previous_frontier,
+            });
+        }
+        if !self.seen.insert(p.offset) {
             return Err(Error::InvalidAllocation);
         }
         let prior = self.retained.places.insert(p.offset, p);
