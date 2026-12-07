@@ -1092,6 +1092,9 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused daemon module `ublk_io_handler.rs`.
+Keep the live ublk queue, dispatch, and durability paths unchanged.
+
 Removed the unused transport delivery-confirmation prototype. Session
 acknowledgments, framing, and close receipts are unchanged.
 
