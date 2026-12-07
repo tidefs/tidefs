@@ -667,6 +667,9 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the test-only path dispatch from local
+filesystem xattrs. Test inode dispatch and keep the public path APIs.
+
 Removed the unused `tidefs-intent-log` segment trimming planner. The mounted
 commit and intent retirement paths are unchanged.
 
