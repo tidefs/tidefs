@@ -717,6 +717,34 @@ mod tests {
     }
 
     #[test]
+    fn inode_cache_hits_borrow_the_resident_directory() {
+        let id = InodeId::new(1);
+        let mut inode = cached(1);
+        inode.inode.facets = NodeKind::Dir.to_facets();
+        inode.inode.mode = 0o40755;
+        let name = b"child".to_vec();
+        let directory = inode.directory.insert(BTreeMap::from([(
+            name.clone(),
+            NamespaceEntry {
+                name,
+                inode_id: InodeId::new(2),
+                generation: Generation::new(1),
+                facets: NodeKind::File.to_facets(),
+                mode: 0o644,
+            },
+        )]));
+        let child = std::ptr::from_ref(directory.values().next().unwrap());
+        let mut cache = InodeCache::new(policy());
+        cache.insert(id, inode);
+
+        for _ in 0..2 {
+            let hit = cache.get(id).unwrap();
+            let entry = hit.directory.as_ref().unwrap().values().next().unwrap();
+            assert!(std::ptr::eq(entry, child));
+        }
+    }
+
+    #[test]
     fn promotes_to_t2() {
         let mut cache = InodeCache::new(policy());
         let id = InodeId::new(1);
