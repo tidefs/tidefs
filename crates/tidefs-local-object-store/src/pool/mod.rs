@@ -13934,6 +13934,36 @@ mod tests {
         assert_eq!(prepared.verified_receipt_count, subjects.len() as u64);
         assert_eq!(prepared.objects_failed, 0);
         assert!(!prepared.complete);
+        let (key, payload) = &subjects[0];
+        assert_eq!(
+            recovery
+                .get_with_device_lifecycle_survivor_receipt(IoClass::Data, *key)
+                .expect("survivor receipt remains authoritative")
+                .map(|(bytes, _)| bytes),
+            Some(payload.clone()),
+        );
+        assert_eq!(
+            recovery
+                .get_with_device_lifecycle_predecessor_receipt(IoClass::Data, *key)
+                .expect("the recorded predecessor is intentionally absent"),
+            None,
+        );
+
+        let unrelated_guid = generate_unique_device_guid(&[
+            missing_device_guid,
+            survivor_device_guid,
+            prepared.new_device_guid,
+        ])
+        .expect("make a distinct GUID for the wrong-fence test");
+        recovery.allocation_fenced_device_guid = Some(unrelated_guid);
+        assert!(matches!(
+            recovery.get_with_device_lifecycle_predecessor_receipt(IoClass::Data, *key),
+            Err(StoreError::InvalidOptions {
+                reason: "removal predecessor target is no longer attached",
+            })
+        ));
+        recovery.allocation_fenced_device_guid = Some(missing_device_guid);
+
         let completed = recovery
             .finish_missing_member_rebuild(missing_device_guid)
             .expect("publish same-cardinality successor topology");
