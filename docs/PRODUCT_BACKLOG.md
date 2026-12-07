@@ -150,6 +150,12 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
+**Taken — dedicated checksum execution (snajpagent):** isolate per-record
+integrity verification from the general executor on the ordinary local
+Pool path. Preserve the authenticated bytes, record order, failure and
+publication barriers. This slice is separate from changing I/O, receipt
+placement, or reclaim authority, and does not qualify adaptive controls.
+
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE
 `generic/001` copy chain on `b21d30ab` was interrupted by a 360 s timeout;
