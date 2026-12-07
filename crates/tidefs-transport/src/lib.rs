@@ -253,7 +253,6 @@ pub mod control_service_dispatch;
 pub mod correlation_frame;
 pub mod cross_session_scheduler;
 pub mod data_service_dispatch;
-pub mod dedup_filter;
 pub mod dispatch;
 pub mod drain_protocol;
 pub mod envelope;
@@ -482,7 +481,6 @@ pub use data_service_dispatch::{
     DataServiceReplySink, DATA_SERVICE_ENDPOINT_FAMILY, DATA_SERVICE_FRAME_HEADER_LEN,
     DATA_SERVICE_LANE, DATA_SERVICE_MESSAGE_FAMILY,
 };
-pub use dedup_filter::{DedupFilter, DedupFilterConfig, DedupFilterStats, DeliveryVerdict};
 pub use dispatch::{DecodedMessage, MessageDispatch};
 pub use epoch_bridge::{EpochEventBridge, PeerStateDelta, TransportEpochSubscriber};
 pub use epoch_fence::{
