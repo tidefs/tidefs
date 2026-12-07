@@ -1651,8 +1651,8 @@ an interrupted write, installed package, matched OpenZFS or physical RNICs.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused object-to-chunk send-stream
-writer. Keep the existing wire format, object framer, and transfer paths.
+Removed the unused object-to-chunk send-stream writer. The wire format,
+object framer, and transfer paths are unchanged.
 
 Removed the unused `SegmentCleaner` planning wrapper. The cleaner service,
 driver, and liveness queue format are unchanged.

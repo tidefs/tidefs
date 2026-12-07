@@ -34,7 +34,6 @@ pub mod encoder;
 pub mod framer;
 pub mod object_chunk_framer;
 pub mod send_queue;
-pub mod send_stream_writer;
 pub mod send_transport_bridge;
 pub mod sender_session;
 pub mod source_admission;
