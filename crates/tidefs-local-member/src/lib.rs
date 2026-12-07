@@ -576,9 +576,13 @@ impl MemberReader {
                 .to_vec(),
         )
     }
-    // Graph validation requires the raw-frame checks, not an owned payload.
+    // Authenticate in the read buffer: graph walks do not need owned bytes.
     fn verify_frame(&self, reference: &FramePlacement) -> Result<(), Error> {
-        self.read_raw_frame(reference).map(|_| ())
+        if self.layout.external(reference) {
+            return self.read_raw_frame(reference).map(|_| ());
+        }
+        self.check_placement(reference)?;
+        self.read_verified_local_frame(reference, &mut [0; FRAME_BYTES])
     }
 
     fn read_raw_frame(&self, reference: &FramePlacement) -> Result<[u8; FRAME_BYTES], Error> {
@@ -591,9 +595,19 @@ impl MemberReader {
                 .read(reference.offset, &reference.frame);
         }
         let mut bytes = [0; FRAME_BYTES];
-        self.file.read_exact_at(&mut bytes, reference.offset)?;
-        verify(&reference.frame, &bytes)?;
+        self.read_verified_local_frame(reference, &mut bytes)?;
         Ok(bytes)
+    }
+
+    // Both callers check placement before passing a local offset here.
+    fn read_verified_local_frame(
+        &self,
+        reference: &FramePlacement,
+        bytes: &mut [u8; FRAME_BYTES],
+    ) -> Result<(), Error> {
+        self.file.read_exact_at(bytes, reference.offset)?;
+        verify(&reference.frame, bytes)?;
+        Ok(())
     }
 }
 
