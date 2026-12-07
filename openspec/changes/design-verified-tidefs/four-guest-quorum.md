@@ -122,7 +122,9 @@ To keep all four kernels running, use the same credentials and voter images.
 In guest 4, run `process_trio::four_guest::client::partition::rotate` instead
 of `client::takeover`. Pass `--partition` before the boot executable on the
 `private_link.py` command line. The runner changes the forwarding rules before
-it acknowledges each serial request. It drops all Ethernet frames between the
+it acknowledges each serial request. If two voters elect before the third listener
+starts, the runner keeps forwarding traffic and defers the first cut until all
+three listeners are ready. It drops all Ethernet frames between the
 isolated voter and its peers in both directions. The holder guest keeps its
 connection paths to all three voters.
 
@@ -154,6 +156,16 @@ or commit. [`QuorumCut.v`](../../../proofs/cluster-delegation/QuorumCut.v)
 proves that the previously isolated slot is necessary for a fresh majority
 after rotation, assuming distinct authenticated replies from the current
 round. The proof does not establish that an election will finish.
+
+Three additional four-VM runs checked `Client::writer_wait` across the second election. Before
+rotation, the writer queries the leader for its waiting ticket. The successor
+reports the same reader (holder, incarnation, grant serial and recall flag) at
+an applied index no earlier than the first report. After the writer withdraws
+that ticket and queues a replacement, the majority returns `None` for the old
+ticket and still names that reader for the new one. The isolated former leader
+can replay a write receipt it applied before rotation, but both wait queries
+there return errors. An error is not an authoritative `None` or an empty list
+of blockers. No VM stops or loses its client link in this test.
 
 ## Cold restart of all three voters
 

@@ -152,9 +152,25 @@ async fn rotate() {
         rc.poll_recall(cut, &r, ro.serial).await.unwrap(),
         RecallPoll::Draining
     ));
+    let before_cut = wc.writer_wait(cut, &w, abandoned).await.unwrap().unwrap();
+    let blocker = tidefs_delegation_rpc::authority::BlockingGrant {
+        holder: ro.scope.holder,
+        incarnation: ro.scope.incarnation,
+        serial: ro.serial,
+        mode: Access::Read,
+        recall_requested: true,
+    };
+    assert_eq!(before_cut.blockers, [blocker]);
     switch("ROTATE", cut);
     let b = others(cut);
     assert!(b.contains(&old));
+    let (successor, Some(carried)) =
+        live(&b, async |id| wc.writer_wait(id, &w, abandoned).await).await
+    else {
+        panic!("successor lost a waiting ticket");
+    };
+    assert_eq!(carried.blockers, [blocker]);
+    assert!(carried.applied_index >= before_cut.applied_index);
     assert!(wc.withdraw_writer(cut, &w, inc(3)).await.is_err());
     assert_eq!(
         live(&b, async |id| wc.withdraw_writer(id, &w, inc(3)).await)
@@ -174,6 +190,36 @@ async fn rotate() {
         panic!("withdraw freed reader")
     };
     assert!(ticket > abandoned);
+    // The isolated voter applied the old ticket and cannot have seen its
+    // withdrawal or replacement. Its receipt port is still reachable.
+    assert_eq!(
+        wc.write_receipt(cut, unknown.request())
+            .await
+            .unwrap()
+            .unwrap()
+            .outcome(),
+        committed
+    );
+    assert!(wc
+        .writer_wait(leader, &w, abandoned)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        wc.writer_wait(cut, &w, abandoned).await.is_err(),
+        "isolated voter answered for a withdrawn ticket"
+    );
+    assert!(
+        wc.writer_wait(cut, &w, ticket).await.is_err(),
+        "isolated voter answered for a replacement ticket"
+    );
+    let replacement = wc.writer_wait(leader, &w, ticket).await.unwrap().unwrap();
+    assert_eq!(replacement.blockers, [blocker]);
+    assert!(
+        replacement.applied_index >= ticket && replacement.applied_index > carried.applied_index
+    );
+    println!("four guests: successor {successor} reported ticket {abandoned} with reader {}; majority saw its withdrawal and replacement {ticket}; isolated voter {cut} replayed a receipt but refused both wait queries", ro.serial);
+
     assert_eq!(
         live(&b, async |id| wc.withdraw_writer(id, &w, inc(3)).await)
             .await

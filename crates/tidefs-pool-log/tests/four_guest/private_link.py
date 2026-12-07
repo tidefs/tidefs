@@ -37,6 +37,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
     macs = {i: bytes((2, 0, 0, 0, 9, i)) for i in range(1, 6 if (rxe or holder) else 5)}
     endpoints = rxe or holder
     client_done = client_passed = False
+    pending_link = None
     with ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
         def spawn(i, reopening=False):
@@ -81,6 +82,13 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
         deadline = time.monotonic() + 130
         while True:
             require(time.monotonic() < deadline, 'guest fixture deadline expired')
+            if pending_link and listening == {1, 2, 3}:
+                require(all(p.poll() is None for p in procs.values()), 'link change with a dead guest')
+                action, n = pending_link
+                partition.change(action, n)
+                procs[4].stdin.write(f'LINKED {action} {n}\n'.encode())
+                procs[4].stdin.flush()
+                pending_link = None
             for key, _ in sel.select(0.1):
                 kind, i = key.data
                 if (restart or holder or rxe and rxe.loss) and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
@@ -214,13 +222,12 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                         procs[4].stdin.write(f'POWERED {action} {n}\n'.encode())
                         procs[4].stdin.flush()
                     if m := re.fullmatch(rb'S9-LINK (CUT|ROTATE|HEAL) ([1-3])', line):
-                        require(partition is not None and listening == {1, 2, 3} and
-                                all(p.poll() is None for p in procs.values()),
-                                'unexpected link change or dead guest')
-                        action, n = m[1].decode(), int(m[2])
-                        partition.change(action, n)
-                        procs[4].stdin.write(f'LINKED {action} {n}\n'.encode())
-                        procs[4].stdin.flush()
+                        require(partition is not None and pending_link is None, 'unexpected link request')
+                        # Two voters can elect before the third has even opened its listener.
+                        # Keep forwarding and reading consoles; do not cut or ACK early.
+                        pending_link = m[1].decode(), int(m[2])
+                        if listening != {1, 2, 3}:
+                            print('waiting for voter listeners:', sorted({1, 2, 3} - listening), flush=True)
                     if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
                         require(not (partition or restart or rxe and rxe.loss), 'unexpected VM stop')
                         n = int(m[1])
