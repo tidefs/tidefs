@@ -28,6 +28,7 @@ MODELS = {
     "generic/012": "Collapse.v",
     "generic/013": "FsStress.v",
     "generic/014": "SparseTruncate.v",
+    "generic/015": "FillSpace.v",
 }
 
 

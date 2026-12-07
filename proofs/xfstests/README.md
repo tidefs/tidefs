@@ -1,7 +1,7 @@
 # xfstests observation models
 
 This directory models selected observations for the thirteen default upstream
-rows (`generic/001`–`013`) and the optional `generic/014`. No mapping covers
+rows (`generic/001`–`013`) and the optional rows `generic/014` and `015`. No mapping covers
 all filesystem behavior in its row. `RowRun.v` checks which single upstream
 attempt a guest can credit.
 
@@ -38,7 +38,7 @@ gate and are reported as unresolved; this does not change their guest
 selection. `kmod-xfstests-smoke` tests two internal authority/mount labels,
 not upstream rows.
 
-The TSV maps **14 rows to observation models** and leaves **1,876 unmapped**.
+The TSV maps **15 rows to observation models** and leaves **1,875 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -64,6 +64,26 @@ and checks the already-open writable descriptor again. `check.sh` runs this
 companion on the host control filesystem, or with `--observe` on the supplied
 mount. It checks logical bytes, not block placement, partial-write error
 selection, crash durability or recovery. It is not the upstream runner.
+
+## Space exhaustion and reuse (`generic/015`)
+
+The pinned row formats a 256 MiB scratch filesystem, writes zeros until
+`dd` reports ENOSPC, checks that the file is nonempty, and removes it. After
+`sync`, available space must be within 1% of the starting value. The row does
+not compare the written bytes or attempt a new write. The literal gate in
+its script is `generic`, but the pinned `_scratch_mkfs_sized` has no `fuse`
+or `tidefs` branch and explicitly skips those types. Neither guest normally
+selects the row. This is a formatter limitation, not lack of an ENOSPC contract.
+
+`FillSpace.v` checks an isolated fill's append prefix and refusal. It assumes
+a granted byte budget rather than deriving physical capacity from `statvfs`.
+Unlink transfers the file's charge to pending reclaim. Across arbitrary
+append, unlink and reclaim steps, neither the fill nor partial reclaim can
+create capacity, and full reclaim restores the original budget. A separate
+lemma checks the admission boundary: spending bounded queued and new demand
+must leave room for publication. It assumes a sound bound on demand and a
+common capacity authority; it does not calculate filesystem metadata costs
+or prove physical reclaim, export, or crash recovery.
 
 ## Default row observers
 

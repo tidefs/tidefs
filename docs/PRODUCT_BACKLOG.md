@@ -948,7 +948,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-14 current model mappings cover selected observations; the remaining rows
+15 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
@@ -958,6 +958,18 @@ passed separately. The pinned upstream `check generic/014` also reported
 one passing attempt on a fresh writable mount of the same build. Native K7
 conformance, crash/reopen coverage for the sparse family, and the remaining
 rows stay open.
+
+**Taken — session five, mounted fill admission:** `generic/015` models
+prefix preservation at ENOSPC and capacity recovery separately. The pinned
+sized-scratch helper excludes `fuse` and `tidefs`, so a separate mounted
+regression is required. On `4ede515`, a writable FUSE mount on a private
+256 MiB single-member pool acknowledged 268,304,384 bytes of nonzero writes
+before ENOSPC, while `statvfs` still reported 56,872,960 available bytes. The
+open file then returned ESTALE on `fstat`, and clean export refused with
+ENOSPC. With an `fsync` every 16 MiB, the first failure moved to `fsync` and
+export still refused. Keep this failure open until admission preserves the
+accepted prefix and the mount can publish, delete, reclaim and write again.
+
 The proof gate now compares extracted OCaml using token boundaries, so line
 wrapping no longer masks whether the downstream oracle checks run. The full
 gate passed on Rocq 9.3 with OCaml 4.14 host controls; this is not a mounted
