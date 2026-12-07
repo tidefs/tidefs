@@ -62,6 +62,22 @@ passes, plus a third pass after clean export/reopen. The mount took 294 s after
 owner loss; extraction plus fsyncs took 3,844 s. Neither performance parity
 nor power-loss recovery is established.
 
+### Share the last free space across mounted datasets
+
+On `7da98386`, two ordinary named ublk volumes attached to the same FUSE
+owner accepted 56 MiB per volume of distinct direct writes on one 96 MiB
+member before either client called `fsync`. The first sync succeeded. The
+second returned `ENOSPC`. After killing the owner, a fresh mount and two new
+attachments recovered every byte covered by the successful sync, an
+independently synced file, and both untouched block guards. No durability
+claim follows from the second volume's writes alone.
+
+For pool-wide admission, repeat that sequence with the filesystem still
+mounted. Refuse the excess at write admission without changing the refused
+range. Verify the admitted prefixes after sync and fresh import. Check both
+flush orders and release of an abandoned claim. A passing small-member test
+does not qualify near-full metadata progress, redundancy or sustained load.
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.
