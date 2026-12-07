@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as work:
     # Use the same typed selector that mount-admission checks against Rust.
     shutil.copyfile(here.parent / 'mount-admission/DatasetSelection.v', Path(work) / 'DatasetSelection.v')
     sp.run(['rocq', 'compile', '-q', 'DatasetSelection.v'], cwd=work, check=True)
-    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'RootSector', 'RootLink', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'WriteRoute', 'EmitWriteRoute', 'HeldBarrier', 'HeldMirrors', 'GenesisStamp', 'FlushReceipt', 'EmitFlushReceipt'):
+    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'WriteRoute', 'EmitWriteRoute', 'HeldBarrier', 'HeldMirrors', 'GenesisStamp', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as work:
         name = unit + '.v'
         shutil.copyfile(here.parent / 'virtiofs-grants' / name, Path(work) / name)
         sp.run(['rocq','compile','-q',name],cwd=work,check=True)
-    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'HeldMirrors', 'GenesisStamp', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'RootSector', 'RootLink', 'EmitPairEvidence'], cwd=work, check=True)
+    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'HeldMirrors', 'GenesisStamp', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence'], cwd=work, check=True)
     claims = ('RetiredRepair.receipt_same', 'RetiredRepair.status_matches_verified_repair',
               'RetiredVolumeRead.exact_reader', 'RetiredVolumeRead.hole_exact', 'RetiredVolumeRead.data_exact',
               'RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
@@ -57,16 +57,17 @@ with tempfile.TemporaryDirectory() as work:
               'TakeoverBudget.clock_program_exact', 'TakeoverBudget.room_exact', 'TakeoverBudget.budget_program_exact',
               'TakeoverBudget.fits_program_exact', 'TakeoverBudget.live_fits_exact', 'TakeoverBudget.recycled_room_exact', 'TakeoverReceipt.pairs_exact',
               'TakeoverReceipt.unverified_exact', 'TakeoverReceipt.opened_exact',
+              'RetainedChain.selected_exact', 'RetainedChain.broken_before_floor', 'RetainedChain.below_floor_exact',
               'RootLink.tree_exact', 'RootLink.link_exact', 'RootLink.unchanged_tree',
               'RootSector.checked_body_exact', 'RootSector.mirror_bytes',
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier GenesisStamp RootSector RootLink.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier GenesisStamp RootSector RootLink RetainedChain.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
-    for name, unit in [('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
+    for name, unit in [('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()

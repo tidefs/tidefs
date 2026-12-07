@@ -100,6 +100,19 @@ struct Record {
     root: RecoveredRoot,
     parent: [u8; 32],
 }
+impl Record {
+    fn confirm_successor(self, b: Self) -> Result<(), Error> {
+        let a = self;
+        if include!("root_link.inc") {
+            Ok(())
+        } else {
+            Err(Error::BrokenRootLink {
+                previous: a.root.stamp.generation,
+                current: b.root.stamp.generation,
+            })
+        }
+    }
+}
 #[derive(Clone, Copy)]
 enum Slot {
     Blank,
@@ -568,25 +581,10 @@ impl MemberReader {
             }
         }
         records.sort_by_key(|r| r.root.stamp.generation);
-        let tip = records.last().ok_or(Error::NoPublishedRoot)?;
-        if tip.root.stamp.generation.get() < minimum {
-            return Err(Error::RootBelowFloor);
-        }
-        if records.len() > 3 || (records.len() == 1 && tip.root.stamp.generation.get() != 1) {
-            return Err(Error::AmbiguousRoots);
-        }
-        for pair in records.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if !include!("root_link.inc") {
-                return Err(Error::BrokenRootLink {
-                    previous: a.root.stamp.generation,
-                    current: b.root.stamp.generation,
-                });
-            }
-        }
+        let tip = include!("retained_chain.inc");
         Ok(RetainedRoots {
             repair_plan,
-            tip: *tip,
+            tip,
             mirrors,
             roots: records.into_iter().map(|r| r.root).collect(),
             pairs,
