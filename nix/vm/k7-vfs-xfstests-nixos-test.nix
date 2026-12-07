@@ -927,6 +927,12 @@ let
     systemd.services."getty@tty1".enable = lib.mkForce false;
     systemd.services."serial-getty@ttyS0".enable = lib.mkForce false;
     virtualisation.cores = 1;
+    # udev's close-write probe otherwise takes the same exclusive lock as pool create.
+    # Only the disposable fixtures and the formatter's size-limited views are exempt.
+    services.udev.extraRules = ''
+      SUBSYSTEM=="block", KERNEL=="vd*", ATTR{serial}=="${testSerial}|${scratchSerial}", OPTIONS:="nowatch"
+      SUBSYSTEM=="block", KERNEL=="dm-*", ATTR{dm/name}=="tidefs-xfstests-*", OPTIONS:="nowatch"
+    '';
     virtualisation.emptyDiskImages = map (serial: {
       size = diskSizeMb;
       driveConfig.deviceExtraOpts.serial = serial;
@@ -947,7 +953,9 @@ let
       path = [
         pkgs.bash
         pkgs.coreutils
+        pkgs.diffutils # cmp verifies the exact per-row companion report.
         pkgs.systemd
+        pkgs.util-linux # Direct mount/umount calls do not use a login shell.
       ];
       script = ''
         set +e

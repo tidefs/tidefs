@@ -86,8 +86,9 @@ def format_disk(dev, size, limit):
         if int(subprocess.check_output(['blockdev', '--getsize64', target])) != limit:
             raise ValueError('format target size changed')
         run('wipefs', '-a', target)
+        # Reformat the entire admitted extent, including redundant labels near its end.
         run('dd', 'if=/dev/zero', 'of=' + target, 'bs=1M', 'iflag=count_bytes',
-            f'count={min(limit, 8 << 20)}', 'conv=fsync,notrunc', 'status=none')
+            f'count={limit}', 'conv=fsync,notrunc', 'status=none')
         run('tidefsctl', 'pool', 'create', '--no-mount', 'k7_vfs_xfstests_' + uuid.uuid4().hex,
             '--devices', target, '--json')
         if name:
