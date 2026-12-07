@@ -4490,6 +4490,20 @@ mod tests {
             "read-only owner must hold import exclusion"
         );
 
+        let devices = std::slice::from_ref(&dev_path);
+        let lock_before = fs::read(&lock_path).unwrap();
+        for force in [false, true] {
+            assert!(matches!(
+                pool_export(devices, &lock_dir, force),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
+            ));
+            assert!(matches!(
+                pool_destroy(devices, &lock_dir, force),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
+            ));
+        }
+        assert_eq!(fs::read(&lock_path).unwrap(), lock_before);
+        assert_eq!(fs::read(&dev_path).unwrap(), before);
         fs::rename(&dev_path, &renamed_dev_path).unwrap();
         owner.export().unwrap();
 
@@ -4706,7 +4720,10 @@ mod tests {
         assert_eq!(other_label.pool_guid, other_pool_guid);
         assert_eq!(other_label.pool_state, PoolState::Exported);
 
-        pool_export(&[owned_path], &lock_dir, false).unwrap();
+        assert!(matches!(
+            pool_export(&[owned_path], &lock_dir, false),
+            Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
+        ));
     }
 
     #[test]
@@ -4749,6 +4766,29 @@ mod tests {
     }
 
     #[test]
+    fn offline_label_operation_excludes_mount_and_releases_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device");
+        write_test_label(&mut File::create(&path).unwrap(), "offline-exclusion");
+        let devices = std::slice::from_ref(&path);
+        let locks = dir.path().join("locks");
+        let result = with_offline_pool_authority(devices, &locks, |expected| {
+            assert!(matches!(
+                pool_import_owned(devices, &locks, true, None),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == expected
+            ));
+            Err(ImportError::BadPoolState {
+                state: "injected error".into(),
+            })
+        });
+        assert!(matches!(result, Err(ImportError::BadPoolState { .. })));
+        pool_import_owned(devices, &locks, true, None)
+            .unwrap()
+            .export()
+            .unwrap();
+    }
+
+    #[test]
     fn pool_export_force_on_already_exported() {
         let dir = tempfile::tempdir().unwrap();
         let dev_path = dir.path().join("device0");
@@ -4758,9 +4798,12 @@ mod tests {
         }
         let lock_dir = dir.path().join("locks");
 
-        pool_import(&[dev_path.clone()], &lock_dir, false, None, None).unwrap();
-        pool_export(&[dev_path.clone()], &lock_dir, false).unwrap();
-        pool_export(&[dev_path.clone()], &lock_dir, true).unwrap();
+        pool_import_owned(std::slice::from_ref(&dev_path), &lock_dir, false, None)
+            .unwrap()
+            .export()
+            .unwrap();
+        pool_export(std::slice::from_ref(&dev_path), &lock_dir, false).unwrap();
+        pool_export(std::slice::from_ref(&dev_path), &lock_dir, true).unwrap();
 
         let mut handle = DeviceHandle::open_ro(&dev_path, 0).unwrap();
         let buf = handle.read_label_bytes().unwrap();
@@ -4772,7 +4815,7 @@ mod tests {
     }
 
     #[test]
-    fn pool_export_removes_lock_file() {
+    fn pool_export_reclaims_stale_lock_and_releases_offline_authority() {
         let dir = tempfile::tempdir().unwrap();
         let dev_path = dir.path().join("device0");
         {
@@ -4781,16 +4824,14 @@ mod tests {
         }
         let lock_dir = dir.path().join("locks");
 
-        pool_import(&[dev_path.clone()], &lock_dir, false, None, None).unwrap();
-        let entries = tidefs_pool_scan::scan_labels(&[dev_path.clone()]).unwrap();
-        let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
-        let lock_path = lock_dir.join(hex_uuid(&config.pool_uuid));
-        assert!(
-            lock_path.exists(),
-            "import lock file should exist after import"
-        );
-
-        pool_export(&[dev_path.clone()], &lock_dir, false).unwrap();
+        let devices = std::slice::from_ref(&dev_path);
+        let owner = pool_import_owned(devices, &lock_dir, false, None).unwrap();
+        let pool_uuid = owner.imported().config.pool_uuid;
+        let lock_path = lock_dir.join(hex_uuid(&pool_uuid));
+        let dead_pid = i32::MAX as u32;
+        assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
+        fs::write(&lock_path, format!("{dead_pid}\n")).unwrap();
+        pool_export(devices, &lock_dir, false).unwrap();
         assert!(
             !lock_path.exists(),
             "import lock file should be removed after export"
@@ -4829,10 +4870,11 @@ mod tests {
         }
         let lock_dir = dir.path().join("locks");
 
-        let imported =
-            pool_import(&[dev0.clone(), dev1.clone()], &lock_dir, false, None, None).unwrap();
-        assert_eq!(imported.config.device_count, 2);
-        assert_eq!(imported.config.state, PoolState::Exported);
+        let owner =
+            pool_import_owned(&[dev0.clone(), dev1.clone()], &lock_dir, false, None).unwrap();
+        assert_eq!(owner.imported().config.device_count, 2);
+        // The summary retains the assembled predecessor; read the actual labels below.
+        assert_eq!(owner.imported().config.state, PoolState::Exported);
 
         for (path, expected_index) in [(&dev0, 0), (&dev1, 1)] {
             let mut handle = DeviceHandle::open_ro(path, expected_index).unwrap();
@@ -4845,7 +4887,7 @@ mod tests {
             assert_eq!(label.pool_guid, pool_guid);
         }
 
-        pool_export(&[dev0.clone(), dev1.clone()], &lock_dir, false).unwrap();
+        owner.export().unwrap();
 
         for (path, expected_index) in [(&dev0, 0), (&dev1, 1)] {
             let mut handle = DeviceHandle::open_ro(path, expected_index).unwrap();
@@ -4870,7 +4912,12 @@ mod tests {
             write_test_label(&mut f, "destroy_me");
         }
 
-        pool_destroy(&[dev_path.clone()], false).unwrap();
+        pool_destroy(
+            std::slice::from_ref(&dev_path),
+            &dir.path().join("locks"),
+            false,
+        )
+        .unwrap();
 
         let mut handle = DeviceHandle::open_ro(&dev_path, 0).unwrap();
         let buf = handle.read_label_bytes().unwrap();
@@ -4888,7 +4935,12 @@ mod tests {
         let dev_path = dir.path().join("redundant-device0");
         let backup_offset = write_test_redundant_labels(&dev_path, "destroy_both");
 
-        pool_destroy(&[dev_path.clone()], false).unwrap();
+        pool_destroy(
+            std::slice::from_ref(&dev_path),
+            &dir.path().join("locks"),
+            false,
+        )
+        .unwrap();
 
         let mut file = File::open(&dev_path).unwrap();
         for offset in [0, backup_offset] {
@@ -4915,7 +4967,7 @@ mod tests {
         let (device_paths, backup_offset, expected_payload) =
             create_backup_lifecycle_pool(dir.path(), "destroy-selected-lifecycle");
 
-        pool_destroy(&device_paths, false).unwrap();
+        pool_destroy(&device_paths, &dir.path().join("locks"), false).unwrap();
 
         for path in &device_paths {
             for offset in [0, backup_offset] {
@@ -4953,7 +5005,12 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
 
-        pool_destroy(&[dev_path.clone()], true).unwrap();
+        pool_destroy(
+            std::slice::from_ref(&dev_path),
+            &dir.path().join("locks"),
+            true,
+        )
+        .unwrap();
 
         let mut file = File::open(&dev_path).unwrap();
         for offset in [0, backup_offset] {

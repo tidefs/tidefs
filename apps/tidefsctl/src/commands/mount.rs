@@ -1960,16 +1960,19 @@ mod tests {
         let lock_dir = lock_dir_for(&dir);
 
         // First import.
-        let imported1 = try_import_pool(dir.path(), &lock_dir, false, None)
-            .unwrap()
-            .expect("first import should succeed");
-        assert_eq!(imported1.config.pool_name, "roundtrip_pool");
-        let guid1 = imported1.config.pool_uuid;
-        let dev_count1 = imported1.config.device_count;
+        let owner = tidefs_pool_import::pool_import_owned(
+            std::slice::from_ref(&dev_path),
+            &lock_dir,
+            false,
+            None,
+        )
+        .expect("first import should succeed");
+        assert_eq!(owner.imported().config.pool_name, "roundtrip_pool");
+        let guid1 = owner.imported().config.pool_uuid;
+        let dev_count1 = owner.imported().config.device_count;
 
-        // Export the pool.
-        tidefs_pool_import::pool_export(&[dev_path.clone()], &lock_dir, false)
-            .expect("export should succeed");
+        // Export through the owner that holds the import exclusion.
+        owner.export().expect("export should succeed");
 
         // Verify the label shows Exported.
         let mut f = std::fs::File::open(&dev_path).unwrap();
