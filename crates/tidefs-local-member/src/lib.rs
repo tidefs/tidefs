@@ -6,6 +6,7 @@
 //! file and its containing directory: the label checks identity, not ownership.
 //! Only format 2 permits verified live slot reuse in the local leaf profile.
 
+mod authority_pack;
 mod command;
 mod completion;
 pub use command::JoinCommand;
@@ -260,16 +261,18 @@ impl std::error::Error for Error {
 pub enum MemberFormat {
     AppendOnly = 1,
     Reclaimable = 2,
+    ExternalVolume = 4,
 }
 impl MemberFormat {
     pub fn name(self) -> &'static str {
         match self {
             Self::AppendOnly => "canonical-member-v1",
             Self::Reclaimable => "canonical-member-v2",
+            Self::ExternalVolume => "canonical-member-v4",
         }
     }
     pub fn supports_reuse(self) -> bool {
-        self == Self::Reclaimable
+        matches!(self, Self::Reclaimable | Self::ExternalVolume)
     }
 }
 /// A root operation and its member format, observed under the same lock.
@@ -296,7 +299,21 @@ impl Layout {
         })
     }
 
+    fn external(self, p: &FramePlacement) -> bool {
+        self.external_key(p.offset, &p.frame.key)
+    }
+    fn external_key(self, offset: u64, key: &FrameKey) -> bool {
+        let v4 = self.format == MemberFormat::ExternalVolume;
+        let external = offset == 0;
+        let volume_data =
+            key.kind == tidefs_canonical_frame::Kind::Data && key.object.0 == *b"TIDE:VOL:RAW:v1\0";
+        include!("external_read.in")
+    }
     fn accepts(self, p: &FramePlacement) -> bool {
+        if self.external(p) {
+            return p.frame.key.version != 0
+                && p.frame.key.version <= p.allocation_generation.get();
+        }
         if self.format.supports_reuse() {
             p.allocation_generation.get() == p.frame.key.version
         } else {
@@ -343,6 +360,7 @@ fn read_labels(
     layout.format = match u16::from_le_bytes(bytes[8..10].try_into().unwrap()) {
         1 => MemberFormat::AppendOnly,
         2 => MemberFormat::Reclaimable,
+        4 => MemberFormat::ExternalVolume,
         _ => return Err(Error::LabelMismatch { offset: 0 }),
     };
     let expected = identity_label(id, layout);
@@ -361,12 +379,16 @@ fn read_labels(
 /// Read-only frame access. Reads never trust an on-media payload length, promote
 /// a staging write to committed state, or repair a damaged label implicitly.
 pub struct MemberReader {
+    authority: Option<authority_pack::AuthorityPack>,
     file: File,
     identity: MemberIdentity,
     layout: Layout,
 }
 
 impl MemberReader {
+    pub fn identity(&self) -> MemberIdentity {
+        self.identity
+    }
     pub fn open(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
         Self::open_locked(path, expected, false)
     }
@@ -379,15 +401,41 @@ impl MemberReader {
     }
 
     fn open_locked(path: &Path, expected: MemberIdentity, writer: bool) -> Result<Self, Error> {
+        Self::open_using(path, expected, writer, None)
+    }
+    /// Lock the member and the named pack directory for shared access. Neither
+    /// is opened for write. Never auto-select a pack for older member formats.
+    pub fn open_with_authoritative_pack(
+        path: &Path,
+        expected: MemberIdentity,
+        pack: &Path,
+    ) -> Result<Self, Error> {
+        Self::open_using(path, expected, false, Some(pack))
+    }
+    fn open_using(
+        path: &Path,
+        expected: MemberIdentity,
+        writer: bool,
+        pack: Option<&Path>,
+    ) -> Result<Self, Error> {
         let (file, layout) = Self::lock_file(path, writer)?;
         let (_, layout) = read_labels(&file, layout, Some(expected))?;
+        let authority = match (layout.format, pack) {
+            (MemberFormat::ExternalVolume, Some(dir)) if !writer => {
+                Some(authority_pack::AuthorityPack::open(dir, expected)?)
+            }
+            (MemberFormat::ExternalVolume, _) | (_, Some(_)) => {
+                return Err(Error::UnsupportedBacking)
+            }
+            (_, None) => None,
+        };
         Ok(Self {
             file,
             identity: expected,
             layout,
+            authority,
         })
     }
-
     /// Discover a candidate identity from matching canonical labels. This
     /// checks neither the root graph nor freshness and never grants a writer.
     pub fn scan_identity(path: &Path) -> Result<MemberIdentity, Error> {
@@ -427,7 +475,7 @@ impl MemberReader {
         if !self.layout.accepts(reference) {
             return Err(Error::UnsupportedAllocationGeneration);
         }
-        if !self.layout.contains_frame(reference.offset) {
+        if !self.layout.external(reference) && !self.layout.contains_frame(reference.offset) {
             return Err(Error::InvalidOffset);
         }
         Ok(())
@@ -441,6 +489,13 @@ impl MemberReader {
     }
     fn read_raw_frame(&self, reference: &FramePlacement) -> Result<[u8; FRAME_BYTES], Error> {
         self.check_placement(reference)?;
+        if self.layout.external(reference) {
+            return self
+                .authority
+                .as_ref()
+                .ok_or(Error::InvalidPack)?
+                .read(&reference.frame);
+        }
         let mut bytes = [0; FRAME_BYTES];
         self.file.read_exact_at(&mut bytes, reference.offset)?;
         verify(&reference.frame, &bytes)?;
@@ -512,6 +567,7 @@ impl FreshMember {
         directory.sync_all()?;
         Ok(Self {
             member: MemberReader {
+                authority: None,
                 file,
                 identity: id,
                 layout,

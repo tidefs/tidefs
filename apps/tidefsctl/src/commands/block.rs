@@ -156,6 +156,9 @@ pub enum BlockCommand {
         canonical_member: String,
         #[arg(long)]
         device: PathBuf,
+        /// Locked directory holding the permanent fs-verity pack for a v4 member.
+        #[arg(long)]
+        authoritative_pack_dir: Option<PathBuf>,
         /// Fresh socket name in an operator-owned private directory.
         #[arg(long)]
         socket: PathBuf,
@@ -270,6 +273,7 @@ pub fn handle_block(cmd: BlockCommand) {
             target,
             canonical_member,
             device,
+            authoritative_pack_dir,
             socket,
             minimum_generation,
             expected_root_digest,
@@ -278,7 +282,7 @@ pub fn handle_block(cmd: BlockCommand) {
             let serve = || -> Result<(), String> {
                 use super::pool::canonical_id as id;
                 let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
-                tidefs_guest_block::serve_readonly(
+                tidefs_guest_block::serve_readonly_with_pack(
                     &socket,
                     &device,
                     tidefs_local_member::MemberIdentity {
@@ -290,6 +294,7 @@ pub fn handle_block(cmd: BlockCommand) {
                         minimum_generation,
                         expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
                     },
+                    authoritative_pack_dir.as_deref(),
                 )
                 .map_err(|e| e.to_string())
             };

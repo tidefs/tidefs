@@ -507,3 +507,6 @@ fn guest_vmm(socket: &Path, cmdline: &str) -> Command {
 
 #[path = "canonical_guest_block/reclaim.rs"]
 mod reclaim;
+
+#[path = "canonical_guest_block/authority.rs"]
+mod authority;

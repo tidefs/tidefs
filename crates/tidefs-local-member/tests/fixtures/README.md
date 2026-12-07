@@ -19,3 +19,23 @@
 `live-fs-with-retirement.img.zst` was captured from the retirement-aware writer used above. It created two filesystems, wrote `survivor` in the first and `retired-only` in the second, and retired only the second at generation 7. The read-only mount test uses the captured root digest and reads through the Linux mount. Uncompressed SHA-256: `a75b0851faed951b7bc0965662f7dee6bb343ba7f7492930fc516fdadbdc6c3e`.
 
 `live-volume-with-retirement.img.zst` was captured from the same retirement-aware writer. It created two 16 KiB volumes, wrote distinct markers, then retired the second at generation 7. The block test expects the first volume’s marker at byte 8192 and zeros elsewhere. Uncompressed SHA-256: `805b3ffae48f84d204c2b0c3aa76f34bfbac85b17dbeb15ea26fd504de803a9e`.
+
+## Volume whose member copy has been reused
+
+`external-volume-after-reuse.img.zst` and `external-volume-after-reuse.tpack.zst`
+are the member and pack from the two retained ext4 disks of the `reused` cut
+in the format-4 writer test (`09c570eb`). After 64 writes to the original ublk
+attachment, the test killed its VM. A newly booted reader checked both disks;
+these fixtures are the resulting **file bytes**, not reconstructed metadata.
+Restoring ordinary files from the fixtures does not restore fs-verity. The
+Linux guest test explicitly enables it on a fresh copy of the pack before use.
+
+| File | Uncompressed bytes | SHA-256 |
+| --- | ---: | --- |
+| Member | 2,293,760 | `c13912508fb5a5fcc5c121e6951e620a5f39be43292182ee5668bc11f8024e44` |
+| Pack | 8,192 | `8f1fbcb85397a80569ec1ddbb7712e1b0fd2c13a3180485fdaedcbd99682f3a4` |
+
+At generation 73 the complete packed frame is absent from the member. The
+20 KiB live image has byte `0x40` in page 0 and `0x96` in page 2; the snapshot
+has `0x35` in page 2. All other bytes are zero. The test checks the live image
+through the guest driver and the snapshot through the shared member reader.

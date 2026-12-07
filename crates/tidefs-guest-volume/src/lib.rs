@@ -41,8 +41,22 @@ impl ReadOnlyExport {
         expectation: impl Into<RootExpectation>,
         flush_negotiated: bool,
     ) -> Result<Self, Error> {
-        let attachment = ReadOnlyVolume::open(path, id, volume, expectation)?;
-        let serial = volume_serial(id.pool, volume);
+        Self::from_member(
+            tidefs_local_member::MemberReader::open(path, id)?,
+            volume,
+            expectation.into(),
+            flush_negotiated,
+        )
+    }
+    pub fn from_member(
+        reader: tidefs_local_member::MemberReader,
+        volume: DatasetId,
+        expectation: RootExpectation,
+        flush_negotiated: bool,
+    ) -> Result<Self, Error> {
+        let pool = reader.identity().pool;
+        let attachment = ReadOnlyVolume::from_member(reader, volume, expectation)?;
+        let serial = volume_serial(pool, volume);
         let sectors = linux_sectors(attachment.capacity())?;
         Ok(Self {
             sectors,

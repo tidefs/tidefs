@@ -70,14 +70,31 @@ pub(super) fn decode_ref(
     parent_revision: u64,
     key: impl FnOnce(NonZeroU64) -> FrameKey,
 ) -> Result<FramePlacement, Error> {
+    decode_using(bytes, id, parent_revision, key, None)
+}
+pub(super) fn decode_using(
+    bytes: &[u8],
+    id: MemberIdentity,
+    parent_revision: u64,
+    key: impl FnOnce(NonZeroU64) -> FrameKey,
+    volume_layout: Option<super::Layout>,
+) -> Result<FramePlacement, Error> {
     let r: &[u8; 64] = bytes.try_into().map_err(|_| Error::InvalidLeaf)?;
     let revision = NonZeroU64::new(u64_at(r, 16)).ok_or(Error::InvalidLeaf)?;
     let allocation_generation = NonZeroU64::new(u64_at(r, 8)).ok_or(Error::InvalidLeaf)?;
     let key = key(revision);
     let len = u32::from_le_bytes(r[24..28].try_into().unwrap());
+    // External rows carry the placement publication generation, not a new
+    // immutable identity. Only the v4 volume walker can resolve offset zero.
+    let allocation_ok =
+        if volume_layout.is_some_and(|layout| layout.external_key(u64_at(r, 0), &key)) {
+            (revision.get()..=parent_revision).contains(&allocation_generation.get())
+        } else {
+            allocation_generation == VIRGIN || allocation_generation == revision
+        };
     if revision.get() > parent_revision
         || len > MAX_PAYLOAD as u32
-        || (allocation_generation != VIRGIN && allocation_generation != revision)
+        || !allocation_ok
         || r[28..32] != kind_code(key.kind).to_le_bytes()
     {
         return Err(Error::InvalidLeaf);

@@ -66,6 +66,15 @@ pub struct PackDirectory {
 }
 impl PackDirectory {
     pub fn open(path: &Path) -> Result<Self, Error> {
+        let f = Self::lock_directory(path, true)?;
+        Ok(Self {
+            dir: f,
+            pending: Arc::default(),
+            reaper: Mutex::new(()),
+            pid: std::process::id(),
+        })
+    }
+    pub(super) fn lock_directory(path: &Path, exclusive: bool) -> Result<File, Error> {
         let f = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -80,13 +89,8 @@ impl PackDirectory {
             )
             .into());
         }
-        import::lock(&f, true)?;
-        Ok(Self {
-            dir: f,
-            pending: Arc::default(),
-            reaper: Mutex::new(()),
-            pid: std::process::id(),
-        })
+        import::lock(&f, exclusive)?;
+        Ok(f)
     }
     fn object(&self, id: PackId, flags: OFlags) -> Result<File, Error> {
         let fd = openat(
