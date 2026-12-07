@@ -589,6 +589,11 @@ state. This is a local clean-reopen check, not a power-loss qualification.
 for the headers and all rows. Live FUSE verified long names in binary,
 decimal, and raw modes without changing the JSON report.
 
+**Taken — local operator delivery:** unify operator byte-size input across
+TideFS CLI arguments and local dataset properties. A short suffix uses the
+selected `--units`; explicit SI and IEC suffixes stay unambiguous. Counts,
+wire requests, geometry admission and storage formats are unchanged.
+
 `d2e700ae` defaults human byte sizes to binary units and accepts global
 `--units raw|binary|decimal`. A live FUSE check exercised prefix, middle and
 trailing options, last-option precedence and unchanged JSON byte counts.
