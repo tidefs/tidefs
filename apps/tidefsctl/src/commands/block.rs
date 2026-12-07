@@ -13,6 +13,9 @@
 //! lifecycle path.
 
 #[cfg(target_os = "linux")]
+#[path = "block_pack_move.rs"]
+mod pack_move;
+#[cfg(target_os = "linux")]
 #[path = "block_reclaim.rs"]
 mod reclaim;
 use std::path::{Path, PathBuf};
@@ -205,6 +208,9 @@ pub enum BlockCommand {
     /// Capture the current volume through its serving writer; never reopen the member.
     #[cfg(target_os = "linux")]
     Snapshot(reclaim::capture::Args),
+    /// Inspect or queue a verified replica move on a native pack-backed disk.
+    #[cfg(target_os = "linux")]
+    PackMove(pack_move::Args),
     /// List attached ublk block devices
     List,
 }
@@ -343,6 +349,14 @@ pub fn handle_block(cmd: BlockCommand) {
             };
             if let Err(e) = serve() {
                 eprintln!("tidefsctl block guest-writable: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        BlockCommand::PackMove(args) => {
+            let _guard = super::authz::require_local_only("block pack-move");
+            if let Err(e) = args.run() {
+                eprintln!("tidefsctl block pack-move: {e}");
                 process::exit(1);
             }
         }

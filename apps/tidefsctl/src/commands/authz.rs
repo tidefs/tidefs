@@ -118,6 +118,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "snapshot prune-scheduled disable",
     "block attach",
     #[cfg(target_os = "linux")]
+    "block pack-move",
+    #[cfg(target_os = "linux")]
     "block reclaim",
     #[cfg(target_os = "linux")]
     "block snapshot",
@@ -414,6 +416,8 @@ mod tests {
             "snapshot prune",
             #[cfg(feature = "block-volume")]
             "block attach",
+            #[cfg(all(feature = "block-volume", target_os = "linux"))]
+            "block pack-move",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]
             "block reclaim",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]
