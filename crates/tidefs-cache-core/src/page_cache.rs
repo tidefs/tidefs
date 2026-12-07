@@ -2867,11 +2867,11 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_reconcile_preserves_stale_dirty_index_before_evict_or_invalidate() {
+    fn capacity_eviction_skips_oldest_page_when_only_dirty_index_is_set() {
         let governor = data_dirty_governor();
         let cache = PageCache::with_governor(3, PAGE_SIZE, governor.clone());
-        cache.insert(2, 0).unwrap();
         cache.insert(1, 0).unwrap();
+        cache.insert(2, 0).unwrap();
         cache.insert(1, 4096).unwrap();
         {
             let mut inner = cache.inner.lock().unwrap();
@@ -2886,15 +2886,9 @@ mod tests {
                 .is_clean());
         }
 
-        let evicted = cache.evict_one().expect("clean page remains evictable");
-        assert_eq!(
-            evicted.key,
-            PageKey {
-                inode: 2,
-                offset: 0
-            },
-            "dirty-index evidence must make the older indexed page non-evictable"
-        );
+        cache.insert(3, 0).expect("clean page remains evictable");
+        assert!(cache.lookup(2, 0).is_none());
+        assert!(cache.lookup(1, 0).is_some());
         assert_eq!(
             cache.dirty_pages_for_inode(1),
             vec![PageKey {
