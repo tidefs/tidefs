@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! `Statfs` struct and accumulation helpers.
 //!
-//! Mirrors the Linux `struct statfs` / `statvfs` fields used by
-//! the FUSE `statfs` operation. The block allocator fills block-related
-//! fields (`f_blocks`, `f_bfree`, `f_bavail`, `f_bsize`,
-//! `f_frsize`) from the free-block bitmap; inode-related fields
-//! (`f_files`, `f_ffree`, `f_favail`, `f_namemax`) are zeroed.
-//! The namespace layer is expected to merge inode-table counters into the
-//! returned struct, and the FUSE layer fills `f_type` and `f_flags`.
+//! The counters use `statfs`-style fields. The allocator fills only the
+//! block-related fields from its bitmap and root reserve; it does not report
+//! inode counts or determine mounted filesystem capacity.
 //!
-//! This module is read-only with respect to allocation state; callers
-//! access it through `BlockAllocator::statfs` which holds only a read
-//! lock on the inner state.
+//! [`BlockAllocator::allocator_statfs`](crate::BlockAllocator::allocator_statfs)
+//! holds only a read lock on the allocation state.
 
 /// Filesystem statistics suitable for `statfs`/`statvfs`.
 ///

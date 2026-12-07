@@ -2,7 +2,7 @@
 //! Block allocator smoke: deterministic allocation, quota, statfs, and flush
 //! behavior checks over `tidefs-block-allocator`.
 //!
-//! Gated on `feature = "block-allocator"`.
+//! Gated on `feature = "storage-core"`.
 
 use crate::smoke::SmokeHarness;
 use crate::trace::{deserialize_trace, serialize_trace, TraceEvent};
@@ -67,7 +67,7 @@ fn smoke_allocation_and_statfs(h: &mut SmokeHarness) {
         region(16),
     );
 
-    let initial = allocator.statfs();
+    let initial = allocator.allocator_statfs();
     h.assert_eq_ev("statfs reports total blocks", initial.f_blocks, 16);
     h.assert_eq_ev("statfs reports public root reserve", initial.f_bavail, 14);
     h.assert_eq_ev("statfs keeps inode counters zero", initial.f_files, 0);
@@ -101,7 +101,7 @@ fn smoke_allocation_and_statfs(h: &mut SmokeHarness) {
     allocator.free(&allocated);
     h.assert_eq_ev("free is idempotent", allocator.free_count(), 13);
 
-    let after_alloc = allocator.statfs();
+    let after_alloc = allocator.allocator_statfs();
     h.assert_eq_ev(
         "statfs tracks free blocks after allocation",
         after_alloc.f_bfree,
