@@ -4,9 +4,9 @@ use super::{Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberRe
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
 use tidefs_canonical_frame::root_history::{self, ChainError, PairError};
 use tidefs_canonical_frame::root_wire::{self, Decoded, Descriptor, Reference, CHECKSUM};
-use tidefs_canonical_frame::{
-    DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
-};
+#[cfg(test)]
+use tidefs_canonical_frame::DatasetId;
+use tidefs_canonical_frame::{FrameRef, FRAME_BYTES, MAX_PAYLOAD};
 
 #[path = "root_redo.rs"]
 mod redo;
@@ -14,33 +14,8 @@ pub(super) use redo::{read_repair, Seal, LABEL_END as REDO_LABEL_END, MAX_ROWS a
 
 type Sector = [u8; FRAME_BYTES];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PoolTree {
-    Catalog,
-    Allocator,
-    Lifecycle,
-}
-const ROLES: [PoolTree; 3] = [PoolTree::Catalog, PoolTree::Allocator, PoolTree::Lifecycle];
-
-impl PoolTree {
-    /// A pool-scoped metadata identity, never an address on the backing device.
-    pub fn key(self, pool: [u8; 16], revision: NonZeroU64) -> FrameKey {
-        let mut id = [0; 16];
-        id[..12].copy_from_slice(b"TIDE:POOL:v1");
-        id[15] = match self {
-            Self::Catalog => 1,
-            Self::Allocator => 2,
-            Self::Lifecycle => 3,
-        };
-        FrameKey {
-            kind: Kind::Metadata,
-            object: ObjectId(id),
-            version: revision.get(),
-            ordinal: 0,
-            dataset: DatasetId(pool),
-        }
-    }
-}
+pub use tidefs_canonical_frame::root_wire::PoolTree;
+use tidefs_canonical_frame::root_wire::ROLES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RootSet {

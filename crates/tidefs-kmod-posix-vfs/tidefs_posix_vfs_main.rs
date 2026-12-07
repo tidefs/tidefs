@@ -47,6 +47,8 @@ pub mod blake3 {
     pub use crate::tidefs_kmod_bridge::kernel_types::blake3::*;
 }
 
+mod canonical_mount;
+
 // -- Product crate source --------------------------------------------------
 // Included under Kbuild for product .ko compilation.
 

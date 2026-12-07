@@ -23,6 +23,23 @@ Do not use this README as evidence for no-daemon operation, full-kernel
 readiness, mounted proof, production status, release readiness, or successor
 comparisons.
 
+## Canonical read-only handoff
+
+The module accepts a privileged Linux `mount(2)` with filesystem type
+`tidefs`, `MS_RDONLY`, a source naming the canonical regular backing file,
+and data `canonical_ro=POOL/MEMBER/DATASET/ROOT`. Use hexadecimal IDs and
+an exact verified tip digest from `tidefsctl pool status` after closing
+FUSE. Do not pass a loop device; the superblock pins the original lower
+inode against writes until unmount. Mount helpers that automatically add a
+loop device are not suitable for this profile.
+
+The append-only filesystem-only profile verifies the complete retained
+history before exposing a private, read-only flat namespace. Mixed volume
+catalogs, snapshots, other member profiles, and remounts are refused. This
+path does not change legacy mount behavior, add native writes, or claim
+full POSIX support. See `validation/fuse-to-native/run.py --help` for the
+same-member Linux regression.
+
 ## Source Map
 
 - `tidefs_posix_vfs_main.rs` is the Rust-for-Linux module entry point used by

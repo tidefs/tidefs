@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Single-member, bounded leaf profile. Append-only members grow at the frontier; reclaimable members can reuse
 //! verified unreferenced slots. Immutable volume snapshots are lifecycle roots, not intents.
-use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
+use crate::leaf::{decode_ref, push_ref, u64_at, EncodeLeaf, Tree};
 use crate::receipt::JoinedMember;
 use crate::{
     Error, FramePlacement, FreshMember, MemberIdentity, MemberReader, PoolTree, RecoveredRoot,

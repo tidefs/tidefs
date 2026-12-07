@@ -76,3 +76,17 @@ pub(crate) fn payload(frame: &[u8], key: FrameKey, len: u32) -> Result<&[u8], Fr
     }
     Ok(payload)
 }
+
+/// Check the exact identity, canonical padding, and digest before returning any payload.
+pub fn verify_with_hash<'a>(
+    expected: &FrameRef,
+    frame: &'a [u8],
+    hash: impl FnOnce(&[u8]) -> [u8; 32],
+) -> Result<(&'a [u8], [u8; 32]), FrameError> {
+    let bytes = payload(frame, expected.key, expected.payload_len)?;
+    let digest = hash(frame);
+    if digest != expected.digest {
+        return Err(FrameError::DigestMismatch);
+    }
+    Ok((bytes, digest))
+}

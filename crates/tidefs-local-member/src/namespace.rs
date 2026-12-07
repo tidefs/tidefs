@@ -2,6 +2,9 @@
 //! Bounded single-directory filesystem. Names and file identities live in
 //! separate leaves, so replacement does not retarget an open description.
 use super::*;
+use tidefs_canonical_frame::{leaf_wire::Edge, namespace_wire::{self, NamespaceError}};
+pub(super) use tidefs_canonical_frame::namespace_wire::meta_key;
+use tidefs_canonical_frame::namespace_wire::data_key;
 use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
@@ -91,42 +94,20 @@ impl PoolEdit {
         }
     }
 }
+impl From<NamespaceError> for Error {
+    fn from(error: NamespaceError) -> Self {
+        match error {
+            NamespaceError::InvalidName => Self::InvalidName,
+            NamespaceError::InvalidNamespace => Self::InvalidNamespace,
+            NamespaceError::Leaf(e) => e.into(),
+        }
+    }
+}
 fn valid_name(name: &[u8]) -> Result<(), Error> {
-    if name.is_empty()
-        || name.len() > 255
-        || name == b"."
-        || name == b".."
-        || name.contains(&0)
-        || name.contains(&b'/')
-    {
-        Err(Error::InvalidName)
-    } else {
-        Ok(())
-    }
+    Ok(namespace_wire::valid_name(name)?)
 }
-pub(super) fn meta_key(id: DatasetId, role: Tree, v: NonZeroU64) -> FrameKey {
-    let mut obj = [0; 16];
-    obj[..10].copy_from_slice(b"TIDE:FS:v1");
-    obj[15] = role as u8;
-    FrameKey {
-        dataset: id,
-        object: ObjectId(obj),
-        version: v.get(),
-        kind: Kind::Metadata,
-        ordinal: 0,
-    }
-}
-fn data_key(id: DatasetId, inode: NonZeroU64, v: NonZeroU64) -> FrameKey {
-    let mut obj = [0; 16];
-    obj[..8].copy_from_slice(b"TIDEINO\0");
-    obj[8..].copy_from_slice(&inode.get().to_le_bytes());
-    FrameKey {
-        dataset: id,
-        object: ObjectId(obj),
-        version: v.get(),
-        kind: Kind::Data,
-        ordinal: 0,
-    }
+fn placement(identity: MemberIdentity, edge: Edge) -> FramePlacement {
+    FramePlacement { identity, offset: edge.offset, allocation_generation: edge.allocation_generation, frame: edge.frame }
 }
 fn encode_names(names: &Names) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
@@ -160,37 +141,14 @@ fn filesystem_leaves(
     manifest: FramePlacement,
 ) -> Result<(FramePlacement, FramePlacement), Error> {
     let desc = reader.read_frame(&manifest)?;
-    let mut rows = Tree::FsRoot.rows(&desc)?;
-    let root = rows.next().ok_or(Error::InvalidNamespace)?;
-    if rows.next().is_some() {
-        return Err(Error::InvalidNamespace);
-    }
-    let edge = |role, raw: &[u8]| {
-        decode_ref(raw, reader.identity, manifest.frame.key.version, |v| {
-            meta_key(id, role, v)
-        })
-    };
-    let dir = edge(Tree::Names, &root[..64])?;
-    let table = edge(Tree::Inodes, &root[64..])?;
-    Ok((dir, table))
+    let [dir, table] = namespace_wire::filesystem_leaves(id, manifest.frame.key.version, &desc)?;
+    Ok((placement(reader.identity, dir), placement(reader.identity, table)))
 }
 fn read_names(reader: &MemberReader, dir: FramePlacement) -> Result<Names, Error> {
     let mut names = Names::new();
     for row in Tree::Names.rows(&reader.read_frame(&dir)?)? {
-        let len = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
-        if len > 255 || row[2..8].iter().chain(&row[8 + len..264]).any(|b| *b != 0) {
-            return Err(Error::InvalidNamespace);
-        }
-        let name = &row[8..8 + len];
-        valid_name(name)?;
-        if names
-            .last_key_value()
-            .is_some_and(|(k, _)| k.as_slice() >= name)
-        {
-            return Err(Error::InvalidNamespace);
-        }
-        let inode = NonZeroU64::new(u64_at(row, 264)).ok_or(Error::InvalidNamespace)?;
-        if inode.get() > dir.frame.key.version {
+        let (name, inode) = namespace_wire::name_row(row, dir.frame.key.version)?;
+        if names.last_key_value().is_some_and(|(k, _)| k.as_slice() >= name) {
             return Err(Error::InvalidNamespace);
         }
         names.insert(name.to_vec(), inode);
@@ -209,15 +167,13 @@ fn read_inodes(
     let mut inodes = Inodes::new();
     for r in Tree::Inodes.rows(&reader.read_frame(&table)?)? {
         let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
-        if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
+        if !linked.remove(&n) {
             return Err(Error::InvalidNamespace);
         }
-        let data = decode_ref(&r[8..], reader.identity, table.frame.key.version, |v| {
-            data_key(id, n, v)
-        })?;
-        if n.get() > data.frame.key.version {
-            return Err(Error::InvalidNamespace);
-        }
+        let (_, data) = namespace_wire::inode_row(
+            r, id, table.frame.key.version, inodes.last_key_value().map(|(n, _)| *n),
+        )?;
+        let data = placement(reader.identity, data);
         inodes.insert(n, data);
     }
     if !linked.is_empty() {

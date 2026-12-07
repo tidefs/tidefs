@@ -1,0 +1,90 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+umask 077
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "M3:exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tidefs-m3-scratch ]
+$bb mount -t ext4 /dev/vda /work
+p=07070707070707070707070707070707
+m=08080808080808080808080808080808
+ds=04040404040404040404040404040404
+f=/work/fs.member
+neighbor=05050505050505050505050505050505
+tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 8388608 --devices "$f"
+tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$f"
+tidefsctl filesystem create "$p/$neighbor" --canonical-member "$m" --devices "$f"
+open_fuse() {
+    tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$1" --canonical-edit --devices "$f" &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); [ "$i" -lt 280 ] && kill -0 "$pid" || return 1
+        $bb sleep 0.05
+    done
+}
+open_fuse "$neighbor"
+printf 'neighbor dataset bytes\n' > /mnt/unselected
+$bb sync /mnt/unselected
+$bb sync /mnt
+$bb umount /mnt
+wait "$pid"
+old=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$f" | $bb sed -n 's/^Root digest: //p')
+open_fuse "$ds"
+printf 'superseded\n' > /mnt/live
+exec 8</mnt/live
+printf 'published through FUSE\n' > /mnt/staged
+$bb sync /mnt/staged
+$bb mv /mnt/staged /mnt/live
+$bb ln /mnt/live /mnt/alias
+$bb sync /mnt
+[ "$($bb cat <&8)" = superseded ]
+exec 8<&-
+[ "$($bb cat /mnt/live)" = 'published through FUSE' ]
+fuse_ino=$($bb stat -c %i /mnt/live)
+[ "$fuse_ino" = "$($bb stat -c %i /mnt/alias)" ]
+[ "$($bb stat -c %h /mnt/live)" = 2 ]
+$bb umount /mnt
+wait "$pid"
+echo "M3:fuse-published-ino=$fuse_ino"
+root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$f" | $bb sed -n 's/^Root digest: //p')
+[ "${#root}" -eq 64 ] && [ "${#old}" -eq 64 ] && [ "$old" != "$root" ]
+$bb insmod /vfs.ko
+mount-file "$f" /native "canonical_ro=$p/$m/$ds/$old" 116
+echo M3:stale-digest-refused
+opts="canonical_ro=$p/$m/$ds/$root"
+exec 3<>"$f"
+mount-file "$f" /native "$opts" 26
+exec 3>&-
+echo M3:active-writer-refused
+mount-file "$f" /native "$opts" 0
+[ "$($bb cat /native/live)" = 'published through FUSE' ]
+[ "$($bb cat /native/alias)" = 'published through FUSE' ]
+[ ! -e /native/staged ]
+[ "$($bb stat -c %i /native/live)" = "$fuse_ino" ]
+[ "$($bb stat -c %i /native/alias)" = "$fuse_ino" ]
+[ "$($bb stat -c %h /native/alias)" = 2 ]
+$bb ls -1 /native | $bb grep -Fx live
+$bb ls -1 /native | $bb grep -Fx alias
+if (printf bad >/native/live); then exit 22; fi
+if (exec 3<>"$f"); then exit 23; fi
+echo M3:native-reopened-with-hard-link-and-immutable-backing
+$bb umount /native
+exec 3<>"$f"
+exec 3>&-
+$bb cp "$f" /work/bad-neighbor.member
+/bin/corrupt /work/bad-neighbor.member 'neighbor dataset bytes'
+mount-file /work/bad-neighbor.member /native "$opts" 5
+! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+echo M3:unselected-reachable-corruption-refused
+/bin/corrupt "$f" 'published through FUSE'
+mount-file "$f" /native "$opts" 5
+! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+echo M3:reachable-corruption-refused
+$bb rmmod tidefs_posix_vfs
+$bb umount /work

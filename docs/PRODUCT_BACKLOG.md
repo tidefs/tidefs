@@ -454,13 +454,25 @@ not the named volume. Both M3 carrier handoffs are still open. Earlier
 working-branch experiments are implementation inputs, not evidence on
 `master`; bring over only the native path that verifies the current format.
 
-The current member label, descriptor and retained-root decisions now live in
-shared `no_std` code. Userspace still owns graph verification and the native
-handoff is not enabled. The compact descriptor check and retained chain use
-the checked Rocq equations; mounted FUSE/ublk still recover after VM cuts and
-torn roots and refuse reachable corruption. The next check is exclusive
-custody of the actual backing inode during native graph admission: a
-read-only loop device does not exclude a writer opening that inode directly.
+The native read-only correction now passes the same-member FUSE handoff in
+Linux `7.0.0-44-generic`. `validation/fuse-to-native/run.py` uses a real
+FUSE writer and native VFS mount, with the original backing inode pinned
+against writes. It checks rename publication, the old FUSE descriptor,
+identical native inode numbers for both hard links, writer exclusion and
+release, and exact `ESTALE`, `ETXTBSY`, and `EIO` refusals. Corruption in
+an unselected but reachable filesystem also refuses admission. The run
+passed with the installed `5670024d0` writer and with CLI and module built
+from the same current source; same-source serial SHA-256:
+`30eaa864bf129b3b108ca5218e68ddf70201d11f9984dc29bf872aa1cb4aa6cb`.
+Same-source FUSE/ublk crash and torn-root regressions also passed.
+
+This fixes the read-only, append-only, filesystem-only handoff, not full M3.
+The current native profile refuses mixed volume catalogs, snapshots and
+other member profiles rather than skipping those graphs. Packaging both
+artifacts into one install, exposing a CLI mount command that does not
+insert a loop device, wider native semantics, native block mapping, and
+matched performance acceptance remain open. No benchmark or release pass
+is claimed by the handoff run.
 
 ### Clustered block: durable recovery and write cost
 

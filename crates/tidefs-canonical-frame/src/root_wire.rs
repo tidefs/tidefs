@@ -1,8 +1,39 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Canonical v1 root descriptor sectors. The returned fields are not an
 //! admitted root: callers check placements, retained history, and frames.
-use super::{member_label::MemberIdentity, wire::FRAME_BYTES};
+use super::{
+    member_label::MemberIdentity,
+    wire::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES},
+};
 use core::num::NonZeroU64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PoolTree {
+    Catalog,
+    Allocator,
+    Lifecycle,
+}
+pub const ROLES: [PoolTree; 3] = [PoolTree::Catalog, PoolTree::Allocator, PoolTree::Lifecycle];
+
+impl PoolTree {
+    /// A pool-scoped metadata identity, never an address on the backing device.
+    pub fn key(self, pool: [u8; 16], revision: NonZeroU64) -> FrameKey {
+        let mut id = [0; 16];
+        id[..12].copy_from_slice(b"TIDE:POOL:v1");
+        id[15] = match self {
+            Self::Catalog => 1,
+            Self::Allocator => 2,
+            Self::Lifecycle => 3,
+        };
+        FrameKey {
+            kind: Kind::Metadata,
+            object: ObjectId(id),
+            version: revision.get(),
+            ordinal: 0,
+            dataset: DatasetId(pool),
+        }
+    }
+}
 
 pub const CHECKSUM: usize = FRAME_BYTES - 32;
 const REF_START: usize = 136;

@@ -790,6 +790,7 @@ struct tidefs_posix_vfs_mount {
 #define TIDEFS_POSIX_TFS_POOL_LABEL_SIZE (256 * 1024) /* 256 KiB */
 
 enum {
+	Opt_canonical_ro,
 	Opt_bootstrap,
 	Opt_engine_backed,
 	Opt_device,
@@ -805,6 +806,8 @@ enum {
 };
 
 struct tidefs_posix_vfs_fs_context {
+	char *canonical;
+	bool legacy_option;
 	bool bootstrap;
 	char *device_path;
 	bool read_only;
@@ -818,6 +821,7 @@ struct tidefs_posix_vfs_fs_context {
 };
 
 static const struct fs_parameter_spec tidefs_posix_vfs_fs_parameters[] = {
+	fsparam_string("canonical_ro", Opt_canonical_ro),
 	fsparam_flag("bootstrap", Opt_bootstrap),
 	fsparam_flag("engine-backed", Opt_engine_backed),
 	fsparam_string("device", Opt_device),
@@ -6979,11 +6983,19 @@ static void tidefs_posix_vfs_umount_begin(struct super_block *sb)
 		ctx->committed_txg, ctx->umount_begin_calls);
 }
 
+#include "canonical_mount.h"
+
 static void tidefs_posix_vfs_kill_sb(struct super_block *sb)
 {
 	struct tidefs_posix_vfs_mount *ctx = sb->s_fs_info;
-	bool engine_backed = ctx && ctx->engine_backed;
-	bool block_backed = engine_backed || sb->s_bdev;
+	bool engine_backed;
+	bool block_backed;
+	if (sb->s_op == &tidefs_canon_sops) {
+		tidefs_canon_kill(sb);
+		return;
+	}
+	engine_backed = ctx && ctx->engine_backed;
+	block_backed = engine_backed || sb->s_bdev;
 
 	if (block_backed)
 		kill_block_super(sb);
@@ -7542,6 +7554,15 @@ static int tidefs_posix_vfs_get_tree(struct fs_context *fc)
 	if (!ctx)
 		return -EINVAL;
 
+	if (ctx->canonical) {
+		if (ctx->legacy_option || !fc->source || !*fc->source || !(fc->sb_flags & SB_RDONLY))
+			return -EINVAL;
+		/* Pinning a lower file is privileged. No user-namespace delegation. */
+		if (!capable(CAP_SYS_ADMIN))
+			return -EPERM;
+		return get_tree_nodev(fc, tidefs_canon_fill);
+	}
+
 	/* Tier 0: Bootstrap path — retired for product no-daemon mounts. */
 	if (ctx->bootstrap) {
 		pr_warn("tidefs_posix_vfs: mount refused: -o bootstrap has no explicit kernel pool I/O authority; supply a TideFS block device\n");
@@ -7575,7 +7596,14 @@ static int tidefs_posix_vfs_parse_param(struct fs_context *fc,
 	if (opt < 0)
 		return opt;
 
+	if (opt != Opt_canonical_ro && opt != Opt_ro)
+		ctx->legacy_option = true;
 	switch (opt) {
+	case Opt_canonical_ro:
+		if (ctx->canonical || !param->string || strlen(param->string) != param->size)
+			return -EINVAL;
+		ctx->canonical = kstrdup(param->string, GFP_KERNEL);
+		return ctx->canonical ? 0 : -ENOMEM;
 	case Opt_bootstrap:
 		ctx->bootstrap = true;
 		return 0;
@@ -7644,6 +7672,8 @@ static int tidefs_posix_vfs_reconfigure(struct fs_context *fc)
 	if (fc && fc->root)
 		sb = fc->root->d_sb;
 
+	if (sb && sb->s_op == &tidefs_canon_sops)
+		return -EROFS;
 	return tidefs_posix_vfs_refuse_remount(sb);
 }
 
@@ -7651,6 +7681,7 @@ static void tidefs_posix_vfs_free_fs_context(struct fs_context *fc)
 {
 	struct tidefs_posix_vfs_fs_context *ctx = fc->fs_private;
 	if (ctx) {
+		kfree(ctx->canonical);
 		kfree(ctx->device_path);
 		kfree(ctx->features);
 		kfree(ctx->authority_mode);

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Structural checks for bounded format-1 metadata leaves and their edges.
+//! Callers must verify the frame before interpreting a leaf and must check
+//! the referenced physical placement against the member's active profile.
+use super::wire::{FrameKey, FrameRef, Kind, MAX_PAYLOAD};
+use core::num::NonZeroU64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeafError {
+    InvalidLeaf,
+    ProfileLimit,
+}
+
+const HEADER: usize = 24;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tree {
+    Catalog = 1,
+    Free = 2,
+    Lifecycle = 3,
+    Volume = 4,
+    FsRoot = 5,
+    Names = 6,
+    Inodes = 7,
+    VolumeSnapshots = 8,
+    VolumeIndex = 9,
+}
+impl Tree {
+    pub const fn stride(self) -> usize {
+        match self {
+            Self::Catalog => 96,
+            Self::Free | Self::Lifecycle => 16,
+            Self::Volume | Self::VolumeIndex | Self::Inodes => 72,
+            Self::Names => 272,
+            Self::FsRoot => 128,
+            Self::VolumeSnapshots => 112,
+        }
+    }
+    pub const fn limit(self) -> usize {
+        (MAX_PAYLOAD - HEADER) / self.stride()
+    }
+    pub fn header(self, count: usize) -> Result<[u8; HEADER], LeafError> {
+        if count > self.limit() {
+            return Err(LeafError::ProfileLimit);
+        }
+        let mut h = [0; HEADER];
+        h[..8].copy_from_slice(b"TIDELEAF");
+        h[8..10].copy_from_slice(&1u16.to_le_bytes());
+        h[10..12].copy_from_slice(&(self as u16).to_le_bytes()); // level/flags zero: ordinary leaf
+        h[16..18].copy_from_slice(&(count as u16).to_le_bytes());
+        h[18..20].copy_from_slice(&(self.stride() as u16).to_le_bytes());
+        Ok(h)
+    }
+    pub fn rows(self, bytes: &[u8]) -> Result<core::slice::ChunksExact<'_, u8>, LeafError> {
+        let header = bytes.get(..HEADER).ok_or(LeafError::InvalidLeaf)?;
+        let n = u16::from_le_bytes(header[16..18].try_into().unwrap()) as usize;
+        if header != self.header(n)? || bytes.len() != HEADER + n * self.stride() {
+            return Err(LeafError::InvalidLeaf);
+        }
+        Ok(bytes[HEADER..].chunks_exact(self.stride()))
+    }
+}
+
+pub fn u64_at(row: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(row[i..i + 8].try_into().unwrap())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Edge {
+    pub offset: u64,
+    pub allocation_generation: NonZeroU64,
+    pub frame: FrameRef,
+}
+
+pub fn decode_ref(
+    bytes: &[u8],
+    parent_revision: u64,
+    key: impl FnOnce(NonZeroU64) -> FrameKey,
+    is_external: impl FnOnce(u64, &FrameKey) -> bool,
+) -> Result<Edge, LeafError> {
+    let r: &[u8; 64] = bytes.try_into().map_err(|_| LeafError::InvalidLeaf)?;
+    let offset = u64_at(r, 0);
+    let revision = NonZeroU64::new(u64_at(r, 16)).ok_or(LeafError::InvalidLeaf)?;
+    let allocation_generation = NonZeroU64::new(u64_at(r, 8)).ok_or(LeafError::InvalidLeaf)?;
+    let key = key(revision);
+    let len = u32::from_le_bytes(r[24..28].try_into().unwrap());
+    let allocation_ok = if is_external(offset, &key) {
+        (revision.get()..=parent_revision).contains(&allocation_generation.get())
+    } else {
+        allocation_generation == NonZeroU64::MIN || allocation_generation == revision
+    };
+    if revision.get() > parent_revision
+        || len > MAX_PAYLOAD as u32
+        || !allocation_ok
+        || r[28..32] != kind_code(key.kind).to_le_bytes()
+    {
+        return Err(LeafError::InvalidLeaf);
+    }
+    Ok(Edge {
+        offset,
+        allocation_generation,
+        frame: FrameRef {
+            key,
+            payload_len: len,
+            digest: r[32..64].try_into().unwrap(),
+        },
+    })
+}
+
+pub const fn kind_code(kind: Kind) -> u32 {
+    match kind {
+        Kind::Data => 1,
+        Kind::Metadata => 2,
+    }
+}

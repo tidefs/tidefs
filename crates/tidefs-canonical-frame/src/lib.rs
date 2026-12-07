@@ -5,7 +5,10 @@
 //! Immutable storage frames, format 1. A verified frame is not a storage receipt.
 //! A reader must get the expected reference from an independently trusted manifest.
 
+pub mod fs_graph;
+pub mod leaf_wire;
 pub mod member_label;
+pub mod namespace_wire;
 mod pack_count;
 pub use pack_count::pack_frame_count;
 pub mod root_history;
@@ -74,10 +77,5 @@ pub fn verify_with_digest<'a>(
     expected: &FrameRef,
     frame: &'a [u8],
 ) -> Result<(&'a [u8], [u8; 32]), FrameError> {
-    let payload = wire::payload(frame, expected.key, expected.payload_len)?;
-    let actual = *blake3::hash(frame).as_bytes();
-    if actual != expected.digest {
-        return Err(FrameError::DigestMismatch);
-    }
-    Ok((payload, actual))
+    wire::verify_with_hash(expected, frame, |bytes| *blake3::hash(bytes).as_bytes())
 }
