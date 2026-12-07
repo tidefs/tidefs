@@ -595,6 +595,13 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
+Session three is implementing the allocator transition: the raw checkpoint
+chooses a writable range outside all inputs to the previous selection, and
+both selectors must durably move before the owner can append there. The first
+exercise will repeatedly allocate from physical gaps without moving retained
+payloads. This does not claim semantic retirement of ordinary volume chunks
+or change named-volume FLUSH publication.
+
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
 Replay stops at a stale record or a PUT missing its matching footer on the
