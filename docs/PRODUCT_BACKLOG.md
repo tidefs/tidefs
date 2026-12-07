@@ -187,6 +187,17 @@ next iteration, use a fixed real-archive slice on both filesystems; record
 its hash and entry count and keep its modes and links. Move back to the full
 archive only when the shorter runs justify it.
 
+A 5,198-entry slice of Linux 7.0 `tools/testing/selftests` reproduced the
+write-side gap. Installed FUSE candidate `c97f130f` and OpenZFS both matched
+all names, modes, link targets, and 25,128,021 file bytes twice after clean
+export and reopen. Both used two thick 1 GiB loop members on Linux
+`7.0.0-44-generic`, with atime off and the same explicit file and directory
+syncs. Extract plus sync took 391.77 s on TideFS and 2.22 s on OpenZFS.
+Archive SHA-256: `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b`.
+This was one diagnostic pair with builds running, not a matched acceptance
+run, release-package result, or power cut. Repeat on the integrated package
+with an idle guest before retrying the full archive.
+
 Compare extraction plus explicit syncs, then report first and warm readback
 and reopen separately. Bracket a candidate with reference runs when feasible.
 Keep cache conditioning and the pre-cut workload the same. A normal OpenZFS
