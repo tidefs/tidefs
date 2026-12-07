@@ -1998,6 +1998,7 @@ pub enum LivePoolAdminCommand {
     SnapshotRollback,
     SnapshotExtract,
     SnapshotScrub,
+    SnapshotGet,
     SnapshotSend,
     PerformanceAdmissionSnapshot,
     DeviceStatus,
@@ -2079,6 +2080,7 @@ const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
     ),
     (LivePoolAdminCommand::SnapshotExtract, "snapshot", "extract"),
     (LivePoolAdminCommand::SnapshotScrub, "snapshot", "scrub"),
+    (LivePoolAdminCommand::SnapshotGet, "snapshot", "get"),
     (LivePoolAdminCommand::SnapshotSend, "snapshot", "send"),
     (
         LivePoolAdminCommand::PerformanceAdmissionSnapshot,

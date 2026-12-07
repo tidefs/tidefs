@@ -1512,6 +1512,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::SnapshotList
             | LivePoolAdminCommand::SnapshotHolds
             | LivePoolAdminCommand::SnapshotScrub
+            | LivePoolAdminCommand::SnapshotGet
             | LivePoolAdminCommand::DeviceStatus
             | LivePoolAdminCommand::DeviceGet
             | LivePoolAdminCommand::DeviceOffline
@@ -3972,6 +3973,13 @@ impl SharedPoolDatasetOwner {
             }
             LivePoolAdminCommand::PoolScrub => self.live_pool_scrub(&request.pool, wants_json),
             LivePoolAdminCommand::PoolRepair => self.live_pool_repair(&request.pool, wants_json),
+            LivePoolAdminCommand::SnapshotGet => {
+                let (target, property) = match (live_admin_arg(&args, "target"), live_admin_arg(&args, "property")) {
+                    (Ok(target), Ok(property)) => (target, property),
+                    (Err(error), _) | (_, Err(error)) => return live_admin_error(2, error),
+                };
+                crate::operator_properties::snapshot_report(self.borrow().pool_runtime(), request, target, property)
+            }
             LivePoolAdminCommand::DeviceGet => {
                 let (member, property) = match (live_admin_arg(&args, "member"), live_admin_arg(&args, "property")) {
                     (Ok(member), Ok(property)) => (member, property),

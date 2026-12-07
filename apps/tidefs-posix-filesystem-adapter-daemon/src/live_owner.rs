@@ -1135,7 +1135,7 @@ fn dispatch_request(
         | LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
             delegate_admin_request(&request, admin)
         }
-        LivePoolAdminCommand::DeviceGet => match admin {
+        LivePoolAdminCommand::DeviceGet | LivePoolAdminCommand::SnapshotGet => match admin {
             LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.handle_live_pool_owner_admin_request(&request),
             #[cfg(feature = "block-volume")]
             LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
@@ -1765,7 +1765,7 @@ fn validate_request_pool_identity(
     }
     if matches!(
         request.command,
-        LivePoolAdminCommand::DatasetDefrag | LivePoolAdminCommand::SnapshotScrub
+        LivePoolAdminCommand::DatasetDefrag | LivePoolAdminCommand::SnapshotScrub | LivePoolAdminCommand::SnapshotGet
     ) && request.pool_uuid.is_none()
     {
         let (command, operation) = request.command.parts();
@@ -1913,6 +1913,16 @@ fn standalone_block_admin_request(
         }
     }
     match request.command {
+        LivePoolAdminCommand::SnapshotGet => {
+            let (target, property) = match (
+                required_request_arg_str(&request.args, "target"),
+                required_request_arg_str(&request.args, "property"),
+            ) {
+                (Ok(target), Ok(property)) => (target, property),
+                (Err(error), _) | (_, Err(error)) => return live_admin_typed_error(error),
+            };
+            tidefs_local_filesystem::operator_properties::snapshot_report(&runtime, request, target, property)
+        }
         LivePoolAdminCommand::DeviceGet => {
             let (member, property) = match (
                 required_request_arg_str(&request.args, "member"),

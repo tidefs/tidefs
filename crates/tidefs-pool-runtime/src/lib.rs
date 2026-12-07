@@ -1312,6 +1312,15 @@ impl PoolRuntime {
         ))
     }
 
+    /// Inspect one named committed volume snapshot and its captured geometry.
+    pub fn volume_snapshot_summary_at(&self, path: &str) -> Result<VolumeSnapshotSummary> {
+        let id = self.root.catalog.snapshot_lookup(path)?;
+        let root = self.load_snapshot_root(id)?;
+        let reference = *self.root.dataset_roots.get(&id).ok_or(PoolRuntimeError::MissingRoot(id))?;
+        let (source, volume) = self.validate_volume_snapshot(path, reference, &root)?;
+        Ok(volume_snapshot_summary(path, id, &source, &root, &volume))
+    }
+
     /// List checksum-validated Pool volume snapshots in catalog order.
     ///
     /// Filesystem snapshot roots use their existing filesystem encoding and

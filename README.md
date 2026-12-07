@@ -257,6 +257,10 @@ read-only measurements. Replace `all` with a property name (for example,
 `null` for unavailable measurements. An unmounted filesystem does not
 borrow usage from the mounted pool root.
 
+Use `tidefsctl snap get tank/home@backup all` for a committed snapshot's
+source identity and generations. A volume snapshot also reports its captured
+capacity and block size, not the current volume geometry.
+
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
 or exact runtime path. `compression.bytes_in` and `compression.bytes_out`

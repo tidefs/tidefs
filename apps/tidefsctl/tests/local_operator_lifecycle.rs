@@ -199,6 +199,19 @@ fn get_all_projects_configured_and_read_only_properties() {
     assert_eq!(json(ctl().args(["device", "get", &pool.name, locator, "identity.guid"]))["value"], guid);
     let unknown = ctl().args(["device", "get", &pool.name, "ffffffffffffffffffffffffffffffff", "all"]).output().unwrap();
     assert!(!unknown.status.success(), "{unknown:?}");
+    let filesystem_snapshot = format!("{}@retained", pool.name);
+    let volume_snapshot = format!("{}/volume@retained", pool.name);
+    success(ctl().args(["snap", "mk", &filesystem_snapshot]).output().unwrap());
+    success(ctl().args(["snap", "mk", &volume_snapshot]).output().unwrap());
+    let fs_snap = json(ctl().args(["snap", "get", &filesystem_snapshot, "all"]));
+    assert_eq!(row(&fs_snap, "snapshot.source")["value"], pool.name);
+    assert_eq!(row(&fs_snap, "snapshot.source_type")["value"], "filesystem");
+    let vol_snap = json(ctl().args(["snap", "get", &volume_snapshot, "all"]));
+    assert_eq!(row(&vol_snap, "space.capacity")["value"], 1 << 20);
+    assert_eq!(row(&vol_snap, "snapshot.source_type")["value"], "volume");
+    let wrong = format!("{}/child@retained", pool.name);
+    let refused = ctl().args(["snap", "get", &wrong, "all"]).output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
     pool.export();
 }
 

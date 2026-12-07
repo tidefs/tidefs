@@ -125,6 +125,8 @@ pub enum SnapshotCommand {
     /// List snapshots through a live owner or on explicit local devices
     #[command(visible_alias = "ls")]
     List(SnapshotListArgs),
+    /// Read properties of one committed filesystem or volume snapshot
+    Get(SnapshotGetArgs),
     /// Manage writable local volume clones from canonical snapshots
     Clone(SnapshotCloneArgs),
     /// Manage lightweight local snapshot bookmarks
@@ -778,6 +780,17 @@ pub struct SnapshotScrubArgs {
     json: bool,
 }
 
+#[derive(Args, Debug)]
+pub struct SnapshotGetArgs {
+    /// <pool>@<snapshot> or <pool>/<dataset>@<snapshot>
+    target: NamedSnapshotTarget,
+    /// Property name or `all`
+    property: String,
+    /// Emit exact machine-readable values
+    #[arg(long)]
+    json: bool,
+}
+
 /// Dispatch the snapshot subcommand.
 pub fn handle_snapshot(cmd: SnapshotCommand) {
     match cmd {
@@ -798,6 +811,15 @@ pub fn handle_snapshot(cmd: SnapshotCommand) {
         SnapshotCommand::Rollback(args) => handle_rollback(args),
         SnapshotCommand::Export(args) => handle_export(args),
         SnapshotCommand::Extract(args) => handle_extract(args),
+        SnapshotCommand::Get(args) => {
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                "snapshot", "get", &args.target.pool, args.json,
+                super::live_owner::live_admin_args([
+                    ("target", LivePoolAdminArg::String(args.target.target)),
+                    ("property", LivePoolAdminArg::String(args.property)),
+                ]),
+            )
+        }
         SnapshotCommand::Scrub(args) => {
             super::live_owner::route_unique_reachable_owner_with_format_and_args(
                 "snapshot",
@@ -3007,7 +3029,8 @@ mod tests {
             | SnapshotCommand::Rollback(_)
             | SnapshotCommand::Export(_)
             | SnapshotCommand::Extract(_)
-            | SnapshotCommand::Scrub(_) => {
+            | SnapshotCommand::Scrub(_)
+            | SnapshotCommand::Get(_) => {
                 panic!("expected destroy command")
             }
             #[cfg(feature = "replication-io")]

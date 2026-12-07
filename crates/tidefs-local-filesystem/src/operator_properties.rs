@@ -285,3 +285,53 @@ fn add_compression(rows: &mut PropertyRows, property: &str, values: Option<(u64,
     rows.measured(property, COMPRESSION_IO[0], PropertyType::Size, values.map(|(input, _)| PropertyValue::Size(input)), source);
     rows.measured(property, COMPRESSION_IO[1], PropertyType::Size, values.map(|(_, output)| PropertyValue::Size(output)), source);
 }
+
+pub fn snapshot_report(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    request: &tidefs_vfs_engine::LivePoolAdminRequest,
+    target: &str,
+    property: &str,
+) -> LivePoolAdminResponse {
+    use tidefs_pool_runtime::DatasetRootKind;
+    use PropertyType::{Size, String as Text, U64};
+    let rows = (|| -> Result<PropertyRows, String> {
+        let (source_path, snapshot) = target.rsplit_once('@').ok_or_else(|| "expected a named snapshot".to_string())?;
+        if source_path.is_empty() || source_path.contains('@') || snapshot.is_empty() || snapshot.contains('/') {
+            return Err("expected one source and one snapshot".into());
+        }
+        let catalog = runtime.dataset_catalog();
+        let id = catalog.snapshot_lookup(target).map_err(|error| error.to_string())?;
+        let source_id = catalog.lookup(source_path).map_err(|error| error.to_string())?;
+        let source_type = catalog.dataset_type(source_path).map_err(|error| error.to_string())?;
+        let root = runtime.load_snapshot_root(id).map_err(|error| error.to_string())?;
+        if root.source_reference.dataset_id != source_id {
+            return Err("captured source does not match the catalog identity".into());
+        }
+        let kind = match (source_type, root.source_reference.kind) {
+            (DatasetType::Filesystem, DatasetRootKind::Filesystem) => "filesystem",
+            (DatasetType::Volume, DatasetRootKind::Volume) => "volume",
+            _ => return Err("captured source has the wrong dataset type".into()),
+        };
+        let mut rows = PropertyRows::default();
+        for (name, ty, value) in [
+            ("identity.guid", Text, PropertyValue::String(id.to_string())),
+            ("snapshot.source", Text, PropertyValue::String(tidefs_dataset_lifecycle::qualified_dataset_name(&request.pool, source_path))),
+            ("snapshot.source_guid", Text, PropertyValue::String(source_id.to_string())),
+            ("snapshot.source_type", Text, PropertyValue::String(kind.to_string())),
+            ("snapshot.source_generation", U64, PropertyValue::U64(root.source_reference.semantic_generation)),
+            ("state.generation", U64, PropertyValue::U64(root.snapshot_generation)),
+        ] {
+            rows.measured(property, name, ty, Some(value), "committed-snapshot");
+        }
+        if kind == "volume" && VOLUME_GEOMETRY.iter().any(|name| PropertyRows::wants(property, name)) {
+            let summary = runtime.volume_snapshot_summary_at(target).map_err(|error| error.to_string())?;
+            rows.measured(property, VOLUME_GEOMETRY[0], Size, Some(PropertyValue::Size(summary.geometry.capacity_bytes)), "committed-snapshot");
+            rows.measured(property, VOLUME_GEOMETRY[1], Size, Some(PropertyValue::Size(summary.geometry.block_size_bytes.into())), "committed-snapshot");
+        }
+        Ok(rows)
+    })();
+    match rows {
+        Ok(rows) => rows.render(&request.pool, target, "snapshot", property, request.output.wants_json(), request.byte_units),
+        Err(error) => LivePoolAdminResponse::error(1, format!("snapshot get: '{target}': {error}")),
+    }
+}
