@@ -9,6 +9,9 @@
 //! reopen selects either the previous complete composition or its complete
 //! successor.
 
+mod pending_payload;
+use pending_payload::{PayloadClaim, PendingPayload};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -30,6 +33,7 @@ const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 const POOL_ROOT_VERSION: u16 = 2;
 const VOLUME_ROOT_MAGIC: &[u8; 8] = b"TFSVOL02";
 const VOLUME_ROOT_VERSION: u16 = 2;
+const VOLUME_ROOT_PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 1 + 64;
 const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
 const SNAPSHOT_ROOT_VERSION: u16 = 2;
 const VOLUME_MAP_MAGIC: &[u8; 8] = b"TFSVMAP1";
@@ -431,6 +435,8 @@ pub struct PoolRuntime {
     external_mutation_deadline: Option<ExternalMutationDeadline>,
     last_volume_reclaim: VolumeReclaimOutcome,
     active_volume_exports: Arc<ActiveVolumeExports>,
+    pending_payload: Arc<PendingPayload>,
+    canonical_root_len: u64,
 }
 
 impl PoolRuntime {
@@ -453,7 +459,9 @@ impl PoolRuntime {
         for reference in root.dataset_roots.values().copied() {
             let _ = load_immutable_object(&pool, reference)?;
         }
+        let canonical_root_len = encode_pool_root(&root).len() as u64;
         let mut runtime = Self {
+            canonical_root_len,
             pool,
             root,
             pending_metadata: None,
@@ -463,6 +471,7 @@ impl PoolRuntime {
             external_mutation_deadline: None,
             last_volume_reclaim: VolumeReclaimOutcome::default(),
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
+            pending_payload: Arc::default(),
         };
         runtime.root.catalog.validate_published_lineage()?;
         runtime.validate_snapshot_roots()?;
@@ -720,30 +729,40 @@ impl PoolRuntime {
         })
     }
 
-    /// Refuse a physical allocation against the same Pool that will perform
-    /// it. The shared mounted owner serializes callers, so no parallel
-    /// reservation counter is needed between this check and the bounded Pool
-    /// operation. The Pool write path remains the final exact allocator gate.
+    /// Charge an immediate operation against capacity not already held by dirty datasets.
+    /// Immutable data, map metadata and media placement still use the real allocator.
     pub fn ensure_physical_capacity(&self, requested_bytes: u64) -> Result<()> {
-        let capacity = self.physical_capacity()?;
-        if requested_bytes == 0 {
+        self.check_payload_capacity(
+            requested_bytes,
+            self.pending_payload.total(),
+            requested_bytes,
+        )
+    }
+
+    fn check_payload_capacity(
+        &self,
+        data_bytes: u64,
+        other_claims: u64,
+        request: u64,
+    ) -> Result<()> {
+        if data_bytes == 0 {
             return Ok(());
         }
-        if requested_bytes > capacity.available_bytes {
-            return Err(PoolRuntimeError::PhysicalNoSpace {
-                requested_bytes,
-                available_bytes: capacity.available_bytes,
-            });
+        let capacity = self.physical_capacity()?;
+        let available = capacity.available_bytes.saturating_sub(other_claims);
+        let no_space = || PoolRuntimeError::PhysicalNoSpace {
+            requested_bytes: request,
+            available_bytes: available,
+        };
+        if data_bytes > available {
+            return Err(no_space());
         }
         match self
             .pool
-            .check_write_admission(DeviceIoClass::Data, requested_bytes)
+            .check_write_admission(DeviceIoClass::Data, other_claims + data_bytes)
         {
             Ok(()) => Ok(()),
-            Err(StoreError::NoSpace) => Err(PoolRuntimeError::PhysicalNoSpace {
-                requested_bytes,
-                available_bytes: capacity.available_bytes,
-            }),
+            Err(StoreError::NoSpace) => Err(no_space()),
             Err(error) => Err(PoolRuntimeError::Store(error)),
         }
     }
@@ -1571,6 +1590,8 @@ impl PoolRuntime {
             root,
             dirty_chunks: BTreeMap::new(),
             export_pin: None,
+            claim: PayloadClaim::new(&self.pending_payload),
+            dirty_payloads: 0,
         })
     }
 
@@ -1903,6 +1924,7 @@ impl PoolRuntime {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
+        self.canonical_root_len = bytes.len() as u64;
         self.root = next;
         Ok(())
     }
@@ -2217,6 +2239,8 @@ pub struct PoolVolume {
     root: VolumeRoot,
     dirty_chunks: BTreeMap<u64, Option<Vec<u8>>>,
     export_pin: Option<VolumeExportPin>,
+    claim: PayloadClaim,
+    dirty_payloads: u64,
 }
 
 impl PoolVolume {
@@ -2282,28 +2306,10 @@ impl PoolVolume {
         let block_count =
             u64::try_from(payload.len() / block_size).map_err(|_| PoolRuntimeError::Bounds)?;
         self.check_range(start_block, block_count)?;
-        runtime.ensure_physical_capacity(
-            u64::try_from(payload.len()).map_err(|_| PoolRuntimeError::Bounds)?,
-        )?;
-        let byte_offset = usize::try_from(start_block)
-            .ok()
-            .and_then(|block| block.checked_mul(block_size))
+        let offset = start_block
+            .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
-        let mut copied = 0usize;
-        while copied < payload.len() {
-            let absolute = byte_offset
-                .checked_add(copied)
-                .ok_or(PoolRuntimeError::Bounds)?;
-            let chunk_index = u64::try_from(absolute / VOLUME_CHUNK_SIZE)
-                .map_err(|_| PoolRuntimeError::Bounds)?;
-            let within = absolute % VOLUME_CHUNK_SIZE;
-            let take = (VOLUME_CHUNK_SIZE - within).min(payload.len() - copied);
-            let chunk = self.chunk_for_mutation(runtime, chunk_index)?;
-            chunk[within..within + take].copy_from_slice(&payload[copied..copied + take]);
-            copied += take;
-        }
-        self.drop_all_zero_dirty_chunks();
-        Ok(())
+        self.edit_range(runtime, offset, payload.len(), Some(payload))
     }
 
     pub fn zero_blocks(
@@ -2314,35 +2320,160 @@ impl PoolVolume {
     ) -> Result<()> {
         runtime.ensure_external_mutation_authority("volume zero or discard")?;
         self.check_range(start_block, block_count)?;
-        let block_size = usize::try_from(self.root.geometry.block_size_bytes)
-            .map_err(|_| PoolRuntimeError::Bounds)?;
-        let byte_offset = usize::try_from(start_block)
-            .ok()
-            .and_then(|block| block.checked_mul(block_size))
+        let size = u64::from(self.root.geometry.block_size_bytes);
+        let offset = start_block
+            .checked_mul(size)
             .ok_or(PoolRuntimeError::Bounds)?;
-        let byte_len = usize::try_from(block_count)
-            .ok()
-            .and_then(|count| count.checked_mul(block_size))
-            .ok_or(PoolRuntimeError::Bounds)?;
-        let mut cleared = 0usize;
-        while cleared < byte_len {
-            let absolute = byte_offset
-                .checked_add(cleared)
-                .ok_or(PoolRuntimeError::Bounds)?;
-            let chunk_index = u64::try_from(absolute / VOLUME_CHUNK_SIZE)
-                .map_err(|_| PoolRuntimeError::Bounds)?;
-            let within = absolute % VOLUME_CHUNK_SIZE;
-            let take = (VOLUME_CHUNK_SIZE - within).min(byte_len - cleared);
-            if within == 0 && take == VOLUME_CHUNK_SIZE {
-                self.dirty_chunks.insert(chunk_index, None);
-            } else {
-                let chunk = self.chunk_for_mutation(runtime, chunk_index)?;
-                chunk[within..within + take].fill(0);
-            }
-            cleared += take;
+        let len = usize::try_from(
+            block_count
+                .checked_mul(size)
+                .ok_or(PoolRuntimeError::Bounds)?,
+        )
+        .map_err(|_| PoolRuntimeError::Bounds)?;
+        self.edit_range(runtime, offset, len, None)
+    }
+
+    /// Authenticate old bytes and calculate the charge before changing any visible byte.
+    /// The plan only owns buffers for newly touched chunks, never copies resident dirty chunks.
+    fn edit_range(
+        &mut self,
+        runtime: &PoolRuntime,
+        offset: u64,
+        len: usize,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        if len == 0 {
+            return Ok(());
         }
-        self.drop_all_zero_dirty_chunks();
+        let chunk = VOLUME_CHUNK_SIZE as u64;
+        let end = offset
+            .checked_add(u64::try_from(len).map_err(|_| PoolRuntimeError::Bounds)?)
+            .ok_or(PoolRuntimeError::Bounds)?;
+        // A submission touching one chunk needs no heap allocation for a plan.
+        let mut first = None;
+        let mut rest = Vec::new();
+        let mut payloads = self.dirty_payloads;
+        let mut paths = self.dirty_chunks.len() as u64;
+        let mut pos = offset;
+        while pos < end {
+            let index = pos / chunk;
+            let within = (pos % chunk) as usize;
+            let take = (end - pos).min(chunk - pos % chunk) as usize;
+            let part = (pos - offset) as usize;
+            let incoming = data.map(|d| &d[part..part + take]);
+            let covered_zero = incoming.is_none() && take == VOLUME_CHUNK_SIZE;
+            let dirty = self.dirty_chunks.get(&index);
+            let loaded = if dirty.is_none() && !covered_zero {
+                load_volume_chunk(runtime.pool(), self.dataset_id, &self.root, index)?
+            } else {
+                None
+            };
+            let old = dirty.and_then(Option::as_deref).or(loaded.as_deref());
+            let keep = incoming.is_some_and(|b| b.iter().any(|&v| v != 0))
+                || (!covered_zero
+                    && old.is_some_and(|b| {
+                        b[..within]
+                            .iter()
+                            .chain(&b[within + take..])
+                            .any(|&v| v != 0)
+                    }));
+            // A hole in a never-populated volume needs no map edit. Reverting
+            // our own dirty bytes to that hole releases its entire debit.
+            let needs_path = if keep {
+                true
+            } else if self.root.map_root.is_none() {
+                false
+            } else if dirty.is_none() && !covered_zero {
+                loaded.is_some()
+            } else {
+                lookup_volume_map(runtime.pool(), self.dataset_id, self.root.map_root, index)?
+                    .is_some()
+            };
+            match (dirty.is_some(), needs_path) {
+                (false, true) => paths = paths.checked_add(1).ok_or(PoolRuntimeError::Bounds)?,
+                (true, false) => paths = paths.checked_sub(1).ok_or(PoolRuntimeError::Bounds)?,
+                _ => (),
+            }
+            match (dirty.is_some_and(Option::is_some), keep) {
+                (false, true) => {
+                    payloads = payloads.checked_add(1).ok_or(PoolRuntimeError::Bounds)?
+                }
+                (true, false) => {
+                    payloads = payloads.checked_sub(1).ok_or(PoolRuntimeError::Bounds)?
+                }
+                _ => (),
+            }
+            let edit = (index, within, take, incoming, keep, needs_path, loaded);
+            if first.is_none() {
+                first = Some(edit);
+            } else {
+                rest.push(edit);
+            }
+            pos += take as u64;
+        }
+        let next = self.commit_bound(runtime, paths, payloads)?;
+        self.claim.replace(runtime, next, len as u64)?;
+        self.dirty_payloads = payloads;
+        for (index, within, take, incoming, keep, needs_path, loaded) in
+            first.into_iter().chain(rest)
+        {
+            if !needs_path {
+                self.dirty_chunks.remove(&index);
+                continue;
+            }
+            let slot = self.dirty_chunks.entry(index).or_insert(loaded);
+            if !keep {
+                *slot = None;
+                continue;
+            }
+            let bytes = slot.get_or_insert_with(|| vec![0; VOLUME_CHUNK_SIZE]);
+            let dest = &mut bytes[within..within + take];
+            if let Some(src) = incoming {
+                dest.copy_from_slice(src);
+            } else {
+                dest.fill(0);
+            }
+        }
         Ok(())
+    }
+
+    /// Bound the current (one path per edited ordinal) publisher, without a
+    /// scan of the existing volume or the accumulated dirty set. A level can
+    /// never contain more children than are addressable by this geometry.
+    fn commit_bound(&self, runtime: &PoolRuntime, paths: u64, payloads: u64) -> Result<u64> {
+        if paths == 0 {
+            return Ok(0);
+        }
+        let cost = |bytes| {
+            runtime
+                .pool
+                .data_object_append_cost(bytes)
+                .map_err(PoolRuntimeError::Store)
+        };
+        let mut n = self
+            .root
+            .geometry
+            .capacity_bytes
+            .div_ceil(VOLUME_CHUNK_SIZE as u64);
+        let mut per_path = 0u64;
+        for _ in 0..=VOLUME_MAP_ROOT_LEVEL {
+            let children = n.min(256);
+            let size = volume_map_encoded_len(children);
+            per_path = per_path
+                .checked_add(cost(size)?)
+                .ok_or(PoolRuntimeError::Bounds)?;
+            n = n.div_ceil(256);
+        }
+        let chunk_cost = cost(VOLUME_CHUNK_SIZE as u64)?;
+        let volume_root = cost((VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN) as u64)?;
+        let pool_root = cost(runtime.canonical_root_len)?;
+        per_path
+            .checked_mul(paths)
+            .and_then(|p| p.checked_add(payloads.checked_mul(chunk_cost)?))
+            .and_then(|p| p.checked_add(volume_root))
+            .and_then(|p| p.checked_add(pool_root))
+            .ok_or(PoolRuntimeError::Bounds)
     }
 
     /// Commit dirty chunks, immutable map nodes, the volume root, then the
@@ -2350,6 +2481,7 @@ impl PoolVolume {
     /// with the active export is refused before it writes.
     pub fn flush(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
         runtime.ensure_external_mutation_authority("volume flush")?;
+        self.claim.check_owner(runtime, self.dataset_id)?;
         match &self.export_pin {
             Some(pin)
                 if pin.dataset_id == self.dataset_id
@@ -2371,16 +2503,7 @@ impl PoolVolume {
             return Ok(());
         }
 
-        let staged_data_bytes = self
-            .dirty_chunks
-            .values()
-            .try_fold(0_u64, |total, staged| {
-                let bytes = staged
-                    .as_ref()
-                    .map_or(0, |bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-                total.checked_add(bytes).ok_or(PoolRuntimeError::Bounds)
-            })?;
-        runtime.ensure_physical_capacity(staged_data_bytes)?;
+        self.claim.check_flush(runtime)?;
 
         let next_volume_generation = next_generation(self.root.generation)?;
         let mut map_root = self.root.map_root;
@@ -2431,6 +2554,8 @@ impl PoolVolume {
         self.root = next_root;
         self.committed_reference = reference;
         self.dirty_chunks.clear();
+        self.claim.clear();
+        self.dirty_payloads = 0;
         Ok(())
     }
 
@@ -2439,40 +2564,6 @@ impl PoolVolume {
             return Ok(staged.clone());
         }
         load_volume_chunk(runtime.pool(), self.dataset_id, &self.root, chunk_index)
-    }
-
-    fn chunk_for_mutation(
-        &mut self,
-        runtime: &PoolRuntime,
-        chunk_index: u64,
-    ) -> Result<&mut Vec<u8>> {
-        if !self.dirty_chunks.contains_key(&chunk_index) {
-            let bytes =
-                load_volume_chunk(runtime.pool(), self.dataset_id, &self.root, chunk_index)?
-                    .unwrap_or_else(|| vec![0_u8; VOLUME_CHUNK_SIZE]);
-            self.dirty_chunks.insert(chunk_index, Some(bytes));
-        }
-        let staged = self
-            .dirty_chunks
-            .get_mut(&chunk_index)
-            .ok_or(PoolRuntimeError::InvalidVolume("dirty chunk disappeared"))?;
-        if staged.is_none() {
-            *staged = Some(vec![0_u8; VOLUME_CHUNK_SIZE]);
-        }
-        staged.as_mut().ok_or(PoolRuntimeError::InvalidVolume(
-            "dirty chunk is unavailable",
-        ))
-    }
-
-    fn drop_all_zero_dirty_chunks(&mut self) {
-        for staged in self.dirty_chunks.values_mut() {
-            if staged
-                .as_ref()
-                .is_some_and(|bytes| bytes.iter().all(|byte| *byte == 0))
-            {
-                *staged = None;
-            }
-        }
     }
 
     fn check_range(&self, start_block: u64, block_count: u64) -> Result<()> {
@@ -3219,11 +3310,12 @@ fn encode_volume_root(root: &VolumeRoot) -> Vec<u8> {
 }
 
 fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
-    const PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 1 + 64;
-    if bytes.len() != PAYLOAD_LEN + CHECKSUM_LEN || &bytes[..8] != VOLUME_ROOT_MAGIC {
+    if bytes.len() != VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN || &bytes[..8] != VOLUME_ROOT_MAGIC {
         return Err(PoolRuntimeError::InvalidVolume("bad volume-root header"));
     }
-    if blake3::hash(&bytes[..PAYLOAD_LEN]).as_bytes() != &bytes[PAYLOAD_LEN..] {
+    if blake3::hash(&bytes[..VOLUME_ROOT_PAYLOAD_LEN]).as_bytes()
+        != &bytes[VOLUME_ROOT_PAYLOAD_LEN..]
+    {
         return Err(PoolRuntimeError::InvalidVolume(
             "volume-root checksum mismatch",
         ));
@@ -3348,8 +3440,12 @@ fn validate_volume_geometry(geometry: VolumeGeometry) -> Result<()> {
     Ok(())
 }
 
+fn volume_map_encoded_len(children: u64) -> u64 {
+    8 + 2 + 1 + 2 + children * (1 + 32 + 32) + CHECKSUM_LEN as u64
+}
+
 fn encode_volume_map_node(node: &VolumeMapNode) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(16 + node.children.len() * 65 + CHECKSUM_LEN);
+    let mut bytes = Vec::with_capacity(volume_map_encoded_len(node.children.len() as u64) as usize);
     bytes.extend_from_slice(VOLUME_MAP_MAGIC);
     bytes.extend_from_slice(&VOLUME_MAP_VERSION.to_le_bytes());
     bytes.push(node.level);

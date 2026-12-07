@@ -930,6 +930,13 @@ const PLACEMENT_RECEIPT_CONTEXT: &str = "TideFS pool placement receipt object ke
 const PLACEMENT_HASH_RING_VNODES_PER_GB: u64 = 16;
 
 impl PlacementReceipt {
+    // V3 prefix and replay prefix (including the seal), followed by each
+    // encoded policy, placement target, and replay target. Both encoder and
+    // admission use this wire geometry.
+    fn wire_size(targets: u64, replay_targets: u64, policy_bytes: u64) -> u64 {
+        106 + 85 + policy_bytes + 55 * targets + 21 * replay_targets
+    }
+
     /// Deterministic object-store subject id for shared rebuild/backfill models.
     ///
     /// Local pool receipts carry the full 32-byte object key rather than a
@@ -992,8 +999,12 @@ impl PlacementReceipt {
             });
         }
 
-        let mut out =
-            Vec::with_capacity(194 + self.targets.len() * 55 + replay_receipt.targets.len() * 21);
+        let wire_size = Self::wire_size(
+            self.targets.len() as u64,
+            replay_receipt.targets.len() as u64,
+            replay_policy.len() as u64,
+        ) as usize;
+        let mut out = Vec::with_capacity(wire_size);
         out.extend_from_slice(PLACEMENT_RECEIPT_MAGIC_V3);
         out.extend_from_slice(&self.object_key.as_bytes32());
         out.extend_from_slice(&self.epoch.to_le_bytes());
@@ -1026,6 +1037,7 @@ impl PlacementReceipt {
             out.extend_from_slice(&target.stored_digest);
         }
         encode_planner_replay_receipt(&mut out, replay_receipt, &replay_policy);
+        debug_assert_eq!(out.len(), wire_size);
         Ok(out)
     }
 
@@ -7441,7 +7453,9 @@ impl Pool {
         }
         for key in keys {
             if self.pending_deletion_for_subject(class, key).is_some()
-                || self.load_current_placement_receipt_strict(indices, key)?.is_some()
+                || self
+                    .load_current_placement_receipt_strict(indices, key)?
+                    .is_some()
                 || self.logical_raw_payload_visible(indices, key)?
             {
                 return Ok(false);
@@ -11627,7 +11641,8 @@ impl Pool {
             {
                 continue;
             }
-            let Some((capacity, remaining)) = self.devices[idx].store().pool_member_append_capacity()
+            let Some((capacity, remaining)) =
+                self.devices[idx].store().pool_member_append_capacity()
             else {
                 return Ok(None);
             };
@@ -11677,6 +11692,34 @@ impl Pool {
             }
         }
         Ok(())
+    }
+
+    /// One fresh object's append demand in the same logical-byte units as
+    /// `raw_data_append_credit`. Account for every strict receipt copy, even
+    /// when a Data member does not contain one of the object's replicas.
+    /// Per-member placement remains authoritative when writing the records.
+    pub fn data_object_append_cost(&self, len: u64) -> Result<u64> {
+        let policy = self.redundancy_policy();
+        let layout = policy.layout()?;
+        let width = u64::from(policy.target_width());
+        let logical_targets = match policy {
+            PoolRedundancyPolicy::Replicated { .. } => 1,
+            PoolRedundancyPolicy::Erasure { data_shards, .. } => u64::from(data_shards),
+        };
+        let part = match policy {
+            PoolRedundancyPolicy::Replicated { .. } => len,
+            PoolRedundancyPolicy::Erasure { .. } => len.div_ceil(logical_targets).max(1),
+        };
+        let data = LocalObjectStore::checked_record_total_len_u64(part)
+            .checked_mul(width)
+            .ok_or(StoreError::NoSpace)?;
+        let receipt = PlacementReceipt::wire_size(width, width, layout.policy.encoded_len() as u64);
+        let receipts = LocalObjectStore::checked_record_total_len_u64(receipt)
+            .checked_mul(self.class_map.get(IoClass::Data).len() as u64)
+            .ok_or(StoreError::NoSpace)?;
+        data.checked_add(receipts)
+            .and_then(|b| b.div_ceil(width).checked_mul(logical_targets))
+            .ok_or(StoreError::NoSpace)
     }
 
     /// Recompute pool capacity from device geometry after device resize.

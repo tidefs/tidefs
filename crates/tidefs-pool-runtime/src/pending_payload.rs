@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Unpublished dataset payload on one imported pool. These are transient debits,
+//! not allocator receipts, memory limits or durable acknowledgements.
+use super::{DatasetId, PoolRuntime, PoolRuntimeError, Result};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default, Debug)]
+pub(super) struct PendingPayload(Mutex<u64>);
+impl PendingPayload {
+    pub(super) fn total(&self) -> u64 {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+pub(super) struct PayloadClaim {
+    owner: Arc<PendingPayload>,
+    bytes: u64,
+}
+impl PayloadClaim {
+    pub(super) fn new(owner: &Arc<PendingPayload>) -> Self {
+        Self {
+            owner: Arc::clone(owner),
+            bytes: 0,
+        }
+    }
+    pub(super) fn check_owner(&self, runtime: &PoolRuntime, id: DatasetId) -> Result<()> {
+        if Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
+            Ok(())
+        } else {
+            Err(PoolRuntimeError::StaleVolumeHandle(id))
+        }
+    }
+    pub(super) fn replace(&mut self, runtime: &PoolRuntime, next: u64, request: u64) -> Result<()> {
+        if self.bytes == next {
+            return Ok(());
+        }
+        let mut sum = self
+            .owner
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let others = *sum - self.bytes;
+        if next > self.bytes {
+            runtime.check_payload_capacity(next, others, request)?;
+        }
+        *sum = others.checked_add(next).ok_or(PoolRuntimeError::Bounds)?;
+        self.bytes = next;
+        Ok(())
+    }
+    pub(super) fn check_flush(&self, runtime: &PoolRuntime) -> Result<()> {
+        runtime.check_payload_capacity(self.bytes, self.owner.total() - self.bytes, self.bytes)
+    }
+    pub(super) fn clear(&mut self) {
+        if self.bytes != 0 {
+            *self
+                .owner
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) -= self.bytes;
+            self.bytes = 0;
+        }
+    }
+}
+impl Drop for PayloadClaim {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
