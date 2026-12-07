@@ -111,6 +111,11 @@ voter transport and writer reads in `tidefs-pool-log`, and the
 durable-member restart/readback test. Keep the fresh majority barrier;
 this does not cover write persistence costs, local allocation, or RDMA.
 
+**Taken — session nine:** reduce durable clustered 4 KiB write cost in the
+voter journal and its canonical member storage. Preserve the committed prefix
+and exact acknowledged data across interruption. This does not cover voter
+network scheduling, writer reads, or ordinary Pool extent reuse.
+
 Candidate `fcfa7a5d` used a 64 MiB volume on five separate Linux guest
 kernels. The writer returned cleanly after 1,024 distinct direct, synchronous
 4 KiB writes. All three voter kernels were then killed without shutdown. A
