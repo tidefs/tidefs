@@ -399,3 +399,71 @@ fn direct_sync_writes_survive_owner_crash() {
     fs::remove_dir_all(work).unwrap();
     assert!(found.is_empty(), "wrong bytes after owner crash: {found:?}");
 }
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn truncate_regrow_keeps_removed_bytes_zero() {
+    for extend_with_set_len in [false, true] {
+        check_truncate_regrow(extend_with_set_len);
+    }
+}
+
+fn check_truncate_regrow(extend_with_set_len: bool) {
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    const CHUNK: usize = 128 * 1024;
+    const CUT: usize = 8 * CHUNK + 361;
+    const END: usize = 12 * CHUNK + 5;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "truncate-regrow");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let path = pool.mount.join("file");
+    let file = File::create(&path).unwrap();
+    let patch = |expected: &mut Vec<u8>, offset: usize, len: usize, byte: u8| {
+        file.write_all_at(&vec![byte; len], offset as u64).unwrap();
+        expected.resize(expected.len().max(offset + len), 0);
+        expected[offset..offset + len].fill(byte);
+    };
+    let mut expected = Vec::new();
+    patch(&mut expected, 0, 43, 1);
+    file.sync_data().unwrap();
+    patch(&mut expected, CHUNK + 23, 8192, 2);
+    patch(&mut expected, 3 * CHUNK - 777, 18139, 3);
+    patch(&mut expected, 8 * CHUNK + 431, 12327, 4);
+    file.sync_data().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+
+    patch(&mut expected, 13, 9473, 5);
+    patch(&mut expected, 2 * CHUNK + 3312, 77812, 6);
+    patch(&mut expected, 3 * CHUNK - 311, 9363, 7);
+    patch(&mut expected, 8 * CHUNK - 231, 25679, 8);
+    file.set_len(CUT as u64).unwrap();
+    expected.truncate(CUT);
+    if extend_with_set_len {
+        file.set_len(END as u64).unwrap();
+        expected.resize(END, 0);
+    } else {
+        patch(&mut expected, END, 20063, 9);
+    }
+    file.sync_all().unwrap();
+    let live = fs::read(&path).unwrap();
+
+    // Reopen from the acknowledged root; graceful close cannot repair it.
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    drop(file);
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    pool.mount_again(&[]);
+    let recovered = fs::read(&path).unwrap();
+    pool.export();
+
+    for (phase, actual) in [("live", live), ("recovered", recovered)] {
+        assert_eq!(actual.len(), expected.len(), "{phase} length");
+        let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(mismatch, None, "{phase} first mismatching byte");
+    }
+}
