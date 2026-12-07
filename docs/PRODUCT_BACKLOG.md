@@ -1529,11 +1529,20 @@ out and committed withdrawal without a device. Console archive SHA-256:
 The focused Rocq checks passed; this is not the final packaged workload,
 ambiguous issuance fault coverage or physical RNIC qualification.
 
-**Taken — session nine (within #2735):** verify cold canonical RXE reads on
-an already attached ublk reader after cutting the elected voter. Use the
-existing VM carrier, require a surviving majority on the original disks and
-separate committed source/sink returns. No writer recovery, wire protocol,
-Pool format, or member allocation work in this slice.
+The managed clustered block socket now starts its reply deadline after the
+admitted ublk syscall completes. In the baseline leader-cut smoke test, the
+post-election cold read completed in ublk, but the socket closed without
+replying because the dead voter's timeout had spent the socket budget. The
+Linux/RXE candidate (CLI SHA-256
+`2659162ce7fbb82e920aabcce73aeff402b38f4fda77022c73f4edb93fef3fcf`)
+kept the same device open across the elected voter's kernel cut. After the
+surviving pair elected a leader, it fetched a previously unread 4 KiB block
+with bidirectional RoCEv2, verified all eight blocks and returned both read
+grants on that majority. Separate peer-cut, queued withdrawal and orderly
+handoff runs passed on the same CLI. The leader-cut console archive SHA-256
+is `e02d1bfba2bc0011ddb91dbcb5119dea7ea1f936917bfa7a4c6bc8fb9a7ec2cc`.
+This covers reads after election, not availability during lost quorum or
+physical RNICs.
 
 ### Unreleased cutover and removal of unused paths
 

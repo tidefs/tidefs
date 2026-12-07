@@ -78,7 +78,8 @@ static void check(const char *path, uint64_t block, int write) {
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     fault_read = !strcmp(argv[1], "refuse");
-    if (!fault_read && strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
+    int one = !strcmp(argv[1], "read-one");
+    if (!fault_read && !one && strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
@@ -87,6 +88,11 @@ int main(int argc, char **argv) {
     if (fault_read) {
         if (request(path, 1, FIRST) != EIO) return 1;
         puts("CUT-COLD-REFUSED");
+        return 0;
+    }
+    if (one) {
+        check(path, FIRST + count - 1, 0);
+        printf("CUT-EXACT read-one %lu\n", count);
         return 0;
     }
     struct timespec start, done;

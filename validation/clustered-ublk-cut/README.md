@@ -109,3 +109,10 @@ bytes, writes, reads back and returns its grant. For the refusal case, use
 `--rxe-root … --rxe-cut --withdraw`: the immediate writer is refused, then
 a separate writer queues for four seconds and confirms withdrawal while the
 source still retains its grant. No writer device may serve during that wait.
+
+With `--rxe-root`, add `--leader-cut` to kill the elected voter while the
+RXE source and ublk reader stay alive. After a surviving voter confirms a
+fresh majority, the same reader must fetch a previously unread block over
+RXE and verify all written blocks. Both read grants must then return on the
+surviving quorum. This tests reads after a new election, not a read issued
+while no leader is available.

@@ -205,7 +205,7 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if mode in ('source', 'read-cut') else sp.DEVNULL,
+            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if mode in ('source', 'read-cut', 'read-leader-cut') else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
             self.stack.callback(p.stdin.close)
@@ -314,14 +314,47 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
-        for s in votes:
-            if s != first:
-                lab.spawn(s, 'source' if opts.rxe_root and s == source else 'reopen')
+        if opts.leader_cut:
+            # Elect with the two voters that do not host the source. Keep
+            # the source alive when the elected voter's kernel is killed.
+            other = next(s for s in votes if s not in (first, source))
+            lab.spawn(other, 'reopen')
+            lab.wait('majority before source startup', lambda: leader() is not None, 90)
+            elected = leader()
+            lab.spawn(source, 'source')
+        else:
+            for s in votes:
+                if s != first:
+                    lab.spawn(s, 'source' if opts.rxe_root and s == source else 'reopen')
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
-        lab.spawn(6, 'read-cut' if opts.rxe_cut else 'read-handoff' if opts.handoff else 'read',
-                  source if opts.rxe_root else 0)
+        mode = 'read'
+        if opts.rxe_cut:
+            mode = 'read-cut'
+        elif opts.leader_cut:
+            mode = 'read-leader-cut'
+        elif opts.handoff:
+            mode = 'read-handoff'
+        lab.spawn(6, mode, source if opts.rxe_root else 0)
+        if opts.leader_cut:
+            lab.wait('live reader before leader cut', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
+            require(lab.has(6, 'CUT-EXACT read-one 1') and lab.roce[source, 6] and lab.roce[6, source],
+                    'the original reader did not fetch its first block over RXE')
+            require({s for s in votes if lab.has(s, 'confirmed a fresh majority')} == {elected},
+                    'a second voter reported leadership before the cut')
+            lab.take_down(elected, cut=True)
+            print(f'HOST: elected voter {elected} kernel cut; source {source} remains live', flush=True)
+            survivors = set(votes) - {elected}
+            lab.wait('fresh majority after leader cut',
+                     lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
+            before = lab.roce.copy()
+            with lab.vm[6].stdin as commands:
+                commands.write(b'READ-AFTER-ELECTION\n')
+            lab.wait('exact cold block after election', lambda: lab.has(6, f'CUT-EXACT read-one {opts.blocks}'),
+                     30, holders=(6,))
+            require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                    'no cross-kernel RoCEv2 delivered after election')
         if opts.rxe_cut:
             lab.wait('cold read armed', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
@@ -357,7 +390,7 @@ def run(opts, tmp):
                     lab.has(7, f'CUT-EXACT write {opts.blocks + 1} '), 'no queued writer read/write/return')
         else:
             lab.wait('successor', lambda: 6 not in lab.vm, 900, holders=(6,))
-            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, 'CUT-HOLDER-DONE read'),
+            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, f'CUT-HOLDER-DONE {mode}'),
                     'no usable successor evidence')
             if opts.rxe_root:
                 require(lab.roce[source, 6] > 0 and lab.roce[6, source] > 0, 'no bidirectional cross-kernel RoCEv2')
@@ -368,7 +401,9 @@ def run(opts, tmp):
                 require(lab.has(source, 'cluster frame source: grant returned at committed index') and
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
         require(len(lab.boot_ids) == opts.guests + 3, f'missing independent Linux boots: {lab.boot_ids}')
-        if opts.handoff:
+        if opts.leader_cut:
+            print('PASS: live reader recovered exact cold RXE bytes after elected voter kernel loss', flush=True)
+        elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
         elif opts.rxe_cut:
             print('PASS: cold read refused, no RoCEv2 payload forwarded during cut, source retained, competing writer refused',
@@ -389,6 +424,7 @@ def main():
     parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
+    parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
@@ -396,6 +432,8 @@ def main():
     require(not opts.handoff or (opts.rxe_root and not opts.rxe_cut and opts.blocks < 1024),
             '--handoff requires healthy RXE and room for one additional test block')
     require(not opts.withdraw or opts.rxe_cut, '--withdraw requires --rxe-cut')
+    require(not opts.leader_cut or (opts.rxe_root and not opts.rxe_cut and not opts.handoff and opts.blocks >= 2),
+            '--leader-cut requires healthy RXE and at least two blocks')
     opts.guests = 7 if opts.handoff or opts.withdraw else 6
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

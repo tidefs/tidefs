@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut|read-handoff|handoff|withdraw)
+write|probe|read|read-cut|read-leader-cut|read-handoff|handoff|withdraw)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -134,6 +134,13 @@ write|probe|read|read-cut|read-handoff|handoff|withdraw)
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'busy writer gained device or socket'
         echo 'CUT-WRITER-BUSY'
         poweroff -f
+    fi
+    if [ "$mode" = read-leader-cut ]; then
+        consumer read-one "$socket" 1 || { cat /holder.log; fail 'pre-cut exact read'; }
+        echo 'CUT-LEADER-ARM'
+        IFS= read -r action </dev/ttyS0 || fail 'missing post-election read command'
+        [ "$action" = READ-AFTER-ELECTION ] || fail 'invalid post-election read command'
+        consumer read-one "$socket" "$count" || { cat /holder.log; fail 'post-election cold read'; }
     fi
     if [ "$mode" = read-handoff ]; then
         consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
