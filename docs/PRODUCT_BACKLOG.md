@@ -274,6 +274,16 @@ runner time was 230.40 s on TideFS versus 7.69 s on ext4. The runner unmounted
 FUSE, so the wrapper could not verify its final drain and export. This was
 one diagnostic pair, not a matched durability or performance acceptance run.
 
+The namespace-isolated repeat used the same pinned row, kernel, and member
+geometry. The runner could unmount its copy while the operator's mount stayed
+live for `sync -f` and clean export. Both runners and independent witnesses
+passed. On the installed `131bc1fc` candidate, runner plus drain took 196.22 s,
+versus 7.44 s for ext4 RAID1 (26.36×). Close took a further 18.58 s for TideFS
+and 0.03 s for ext4. This single diagnostic pair is far outside the 1.25× row
+limit; it does not qualify performance or replace the alternating series on
+the shipped build. Session four owns the comparison; session eight owns
+healthy FUSE close batching. Keep the final drain and export in the next run.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
@@ -956,7 +966,7 @@ power-loss or full mmap coherency qualification.
 | #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink. Crash/reopen and new durable symlink verified on f90087c6; retain those checks in the combined run. |
 | #2722 | Avoid whole-tree logical capacity projection on every write to an uncapped local pool |
 | #2732 | Avoid whole-namespace quota lineage walks when no directory quotas exist |
-| #2733 | **Taken — session four:** bound the mounted raw intent retirement and publication path; preserve the replay fence on failure. Two unpublished release builds that include member-aware placement (`b21d30ab`) and raw inventories (`ce788b23`) each recovered all 71,601 names and the fsynced sentinel after owner `SIGKILL` and clean export. Longest create: 38.94 s and 23.61 s, respectively, versus 661 s in the historical `f90087c6` reproduction; final directory fsync: 29.63 s and 24.47 s. These are recovery runs, not matched timings. The five checked models assume successful media barriers where stated. Integrate and verify against the new record frontier and Pool checkpoint admission; share the exact metadata witness with session eight. This does not claim cold directory lookup, idle reclaim, full-pool commit admission, or member allocation. |
+| #2733 | Bounded mounted raw intent retirement and publication landed through `5b35d902`. On the preceding installed `131bc1fc` candidate, FUSE refused a damaged selected checkpoint and recovered 12 acknowledged MiB plus the fsynced tail without the superseded descriptor. A whole-guest cut before a replacement Pool-root receipt recovered both prior files, accepted a new file fsync, passed scrub and reopened all three read-only; the previous `8d82c3ad` build returned `EIO` at the first new file fsync under the same cut. That previous build separately reused an online 64 MiB member across 192 MiB of writes and recovered exact live and pinned-snapshot bytes after owner `SIGKILL`. Checked models cover retirement order and replay publication under their stated barrier assumptions. The exact landed package, matched timings, shared admission and sustained reuse gates remain separate. |
 | #2736 | Mounted name lookup no longer copies the selected directory's resident children into the inode cache. On Linux FUSE, three alternating runs on the same fixture compared `9741ad70b14e` with its patched child `edb2397a41ad`. For the first `stat` after each fresh mount, the median of run medians was 363 → 84 µs across eight directories with about 1,024 children each, and 84 → 84 µs for one-child directories. The independent `eab1bb97e645` rebuild verified name and hard-link identity, rename, removal and exact readback after export. See [the lookup validation](../validation/single-name-lookup/). The comparison does not measure source-tree extraction, listing throughput, or OpenZFS parity. |
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | `2bc1992` indexed committed extent-map ownership once per inode during recovery. On the independently built `d0b812efe00f`, the focused ownership and checksum rejection test passed. The installed Linux FUSE CLI recovered 24 sparse files after owner `SIGKILL`: every current byte and retained byte, including holes, matched after writable reopen, and another clean export and read-only reopen preserved current inode IDs, bytes and snapshot scrub. See [the sparse recovery validation](../validation/sparse-extent-reopen/). This does not measure mount speed or simulate hardware power loss. |
