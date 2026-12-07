@@ -7733,6 +7733,27 @@ impl Pool {
         self.get_with_current_receipt_from_indices(class, key, &indices)
     }
 
+    fn rebuild_has_detached_fenced_predecessor(&self, fenced_guid: [u8; 16]) -> bool {
+        self.missing_member_rebuild_only
+            && self.missing_member_rebuild_active
+            && self.read_only
+            && self.replacement_evidence.as_ref().is_some_and(|evidence| {
+                !evidence.old_member_present
+                    && evidence.state.is_active()
+                    && evidence.pool_guid == self.pool_guid
+                    && evidence.old_device_guid == fenced_guid
+                    && evidence.topology_epoch == self.placement_epoch
+                    && self.device_guids.get(evidence.device_index)
+                        == Some(&evidence.new_device_guid)
+                    && self
+                        .durable_device_guids
+                        .get(evidence.device_index)
+                        .is_some_and(|guid| {
+                            *guid == evidence.old_device_guid || *guid == evidence.new_device_guid
+                        })
+            })
+    }
+
     /// Read exact pre-relocation authority during a device lifecycle transition.
     ///
     /// Present removal/replacement may read the attached allocation-fenced
@@ -7759,13 +7780,19 @@ impl Pool {
                 });
             }
         };
-        let fenced_idx = self
+        let Some(fenced_idx) = self
             .device_guids
             .iter()
             .position(|guid| *guid == fenced_guid)
-            .ok_or(StoreError::InvalidOptions {
-                reason: "removal predecessor target is no longer attached",
-            })?;
+        else {
+            return if self.rebuild_has_detached_fenced_predecessor(fenced_guid) {
+                Ok(None)
+            } else {
+                Err(StoreError::InvalidOptions {
+                    reason: "removal predecessor target is no longer attached",
+                })
+            };
+        };
         if !self.class_map.get(class).contains(&fenced_idx) {
             return Ok(None);
         }
