@@ -84,13 +84,13 @@ pub enum PoolCommand {
         /// Exact new member file size in bytes, including both label areas.
         #[arg(long, requires = "canonical_member")]
         member_bytes: Option<u64>,
-        /// Use a new format-2 member permitting live slot reuse; never converts existing files.
+        /// Use a new reclaimable member permitting live slot reuse; never converts existing files.
         #[arg(long, requires = "canonical_member")]
         reclaimable: bool,
-        /// New format-4 member for volumes with an authoritative local pack.
+        /// New single-pack member for volumes with an authoritative local pack.
         #[arg(long, requires = "canonical_member", conflicts_with = "reclaimable")]
         external_volume: bool,
-        /// New format-5 volume member with 2..16 separately addressed local pack slots.
+        /// New pack-bank volume member with 2..16 separately addressed local pack slots.
         #[arg(long,requires="canonical_member",conflicts_with_all=["reclaimable","external_volume"],value_parser=clap::value_parser!(u8).range(2..=16))]
         external_pack_slots: Option<u8>,
     },

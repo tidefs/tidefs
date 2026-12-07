@@ -4,8 +4,8 @@
 
 //! Local member I/O on regular files. Requires exclusive operator custody of the
 //! file and its containing directory: the label checks identity, not ownership.
-//! Formats 2, 4 and 5 permit verified member-slot reuse. Format 4 names one sealed
-//! volume pack; format 5 declares a bounded number of independently pinned slots.
+//! Labels record whether member slots can be reused and how many external pack
+//! slots are configured. These settings are independent of the label version.
 
 mod authority_pack;
 mod command;
@@ -24,6 +24,7 @@ pub use pack::{PackDirectory, PackId, PackTarget, PackedFrame, Retirement as Pac
 pub use pack_service::{PackProgress, PackWorker};
 pub use pool::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
 mod leaf;
+mod member_profile;
 mod mount_space;
 pub use mount_space::MountSpace;
 mod pool;
@@ -258,23 +259,22 @@ impl std::error::Error for Error {
     }
 }
 
-/// On-media format from both verified identity sectors. It describes the member,
+/// Storage profile from both verified identity sectors. It describes the member,
 /// not whether a root is recoverable or any space is immediately available.
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
-#[repr(u16)]
 pub enum MemberFormat {
-    AppendOnly = 1,
-    Reclaimable = 2,
-    ExternalVolume = 4,
-    PackBank = 5,
+    AppendOnly,
+    Reclaimable,
+    ExternalVolume,
+    PackBank,
 }
 impl MemberFormat {
     pub fn name(self) -> &'static str {
         match self {
-            Self::AppendOnly => "canonical-member-v1",
-            Self::Reclaimable => "canonical-member-v2",
-            Self::ExternalVolume => "canonical-member-v4",
-            Self::PackBank => "canonical-member-v5",
+            Self::AppendOnly => "canonical-member-append-only",
+            Self::Reclaimable => "canonical-member-reclaimable",
+            Self::ExternalVolume => "canonical-member-external-pack",
+            Self::PackBank => "canonical-member-pack-bank",
         }
     }
     pub fn supports_reuse(self) -> bool {
@@ -356,8 +356,10 @@ impl Layout {
 fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
     let mut label = [0; FRAME_BYTES];
     label[..8].copy_from_slice(b"TIDEMEM\0");
-    label[8..10].copy_from_slice(&(layout.format as u16).to_le_bytes());
-    label[10] = layout.bank_slots;
+    label[8..16].copy_from_slice(&member_profile::encode(
+        layout.format.supports_reuse(),
+        layout.pack_slots(),
+    ));
     label[16..32].copy_from_slice(&id.pool);
     label[32..48].copy_from_slice(&id.member);
     label[48..56].copy_from_slice(&layout.size.to_le_bytes());
@@ -379,12 +381,12 @@ fn read_labels(
     });
     // Re-encode even during discovery: two identical sectors need not be
     // valid labels, belong to this format, or describe the opened file size.
-    layout.format = match u16::from_le_bytes(bytes[8..10].try_into().unwrap()) {
-        1 => MemberFormat::AppendOnly,
-        2 => MemberFormat::Reclaimable,
-        4 => MemberFormat::ExternalVolume,
-        5 if (2..=authority_pack::MAX_SLOTS).contains(&bytes[10]) => {
-            layout.bank_slots = bytes[10];
+    layout.format = match member_profile::decode(bytes[8..16].try_into().unwrap()) {
+        Some((false, 0)) => MemberFormat::AppendOnly,
+        Some((true, 0)) => MemberFormat::Reclaimable,
+        Some((true, 1)) => MemberFormat::ExternalVolume,
+        Some((true, slots)) => {
+            layout.bank_slots = slots;
             MemberFormat::PackBank
         }
         _ => return Err(Error::LabelMismatch { offset: 0 }),
@@ -535,7 +537,7 @@ impl MemberReader {
 }
 
 /// Exclusive writer. New allocations append unless the owner has marked a free
-/// prefix slot on a format-2 member. Initialization never formats an existing file.
+/// prefix slot on a reclaimable member. Initialization never formats an existing file.
 pub struct FreshMember {
     recycled: Vec<u64>,
     spent_at: Option<RootStamp>,

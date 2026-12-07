@@ -126,10 +126,17 @@ or bypass a failed binding check. Detach counts used remote frames and unused
 or failed probes separately. `RemoteRead.v` emits the response and completion
 guards; it assumes the canonical frame verifier and the writer’s root checks.
 
-### Live member-slot reuse (userspace, format 2)
+All canonical members use the same identity-label encoding. Both checksummed
+copies record whether member slots may be reused and the number of external
+pack slots: zero for member-only storage, one for a single pack, or 2–16 for a
+bank. Append-only members cannot have external slots. These are configuration
+choices, not on-disk version numbers. Unknown settings or disagreeing labels
+refuse import.
+
+### Live member-slot reuse (userspace, reclaimable members)
 
 `pool create --canonical-member … --member-bytes … --file-devices --reclaimable`
-creates a **new** format-2 member. Omitting `--reclaimable` still creates the
+creates a **new** reclaimable member. Omitting `--reclaimable` still creates the
 append-only format. There is no in-place conversion. Both identity sectors must
 agree. Neither format identification nor a free-space report grants a slot.
 
@@ -144,14 +151,14 @@ does not rewind the append frontier. Unknown I/O or Join completion fences the
 writer. This step reuses fixed-size member slots; it does not shrink the member
 file or extend its address space.
 
-On a format-2 canonical block export, a preflight space refusal now wakes a
+On a reclaimable canonical block export, a preflight space refusal now wakes a
 node-local background job. **The write still fails with ENOSPC.** Only a new
 client request can commit. The job takes the retained-address set from the
 failed transaction’s ordinary verified walk and scans at most 16 candidate
 addresses per dispatch, aiming for up to 64 free slots. The scan does no disk
 I/O. That budget does not bound the foreground verification walk or host I/O
 latency. There is one pending scan and one wake per writer; repeated requests
-at the same cut do not queue more work. Format 1 and read-only exports do not
+at the same cut do not queue more work. Append-only and read-only exports do not
 start this job.
 
 Before installing a complete scan, the writer checks the exact incarnation,
@@ -171,7 +178,7 @@ Pause stops new scan dispatches. Cancel discards a provisional scan and leaves
 the job paused; it does not revoke slots the writer has already verified. A
 failed foreground request stays failed. After resume, retry it explicitly.
 A busy writer refuses a control request rather than delaying I/O. Status on
-a format-1 writer reports `disabled`; its append-only behavior is unchanged.
+a append-only writer reports `disabled`; its append-only behavior is unchanged.
 These controls do not manage auxiliary pack copies or cluster jobs. Native-kernel
 reuse and cluster handoff remain separate integration steps.
 
@@ -233,7 +240,7 @@ tidefsctl block snapshot SNAPSHOT_ID --socket SOCKET --instance INSTANCE \
 This captures exactly the acknowledged generation. The serving writer
 publishes the snapshot in the next generation; no attachment is reopened.
 A competing write or a replaced attachment makes the request stale. A space
-refusal on format 2 requests a bounded scan but does **not** queue the snapshot.
+refusal on a reclaimable member requests a bounded scan but does **not** queue the snapshot.
 Inspect status and retry explicitly. A timeout is not a refusal: check whether
 the snapshot was published before retrying. Capture does not freeze a guest
 or flush data still buffered in an application.
@@ -263,18 +270,18 @@ are not part of this path.
 ### Read a volume that depends on a sealed local pack
 
 On Linux, `block guest-read-only` accepts `--authoritative-pack-dir DIR` for a
-format-4 member. Supply an operator-owned directory on a supported local
+single-pack member. Supply an operator-owned directory on a supported local
 filesystem containing `tidefs-authority-1.tpack`, a permanent two-page pack
 protected by fs-verity. The backend holds shared locks on the member and the
 directory and keeps the verified pack inode open until the VMM disconnects.
-A format-4 external volume row selects the frame by its canonical identity,
+A single-pack volume row selects the frame by its canonical identity,
 length and digest. An absent, unsealed, foreign or damaged pack refuses the
 export; it is not a hole and the reader does not try the old member address.
-Older formats do not accept this option. This read path does not provision,
+Members without external slots do not accept this option. This read path does not provision,
 relocate, repair, retire or grant space. Do not substitute an auxiliary pack
 copy or an S3 mirror for the authoritative file.
 
-`block guest-writable` can take over an existing format-4 volume with the same
+`block guest-writable` can take over an existing single-pack volume with the same
 `--authoritative-pack-dir` and a required `--expected-root-digest`. The writer
 locks the member and pack directory exclusively, opens the pack inode read-only,
 and syncs that inode and its directory. It verifies both retained roots, the
@@ -283,13 +290,13 @@ any descriptor. Foreground writes publish through the member writer. Its node
 cleaner can reuse dead **member** slots; it cannot overwrite or retire the
 sealed pack. No file is created in the pack directory. Generic offline import,
 repair, and writable exports without explicit pack custody remain unavailable
-for format 4. A cooperating local filesystem and operator custody of directory
+for a single-pack member. A cooperating local filesystem and operator custody of directory
 names remain prerequisites; this is not cluster fencing.
 
 ### Publish the first authoritative volume pack from a live ublk writer
 
 On Linux, use `pool create --external-volume` with the usual canonical member,
-file-device and size arguments. This creates a new format-4 member; it does not
+file-device and size arguments. This creates a new single-pack member; it does not
 convert an existing pool. Use `volume create` with `--authoritative-pack-dir`
 and the pool creation receipt's `--expected-root-digest`. The pack directory
 must already exist on a local fs-verity-capable filesystem and be under the
@@ -352,9 +359,9 @@ placement authority, or a physical-media power-loss guarantee.
 ### Keep one volume pack pinned while replacing another
 
 For a new pool, use `pool create --external-pack-slots N` **instead of**
-`--external-volume`. Choose 2 through 16 slots. Both format-5 member labels
-record the count; it cannot be changed by adding or renaming files. Format 4
-keeps its existing name and single-slot behavior. Use the same private
+`--external-volume`. Choose 2 through 16 slots. Both pack-bank member labels
+record the count; it cannot be changed by adding or renaming files. A single-pack member
+keeps its fixed pack name and single-slot behavior. Use the same private
 `--authoritative-pack-dir`, pinned volume creation and writable ublk attachment
 described above. Do not share that directory with another member or member copy.
 
@@ -373,7 +380,7 @@ the correct bytes are elsewhere in the directory. Copy the member and all
 referenced slots together for recovery. To group frames, add `--pack-frames N` to a `block reclaim compact-one` or
 `recycle-one` request, with the current attachment token. Choose 2 through 17
 frames (at most 72 KiB including the header). This applies only to the current
-request, on a format-5 member; older single-frame packs remain readable.
+request, on a pack-bank member; older single-frame packs remain readable.
 
 Each job commits **one** changed mapping. Extra frames copied into the same
 sealed inode are not new placements until a later job publishes their mappings.

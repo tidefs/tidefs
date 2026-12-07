@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Single-member, bounded leaf profile. Format 1 appends; format 2 can reuse
+//! Single-member, bounded leaf profile. Append-only members grow at the frontier; reclaimable members can reuse
 //! verified unreferenced slots. Immutable volume snapshots are lifecycle roots, not intents.
 use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
 use crate::receipt::JoinedMember;
@@ -889,7 +889,7 @@ impl LocalPool {
         size: u64,
         slots: u8,
     ) -> Result<Self, Error> {
-        if !(2..=crate::authority_pack::MAX_SLOTS).contains(&slots) {
+        if !(2..=crate::member_profile::MAX_SLOTS).contains(&slots) {
             return Err(Error::InvalidCapacity);
         }
         let mut layout = super::Layout::new(size)?;

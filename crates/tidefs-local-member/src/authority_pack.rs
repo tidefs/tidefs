@@ -4,7 +4,6 @@ use super::*;
 use rustix::fs::{openat, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
 
-pub(super) const MAX_SLOTS: u8 = 16;
 fn name(count: u8, slot: u8) -> String {
     if count == 1 {
         "tidefs-authority-1.tpack".into()
@@ -54,7 +53,7 @@ impl AuthorityPack {
                     }
                     Some(e)
                 }
-                // v4 retains strict reader admission. v5 can have unoccupied slots;
+                // A single pack must exist on reader admission. Banks can have empty slots;
                 // a referenced missing slot still fails during the retained walk.
                 Err(e) if (writer || count > 1) && e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),

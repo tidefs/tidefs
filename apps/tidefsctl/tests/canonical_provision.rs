@@ -97,7 +97,7 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     for (field, expected) in [
         ("pool_id", POOL),
         ("member_id", MEMBER),
-        ("format", "canonical-member-v1"),
+        ("format", "canonical-member-append-only"),
     ] {
         assert_eq!(status[field], expected);
         assert_eq!(created[field], expected);
@@ -1033,7 +1033,7 @@ fn discover_labelled_members_without_claiming_recovery() {
     let labels = report(scan());
     assert_eq!(
         labels,
-        serde_json::json!({"format":"canonical-member-v1", "verification":"identity-labels-only", "devices":[
+        serde_json::json!({"format":"canonical-member-append-only", "verification":"identity-labels-only", "devices":[
             {"path":"one", "pool_id":POOL, "member_id":MEMBER},
             {"path":"two", "pool_id":"cc".repeat(16), "member_id":"dd".repeat(16)}
         ]})
@@ -1740,7 +1740,7 @@ fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
         "4194304",
         "--json",
     ];
-    assert_eq!(report(run(&plain))["format"], "canonical-member-v1");
+    assert_eq!(report(run(&plain))["format"], "canonical-member-append-only");
     let bad = run(&[
         "pool",
         "create",
@@ -1759,7 +1759,7 @@ fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
         "--json",
     ];
     let with = |args: &[&str]| report(run(&[args, &flags].concat()));
-    let fmt = "canonical-member-v2";
+    let fmt = "canonical-member-reclaimable";
     let c = with(&[
         "pool",
         "create",
@@ -1780,7 +1780,7 @@ fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
         "reusable",
     ]));
     assert_eq!(mixed["format"], Value::Null);
-    assert_eq!(mixed["devices"][0]["format"], "canonical-member-v1");
+    assert_eq!(mixed["devices"][0]["format"], "canonical-member-append-only");
     assert_eq!(mixed["devices"][1]["format"], fmt);
     let target = format!("{POOL}/{}", "cc".repeat(16));
     let made = with(&["volume", "create", &target, "--size", "8192"]);

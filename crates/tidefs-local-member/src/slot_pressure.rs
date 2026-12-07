@@ -425,7 +425,7 @@ impl Service {
     }
 }
 /// Lifetime of the pressure job. Drop cancels and joins; the worker never waits
-/// for the foreground mutex while being joined. No thread for format 1.
+/// for the foreground mutex while being joined. No thread for append-only members.
 pub struct ReclaimWorker {
     wake: Option<Arc<SyncSender<()>>>,
     owner: Arc<OnceLock<Serving>>,
@@ -594,7 +594,7 @@ impl AttachedVolume {
 }
 
 impl AttachedNamespace {
-    /// A mounted format-2 writer shares its namespace and open-file pins with
+    /// A mounted reclaimable writer shares its namespace and open-file pins with
     /// the slot scanner. Only this exclusive attachment can install a grant.
     pub fn open_scheduled(
         path: &Path,

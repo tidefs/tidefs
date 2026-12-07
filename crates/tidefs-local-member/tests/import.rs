@@ -275,3 +275,57 @@ fn bank_width_requires_two_valid_agreeing_labels_before_import() {
         ));
     }
 }
+
+#[test]
+fn member_modes_share_one_label_encoding_and_refuse_unknown_configuration() {
+    use tidefs_local_member::MemberFormat::*;
+    let scratch = tempfile::tempdir().unwrap();
+    let len = size(24);
+    for (n, mode, slots, reuse) in [
+        (0, AppendOnly, 0, 0),
+        (1, Reclaimable, 0, 1),
+        (2, ExternalVolume, 1, 1),
+        (3, PackBank, 2, 1),
+        (4, PackBank, 16, 1),
+    ] {
+        let path = scratch.path().join(n.to_string());
+        let pool = match mode {
+            AppendOnly => LocalPool::create_new(&path, ID, len),
+            Reclaimable => LocalPool::create_reclaimable(&path, ID, len),
+            ExternalVolume => LocalPool::create_external_volume_member(&path, ID, len),
+            PackBank => LocalPool::create_pack_bank(&path, ID, len, slots),
+        }
+        .unwrap();
+        drop(pool);
+        assert_eq!(MemberReader::scan_labels(&path).unwrap(), (ID, mode));
+        let f = raw(&path);
+        let backup = len - LABEL_AREA_BYTES;
+        let label = sector(&f, 0);
+        assert_eq!(sector(&f, backup), label);
+        assert_eq!(&label[8..16], &[1, 0, slots, reuse, 0, 0, 0, 0]);
+        // Even two matching, correctly hashed labels cannot authorize a
+        // superseded version, pack slots without reuse, or unknown flags.
+        for field in [
+            [2, 0, 0, 0, 0, 0, 0, 0],
+            [4, 0, 0, 0, 0, 0, 0, 0],
+            [5, 0, 2, 0, 0, 0, 0, 0],
+            [1, 0, 1, 0, 0, 0, 0, 0],
+            [1, 0, 17, 1, 0, 0, 0, 0],
+            [1, 0, 2, 3, 0, 0, 0, 0],
+            [1, 0, 2, 1, 1, 0, 0, 0],
+        ] {
+            let mut bad = label;
+            bad[8..16].copy_from_slice(&field);
+            let at = FRAME_BYTES - 32;
+            let h = blake3::hash(&bad[..at]);
+            bad[at..].copy_from_slice(h.as_bytes());
+            for offset in [0, backup] {
+                f.write_all_at(&bad, offset).unwrap();
+            }
+            assert!(matches!(
+                MemberReader::scan_labels(&path),
+                Err(Error::LabelMismatch { .. })
+            ));
+        }
+    }
+}

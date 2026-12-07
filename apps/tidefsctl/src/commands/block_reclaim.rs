@@ -59,7 +59,7 @@ pub struct Args {
     /// Attachment ID returned by status. Required for every change.
     #[arg(long,value_parser=super::super::pool::canonical_id)]
     instance: Option<[u8; 16]>,
-    /// Maximum 4 KiB data frames in a new format-5 pack; only one placement is published per job.
+    /// Maximum 4 KiB data frames in a new bank pack; only one placement is published per job.
     #[arg(long,value_parser=clap::value_parser!(u8).range(2..=17))]
     pack_frames: Option<u8>,
     /// Export the live job observation as JSON.

@@ -85,7 +85,7 @@ pub(super) fn decode_using(
     let key = key(revision);
     let len = u32::from_le_bytes(r[24..28].try_into().unwrap());
     // External rows carry the placement publication generation, not a new
-    // immutable identity. Only the v4 volume walker can resolve offset zero.
+    // immutable identity. Only the external-pack volume walker resolves slot addresses.
     let allocation_ok =
         if volume_layout.is_some_and(|layout| layout.external_key(u64_at(r, 0), &key)) {
             (revision.get()..=parent_revision).contains(&allocation_generation.get())
