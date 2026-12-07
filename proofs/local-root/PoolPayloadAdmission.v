@@ -80,3 +80,27 @@ Proof.
     (chunk_len grain big index)); auto.
   destruct (changed_surviving_chunk_at_eof grain small big index G S I n) as [_ N]. contradiction.
 Qed.
+
+(* The placement receipt and record framing are fixed as one existing
+   manifest grows. Its variable data cost is rounded to whole data stripes.
+   Charging an entry's unrounded wire length is not always sufficient. *)
+Definition stripes (k bytes : nat) := (bytes + (k - 1)) / k.
+Lemma stripe_capacity_bounds_bytes k bytes : 0 < k -> bytes <= k * stripes k bytes.
+Proof. intro K; unfold stripes.
+  pose proof (Nat.div_mod (bytes + (k - 1)) k ltac:(lia)).
+  pose proof (Nat.mod_upper_bound (bytes + (k - 1)) k ltac:(lia)). lia.
+Qed.
+Lemma stripes_fit k bytes q : 0 < k -> bytes <= k*q -> stripes k bytes <= q.
+Proof. intros K B. unfold stripes. apply Nat.lt_succ_r.
+  apply Nat.div_lt_upper_bound; nia.
+Qed.
+Theorem manifest_growth_stripe_bound k old growth : 0 < k ->
+  k * stripes k (old + growth) <= k * stripes k old + k * stripes k growth.
+Proof. intro K. rewrite <-Nat.mul_add_distr_l. apply Nat.mul_le_mono_l.
+  apply stripes_fit; [exact K|]. rewrite Nat.mul_add_distr_l.
+  pose proof (stripe_capacity_bounds_bytes k old K).
+  pose proof (stripe_capacity_bounds_bytes k growth K). lia.
+Qed.
+Example manifest_wire_growth_can_undercharge :
+  3 * stripes 3 172 > 3 * stripes 3 132 + 40.
+Proof. vm_compute; lia. Qed.
