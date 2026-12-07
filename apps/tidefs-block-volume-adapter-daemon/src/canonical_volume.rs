@@ -149,7 +149,9 @@ fn map(e: Error) -> BackendError {
     match e {
         Error::NoSpace | Error::ProfileLimit => BackendError::NoSpace,
         Error::InvalidVolume => BackendError::OutOfBounds,
-        Error::Io(e) => BackendError::Io(e),
+        error @ (Error::Io(_) | Error::RootCopyUnconfirmed { .. }) => {
+            BackendError::Io(error.into_io())
+        }
         other => BackendError::Other(other.to_string()),
     }
 }
@@ -159,8 +161,7 @@ fn data_error(e: Error) -> BackendError {
     match e {
         Error::NoSpace | Error::ProfileLimit => BackendError::NoSpace,
         Error::ReadOnly => BackendError::ReadOnly,
-        Error::Io(e) => BackendError::Io(e),
-        other => BackendError::Io(std::io::Error::other(other)),
+        other => BackendError::Io(other.into_io()),
     }
 }
 impl BlockVolumeStorageBackend for CanonicalVolumeBackend {

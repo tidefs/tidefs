@@ -131,10 +131,7 @@ fn serve_writer<'a>(
     >,
 ) -> Result<()> {
     private_dir(socket)?;
-    let (disk, (listener, _cleanup)) = open().map_err(|error| match error {
-        tidefs_local_member::Error::Io(e) => e,
-        other => io::Error::other(other),
-    })?;
+    let (disk, (listener, _cleanup)) = open().map_err(tidefs_local_member::Error::into_io)?;
     accept(listener, Disk::Writer(disk))
 }
 struct Cleanup<'a>(&'a Path);

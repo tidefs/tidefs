@@ -428,19 +428,19 @@ impl FreshMember {
         }
         let bytes = encode(self.member.identity, generation, parent, roots);
         let offset = slot_offset(generation.get());
-        store(
-            &self.member.file,
-            self.member.layout.backup() + offset,
-            &bytes,
-        )?;
-        store(&self.member.file, offset, &bytes)?;
+        let backup = self.member.layout.backup() + offset;
         let stamp = RootStamp {
             generation,
             digest: bytes[CHECKSUM..].try_into().unwrap(),
         };
-        self.head = Some((stamp, roots));
-        self.fenced = false;
-        Ok(stamp)
+        let mut confirm = |offset, backup| {
+            store(&self.member.file, offset, &bytes).map_err(|cause| Error::RootCopyUnconfirmed {
+                generation,
+                backup,
+                cause: Box::new(cause),
+            })
+        };
+        include!("publish_copies.inc")
     }
 }
 
@@ -597,45 +597,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lost_primary_receipt_fences_all_writes_but_the_new_root_can_survive() {
+    fn a_lost_copy_confirmation_fences_the_writer_without_concealing_its_errno() {
         let t = tempfile::tempdir().unwrap();
-        let path = t.path().join("member");
         let id = MemberIdentity {
             pool: [1; 16],
-            member: [4; 16],
+            member: [2; 16],
         };
-        let size = 2 * crate::LABEL_AREA_BYTES + 4 * BLOCK;
-        let mut w = FreshMember::create_new(&path, id, size).unwrap();
-        let mut stage = |tree: PoolTree| {
-            w.persist_frame(tree.key(id.pool, NonZeroU64::MIN), b"content")
-                .unwrap()
-        };
-        let set = RootSet {
-            catalog: stage(PoolTree::Catalog),
-            allocator: stage(PoolTree::Allocator),
-            lifecycle: stage(PoolTree::Lifecycle),
-        };
-        let mut offsets = Vec::new();
-        let result = w.publish_using(set, |f, offset, b| {
-            offsets.push(offset);
-            store_copy(f, offset, b)?;
-            if offsets.len() == 2 {
-                return Err(std::io::Error::other("lost return after primary sync").into());
-            }
-            Ok(())
-        });
-        assert!(matches!(result, Err(Error::Io(_))));
-        assert_eq!(
-            offsets,
-            [size - crate::LABEL_AREA_BYTES + 2 * BLOCK, 2 * BLOCK]
-        );
-        assert!(matches!(w.publish_root(set), Err(Error::WriterFenced)));
-        assert!(matches!(
-            w.persist_frame(set.catalog.frame.key, b"retry"),
-            Err(Error::WriterFenced)
-        ));
-        drop(w);
-        let reader = MemberReader::open(&path, id).unwrap();
-        assert_eq!(reader.recover_root(1).unwrap().roots, set);
+        let size = 2 * crate::LABEL_AREA_BYTES + 16 * BLOCK;
+        let primary = 2 * BLOCK;
+        let backup = size - crate::LABEL_AREA_BYTES + primary;
+        for (lose, expected) in [(backup, &[backup][..]), (primary, &[backup, primary][..])] {
+            let path = t.path().join(lose.to_string());
+            let mut w = FreshMember::create_new(&path, id, size).unwrap();
+            let mut stage = |role: PoolTree| {
+                w.persist_frame(role.key(id.pool, NonZeroU64::MIN), b"content")
+                    .unwrap()
+            };
+            let set = RootSet {
+                catalog: stage(PoolTree::Catalog),
+                allocator: stage(PoolTree::Allocator),
+                lifecycle: stage(PoolTree::Lifecycle),
+            };
+            let mut offsets = Vec::new();
+            let error = w
+                .publish_using(set, |f, offset, b| {
+                    offsets.push(offset);
+                    store_copy(f, offset, b)?;
+                    if offset == lose {
+                        return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(
+                matches!(&error, Error::RootCopyUnconfirmed { generation, backup: first, cause }
+                if *generation == NonZeroU64::MIN && *first == (lose == backup) && matches!(**cause, Error::Io(_)))
+            );
+            assert_eq!(error.into_io().raw_os_error(), Some(libc::EIO));
+            assert_eq!(offsets, expected);
+            assert!(w.head.is_none());
+            assert!(matches!(w.publish_root(set), Err(Error::WriterFenced)));
+            assert!(matches!(
+                w.persist_frame(set.catalog.frame.key, b"retry"),
+                Err(Error::WriterFenced)
+            ));
+            drop(w);
+            let reader = MemberReader::open(&path, id).unwrap();
+            assert_eq!(reader.recover_root(1).unwrap().roots, set);
+        }
     }
 }
