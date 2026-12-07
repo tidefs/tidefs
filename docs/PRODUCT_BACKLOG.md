@@ -1352,6 +1352,9 @@ ownership in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused transport dedup filter.
+Keep the live session replay checks and dispatch paths.
+
 Removed the unused fio CRC32C wrapper from `tidefs-validation`. Registered
 fio runners and job files are unchanged.
 
