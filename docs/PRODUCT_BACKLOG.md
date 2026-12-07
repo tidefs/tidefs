@@ -981,9 +981,27 @@ checkpoint omitted that file's old payload. The read-only mount and snapshot
 extraction both returned the guard bytes unchanged. Six mounted and two
 ordinary named ublk regressions passed on the same VM build. The ublk
 exhaustion test still refused overwrite 60 and recovered the last flush.
-Next: run checkpoint turnover while mounted, with no export/remount to make
-progress. Named volume overwrites still need semantic retirement; the guest
-power-cut and matched performance gates are open.
+Online reuse now moves retained raw records out of the next append range
+before selecting it. The predecessor keeps its inventory and every exact
+record until the new selection is durable. The ordinary single-member FUSE
+regression synced 192 MiB of incompressible create/unlink writes on a fixed
+64 MiB image without export or remount. The raw selector advanced from epoch
+1 to 20 and repeatedly returned to earlier offsets. After killing the mount
+owner, read-only reimport returned the last synced file and the live guard;
+snapshot extraction returned the original guard byte for byte.
+
+A separate nested Linux guest on the same VM synced 140 MiB on a 64 MiB
+member, advanced to epoch 13, then lost the whole guest at its acknowledged
+boundary. A fresh boot recovered the last synced file and both guard views.
+This was an abrupt stop at the virtual block boundary, not a physical-drive
+power cut. Exact-address and first-selector-copy cut cases were checked on
+private images. The Rocq models cover staging disjointness, retained identity,
+and safe selection; they do not prove the Rust implementation or device I/O.
+
+Named-volume overwrites still do not retire superseded payloads. Sustained
+mixed workloads need bounded retirement and reclaim work before this can
+qualify against the matched OpenZFS baseline. The paced single-member run
+establishes repeated reuse, not sustained write throughput.
 
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
