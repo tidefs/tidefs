@@ -2301,6 +2301,7 @@ pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     dataset: [u8; 16],
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
+    attached: bool,
 }
 
 impl SharedPoolDatasetOwner {
@@ -2310,6 +2311,7 @@ impl SharedPoolDatasetOwner {
         Self {
             owner: Arc::new(Mutex::new(owner)),
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
+            attached: false,
             dataset,
         }
     }
@@ -2329,10 +2331,15 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>> {
+        if !self.attached || !(256 * 1024..=1024 * 1024).contains(&len) {
+            return self.borrow().read_file_range_by_inode(inode_id, offset, len);
+        }
         let prepared = {
             let owner = self.borrow();
             let record = owner.inode(inode_id)?;
             if record.kind() != NodeKind::File
+                || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+                || owner.filesystem.dedup_enabled
                 || owner.filesystem.write_buffers.contains_key(&inode_id)
                 || owner.filesystem.state.corrupted_inodes.contains(&inode_id)
             {
@@ -2421,6 +2428,7 @@ impl SharedPoolDatasetOwner {
         Ok(Self {
             owner: Arc::clone(&self.owner),
             member_read_workers: Arc::clone(&self.member_read_workers),
+            attached: true,
             dataset,
         })
     }

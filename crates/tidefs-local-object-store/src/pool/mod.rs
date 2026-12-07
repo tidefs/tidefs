@@ -8757,7 +8757,7 @@ impl Pool {
     /// Keep this Pool imported and the owner alive until the call has joined.
     pub fn prepare_member_reads(
         &self,
-        keys: &[(ObjectKey, u64)],
+        keys: &[(ObjectKey, u64, u64)],
     ) -> Result<Option<PreparedMemberReads>> {
         let [device @ Device::Single(single)] = self.devices.as_slice() else {
             return Ok(None);
@@ -8778,11 +8778,12 @@ impl Pool {
         };
         let mut budget = 2_u64 * 1024 * 1024;
         let mut plans = Vec::with_capacity(keys.len());
-        for &(key, generation) in keys {
+        for &(key, generation, plain_len) in keys {
             let Some(receipt) = self.load_current_placement_receipt_strict(&[0], key)? else {
                 return Ok(None);
             };
             if receipt.generation != generation
+                || receipt.payload_len != plain_len
                 || self.pending_deletion_hides_generation(IoClass::Data, key, Some(generation))
             {
                 return Ok(None);

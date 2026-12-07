@@ -856,7 +856,8 @@ impl MemberReadPlan {
             .filter(|chunk| !chunk.is_hole())
             .map(|chunk| {
                 let key = content_chunk_object_key_for_version(inode_id, chunk.data_version, chunk.chunk_index);
-                (reader.keyspace.scope(key), chunk.placement_receipt_generation)
+                let plain_len = CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len);
+                (reader.keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
             })
             .collect();
         if keys.len() < 2 {
