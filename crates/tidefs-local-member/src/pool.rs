@@ -548,14 +548,15 @@ impl FreshMember {
         &self,
         check: impl FnOnce(&crate::root::RetainedRoots, RecoveredRoot) -> Result<(), Error>,
     ) -> Result<PoolView<'_>, Error> {
-        let (stamp, roots) = self.head.ok_or(Error::NoPublishedRoot)?;
-        let scan = self.member.retained_roots(stamp.generation.get())?;
-        check(&scan, RecoveredRoot { stamp, roots })?;
-        let view = self.member.verify_retained(&scan)?;
-        if view.first_free != self.next {
-            return Err(Error::InvalidAllocation);
-        }
-        Ok(view)
+        self.checked_pool_view_marked(check, &mut Retained::default())
+    }
+
+    fn checked_pool_view_marked(
+        &self,
+        check: impl FnOnce(&crate::root::RetainedRoots, RecoveredRoot) -> Result<(), Error>,
+        retained: &mut Retained,
+    ) -> Result<PoolView<'_>, Error> {
+        include!("held_pool_view.inc")
     }
 }
 impl MemberReader {
@@ -1121,18 +1122,12 @@ impl LocalPool {
             .ok_or(Error::RootGenerationExhausted)
     }
     fn recover_held(&self) -> Result<PoolView<'_>, Error> {
-        self.recover_held_marked(&mut Retained::default())
+        self.member
+            .checked_pool_view(crate::root::RetainedRoots::held_tip)
     }
     fn recover_held_marked(&self, retained: &mut Retained) -> Result<PoolView<'_>, Error> {
-        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
-        let reader = self.member.reader();
-        let scanned = reader.retained_roots(stamp.generation.get())?;
-        let (view, _) = reader.walk_marked(&scanned, CatalogUse::Ordinary, retained)?;
-        scanned.held_tip(RecoveredRoot { stamp, roots })?;
-        if view.first_free != self.member.next {
-            return Err(Error::InvalidAllocation);
-        }
-        Ok(view)
+        self.member
+            .checked_pool_view_marked(crate::root::RetainedRoots::held_tip, retained)
     }
     // Validate the same rotation, retained graph and writer before staging
     // either a catalog edit or a lifecycle edit. Logical refusals from the
