@@ -645,6 +645,19 @@ passed without enabling reuse. This is not yet a shared allocator checkpoint:
 it keeps every put version, publishes no free ranges, and has no power-cut
 result. Do not treat its 32 MiB inventory cap as bounded steady-state recovery.
 
+`8b376fe6` drops only obsolete versions of the raw member's reclaim queue
+rows from that maintenance checkpoint. It keeps the live row, pending
+reclaim references, and explicitly held locations. With `70464e89`, a real
+FUSE export and import recovered all 12 acknowledged MiB with 59 obsolete
+rows absent from the 51,358-byte inventory. The raw-store test invalidated an
+omitted row on media and recovered both the live row and an exact held version.
+Rocq checked the projection and selector-cut model, not the media barriers.
+The allocator still cannot reuse those bytes. Ordinary reuse still needs
+Pool-owned retirement of exact payload and placement generations, followed by
+a checkpoint that publishes reusable ranges without exposing them to a
+recoverable predecessor. Keep receipt versions needed by interrupted member
+replacement; a raw index entry disappearing is not retirement authority.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
