@@ -1183,6 +1183,10 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused failure escalation prototype
+in `tidefs-membership-live/src/escalation.rs`. Keep the active failure detector
+and eviction path.
+
 Removed the unused dataset lifecycle voting prototype. Lifecycle transitions,
 mount protections, and the destroy worker are unchanged.
 
