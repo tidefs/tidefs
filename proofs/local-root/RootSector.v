@@ -31,8 +31,27 @@ Theorem mirror_bytes p b a z : observed p a -> observed b z ->
 Proof. intros P B M;apply PairEvidence.mirror_exact in M as [r [A Z]].
  destruct (P r A), (B r Z);eauto using same_record_same_sector. Qed.
 End Sector.
+(* The native adapter cannot reconstruct a full 4 KiB descriptor on its
+   stack. Check its bounded fields and all remaining reserved bytes instead.
+   Splitting the body leaves canonicality and the checksum test unchanged. *)
+Definition compact_body_with {S F A} (fields:S->F) (eq:F->F->A)
+ (reserved:S->A) (both:A->A->A) s f := both (eq (fields s) f) (reserved s).
+Section Compact.
+Context {Record Fields Padding Digest:Type} (fields:Record->Fields) (reserved:Padding).
+Variable hash : Fields * Padding -> Digest.
+Theorem compact_exact (s:(Fields * Padding) * Digest) (r:Record) :
+  checksum_ok hash s ->
+  compact_body_with (fun x=>fst (fst x)) (@eq Fields)
+    (fun x=>snd (fst x)=reserved) and s (fields r) <->
+  s=encode (fun x=>(fields x,reserved)) hash r.
+Proof.
+  intros H. rewrite <- (checked_body_exact (fun x=>(fields x,reserved)) hash s r H).
+  destruct s as [[f p] d];cbv [compact_body_with body_matches body_matches_with fst snd].
+  split;[intros [-> ->];reflexivity|intros [= E P];auto].
+Qed.
+End Compact.
 Local Open Scope string_scope.
-Definition code := body_matches_with (fun s=>s++"[..CHECKSUM]")
- (fun r=>"encode_body("++r++")") (fun a b=>a++" == "++b)
- "s" "id, generation, parent, roots".
+Definition code := compact_body_with (fun s=>s++"[..FIELDS]")
+ (fun a b=>a++" == "++b) (fun s=>s++"[FIELDS..CHECKSUM].iter().all(|&b| b == 0)")
+ (fun a b=>a++" && "++b) "s" "fields".
 Redirect "root-body-matches" Eval vm_compute in code.

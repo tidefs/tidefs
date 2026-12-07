@@ -2,6 +2,7 @@
 //! Format 1 single-member root descriptors. No mirror voting.
 use super::{Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK};
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
+use tidefs_canonical_frame::root_wire::{self, Decoded, Descriptor, Reference, CHECKSUM};
 use tidefs_canonical_frame::{
     DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
 };
@@ -11,9 +12,6 @@ mod redo;
 pub(super) use redo::{read_repair, Seal, LABEL_END as REDO_LABEL_END, MAX_ROWS as REDO_MAX_ROWS};
 
 type Sector = [u8; FRAME_BYTES];
-const CHECKSUM: usize = FRAME_BYTES - 32;
-const REF_START: usize = 136;
-const REF_BYTES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PoolTree {
@@ -260,14 +258,6 @@ impl RetainedRoots {
         }
     }
 }
-fn configuration(id: MemberIdentity) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"TideFS single-member topology v1\0");
-    hash.update(&id.pool);
-    hash.update(&id.member);
-    *hash.finalize().as_bytes()
-}
-
 fn le_u64(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
@@ -309,81 +299,53 @@ fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
         .all(|(a, b)| include!("root_tree_follows.inc"))
 }
 
-fn encode_body(
-    id: MemberIdentity,
-    generation: NonZeroU64,
-    parent: [u8; 32],
-    roots: RootSet,
-) -> [u8; CHECKSUM] {
-    let mut s = [0; CHECKSUM];
-    s[..8].copy_from_slice(b"TIDEROOT");
-    s[8..10].copy_from_slice(&1u16.to_le_bytes());
-    s[16..32].copy_from_slice(&id.pool);
-    s[32..48].copy_from_slice(&id.member);
-    s[48..56].copy_from_slice(&1u64.to_le_bytes());
-    s[56..64].copy_from_slice(&generation.get().to_le_bytes());
-    s[64..72].copy_from_slice(&(generation.get() - 1).to_le_bytes());
-    s[72..104].copy_from_slice(&parent);
-    s[104..136].copy_from_slice(&configuration(id));
-    for (i, p) in roots.refs().into_iter().enumerate() {
-        let o = REF_START + i * REF_BYTES;
-        s[o..o + 8].copy_from_slice(&p.offset.to_le_bytes());
-        s[o + 8..o + 16].copy_from_slice(&p.allocation_generation.get().to_le_bytes());
-        s[o + 16..o + 24].copy_from_slice(&p.frame.key.version.to_le_bytes());
-        s[o + 24..o + 28].copy_from_slice(&p.frame.payload_len.to_le_bytes());
-        s[o + 28..o + 30].copy_from_slice(&2u16.to_le_bytes());
-        s[o + 32..o + 64].copy_from_slice(&p.frame.digest);
-    }
-    s
+fn descriptor_hash(s: &[u8]) -> [u8; 32] {
+    *blake3::hash(s).as_bytes()
 }
 
 fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: RootSet) -> Sector {
-    let body = encode_body(id, generation, parent, roots);
-    let digest = blake3::hash(&body);
-    let mut s = [0; FRAME_BYTES];
-    s[..CHECKSUM].copy_from_slice(&body);
-    s[CHECKSUM..].copy_from_slice(digest.as_bytes());
-    s
+    let refs = roots.refs().map(|p| Reference {
+        offset: p.offset,
+        allocation_generation: p.allocation_generation,
+        version: NonZeroU64::new(p.frame.key.version).expect("publication checked references"),
+        payload_len: p.frame.payload_len,
+        digest: p.frame.digest,
+    });
+    let mut sector = [0; FRAME_BYTES];
+    root_wire::encode_into(
+        id,
+        Descriptor { generation, parent, refs },
+        &mut sector,
+        descriptor_hash,
+    );
+    sector
 }
 
 fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result<Slot, Error> {
-    if s.iter().all(|b| *b == 0) {
-        return Ok(Slot::Blank);
-    }
-    let digest = *blake3::hash(&s[..CHECKSUM]).as_bytes();
-    if s[CHECKSUM..] != digest {
-        return Ok(Slot::Damaged);
-    }
-    let generation = NonZeroU64::new(le_u64(s, 56)).ok_or(Error::InvalidRoot)?;
-    let parent = s[72..104].try_into().unwrap();
-    if generation.get() % 2 != parity || (generation.get() == 1 && parent != [0; 32]) {
-        return Err(Error::InvalidRoot);
-    }
-    let reference = |role: PoolTree, i: usize| -> Result<FramePlacement, Error> {
-        let o = REF_START + i * REF_BYTES;
-        let version = NonZeroU64::new(le_u64(s, o + 16)).ok_or(Error::InvalidRoot)?;
-        Ok(FramePlacement {
-            identity: id,
-            offset: le_u64(s, o),
-            allocation_generation: NonZeroU64::new(le_u64(s, o + 8)).ok_or(Error::InvalidRoot)?,
-            frame: FrameRef {
-                key: role.key(id.pool, version),
-                payload_len: u32::from_le_bytes(s[o + 24..o + 28].try_into().unwrap()),
-                digest: s[o + 32..o + 64].try_into().unwrap(),
-            },
-        })
+    let (descriptor, digest) = match root_wire::decode(s, id, parity, descriptor_hash)
+        .map_err(|_| Error::InvalidRoot)?
+    {
+        Decoded::Blank => return Ok(Slot::Blank),
+        Decoded::BadChecksum => return Ok(Slot::Damaged),
+        Decoded::Present { descriptor, digest } => (descriptor, digest),
+    };
+    let Descriptor { generation, parent, refs } = descriptor;
+    let placement = |role: PoolTree, r: Reference| FramePlacement {
+        identity: id,
+        offset: r.offset,
+        allocation_generation: r.allocation_generation,
+        frame: FrameRef {
+            key: role.key(id.pool, r.version),
+            payload_len: r.payload_len,
+            digest: r.digest,
+        },
     };
     let roots = RootSet {
-        catalog: reference(ROLES[0], 0)?,
-        allocator: reference(ROLES[1], 1)?,
-        lifecycle: reference(ROLES[2], 2)?,
+        catalog: placement(ROLES[0], refs[0]),
+        allocator: placement(ROLES[1], refs[1]),
+        lifecycle: placement(ROLES[2], refs[2]),
     };
     check_refs(id, layout, generation, roots)?;
-    // The checksum was checked above. Compare every body byte, including
-    // identity, version, epoch, configuration and reserved fields.
-    if !include!("root_body_matches.inc") {
-        return Err(Error::InvalidRoot);
-    }
     Ok(Slot::Valid(Record {
         root: RecoveredRoot {
             stamp: RootStamp { generation, digest },
