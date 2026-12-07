@@ -3,8 +3,7 @@ use super::*;
 use tidefs_canonical_frame::FrameRef;
 use tidefs_delegation_rpc::VolumeCache;
 use tidefs_pool_log::write_rpc::ReaderQueue;
-/// Preload the complete map under `offer`. A fill must install an exact verified
-/// frame in this cache; its return value is not evidence that bytes arrived.
+/// Owner inputs for an installed read grant. `first` is a voter routing hint.
 pub struct ReaderDevice<'a> {
     pub client: &'a Client,
     pub holder: &'a Holder,
@@ -12,12 +11,47 @@ pub struct ReaderDevice<'a> {
     pub cache: &'a VolumeCache,
     pub first: u64,
 }
-struct Backend<'a, F> {
-    q: ReaderQueue<'a>,
-    fetch: F,
+/// Serve only the quorum's bounded inline volume from an independently recovered
+/// member with the same logical map. No member import, voter payload fallback or
+/// inference from the member generation. The owner keeps the projection alive.
+/// Both the device and each read still use the installed holder grant.
+pub fn run_member_read_device(
+    spec: ReaderDevice<'_>,
+    map: &tidefs_local_member::VolumeProjection<'_>,
+    stop: Arc<AtomicBool>,
+    confirm: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let (cache, h, o) = (spec.cache, spec.holder, spec.offer);
+    if (map.pool(), map.dataset().0, map.capacity(), map.digest())
+        != (
+            o.scope.pool,
+            o.scope.dataset,
+            VOLUME_BYTES,
+            o.view.root_digest,
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "member is not the granted inline volume map",
+        ));
+    }
+    serve_reads(spec, stop, |_, block| {
+        if block >= VOLUME_BYTES as usize / BLOCK {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        cache
+            .prepare(h, o.serial, map, (block * BLOCK) as u64, BLOCK)
+            .and_then(|r| r.publish_owned())
+            .map(Some)
+            .map_err(|e| io::Error::other(format!("delegated member read: {e:?}")))
+    })?
+    .finish_quiesced(confirm)
+}
+struct Backend<F> {
+    read: F,
     stop: Arc<AtomicBool>,
 }
-impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_, F> {
+impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for Backend<F> {
     fn is_read_only(&self) -> bool {
         true
     }
@@ -39,7 +73,7 @@ impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_
         if self.stop.load(Ordering::Acquire) {
             return Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
         }
-        let block = match self.q.read_owned_if_available(start, &self.fetch) {
+        let block = match (self.read)(start) {
             Ok(Some(block)) => block,
             Ok(None) => return Err(io::Error::from_raw_os_error(libc::EIO).into()),
             Err(e) => {
@@ -76,8 +110,9 @@ impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_
 fn ro() -> BackendError {
     io::Error::from_raw_os_error(libc::EROFS).into()
 }
-/// Blocking owner API. As for the writer, uncertain device or consumer teardown
-/// deliberately retains the attachment pin. No implicit TCP payload fallback.
+/// Serve a preloaded complete map. `fetch` must install the exact frame in the
+/// cache; its return value does not prove residency. No implicit TCP fallback.
+/// Uncertain device or consumer teardown deliberately retains the attachment pin.
 pub fn run_delegated_read_device(
     spec: ReaderDevice<'_>,
     stop: Arc<AtomicBool>,
@@ -93,6 +128,15 @@ pub(super) fn serve_reader_queue<'a>(
     stop: Arc<AtomicBool>,
     fetch: impl Fn(FrameRef) -> io::Result<()>,
 ) -> io::Result<ReaderQueue<'a>> {
+    serve_reads(spec, stop, |q, block| {
+        q.read_owned_if_available(block, &fetch)
+    })
+}
+fn serve_reads<'a>(
+    spec: ReaderDevice<'a>,
+    stop: Arc<AtomicBool>,
+    read: impl Fn(&ReaderQueue<'_>, usize) -> io::Result<Option<Vec<u8>>>,
+) -> io::Result<ReaderQueue<'a>> {
     let ReaderDevice {
         client,
         holder,
@@ -104,11 +148,11 @@ pub(super) fn serve_reader_queue<'a>(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let observer = runtime()?;
+    let q = client.attach_reader_queue(holder, offer, cache)?;
     let mut dev = Backend {
-        q: client.attach_reader_queue(holder, offer, cache)?,
         stop: stop.clone(),
-        fetch,
+        read: |block| read(&q, block),
     };
     serve_observed(client, holder, offer, first, observer, &mut dev, stop)?;
-    Ok(dev.q)
+    Ok(q)
 }
