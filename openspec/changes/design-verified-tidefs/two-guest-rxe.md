@@ -208,3 +208,18 @@ private link carried TCP control traffic and zero UDP packets to port 4791 in
 each of three fresh guest pairs for this refusal case. Both holders can return because no receive or send was
 posted; the writer then commits. This does not test mounted filesystems,
 physical NICs or independent voter failure domains.
+
+### A refused connection is not a posted receive
+
+Run `process_trio::two_guest::transfer::refused_dial_source` on A and
+`remote_reader::refused_dial_sink` on B with the block setup above. A closes
+only its frame listener; its reader grant and voter services stay live. B
+keeps two frames, so probing the disk cannot leave both target blocks warm.
+Two cold direct reads fail with `EIO` and leave the sentinel unchanged. The
+same open device can still read its verified block and a hole. When A listens
+again, a new request fetches the cold block over RXE. Recall and committed
+return still govern the writer handoff.
+
+This applies only to `ConnectionRefused` from the connect call. A TLS failure,
+a broken established stream or an uncertain receive is not a recoverable cache
+miss. The device does not retry the failed read or fetch payload over TCP.
