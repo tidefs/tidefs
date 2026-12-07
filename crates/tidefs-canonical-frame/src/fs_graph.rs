@@ -299,8 +299,8 @@ fn inspect_member(
         let frontier = if let Some(row) = rows.next() {
             let start = leaf_wire::u64_at(row, 0);
             if rows.next().is_some()
-                || !bounded(start, end)
-                || leaf_wire::u64_at(row, 8) != end - start
+                || leaf_wire::u64_at(row, 8) == 0
+                || member_label::append_suffix_len(start, end) != Some(leaf_wire::u64_at(row, 8))
             {
                 return Err(GraphError::InvalidGraph);
             }

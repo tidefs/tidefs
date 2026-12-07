@@ -631,6 +631,16 @@ native block write/flush, and the same-member Linux test. Do not fork the
 allocator, switch to the legacy raw member exporter, or cover clustered,
 ordinary Pool, or FPGA writers in this slice.
 
+The current userspace publisher now uses the portable canonical-frame code
+for frame and leaf reference encoding, append suffix validation, and ordered
+backup/primary confirmation. The generated Rust for the suffix and copy
+order is checked against the same Rocq models. The existing FUSE/ublk VM
+passed whole-VM cuts after acknowledgment and during torn publication,
+exact recovery, and explicit corruption refusal. Both native read-only
+handoffs still pass. This does not enable native writes or alter writable
+admission. Next: reuse checked writable takeover and range mutation under
+Linux ownership and a sleepable, ordered request execution path.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated

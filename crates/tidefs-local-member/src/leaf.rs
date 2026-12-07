@@ -2,7 +2,7 @@
 //! Bounded format-1 metadata leaves; all lengths checked before slicing a row.
 use super::{Error, FramePlacement, MemberIdentity};
 use std::num::NonZeroU64;
-use tidefs_canonical_frame::leaf_wire::{self, kind_code, LeafError};
+use tidefs_canonical_frame::leaf_wire::{self, LeafError};
 pub(super) use tidefs_canonical_frame::leaf_wire::{u64_at, Tree};
 use tidefs_canonical_frame::FrameKey;
 
@@ -54,10 +54,9 @@ pub(super) fn decode_using(
     })
 }
 pub(super) fn push_ref(bytes: &mut Vec<u8>, p: &FramePlacement) {
-    bytes.extend_from_slice(&p.offset.to_le_bytes());
-    bytes.extend_from_slice(&p.allocation_generation.get().to_le_bytes());
-    bytes.extend_from_slice(&p.frame.key.version.to_le_bytes());
-    bytes.extend_from_slice(&p.frame.payload_len.to_le_bytes());
-    bytes.extend_from_slice(&kind_code(p.frame.key.kind).to_le_bytes());
-    bytes.extend_from_slice(&p.frame.digest);
+    bytes.extend_from_slice(&leaf_wire::encode_ref(&leaf_wire::Edge {
+        offset: p.offset,
+        allocation_generation: p.allocation_generation,
+        frame: p.frame,
+    }));
 }

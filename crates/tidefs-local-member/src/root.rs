@@ -3,7 +3,7 @@
 use super::{Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK};
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
 use tidefs_canonical_frame::root_history::{self, ChainError, PairError};
-use tidefs_canonical_frame::root_wire::{self, Decoded, Descriptor, Reference, CHECKSUM};
+use tidefs_canonical_frame::root_wire::{self, slot_offset, Decoded, Descriptor, Reference, CHECKSUM};
 #[cfg(test)]
 use tidefs_canonical_frame::DatasetId;
 use tidefs_canonical_frame::{FrameRef, FRAME_BYTES, MAX_PAYLOAD};
@@ -237,10 +237,6 @@ impl RetainedRoots {
 fn le_u64(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
-fn slot_offset(generation: u64) -> u64 {
-    (1 + generation % 2) * BLOCK
-}
-
 fn check_refs(
     id: MemberIdentity,
     layout: Layout,
@@ -402,14 +398,17 @@ impl FreshMember {
             generation,
             digest: bytes[CHECKSUM..].try_into().unwrap(),
         };
-        let mut confirm = |offset, backup| {
+        let confirm = |offset, backup| {
             store(&self.member.file, offset, &bytes).map_err(|cause| Error::RootCopyUnconfirmed {
                 generation,
                 backup,
                 cause: Box::new(cause),
             })
         };
-        include!("publish_copies.inc")
+        root_wire::confirm_pair(backup, offset, confirm)?;
+        self.head = Some((stamp, roots));
+        self.fenced = false;
+        Ok(stamp)
     }
 }
 

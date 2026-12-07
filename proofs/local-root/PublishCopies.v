@@ -28,6 +28,6 @@ Proof. unfold complete,two_with,attempts;now intros -> ->. Qed.
 End Receipt.
 Local Open Scope string_scope.
 Definition code := "{ " ++ two_with (fun c next=>
- (match c with Backup=>"confirm(backup, true)?; " | Primary=>"confirm(offset, false)?; " end) ++ next)
- "self.head = Some((stamp, roots)); self.fenced = false; Ok(stamp)" ++ " }".
+ (match c with Backup=>"confirm(backup, true)?; " | Primary=>"confirm(primary, false)?; " end) ++ next)
+ "Ok(())" ++ " }".
 Redirect "publish-copies" Eval vm_compute in code.

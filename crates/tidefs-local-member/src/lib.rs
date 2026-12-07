@@ -402,8 +402,7 @@ impl Layout {
     }
 
     fn append_suffix_len(self, start: u64) -> Option<u64> {
-        let end = self.backup();
-        include!("append_suffix_len.inc")
+        tidefs_canonical_frame::member_label::append_suffix_len(start, self.backup())
     }
 
     fn contains_frame(self, offset: u64) -> bool {

@@ -71,6 +71,19 @@ pub struct Edge {
     pub frame: FrameRef,
 }
 
+/// Encode the placement independently of the leaf carrying it. Callers must
+/// validate the edge against a trusted graph or an allocated write grant.
+pub fn encode_ref(edge: &Edge) -> [u8; 64] {
+    let mut row = [0; 64];
+    row[..8].copy_from_slice(&edge.offset.to_le_bytes());
+    row[8..16].copy_from_slice(&edge.allocation_generation.get().to_le_bytes());
+    row[16..24].copy_from_slice(&edge.frame.key.version.to_le_bytes());
+    row[24..28].copy_from_slice(&edge.frame.payload_len.to_le_bytes());
+    row[28..32].copy_from_slice(&kind_code(edge.frame.key.kind).to_le_bytes());
+    row[32..].copy_from_slice(&edge.frame.digest);
+    row
+}
+
 pub fn decode_ref(
     bytes: &[u8],
     parent_revision: u64,

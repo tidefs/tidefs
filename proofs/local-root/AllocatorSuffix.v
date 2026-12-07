@@ -37,8 +37,8 @@ Qed.
 End Area.
 Local Open Scope string_scope.
 Definition length_code := length_with (fun a b=>a++" || "++b)
- (fun ok n=>"{ if "++ok++" { Some("++n++") } else { None } }")
- "start == end" "self.contains_frame(start)" "end - start".
+ (fun ok n=>"if "++ok++" { Some("++n++") } else { None }")
+ "start == end" "admitted" "end - start".
 Definition row_code := row_with (fun a b=>a++" && "++b) "len != 0" "reader.layout.append_suffix_len(start) == Some(len)".
 Set Printing Width 1000.
 Redirect "append-suffix-len" Eval vm_compute in length_code.

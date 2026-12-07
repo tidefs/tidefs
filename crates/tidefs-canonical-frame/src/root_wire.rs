@@ -35,6 +35,22 @@ impl PoolTree {
     }
 }
 
+pub const fn slot_offset(generation: u64) -> u64 {
+    (1 + generation % 2) * FRAME_BYTES as u64
+}
+
+/// The two physical descriptor copies are an ordered publication boundary.
+/// The backend confirms a copy only after write, sync and exact readback.
+/// Callers must fence before entering and publish their in-memory head only
+/// after success. An uncertain confirmation is not permission to retry.
+pub fn confirm_pair<E>(
+    backup: u64,
+    primary: u64,
+    mut confirm: impl FnMut(u64, bool) -> Result<(), E>,
+) -> Result<(), E> {
+    include!("publish_copies.inc")
+}
+
 pub const CHECKSUM: usize = FRAME_BYTES - 32;
 const REF_START: usize = 136;
 const REF_BYTES: usize = 64;

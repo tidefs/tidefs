@@ -50,19 +50,7 @@ pub fn encode_into(
     payload: &[u8],
     out: &mut [u8; FRAME_BYTES],
 ) -> Result<FrameRef, FrameError> {
-    if payload.len() > MAX_PAYLOAD {
-        return Err(FrameError::PayloadTooLarge);
-    }
-    let payload_len = payload.len() as u32;
-    out[..HEADER_BYTES].copy_from_slice(&key.header(payload_len));
-    let (data, padding) = out[HEADER_BYTES..].split_at_mut(payload.len());
-    data.copy_from_slice(payload);
-    padding.fill(0);
-    Ok(FrameRef {
-        key,
-        payload_len,
-        digest: *blake3::hash(out).as_bytes(),
-    })
+    wire::encode_with_hash(key, payload, out, |bytes| *blake3::hash(bytes).as_bytes())
 }
 
 /// Return a bounded payload view only after checking identity, representation and

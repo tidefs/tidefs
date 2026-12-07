@@ -59,6 +59,13 @@ fn prefix(id: MemberIdentity, capacity: u64, profile: Profile) -> [u8; HEADER] {
     fields
 }
 
+/// Return the checked append-only free suffix ending at the backup label.
+/// Both labels and their descriptor sectors are excluded from append space.
+pub fn append_suffix_len(start: u64, end: u64) -> Option<u64> {
+    let admitted = start % FRAME_BYTES as u64 == 0 && (LABEL_AREA_BYTES..end).contains(&start);
+    include!("append_suffix_len.inc")
+}
+
 pub fn encode_into(
     id: MemberIdentity,
     capacity: u64,

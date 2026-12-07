@@ -59,6 +59,29 @@ impl FrameKey {
     }
 }
 
+/// Encode a canonical candidate. The hash provider must implement BLAKE3.
+/// A candidate conveys no authority or durability until its writer commits it.
+pub fn encode_with_hash(
+    key: FrameKey,
+    payload: &[u8],
+    out: &mut [u8; FRAME_BYTES],
+    hash: impl FnOnce(&[u8]) -> [u8; 32],
+) -> Result<FrameRef, FrameError> {
+    if payload.len() > MAX_PAYLOAD {
+        return Err(FrameError::PayloadTooLarge);
+    }
+    let payload_len = payload.len() as u32;
+    out[..HEADER_BYTES].copy_from_slice(&key.header(payload_len));
+    let (data, padding) = out[HEADER_BYTES..].split_at_mut(payload.len());
+    data.copy_from_slice(payload);
+    padding.fill(0);
+    Ok(FrameRef {
+        key,
+        payload_len,
+        digest: hash(out),
+    })
+}
+
 /// Structural checks only. The caller must independently authenticate the bytes.
 pub(crate) fn payload(frame: &[u8], key: FrameKey, len: u32) -> Result<&[u8], FrameError> {
     if frame.len() != FRAME_BYTES {
