@@ -188,6 +188,12 @@ in `tidefs-local-object-store` and the ordinary FUSE full-pool close/export
 check on Linux loop devices. It does not cover named volume flush or map
 staging, performance comparisons, or physical space reuse.
 
+**Taken — session three:** implement physical extent publication and reuse on
+ordinary raw Pool members. Start by binding the recovered member prefix to the
+shared Pool root, then move physical allocation to independently recoverable
+ranges. This does not cover reclaim-queue admission, volume map staging,
+carrier-specific write performance or clustered quorum recovery.
+
 `e2f12871` prevents Pool-bound raw members from rewriting the existing append
 prefix for space. Immutable data batches check physical payload and receipt
 bytes by member before appending, leaving a small tail reserve. In four
