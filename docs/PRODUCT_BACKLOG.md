@@ -129,7 +129,7 @@ Each row names a concrete concern to check against current `master` before doing
 | --- | --- |
 | #2644 | Batch durable content receipts; verify the ordinary mounted sparse writeback path and unchanged generic/074 deadline. |
 | #2646 | Missing CLI in mounted crash tests must fail setup, never report a pass. |
-| #2647 | Exercise real O_TMPFILE through FUSE and verify orphan cleanup after a crash. |
+| #2647 | Ordinary Linux FUSE on `70438129` opened an unnamed file and published it with `linkat`. The mounted crash regression verifies that a separate, fsynced unnamed file returns its inode charge after owner loss without publishing a name, and that previously committed data remains readable. |
 | #2686 | Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. Earlier archive/read times are not current-master results. |
 | #2693 | Document actual per-file fsync, directory fsync and explicit pool barriers; do not promise Linux syncfs dispatch on plain FUSE. |
 | #2695 | Preserve warm data pages across read-only opens on the exclusive local noatime mount |
