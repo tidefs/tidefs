@@ -466,6 +466,13 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two:** interrupt a healthy two-member ordinary Pool during
+publication of a new root, before the mounted caller's sync returns. Check
+the last acknowledged file, named-volume data and guards after a fresh
+kernel import; test the next write through that recovered owner. This is a
+whole-guest cut on local mirrored devices, not canonical host-owner handoff,
+clustered writer issuance, or the singleton receipt path.
+
 On `f936c100`, an ordinary Pool on two 128 MiB virtio members recovered
 both a sparse file and a named volume after an abrupt guest stop. Both file
 and volume sync orders passed. The host killed QEMU after the directory
