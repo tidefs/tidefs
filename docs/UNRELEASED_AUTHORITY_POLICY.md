@@ -20,6 +20,18 @@ quarantine it as historical/test-only input.
 This applies to code, tests, design docs, operator docs, and review closeout
 wording. A stale pre-release path is not a product compatibility contract.
 
+For TideFS-owned storage, change the existing encoding in place. Do not bump
+an on-disk version number, introduce a numbered successor layout, or put a
+version bump in a magic tag instead. When layouts change, update all active
+producers and consumers and regenerate development fixtures. Reject invalid
+media; never infer a storage mode from a failed decode. Record actual storage
+configuration (for example, whether slots can be reused or how many pack slots
+exist) as configuration, not as the next format version.
+
+This policy does not freeze transaction generations, per-object revisions, or
+lease epochs. It does not redefine external formats such as ext4 or S3. A
+public repository or a successful test run is not a first release.
+
 ## Allowed Compatibility
 
 Compatibility work is allowed only when it names the real boundary being
