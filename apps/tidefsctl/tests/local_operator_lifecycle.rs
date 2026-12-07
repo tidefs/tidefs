@@ -1683,6 +1683,71 @@ fn large_buffered_write_survives_owner_loss_with_holes_and_partial_tail() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_write_workers_follow_demand_pool_and_node_bounds() {
+    use std::io::Write;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "write-worker-bounds");
+    let cpus = thread::available_parallelism().unwrap().get();
+    let expected = |cap: usize| if cpus < 2 { 0 } else { cap.min(cpus) };
+    let set = |pool: &Pool<'_>, value: &str, offline: bool| {
+        let mut command = ctl();
+        command.args(["pool", "set", &pool.name, &format!("perf.write-workers={value}")]);
+        if offline {
+            command.arg("--devices").arg(&pool.member);
+        }
+        command.output().unwrap()
+    };
+    let workers = |pool: &Pool<'_>| {
+        let pid = pool.child.as_ref().unwrap().id();
+        fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("comm")).ok())
+            .filter(|name| name.starts_with("tidefs-write-"))
+            .count()
+    };
+    let write = |pool: &Pool<'_>, name: &str, chunks: usize| {
+        let bytes = vec![0x31; chunks * (128 << 10)];
+        let path = pool.mount.join(name);
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&bytes).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    };
+
+    json(pool.create().arg("--no-mount"));
+    assert!(!set(&pool, "9", true).status.success());
+    success(set(&pool, "6", true));
+    pool.mount_again(&["--node-write-workers", "4"]);
+    assert_eq!(workers(&pool), 0);
+    write(&pool, "small", 1);
+    assert_eq!(workers(&pool), 0);
+    write(&pool, "medium", 4);
+    assert_eq!(workers(&pool), expected(2));
+    write(&pool, "large", 16);
+    assert_eq!(workers(&pool), expected(4));
+    success(set(&pool, "0", false));
+    assert_eq!(workers(&pool), 0);
+    write(&pool, "inline", 16);
+    assert_eq!(workers(&pool), 0);
+    pool.export();
+
+    pool.mount_again(&["--node-write-workers", "3"]);
+    write(&pool, "persisted-inline", 16);
+    assert_eq!(workers(&pool), 0);
+    success(set(&pool, "6", false));
+    write(&pool, "node-capped", 16);
+    assert_eq!(workers(&pool), expected(3));
+    success(set(&pool, "2", false));
+    assert!(workers(&pool) <= expected(2));
+    write(&pool, "pool-capped", 16);
+    assert_eq!(workers(&pool), expected(2));
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn truncate_regrow_keeps_removed_bytes_zero() {
     for extend_with_set_len in [false, true] {
         check_truncate_regrow(extend_with_set_len);
