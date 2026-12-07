@@ -13438,6 +13438,24 @@ mod tests {
     }
 
     #[test]
+    fn lookup_does_not_cache_a_copy_of_a_resident_directory() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let dir = engine.mkdir(root, b"directory", 0o755, &ctx()).unwrap().inode_id;
+        let child = engine.mkdir(dir, b"child", 0o755, &ctx()).unwrap().inode_id;
+        engine.fs.borrow().filesystem.inode_cache.borrow_mut().invalidate(dir);
+
+        assert_eq!(engine.lookup(root, b"directory", &ctx()).unwrap().inode_id, dir);
+        {
+            let fs = engine.fs.borrow();
+            let mut cache = fs.filesystem.inode_cache.borrow_mut();
+            assert!(cache.get(dir).unwrap().directory.is_none());
+        }
+        assert_eq!(engine.lookup(dir, b"child", &ctx()).unwrap().inode_id, child);
+        assert_eq!(engine.lookup(dir, b"missing", &ctx()).unwrap_err(), Errno::ENOENT);
+    }
+
+    #[test]
     fn lookup_directory_after_mkdir() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
