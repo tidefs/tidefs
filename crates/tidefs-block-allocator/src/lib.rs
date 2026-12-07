@@ -101,8 +101,7 @@
 //! - [`QuotaTable`] — per-inode reserve → commit → release lifecycle with
 //!   hard-limit enforcement. Entries are lazily created on first access and
 //!   pruned when both reserved and committed counts reach zero.
-//! - [`Statfs`] — block counters for the FUSE `statfs` operation. Inode
-//!   fields are zeroed; the namespace layer merges inode-table counters.
+//! - [`Statfs`] — allocator-local block counters, not mounted capacity.
 //! - [`BlockAllocator`] — single public entry-point wrapping the bitmap,
 //!   quota table, device topology registry, spacemap, and TRIM machinery
 //!   behind an `Arc<RwLock<AllocatorInner>>`.
@@ -140,7 +139,7 @@
 //! A single `Arc<RwLock<AllocatorInner>>` guards all mutable state (bitmap,
 //! quota table, device topologies, spacemap, TRIM sink, and stats). The write
 //! path (`alloc`/`free`/`flush`/`reserve`/`commit`/`release`/`uncommit`)
-//! takes a write lock; `statfs`, `topology_for`, `free_count`, `block_count`,
+//! takes a write lock; `allocator_statfs`, `topology_for`, `free_count`, `block_count`,
 //! and `quota_counts` take a read lock. [`BlockAllocator`] is `Clone` (cheap
 //! `Arc` clone), making it safe to share across threads. Contention is
 //! expected to be low because the lock is held only for bitmap/table mutation,
@@ -2043,22 +2042,6 @@ impl BlockAllocator {
         let mut s = Statfs::new(u64::from(inner.block_size));
         s.set_blocks(total, free, avail);
         s
-    }
-
-    /// Return filesystem statistics suitable for `statfs`.
-    ///
-    /// **Deprecated**: the production statfs authority is
-    /// [`tidefs_local_filesystem::capacity_authority::CapacityAuthority`].
-    /// This method computes block counters directly from the free-block bitmap
-    /// and is not used in the mounted FUSE or kernel statfs path. It remains
-    /// available for tests that exercise the allocator in isolation.
-    #[deprecated(
-        since = "0.421.0",
-        note = "Use tidefs_local_filesystem::capacity_authority::CapacityAuthority for production statfs"
-    )]
-    #[must_use]
-    pub fn statfs(&self) -> Statfs {
-        self.allocator_statfs()
     }
 
     /// Return the raw bitmap words for persisting to disk.
