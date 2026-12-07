@@ -1433,8 +1433,11 @@ overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
 flush critical path. Exercise a fixed working set on a small member through
 the original ublk attachment and check exact bytes after a separate cold
-reopen. This covers the named-volume graph and its handoff in Pool Runtime,
-not the raw allocator, queue geometry, or the shared commit barrier work.
+reopen. The handoff should omit verified dead object/receipt pairs in one
+existing singleton raw inventory selection, rather than syncing each object
+separately. This covers the named-volume graph and the candidate interface to
+that selection; it does not change the allocator, selector, filesystem
+orphan indexing, queue geometry, or shared commit barriers.
 
 `125f48f2` protects exact open volume views during existing retirement. A
 removed volume stays readable through its original handle; retirement leaves
