@@ -164,3 +164,111 @@ fn full_member_points_to_the_read_only_append_space_check() {
     assert!(!String::from_utf8_lossy(&duplicate.stderr).contains("--check-append-space"));
     refused(duplicate, "SnapshotExists");
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_list_reads_typed_captures_at_one_verified_root() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let list = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args([
+                "snapshot",
+                "list",
+                &"aa".repeat(16),
+                "--canonical-member",
+                &"bb".repeat(16),
+                "--devices",
+            ])
+            .arg(&path)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let json = |out| serde_json::from_slice::<serde_json::Value>(&success(out)).unwrap();
+    let reject = |out: Output, why| {
+        assert!(out.stdout.is_empty());
+        refused(out, why)
+    };
+    let mut pool = LocalPool::create_reclaimable(&path, ID, 2 * LABEL_AREA_BYTES + 80 * B).unwrap();
+    let namespace = DatasetId([0xee; 16]);
+    pool.create_filesystem(namespace).unwrap();
+    let start = pool.create_volume(VOL, 4 * B).unwrap();
+    let before = fs::read(&path).unwrap();
+    reject(list(&["--json"]), "MemberBusy");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    drop(pool);
+    let empty = json(list(&["--json"]));
+    assert_eq!(empty["filesystem_snapshots"], serde_json::json!([]));
+    assert_eq!(empty["volume_snapshots"], serde_json::json!([]));
+    assert_eq!(empty["generation"], start.generation.get());
+    let fs_tip = LocalPool::snapshot_dataset_offline(&path, ID, 0, namespace, SNAP).unwrap();
+    let tip = LocalPool::snapshot_volume_offline(&path, ID, 0, VOL, SNAP).unwrap();
+    let image = fs::read(&path).unwrap();
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let leaf = reader.recover_root(0).unwrap().roots.lifecycle;
+    let digest = blake3::Hash::from_bytes(tip.digest).to_hex().to_string();
+    let report = json(list(&[
+        "--json",
+        "--expected-root-digest",
+        &digest,
+        "--minimum-generation",
+        &tip.generation.get().to_string(),
+    ]));
+    assert_eq!(report["root_digest"], digest);
+    assert_eq!(report["generation"], tip.generation.get());
+    assert_eq!(
+        report["filesystem_snapshots"],
+        serde_json::json!([{"source_filesystem_id":"ee".repeat(16),"snapshot_id":"dd".repeat(16),"captured_generation":fs_tip.generation.get()-1}])
+    );
+    assert_eq!(
+        report["volume_snapshots"],
+        serde_json::json!([{"source_volume_id":"cc".repeat(16),"snapshot_id":"dd".repeat(16),"captured_generation":tip.generation.get()-1,"volume_capacity_bytes":4*B}])
+    );
+    let status = json(status(&path));
+    for k in [
+        "pool_id",
+        "member_id",
+        "generation",
+        "root_digest",
+        "volume_snapshots",
+        "filesystem_snapshots",
+    ] {
+        assert_eq!(report[k], status[k], "{k}");
+    }
+    let text = String::from_utf8(success(list(&[]))).unwrap();
+    assert!(text.contains(&format!(
+        "filesystem snapshot {}@{}",
+        "ee".repeat(16),
+        "dd".repeat(16)
+    )));
+    assert!(text.contains(&format!(
+        "volume snapshot {}@{}",
+        "cc".repeat(16),
+        "dd".repeat(16)
+    )));
+    reject(
+        list(&[
+            "--json",
+            "--minimum-generation",
+            &(tip.generation.get() + 1).to_string(),
+        ]),
+        "RootBelowFloor",
+    );
+    reject(
+        list(&["--json", "--expected-root-digest", &"00".repeat(32)]),
+        "RootDigestMismatch",
+    );
+    reject(
+        list(&[path.to_str().unwrap(), "--json"]),
+        "exactly one member path",
+    );
+    assert_eq!(fs::read(&path).unwrap(), image);
+    drop(reader);
+    let off = (leaf.offset + HEADER_BYTES as u64) as usize;
+    let mut damaged = image;
+    damaged[off] ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    reject(list(&["--json"]), "DigestMismatch");
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+}

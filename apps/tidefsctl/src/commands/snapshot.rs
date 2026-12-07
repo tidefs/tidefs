@@ -220,7 +220,7 @@ pub(crate) fn transport_request(
 pub enum SnapshotCommand {
     /// Create a named snapshot of a filesystem or volume
     Create(SnapshotCreateArgs),
-    /// List snapshots stored in the backing filesystem
+    /// List snapshots through a live owner or on explicit local devices
     List(SnapshotListArgs),
     /// Manage writable local volume clones from canonical snapshots
     Clone(SnapshotCloneArgs),
@@ -261,9 +261,18 @@ struct CanonicalSnapshotMember {
     /// Refuse a recovered root below this independently known generation.
     #[arg(long, requires = "canonical_member")]
     minimum_generation: Option<u64>,
-    /// Require the recovered root digest to match before takeover.
+    /// Require the recovered pool root to match this digest.
     #[arg(long, requires = "canonical_member")]
     expected_root_digest: Option<blake3::Hash>,
+}
+
+impl CanonicalSnapshotMember {
+    fn expectation(&self) -> tidefs_local_member::RootExpectation {
+        tidefs_local_member::RootExpectation {
+            minimum_generation: self.minimum_generation.unwrap_or(0),
+            expected_digest: self.expected_root_digest.map(|d| *d.as_bytes()),
+        }
+    }
 }
 
 /// `snapshot create <pool>/<filesystem-or-volume>@<snapshot> [--devices <dev>...]`
@@ -294,7 +303,7 @@ pub struct SnapshotListArgs {
     )]
     pub backing_dir: Option<PathBuf>,
 
-    /// Pool name for imported-pool snapshots routed through the live owner
+    /// Pool name, or the 32-hex pool ID for an explicit canonical member
     #[arg(
         value_name = "POOL",
         conflicts_with = "backing_dir",
@@ -311,6 +320,11 @@ pub struct SnapshotListArgs {
         requires = "pool"
     )]
     pub devices: Option<Vec<PathBuf>>,
+    #[command(flatten)]
+    canonical: CanonicalSnapshotMember,
+    /// Print the verified canonical snapshot inventory as JSON.
+    #[arg(long, requires = "canonical_member")]
+    json: bool,
 }
 
 /// `snapshot clone <create|delete|promote> ...`
@@ -1604,10 +1618,6 @@ fn canonical_snapshot(
         pool: canonical_id(&target.pool)?,
         member: canonical_id(member)?,
     };
-    let expectation = tidefs_local_member::RootExpectation {
-        minimum_generation: options.minimum_generation.unwrap_or(0),
-        expected_digest: options.expected_root_digest.map(|d| *d.as_bytes()),
-    };
     let run = match op {
         CanonicalSnapshotOp::Create => LocalPool::snapshot_dataset_offline,
         CanonicalSnapshotOp::Rollback => LocalPool::rollback_volume_offline,
@@ -1615,7 +1625,7 @@ fn canonical_snapshot(
     run(
         path,
         id,
-        expectation,
+        options.expectation(),
         DatasetId(canonical_id(src)?),
         canonical_id(snap)?,
     )
@@ -1873,7 +1883,83 @@ fn print_volume_clone_destroy(result: &VolumeCloneDestroyResult, json: bool) {
     }
 }
 
+pub(super) fn add_canonical_snapshot_rows(
+    report: &mut serde_json::Value,
+    view: &tidefs_local_member::PoolInventory,
+) {
+    use super::pool::canonical_hex;
+    report["filesystem_snapshots"] = view.filesystem_snapshots.iter().map(|(src, snap, g)| serde_json::json!({
+        "source_filesystem_id":canonical_hex(src.0), "snapshot_id":canonical_hex(*snap), "captured_generation":g.get()
+    })).collect();
+    report["volume_snapshots"] = view.volume_snapshots.iter().map(|(src, snap, g, size)| serde_json::json!({
+        "source_volume_id":canonical_hex(src.0), "snapshot_id":canonical_hex(*snap), "captured_generation":g.get(), "volume_capacity_bytes":size
+    })).collect();
+}
+
+pub(super) fn print_canonical_snapshot_rows(view: &tidefs_local_member::PoolInventory) {
+    use super::pool::canonical_hex;
+    for (src, snap, g) in &view.filesystem_snapshots {
+        println!(
+            "  filesystem snapshot {}@{}: generation {g}",
+            canonical_hex(src.0),
+            canonical_hex(*snap)
+        );
+    }
+    for (src, snap, g, size) in &view.volume_snapshots {
+        println!(
+            "  volume snapshot {}@{}: generation {g}, {size} logical bytes",
+            canonical_hex(src.0),
+            canonical_hex(*snap)
+        );
+    }
+}
+
+fn list_canonical_snapshots(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+    options: &CanonicalSnapshotMember,
+    json: bool,
+) -> Result<(), String> {
+    let reader = super::pool::canonical_inventory_reader(pool, member, devices)?;
+    let view = reader
+        .inspect_inventory(options.expectation(), false)
+        .map_err(|e| e.to_string())?;
+    let stamp = view.stamp;
+    let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+    if json {
+        let mut report = serde_json::json!({"pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(), "generation":stamp.generation.get(), "root_digest":digest.as_str()});
+        add_canonical_snapshot_rows(&mut report, &view);
+        println!("{report}");
+    } else {
+        println!(
+            "Snapshots of canonical pool {pool} at generation {}: {} filesystem, {} volume",
+            stamp.generation,
+            view.filesystem_snapshots.len(),
+            view.volume_snapshots.len()
+        );
+        print_canonical_snapshot_rows(&view);
+    }
+    Ok(())
+}
+
 fn handle_list(args: SnapshotListArgs) {
+    if let Some(member) = &args.canonical.canonical_member {
+        let result = list_canonical_snapshots(
+            args.pool
+                .as_deref()
+                .expect("canonical member requires pool"),
+            member,
+            args.devices.as_deref().unwrap_or_default(),
+            &args.canonical,
+            args.json,
+        );
+        if let Err(e) = result {
+            eprintln!("tidefsctl snapshot list: {e}");
+            process::exit(1);
+        }
+        return;
+    }
     if args.backing_dir.is_none() && args.devices.as_deref().is_none_or(<[_]>::is_empty) {
         let pool = args
             .pool
@@ -2796,6 +2882,8 @@ mod tests {
     #[test]
     fn snapshot_list_args_bindings() {
         let args = SnapshotListArgs {
+            canonical: Default::default(),
+            json: false,
             backing_dir: Some(PathBuf::from("/tmp/pool")),
             pool: None,
             devices: None,
