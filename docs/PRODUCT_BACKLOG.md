@@ -399,6 +399,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two:** recover an ordinary two-member mirror after an abrupt
+guest stop with both a mounted file and named volume active. Check an
+acknowledged write from each carrier and the untouched ranges through a fresh
+pool owner, then verify the recovered pool accepts and retains a new write.
+This does not claim single-member checkpoint, rebuild or performance work.
+
 `f45da156` reserves each named volume's uncommitted writes against the same
 Pool append space. Before this change, two volumes could each accept 56 MiB
 on one 96 MiB member, and the second `fsync` would fail. In the mounted
