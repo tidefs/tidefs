@@ -2971,10 +2971,12 @@ fn load_immutable_object(pool: &Pool, reference: DatasetRootRef) -> Result<Vec<u
 }
 
 fn load_immutable_ref(pool: &Pool, reference: ImmutableObjectRef) -> Result<Vec<u8>> {
-    let bytes = pool.get(DeviceIoClass::Data, reference.object_key)?.ok_or(
-        PoolRuntimeError::CorruptRoot("referenced immutable object is missing"),
-    )?;
-    if *blake3::hash(&bytes).as_bytes() != reference.digest {
+    let (bytes, digest) = pool
+        .get_with_payload_digest(DeviceIoClass::Data, reference.object_key)?
+        .ok_or(PoolRuntimeError::CorruptRoot(
+            "referenced immutable object is missing",
+        ))?;
+    if digest != reference.digest {
         return Err(PoolRuntimeError::CorruptRoot(
             "referenced immutable-object digest differs",
         ));
@@ -4427,6 +4429,39 @@ mod tests {
         ));
         assert!(owner.dataset_root(parent_id).is_some());
         assert!(owner.dataset_root(snapshot_id).is_some());
+    }
+
+    #[test]
+    fn receipt_digest_does_not_replace_the_immutable_reference_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let key = ObjectKey::from_name(b"independent immutable reference");
+        let current = b"bytes validated by placement";
+        owner.pool.put(DeviceIoClass::Data, key, current).unwrap();
+
+        assert_eq!(
+            load_immutable_ref(
+                &owner.pool,
+                ImmutableObjectRef {
+                    object_key: key,
+                    digest: *blake3::hash(current).as_bytes(),
+                },
+            )
+            .unwrap(),
+            current,
+        );
+        assert!(matches!(
+            load_immutable_ref(
+                &owner.pool,
+                ImmutableObjectRef {
+                    object_key: key,
+                    digest: *blake3::hash(b"bytes from a different reference").as_bytes(),
+                },
+            ),
+            Err(PoolRuntimeError::CorruptRoot(
+                "referenced immutable-object digest differs"
+            ))
+        ));
     }
 
     #[test]

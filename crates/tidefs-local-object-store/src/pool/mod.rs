@@ -8476,6 +8476,27 @@ impl Pool {
 
     /// Retrieve an object from its persisted placement receipt when present.
     pub fn get(&self, class: IoClass, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        Ok(self.read_payload(class, key)?.map(|(payload, _)| payload))
+    }
+
+    /// Use the ordinary Pool read policy and return the unkeyed BLAKE3 digest
+    /// of the returned bytes, for a caller with an independent expected digest.
+    pub fn get_with_payload_digest(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, [u8; 32])>> {
+        Ok(self.read_payload(class, key)?.map(|(payload, verified)| {
+            let digest = verified.unwrap_or_else(|| digest32(&payload));
+            (payload, digest)
+        }))
+    }
+
+    fn read_payload(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, Option<[u8; 32]>)>> {
         if self.locked {
             return Err(StoreError::InvalidOptions {
                 reason: "pool is locked: encryption key required for I/O",
@@ -8492,7 +8513,11 @@ impl Pool {
             if self.pending_deletion_hides_generation(class, key, Some(receipt.generation)) {
                 return Ok(None);
             }
-            return self.get_with_receipt(&receipt);
+            // Both the replica and erasure paths check the whole returned
+            // payload against this digest before returning any bytes.
+            return Ok(self
+                .get_with_receipt(&receipt)?
+                .map(|payload| (payload, Some(receipt.payload_digest))));
         }
 
         if self.pending_deletion_hides_generation(class, key, None) {
@@ -8501,7 +8526,7 @@ impl Pool {
 
         for idx in self.read_order_for_key(class, key, &indices) {
             match self.devices[idx].get(key) {
-                Ok(Some(data)) => return Ok(Some(data)),
+                Ok(Some(data)) => return Ok(Some((data, None))),
                 Ok(None) => continue,
                 Err(e) => {
                     // Log the error but try other devices (e.g., mirrors with
