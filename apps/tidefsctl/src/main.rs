@@ -1486,7 +1486,7 @@ mod tests {
     #[test]
     fn cli_parse_cluster_block_attach_requires_exact_trust_and_devices() {
         use clap::Parser;
-        let accepted = Cli::try_parse_from([
+        let owner = [
             "tidefsctl",
             "block",
             "attach",
@@ -1500,11 +1500,22 @@ mod tests {
             "/run/keys/owner.credential",
             "--cluster-trusted-authority-identity",
             "/run/keys/authority.identity",
-        ]);
+        ];
         assert!(
-            accepted.is_ok(),
+            Cli::try_parse_from(owner).is_ok(),
             "complete clustered block owner should parse"
         );
+
+        // With complete lease inputs, local-only options conflict; adding a
+        // missing canonical member must never be suggested as the resolution.
+        for local in [
+            &["--read-only"][..],
+            &["--canonical-member", "local"],
+            &["--minimum-generation", "2"],
+        ] {
+            let err = Cli::try_parse_from(owner.iter().chain(local)).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
 
         for refused in [
             vec![
