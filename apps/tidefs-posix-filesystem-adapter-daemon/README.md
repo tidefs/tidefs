@@ -28,3 +28,13 @@ details live in `docs/XFSTESTS_DISPATCH_CONTRACT.md`. Local scoreboard behavior
 remains source-owned by the adapter and validation crates. Validation scope and
 required GitHub Actions lanes belong in the issue or pull request that changes
 the adapter behavior.
+
+## File space operations
+
+`fallocate` needs a writable descriptor. To punch a hole without changing the
+file size, use `PUNCH_HOLE | KEEP_SIZE`. Adding `COLLAPSE_RANGE` does not
+select one operation over the other: TideFS rejects the combination with
+`EOPNOTSUPP` and leaves the file unchanged. The local engine accepts collapse
+and insert as separate operations; the Linux FUSE adapter does not expose them.
+See the [mode admission model](../../proofs/mount-admission/FallocateAdmission.v)
+and the [descriptor and file-state tests](tests/fallocate_punch_hole_integration.rs).
