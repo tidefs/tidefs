@@ -797,11 +797,6 @@ impl IntentLogRawStateAuthority {
         Ok(())
     }
 
-    fn delete_head(store: &mut LocalObjectStore, keyspace: FilesystemObjectKeyspace) -> Result<()> {
-        store.delete(keyspace.intent_log_head())?;
-        Ok(())
-    }
-
     fn sync_all(store: &mut LocalObjectStore) -> Result<()> {
         store.sync_all().map_err(FileSystemError::from)
     }
@@ -1570,8 +1565,7 @@ impl IntentLog {
         if let Some(ref mut log_device) = self.log_device {
             log_device.truncate()?;
         }
-        IntentLogRawStateAuthority::delete_head(store, self.keyspace)?;
-        store.sync_all_replicated()?;
+        store.retire_raw_objects(std::iter::once(self.keyspace.intent_log_head()))?;
         #[cfg(test)]
         if TEST_FAIL_NEXT_CLEAR_AFTER_RETIRE.with(|failure| failure.replace(false)) {
             return Err(store_io_err(
@@ -1582,7 +1576,7 @@ impl IntentLog {
         }
 
         let keyspace = self.keyspace;
-        store.delete_unreachable_objects(self.entries.iter().flat_map(|entry| {
+        store.retire_raw_objects(self.entries.iter().flat_map(|entry| {
             let id = entry.entry_id;
             // A payload may exist even when its entry was not flushed.
             let payload = entry

@@ -7380,7 +7380,7 @@ impl LocalObjectStore {
         Ok(true)
     }
 
-    fn delete_authorized(&mut self, key: ObjectKey) -> Result<bool> {
+    fn delete_authorized(&mut self, key: ObjectKey, track_transaction: bool) -> Result<bool> {
         self.ensure_writable("delete")?;
         let pool_metadata_family = is_strict_pool_authority_key(key);
         if self.options.replica_count() != self.replicas.len() {
@@ -7430,7 +7430,9 @@ impl LocalObjectStore {
             let result = if is_pool_store_internal_key(key) {
                 replica.delete_pool_internal(key)
             } else {
-                replica.delete(key)
+                replica
+                    .ensure_pool_raw_mutation_allowed()
+                    .and_then(|()| replica.delete_authorized(key, track_transaction))
             };
             match result {
                 Ok(_) if index < self.replica_healthy.len() => self.replica_healthy[index] = true,
@@ -7462,6 +7464,12 @@ impl LocalObjectStore {
         if pool_metadata_family {
             return Ok(existed);
         }
+        if !track_transaction {
+            // Retirement is ordered by the physical record sequence. A second,
+            // unsequenced WAL tombstone could erase a newer put at the same key.
+            self.prepublication_checksums_dirty = true;
+            return Ok(existed);
+        }
 
         // Record the deletion in the intent-log for crash recovery.
         // A WritePayload with empty data serves as a tombstone marker
@@ -7486,17 +7494,36 @@ impl LocalObjectStore {
     pub fn delete(&mut self, key: ObjectKey) -> Result<bool> {
         self.ensure_pool_raw_mutation_allowed()?;
         Self::ensure_public_pool_key_mutation_allowed(key)?;
-        self.delete_authorized(key)
+        self.delete_authorized(key, true)
     }
 
-    /// Remove raw objects which the caller has already made durably unreachable.
-    /// This is not a replacement for `delete` on live objects or authority
-    /// markers. The caller must exclusively own the keys through this call and
-    /// require reopen if it fails: an incomplete append may still be staged.
-    pub fn delete_unreachable_objects(
-        &mut self,
-        keys: impl IntoIterator<Item = ObjectKey>,
-    ) -> Result<()> {
+    fn ensure_retirement_append_allowed(&self) -> Result<()> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        self.ensure_writable("retire raw objects")?;
+        if self.prepublication_tail_verification_deferred
+            || !self.prepublication_append_bytes.is_empty()
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw retirement cannot replace an open append batch",
+            });
+        }
+        if self.options.replica_count() != self.replicas.len() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw retirement is missing a configured replica",
+            });
+        }
+        for replica in &self.replicas {
+            replica.ensure_retirement_append_allowed()?;
+        }
+        Ok(())
+    }
+
+    /// Durably retire caller-owned raw keys using sequenced tombstones only.
+    /// If one key makes other objects reachable, retire that key in its own
+    /// call before retiring those objects. The caller must require reopen on
+    /// failure: an incomplete append may remain staged.
+    pub fn retire_raw_objects(&mut self, keys: impl IntoIterator<Item = ObjectKey>) -> Result<()> {
+        self.ensure_retirement_append_allowed()?;
         // Bound the coalesced append on each member, independent of how many
         // objects the retired authority referenced. Finishing each slice closes
         // its on-media tail; one strict barrier then seals the whole deletion.
@@ -7509,11 +7536,9 @@ impl LocalObjectStore {
                 continue;
             }
             if count == 0 {
-                self.ensure_pool_raw_mutation_allowed()?;
-                self.ensure_writable("delete unreachable objects")?;
                 self.begin_prepublication_append_batch();
             }
-            self.delete(key)?;
+            self.delete_authorized(key, false)?;
             appended = true;
             count += 1;
             if count == MAX_BATCH_KEYS {
@@ -7531,7 +7556,7 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn delete_pool_internal(&mut self, key: ObjectKey) -> Result<bool> {
-        self.delete_authorized(key)
+        self.delete_authorized(key, true)
     }
 
     pub fn compact_retaining(
@@ -8002,7 +8027,7 @@ impl LocalObjectStore {
 
     /// Unlike routine raw-store sync, require every configured copy to cross
     /// the barrier. A replica fallback must not resurrect retired authority.
-    pub fn sync_all_replicated(&mut self) -> Result<()> {
+    fn sync_all_replicated(&mut self) -> Result<()> {
         self.sync_all_with_replica_policy(true)
     }
 

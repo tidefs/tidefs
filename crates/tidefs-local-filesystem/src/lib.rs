@@ -17805,11 +17805,20 @@ impl Drop for PoolDatasetOwner {
         // catch_unwind guards against panics that would abort the process
         // (destructors must not panic). Poisoned internal mutexes or
         // unexpected I/O failures are caught and logged.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let commit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Err(e) = self.do_commit() {
                 eprintln!("[tidefs-local-filesystem] Drop::do_commit failed: {e}");
             }
         }));
+        // The commit itself can fence this owner after a partial write. Do
+        // not cross another barrier after a fence or a panic during commit.
+        if commit.is_err()
+            || self
+                .ensure_mutation_allowed("final mounted store sync")
+                .is_err()
+        {
+            return;
+        }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Err(e) = self.store.pool_mut().sync_all() {
                 eprintln!("[tidefs-local-filesystem] Drop::store.sync_all failed: {e}");

@@ -54,3 +54,24 @@ Print Assumptions cutoff_allows_no_old_head_replay.
 Print Assumptions new_head_requires_sealed_cleanup.
 Print Assumptions old_cleanup_cannot_touch_new_ids.
 Print Assumptions fault_never_reuses_ids_in_same_owner.
+
+(* Retirement publishes only in the same sequenced append log as later
+   puts. This model assumes recovery applies that log in increasing order.
+   A second, unsequenced tombstone could run after the log and defeat this
+   result. Existing sidecars written before this implementation are outside
+   this model; this does not prove that the carrier preserves append order. *)
+Definition recover_reused_key (cleanup_seq replacement_seq : nat)
+    (unsequenced_old_delete : bool) : bool :=
+  if unsequenced_old_delete then false else cleanup_seq <? replacement_seq.
+
+Theorem newer_put_survives_sealed_cleanup : forall cleanup_seq replacement_seq,
+  cleanup_seq < replacement_seq ->
+  recover_reused_key cleanup_seq replacement_seq false = true.
+Proof. intros cleanup_seq replacement_seq Order; cbn; now apply Nat.ltb_lt. Qed.
+
+Theorem unsequenced_old_delete_defeats_reuse : forall cleanup_seq replacement_seq,
+  recover_reused_key cleanup_seq replacement_seq true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions newer_put_survives_sealed_cleanup.
+Print Assumptions unsequenced_old_delete_defeats_reuse.
