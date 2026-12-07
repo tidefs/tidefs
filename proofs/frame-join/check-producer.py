@@ -15,19 +15,21 @@ parser.add_argument('--write', action='store_true', help='regenerate the Rust bl
 args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='tidefs-file-producer-') as tmp:
     work = Path(tmp)
-    for module in ('FrameJoin', 'FileProducer', 'ReceiptABI', 'EmitFileProducer', 'SoftwareBatch'):
+    for module in ('FrameJoin', 'FileProducer', 'ReceiptABI', 'EmitFileProducer', 'SoftwareBatch', 'SoftwareJoin'):
         name = module + '.v'
         shutil.copyfile(src / name, work / name)
         subprocess.run(['coqc', '-q', name], cwd=work, check=True)
-    subprocess.run(['coqchk', '-silent', 'FileProducer', 'EmitFileProducer', 'SoftwareBatch'], cwd=work, check=True)
-    theorems = ['implements_spec', 'confirmation_iff', 'io_failure_quarantines', 'confirmed_refines', 'encode_exact', 'confirmation', 'no_root_without_exact_receipts']
-    (work / 'Audit.v').write_text('Require Import FileProducer ReceiptABI SoftwareBatch.\n' + ''.join(
+    subprocess.run(['coqchk', '-silent', 'FileProducer', 'EmitFileProducer', 'SoftwareBatch', 'SoftwareJoin'], cwd=work, check=True)
+    theorems = ['implements_spec', 'confirmation_iff', 'io_failure_quarantines', 'confirmed_refines', 'encode_exact', 'confirmation', 'no_root_without_exact_receipts',
+                'SoftwareJoin.confirmed_exact', 'SoftwareJoin.agrees_with_sealed_image']
+    (work / 'Audit.v').write_text('Require Import FileProducer ReceiptABI SoftwareBatch SoftwareJoin.\n' + ''.join(
         f'Print Assumptions {t}.\n' for t in theorems))
     audit = subprocess.check_output(['coqc', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
         raise SystemExit('unexpected proof assumptions:\n' + audit)
     for name, output in [('file-producer', 'write_prepared.inc'), ('receipt-wire', 'receipt_wire.inc'),
-                         ('software-batch', 'write_software_batch.inc')]:
+                         ('software-batch', 'write_software_batch.inc'),
+                         ('software-join-digest', 'software_join_digest.inc')]:
         artifact = dest / output
         payload = re.fullmatch(r'\s*=\s*"([^"]+)"\s*:\s*string\s*', (work / f'{name}.out').read_text('ascii'))
         if not payload:
@@ -38,4 +40,4 @@ with tempfile.TemporaryDirectory(prefix='tidefs-file-producer-') as tmp:
             artifact.write_bytes(block)
         elif block != artifact.read_bytes():
             raise SystemExit(f'{artifact.name} differs from the checked program')
-    print('Seven closed theorems; production write, batch and receipt blocks match.')
+    print('Nine closed theorems; production write, batch, receipt and software Join blocks match.')

@@ -7,7 +7,6 @@ use std::{
     ops::Deref,
     sync::atomic::{AtomicU64, Ordering},
 };
-use tidefs_canonical_frame::verify_with_digest;
 
 /// An immutable borrow allows normal reads and allocation preflight. There
 /// is deliberately no DerefMut: pooled writes cannot bypass the participant.
@@ -40,7 +39,8 @@ impl Drop for PendingJoin<'_> {
 
 // Capture only the command identity relevant to receipt matching. The full
 // command (including its handle and address) is checked against the trusted
-// registration before reading the frame. Do not compare a receipt to itself.
+// registration. Match the offered receipt against that registration, not
+// against the bytes in the file receipt FIFO.
 struct VerifiedJoin {
     ids: [u8; 24],
     handle: [u8; 8],
@@ -259,7 +259,9 @@ impl JoinedMember {
         {
             return Err(Error::ReceiptBindingMismatch);
         }
-        let (_, actual) = verify_with_digest(&slot.submitted.placement.frame, &slot.image[..])?;
+        // The private slot still owns the sealed bytes that produced this
+        // digest. Only their exact sync/readback receipt can confirm it.
+        let actual = include!("software_join_digest.inc");
         let verified = VerifiedJoin::capture(&cmd, actual);
         s.admit(i);
         s.post_receipt(&binding, &confirmation)?;

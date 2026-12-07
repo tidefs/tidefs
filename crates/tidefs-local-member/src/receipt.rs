@@ -219,6 +219,15 @@ impl JoinRegistration {
 #[derive(Debug)]
 pub struct LocalReceipt(WriteBinding);
 
+impl LocalReceipt {
+    fn require_binding(&self, binding: &WriteBinding) -> Result<(), Error> {
+        if self.0 != *binding {
+            return Err(Error::ReceiptBindingMismatch);
+        }
+        Ok(())
+    }
+}
+
 impl FreshMember {
     pub fn receipt_session(self, fresh_id: NonZeroU64) -> Result<ReceiptSession, Error> {
         self.require_writer()?;
@@ -705,9 +714,7 @@ impl ReceiptSession {
     ) -> Result<(), Error> {
         let i = self.index(binding)?;
         let slot = &self.slots[i];
-        if receipt.0 != slot.submitted {
-            return Err(Error::ReceiptBindingMismatch);
-        }
+        receipt.require_binding(&slot.submitted)?;
         if slot.abort_requested {
             return Err(Error::ReceiptUnavailable);
         }
