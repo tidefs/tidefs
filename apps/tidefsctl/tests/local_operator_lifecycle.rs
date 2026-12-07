@@ -629,24 +629,37 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     let named = format!("{}/play", pool.name);
     let volume = format!("{}/disk", pool.name);
     success(
-        ctl().args(["ds", "mk", "fs", &named, "--no-mount"])
-            .output().unwrap(),
+        ctl()
+            .args(["ds", "mk", "fs", &named, "--no-mount"])
+            .output()
+            .unwrap(),
     );
     success(
-        ctl().args(["dataset", "create", "volume", &volume, "--size", "1048576"])
-            .output().unwrap(),
+        ctl()
+            .args(["dataset", "create", "volume", &volume, "--size", "1048576"])
+            .output()
+            .unwrap(),
     );
 
     let defrag = |target: &str| ctl().args(["ds", "defrag", target]).output().unwrap();
     let check_success = |target: &str| {
         let out = String::from_utf8(success(defrag(target))).unwrap();
-        assert!(out.starts_with(&format!("dataset defrag: {target}\n")), "{out}");
-        assert!(out.contains("extents_before:") && out.contains("extents_after:"), "{out}");
+        assert!(
+            out.starts_with(&format!("dataset defrag: {target}\n")),
+            "{out}"
+        );
+        assert!(
+            out.contains("extents_before:") && out.contains("extents_after:"),
+            "{out}"
+        );
     };
     let check_refusal = |target: &str, why: &str| {
         let out = defrag(target);
         assert!(!out.status.success(), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains(why), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(why),
+            "{out:?}"
+        );
     };
     check_success(&pool.name);
     check_refusal(&named, "is not mounted");
@@ -656,8 +669,12 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     let child_mount = work.path().join("child-mount");
     fs::create_dir(&child_mount).unwrap();
     success(
-        ctl().args(["pool", "mount", &pool.name]).arg(&child_mount)
-            .args(["--filesystem", "play"]).output().unwrap(),
+        ctl()
+            .args(["pool", "mount", &pool.name])
+            .arg(&child_mount)
+            .args(["--filesystem", "play"])
+            .output()
+            .unwrap(),
     );
     fs::create_dir(child_mount.join("nested")).unwrap();
     let path = child_mount.join("nested/data");

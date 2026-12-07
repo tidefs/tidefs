@@ -1861,7 +1861,10 @@ mod tests {
                     _ => None,
                 };
                 if let Some(alias) = alias {
-                    assert!(subcommand.get_visible_aliases().any(|name| name == alias), "{path} must expose {alias}");
+                    assert!(
+                        subcommand.get_visible_aliases().any(|name| name == alias),
+                        "{path} must expose {alias}"
+                    );
                 }
                 check(subcommand, &path);
             }
@@ -1885,7 +1888,13 @@ mod tests {
         assert!(Cli::try_parse_from(["tidefsctl", "dataset", "create", "tank/data"]).is_err());
         assert!(Cli::try_parse_from(["tidefsctl", "ds", "mk", "vol", "tank/vol"]).is_err());
         assert!(Cli::try_parse_from([
-            "tidefsctl", "ds", "mk", "fs", "tank/data", "--size", "4096",
+            "tidefsctl",
+            "ds",
+            "mk",
+            "fs",
+            "tank/data",
+            "--size",
+            "4096",
         ])
         .is_err());
         assert!(Cli::try_parse_from([

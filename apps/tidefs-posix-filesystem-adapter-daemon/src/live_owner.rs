@@ -2577,11 +2577,9 @@ fn defrag_dataset_request(
             return LivePoolAdminResponse::error(1, "pool owner is shutting down");
         }
         let id = mounts.primary.borrow().dataset_catalog().lookup(name).ok();
-        if let Some(mount) = mounts
-            .mounts
-            .iter()
-            .find(|mount| id.as_ref().is_some_and(|id| id.as_bytes() == &mount.dataset_id))
-        {
+        if let Some(mount) = mounts.mounts.iter().find(|mount| {
+            id.as_ref().is_some_and(|id| id.as_bytes() == &mount.dataset_id)
+        }) {
             if mount.session.guard.is_finished() {
                 return LivePoolAdminResponse::error(1, "filesystem is no longer mounted");
             }

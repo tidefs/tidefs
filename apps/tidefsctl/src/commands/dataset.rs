@@ -556,7 +556,11 @@ pub fn handle_dataset(cmd: DatasetCommand) {
                 LivePoolAdminArg::String(target.dataset),
             )]);
             super::live_owner::route_unique_reachable_owner_with_format_and_args(
-                "dataset", "defrag", &target.pool, false, args,
+                "dataset",
+                "defrag",
+                &target.pool,
+                false,
+                args,
             );
         }
     }
