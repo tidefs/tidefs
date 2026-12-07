@@ -21062,34 +21062,47 @@ mod recovery_integration_tests {
             )
             .expect("initialize pool without a filesystem root"),
         );
-        let bytes_before = std::fs::read(&device_path).expect("read device before read-only open");
-
-        let opened =
-            LocalFileSystem::open_named_pool_with_allocator_policy_and_root_authentication_key(
+        let open = |policy| {
+            LocalFileSystem::open_with_block_devices_and_recovery_policy(
                 &metadata_dir,
+                &devices,
                 "tidefs",
                 PoolRedundancyPolicy::default(),
-                LocalFileSystemOpenConfig {
-                    options: test_options(),
-                    allocator_policy: LocalStorageAllocatorPolicy::default(),
-                    root_authentication_key: RootAuthenticationKey::demo_key(),
-                    encryption: None,
-                    compression: None,
-                    log_device_device_path: None,
-                    recovery_policy: RecoveryPolicy::ReadOnly,
-                    block_devices: Some(&devices),
-                },
-            );
+                test_options(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            )
+        };
+        let image = || std::fs::read(&device_path).expect("read entire member");
+        let before = image();
+        let error = open(RecoveryPolicy::ReadOnly).err();
+        // Compare after the attempted open (and drop), even for an unexpected result.
+        assert!(
+            image() == before,
+            "rootless read-only open changed member bytes"
+        );
+        assert!(
+            matches!(
+                error,
+                Some(FileSystemError::CorruptState {
+                    reason: "read-only open requires an existing canonical filesystem root"
+                })
+            ),
+            "unexpected open result: {error:?}"
+        );
 
-        assert!(matches!(
-            opened,
-            Err(FileSystemError::CorruptState { reason })
-                if reason == "read-only open requires an existing committed filesystem root"
-        ));
-        assert_eq!(
-            std::fs::read(&device_path).expect("read device after read-only open"),
-            bytes_before,
-            "read-only admission refusal must not change device bytes"
+        let mut writer = open(RecoveryPolicy::default()).expect("provision root");
+        writer.create_file("/marker", 0o644).unwrap();
+        writer.write_file("/marker", 0, b"provisioned").unwrap();
+        writer.fsync_file("/marker").unwrap();
+        drop(writer);
+        let provisioned = image();
+        let reader = open(RecoveryPolicy::ReadOnly).expect("open provisioned root");
+        assert_eq!(reader.read_file("/marker").unwrap(), b"provisioned");
+        drop(reader);
+        assert!(
+            image() == provisioned,
+            "read-only control changed member bytes"
         );
     }
 
