@@ -319,3 +319,15 @@ Reclamation starts with a stable root set: all admissible root slots, snapshots/
 Outside a transition, current readable identity means either (a) all members named in the last distribution of topology authority are present under exclusive custody, or (b) the operator presents an independently retained current topology witness and the admitted failure profile still has an authenticated copy. A previous single-disk state must not bootstrap itself after it joined a mirror and left service. Reference media stay inside an operator-controlled inventory; exporting or detaching them explicitly transfers or revokes the import right. Without that physical/administrative trust, portable standalone media cannot distinguish a copied, internally consistent historical pool from its current successor. Refuse ambiguous degraded imports. Do not market the witness as a tamperproof monotonic counter.
 
 A device change writes a **prepared** intent to every member required for the old configuration before redirecting any normal I/O. Prepared records retain both old and requested member sets, their root digests, union of participants and progress. Freeze ordinary mutations. After verified copying, publish a **committed** transition certificate to the full required successor set, then install retire markers on reachable predecessors or require documented external quarantine of missing ones. Reads during recovery cannot choose old and new sides independently. If a valid certificate is visible, finish forward only; if only prepared is visible, resume copying under exclusive custody of the complete transition set. If members or authority necessary to distinguish the two cases are missing, remain unavailable. These rules trade availability for unambiguous recovery without fabricating a majority for a two-device mirror.
+
+### Mounted recovery across two abrupt VM cuts
+
+The [M2 regression](../../../validation/power-cut/README.md) runs canonical
+FUSE replacement and an actual ublk write/flush, cuts QEMU after both
+barriers, and cuts it again while both takeover descriptor writes are torn.
+Fresh mounts and block queues recover the exact acknowledged bytes. A
+corrupted frame returns `EIO` through an already-open FUSE descriptor and
+then causes a fresh mount to reject the member with `DigestMismatch`. The
+runner retains both post-cut media images and the histories. This is a result
+at the virtual block boundary, not a physical power-loss qualification or
+proof of the storage refinement.

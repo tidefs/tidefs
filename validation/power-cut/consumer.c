@@ -1,0 +1,141 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define FRAME 4096
+static const char old[] = "target bytes before replacement";
+static const char new[] = "M2 acknowledged replacement e71f3e8b: exact bytes";
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%s:%d: %s: %s\n", \
+    __FILE__, __LINE__, #expr, strerror(errno)); exit(1); } } while (0)
+
+static void content(int fd, const char *want)
+{
+    char data[128];
+    CHECK(fd >= 0);
+    CHECK(pread(fd, data, sizeof(data), 0) == (ssize_t)strlen(want));
+    CHECK(memcmp(data, want, strlen(want)) == 0);
+}
+
+static void create(int dir, const char *name, const char *bytes)
+{
+    int fd = openat(dir, name, O_CREAT|O_EXCL|O_RDWR, 0600);
+    CHECK(fd >= 0);
+    CHECK(write(fd, bytes, strlen(bytes)) == (ssize_t)strlen(bytes));
+    CHECK(fsync(fd) == 0);
+    CHECK(close(fd) == 0);
+}
+
+static void file_case(const char *point, int write_mode)
+{
+    int dir = open(point, O_RDONLY|O_DIRECTORY);
+    struct stat dest;
+    struct stat prior;
+    CHECK(dir >= 0);
+    if (write_mode) {
+        create(dir, "live", old);
+        int stale = openat(dir, "live", O_RDONLY);
+        CHECK(stale >= 0 && fstat(stale, &prior) == 0);
+        create(dir, "staged", new);
+        CHECK(renameat(dir, "staged", dir, "live") == 0);
+        CHECK(fsync(dir) == 0);
+        CHECK(fstatat(dir, "live", &dest, 0) == 0 && prior.st_ino != dest.st_ino);
+        CHECK(fstat(stale, &dest) == 0 && dest.st_nlink == 0);
+        content(stale, old);
+        CHECK(close(stale) == 0);
+    }
+    CHECK(fstatat(dir, "staged", &dest, 0) == -1 && errno == ENOENT);
+    int fd = openat(dir, "live", O_RDONLY);
+    content(fd, new);
+    CHECK(close(fd) == 0);
+    CHECK(close(dir) == 0);
+}
+
+static void block_case(const char *dev, const char *stats, int write_mode)
+{
+    _Alignas(FRAME) char expected[2*FRAME], data[2*FRAME];
+    int fd = open(dev, (write_mode ? O_RDWR : O_RDONLY)|O_DIRECT);
+    struct stat mode;
+    CHECK(fd >= 0 && fstat(fd, &mode) == 0 && S_ISBLK(mode.st_mode));
+    for (size_t i = 0; i < sizeof(expected); ++i)
+        expected[i] = (char)((i*13+i/FRAME)%239);
+    if (write_mode) {
+        unsigned long long before = 0, after = 0;
+        FILE *in = fopen(stats, "r");
+        CHECK(in != NULL);
+        for (int i = 0; i < 16; ++i)
+            CHECK(fscanf(in, "%llu", &before) == 1);
+        CHECK(fclose(in) == 0);
+        CHECK(pwrite(fd, expected, sizeof(expected), 3*FRAME) == sizeof(expected));
+        CHECK(fsync(fd) == 0);
+        in = fopen(stats, "r");
+        CHECK(in != NULL);
+        for (int i = 0; i < 16; ++i)
+            CHECK(fscanf(in, "%llu", &after) == 1);
+        CHECK(after > before && fclose(in) == 0);
+    }
+    CHECK(pread(fd, data, sizeof(data), 3*FRAME) == sizeof(data));
+    CHECK(memcmp(data, expected, sizeof(data)) == 0);
+    CHECK(pread(fd, data, FRAME, 0) == FRAME);
+    CHECK(memcmp(data, (char[FRAME]){0}, FRAME) == 0);
+    CHECK(close(fd) == 0);
+}
+
+static void corrupt(const char *member)
+{
+    char page[FRAME];
+    int fd = open(member, O_RDWR|O_NOFOLLOW);
+    off_t match = -1;
+    struct stat st;
+    CHECK(fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
+    for (off_t pos = 1<<20; pos < st.st_size-(1<<20); pos += FRAME) {
+        CHECK(pread(fd, page, FRAME, pos) == FRAME);
+        char *hit = memmem(page, FRAME, new, strlen(new));
+        if (hit != NULL) {
+            CHECK(match == -1);
+            match = pos + (hit-page);
+        }
+    }
+    CHECK(match >= 0);
+    char damaged = new[0] ^ 1;
+    CHECK(pwrite(fd, &damaged, 1, match) == 1);
+    CHECK(fsync(fd) == 0 && close(fd) == 0);
+    printf("M2:corrupted-byte=%lld\n", (long long)match);
+}
+
+static void deny_corruption(const char *point, const char *member)
+{
+    int dir = open(point, O_RDONLY|O_DIRECTORY);
+    CHECK(dir >= 0);
+    int fd = openat(dir, "live", O_RDONLY);
+    content(fd, new);
+    /* The fixture mutates its own private image out of band after admission. */
+    corrupt(member);
+    char byte = 0;
+    CHECK(pread(fd, &byte, 1, 0) == -1 && errno == EIO && byte == 0);
+    CHECK(close(fd) == 0 && close(dir) == 0);
+    puts("M2:corrupt-read-eio");
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc >= 3);
+    int record = strcmp(argv[1], "write") == 0;
+    if (strcmp(argv[1], "corrupt") == 0 && argc == 4)
+        deny_corruption(argv[2], argv[3]);
+    else {
+        CHECK(record || strcmp(argv[1], "verify") == 0);
+        if (argc == 3)
+            file_case(argv[2], record);
+        else {
+            CHECK(argc == 4);
+            block_case(argv[2], argv[3], record);
+        }
+    }
+}

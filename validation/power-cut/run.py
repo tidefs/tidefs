@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Cut a disposable Linux VM after consumer acknowledgements and during takeover."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import selectors
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+
+def stage(opts, dst):
+    def run(*cmd, **kwargs):
+        sp.run(cmd, check=True, **kwargs)
+
+    here = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory(prefix='initrd-', dir=dst) as tmp:
+        out = Path(tmp)
+        for name in ('bin', 'dev', 'proc', 'sys', 'work', 'mnt', 'etc'):
+            (out / name).mkdir()
+        for candidate, name in [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
+                                (opts.ublk, 'ublk.ko'), (here / 'init', 'init')]:
+            shutil.copyfile(candidate, out / name)
+            (out / name).chmod(0o755)
+        (out / 'bin/sh').symlink_to('busybox')
+        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / 'consumer.c',
+            '-o', out / 'bin/m2-consumer')
+        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
+            here / 'torn.c', '-o', out / 'torn.so', '-ldl')
+        for line in sp.check_output(['ldd', opts.cli], text=True).splitlines():
+            if 'not found' in line:
+                raise RuntimeError(line)
+            left = line.split('=>')[-1].strip().split()[0]
+            if left.startswith('/'):
+                lib = out / left.lstrip('/')
+                lib.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(left, lib)
+                lib.chmod(0o755)
+        # The guest runs the tested foreground CLI as root, without a mount helper.
+        with (dst / 'boot.cpio').open('wb') as archive:
+            names = list(map(lambda p: './' + str(p.relative_to(out)), sorted(out.rglob('*'))))
+            run('cpio', '--null', '--quiet', '-o', '-H', 'newc', cwd=out,
+                input=('\0'.join(names) + '\0').encode(), stdout=archive)
+        run('gzip', '-1', dst / 'boot.cpio')
+
+
+def boot(opts, mode, disk, cut_when=(), expect=()):
+    dst = opts.artifacts
+    argv = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg', '-cpu', 'max',
+            '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
+            '-nic', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot',
+            '-kernel', opts.kernel, '-initrd', dst / 'boot.cpio.gz',
+            '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode}',
+            '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
+            '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
+    seen = []
+    with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
+            (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
+        poll.register(vm.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + 55
+        pending = b''
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                if not poll.select(remaining):
+                    break
+                data = os.read(vm.stdout.fileno(), 65536)
+                if not data:
+                    break
+                log.write(data)
+                log.flush()
+                *lines, pending = (pending + data).split(b'\n')
+                seen.extend(raw.rstrip(b'\r').decode(errors='replace') for raw in lines)
+                if cut_when and all(any(line.startswith(m) for line in seen) for m in cut_when):
+                    vm.kill()
+                    if vm.wait(timeout=5) != -signal.SIGKILL:
+                        raise RuntimeError(f'{mode}: no abrupt machine termination')
+                    log.write(b'\nM2-host: SIGKILL QEMU at observed phase markers\n')
+                    break
+            else:
+                raise RuntimeError(f'{mode}: guest timeout')
+            rc = vm.wait(timeout=2)
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait(timeout=5)
+    if any(s in line for s in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall') for line in seen):
+        raise RuntimeError(f'{mode}: kernel failure; check console')
+    for key in (*cut_when, *expect):
+        if sum(line.startswith(key) for line in seen) != 1:
+            raise RuntimeError(f'{mode}: expected exactly one {key!r}; check console')
+    if cut_when and any(line.startswith('M2:exit=') for line in seen):
+        raise RuntimeError(f'{mode}: unexpected guest shutdown at cut point')
+    if cut_when and rc != -signal.SIGKILL:
+        raise RuntimeError(f'{mode}: ended without observed crash, status={rc}')
+    if not cut_when and (rc != 0 or seen.count('M2:exit=0') != 1):
+        raise RuntimeError(f'{mode}: unsuccessful guest exit, status={rc}; check console')
+    for line in seen:
+        if line.startswith('M2:'):
+            print(line, flush=True)
+    if cut_when:
+        print(f'{mode}: cut the whole VM', flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ('cli', 'kernel', 'busybox', 'ublk', 'artifacts'):
+        p.add_argument(name, type=lambda s: Path(s).resolve())
+    opts = p.parse_args()
+    dst = opts.artifacts
+    if ',' in str(dst):
+        p.error('QEMU disk path cannot contain a comma')
+    os.umask(0o077)
+    dst.mkdir(mode=0o700)
+    stage(opts, dst)
+    disk = dst / 'member-state.raw'
+    with disk.open('xb') as image:
+        image.truncate(64 * 1024 * 1024)
+    sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    boot(opts, 'write', disk, cut_when=('M2:rename-acked', 'M2:flush-acked'))
+    shutil.copyfile(disk, dst / 'after-ack-cut.raw')
+    boot(opts, 'torn', disk, cut_when=('M2:torn-files ', 'M2:torn-volume '))
+    shutil.copyfile(disk, dst / 'after-torn-cut.raw')
+    boot(opts, 'verify', disk, expect=('M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'))
+    boot(opts, 'corrupt', disk, expect=('M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied'))
+    with (dst / 'sha256.txt').open('x') as out:
+        for image in [opts.cli, opts.kernel, opts.ublk, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw']:
+            with image.open('rb') as f:
+                print(hashlib.file_digest(f, 'sha256').hexdigest(), image, file=out)
+
+
+if __name__ == '__main__':
+    main()

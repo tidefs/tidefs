@@ -1,0 +1,98 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C
+[ "$$" = 1 ] || exit 2
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "M2:exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
+$bb mount -t ext4 /dev/vda /work
+$bb insmod /ublk.ko
+mode=''
+for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m2=*) mode=${arg#*=};; esac; done
+pool=07070707070707070707070707070707
+member=08080808080808080808080808080808
+dataset=04040404040404040404040404040404
+f=/work/filesystem.member
+v=/work/volume.member
+run_fuse() {
+    exec tidefsctl pool mount "$pool" /mnt --canonical-member "$member" \
+        --filesystem "$dataset" "$1" --devices "$2"
+}
+run_block() {
+    exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
+        --queue-depth 8 --devices "$v"
+}
+wait_for() {
+    i=0
+    until "$@"; do
+        i=$((i+1)); [ "$i" -lt 600 ] || { echo "M2:timed-out $*"; exit 1; }
+        $bb sleep 0.05
+    done
+}
+fuse_exists() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
+block_exists() { [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = 256 ]; }
+case "$mode" in
+write)
+    umask 077
+    for disk in "$f" "$v"; do
+        tidefsctl pool create "$pool" --canonical-member "$member" --file-devices \
+            --member-bytes 8388608 --devices "$disk"
+    done
+    tidefsctl filesystem create "$pool/$dataset" --canonical-member "$member" --devices "$f"
+    tidefsctl volume create "$pool/$dataset" --size 131072 --canonical-member "$member" --devices "$v"
+    # Persist only the ext4 names before running the tested operations.
+    $bb sync
+    run_fuse --canonical-edit "$f" &
+    wait_for fuse_exists
+    m2-consumer write /mnt
+    echo 'M2:rename-acked'
+    run_block &
+    wait_for block_exists
+    m2-consumer write /dev/ublkb0 /sys/class/block/ublkb0/stat
+    echo 'M2:flush-acked'
+    # Parent must cut this VM; no guest shutdown, sync, detach, or unmount.
+    while :; do $bb sleep 10; done;;
+torn)
+    # env is scoped to the real CLI subprocess, and never affects verification.
+    (export LD_PRELOAD=/torn.so M2_MEMBER="$f" M2_KIND=files; run_fuse --canonical-edit "$f") &
+    (export LD_PRELOAD=/torn.so M2_MEMBER="$v" M2_KIND=volume; run_block) &
+    wait;;
+verify)
+    run_fuse --canonical-edit "$f" & fsrv=$!
+    wait_for fuse_exists
+    m2-consumer verify /mnt
+    $bb umount /mnt
+    wait "$fsrv"
+    echo 'M2:rename-recovered'
+    # Pin the zero-filled hole and both blocks through a new queue/device.
+    run_block & srv=$!
+    wait_for block_exists
+    m2-consumer verify /dev/ublkb0 /sys/class/block/ublkb0/stat
+    echo 'M2:volume-recovered'
+    $bb kill -TERM "$srv"
+    wait "$srv"
+    [ ! -e /sys/class/block/ublkb0 ]
+    $bb umount /work
+    echo 'M2:verified';;
+corrupt)
+    $bb cp /work/filesystem.member /work/bad.member
+    run_fuse --read-only /work/bad.member & fsrv=$!
+    wait_for fuse_exists
+    m2-consumer corrupt /mnt /work/bad.member
+    $bb umount /mnt
+    wait "$fsrv"
+    if (run_fuse --read-only /work/bad.member) >/corrupt.log 2>&1; then
+        $bb cat /corrupt.log; exit 1
+    fi
+    $bb cat /corrupt.log
+    $bb grep -Fq 'DigestMismatch' /corrupt.log
+    ! fuse_exists
+    $bb umount /work
+    echo 'M2:corruption-denied';;
+*) exit 2;;
+esac
