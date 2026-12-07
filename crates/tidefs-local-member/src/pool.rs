@@ -1117,7 +1117,7 @@ impl LocalPool {
     // before staging any frames. Logical/profile limits do not request cleaning.
     fn reserve_marked(&mut self, frames: u64, retained: Option<Retained>) -> Result<(), Error> {
         let result = self.reserve(frames);
-        if let (Err(Error::NoSpace), Some(mark)) = (&result, retained) {
+        if let (true, Some(mark)) = (include!("pressure_cause.in"), retained) {
             self.request_reclaim(mark)?;
         }
         result

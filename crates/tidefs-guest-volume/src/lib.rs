@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Guest block requests bound to a pinned reader or an exclusive stable writer.
 #![forbid(unsafe_code)]
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use tidefs_guest_ring::{Binding, Reply, Request};
 use tidefs_local_member::{
     AttachedVolume, DatasetId, Error, MemberIdentity, ReadOnlyVolume, RootExpectation, RootStamp,
@@ -99,7 +103,8 @@ fn answer(
 
 /// One fixed volume, one exclusive writer, with stable-on-write even without FLUSH.
 pub struct StableExport {
-    volume: AttachedVolume,
+    _worker: Option<tidefs_local_member::ReclaimWorker>,
+    volume: Arc<Mutex<AttachedVolume>>,
     sectors: u64,
     serial: [u8; 20],
     flush: bool,
@@ -122,7 +127,7 @@ impl StableExport {
         digest: [u8; 32],
         reserve: impl FnOnce() -> io::Result<R>,
     ) -> Result<(Self, R), Error> {
-        let (bound, (sectors, resource)) = AttachedVolume::open_reserved(
+        let (bound, (sectors, resource), worker) = AttachedVolume::open_scheduled_reserved(
             path,
             id,
             volume,
@@ -134,7 +139,7 @@ impl StableExport {
             |sectors| Ok((sectors, reserve()?)),
         )?;
         Ok((
-            Self::bound(bound, sectors, volume_serial(id.pool, volume)),
+            Self::bound(bound, sectors, volume_serial(id.pool, volume), worker),
             resource,
         ))
     }
@@ -157,22 +162,29 @@ impl StableExport {
         port: Box<dyn tidefs_local_member::FileJoinPort>,
         reserve: impl FnOnce() -> io::Result<R>,
     ) -> Result<(Self, R), Error> {
-        let (bound, (sectors, resource)) = AttachedVolume::open_reserved_with_file_port(
-            path,
-            id,
-            volume,
-            root,
-            port,
-            linux_sectors,
-            |sectors| Ok((sectors, reserve()?)),
-        )?;
+        let (bound, (sectors, resource), worker) =
+            AttachedVolume::open_scheduled_reserved_with_file_port(
+                path,
+                id,
+                volume,
+                root,
+                port,
+                linux_sectors,
+                |sectors| Ok((sectors, reserve()?)),
+            )?;
         Ok((
-            Self::bound(bound, sectors, volume_serial(id.pool, volume)),
+            Self::bound(bound, sectors, volume_serial(id.pool, volume), worker),
             resource,
         ))
     }
-    fn bound(volume: AttachedVolume, sectors: u64, serial: [u8; 20]) -> Self {
+    fn bound(
+        volume: Arc<Mutex<AttachedVolume>>,
+        sectors: u64,
+        serial: [u8; 20],
+        worker: Option<tidefs_local_member::ReclaimWorker>,
+    ) -> Self {
         Self {
+            _worker: worker,
             volume,
             sectors,
             serial,
@@ -183,7 +195,7 @@ impl StableExport {
         self.sectors
     }
     pub fn capacity(&self) -> u64 {
-        self.volume.capacity()
+        self.sectors * 512
     }
     pub fn negotiate_flush(&mut self, enabled: bool) {
         self.flush = enabled;
@@ -193,12 +205,15 @@ impl StableExport {
     }
     fn handle(&mut self, r: Request) -> Reply {
         let capacity = self.capacity();
+        let Ok(mut volume) = self.volume.lock() else {
+            return Reply::IoError;
+        };
         if r.kind == 1 {
             let Action::Read(at, _) = include!("write_address.inc") else {
                 return Reply::IoError;
             };
             // No guest payload or success status has been published at this point.
-            let result = self.volume.write(at, &r.input);
+            let result = volume.write(at, &r.input);
             return include!("stable_reply.inc");
         }
         let action = plan(
@@ -210,9 +225,9 @@ impl StableExport {
             self.flush,
         );
         if let Action::Empty = action {
-            let result = self.volume.flush();
+            let result = volume.flush();
             return include!("stable_reply.inc");
         }
-        answer(action, self.serial, |at, len| self.volume.read(at, len))
+        answer(action, self.serial, |at, len| volume.read(at, len))
     }
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-# PID 1 in a disposable ARM64 guest. Write only in the opt-in crash test.
+# PID 1 in a disposable guest. Write only to an explicitly selected test disk.
 set -eu
 export PATH=/bin
 trap 'rc=$?; echo "guest-block probe exit=$rc"; /bin/busybox poweroff -f' EXIT
@@ -33,6 +33,12 @@ wait_disk
 device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
+if [ "${tidefs_probe:-read-only}" = reclaim ]; then
+    [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 256 ] || exit 1
+    [ "$(cat "$sys/serial")" = "$tidefs_serial" ]
+    /bin/reclaim
+    exit 0
+fi
 if [ "${tidefs_probe:-read-only}" = cut-writer ]; then
     # The writer test boots only a disposable copy. Verify the selected device
     # and known source page before issuing OUT. Keep the disk open: no last-close sync.

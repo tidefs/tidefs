@@ -56,3 +56,30 @@ The host then takes the volume back through ublk. While the guest writer still h
 cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_block \
   completed_guest_write_survives_backend_kill_without_guest_flush -- --exact --ignored --nocapture
 ```
+
+## Live slot reuse on a guest block device
+
+`block guest-writable` uses the same bounded node cleaner as a canonical ublk
+writer on a format-2 member. The writer reserves the worker before takeover.
+Only a verified space refusal can wake it. Virtio reports a refused request as
+`IOERR`, not `ENOSPC`; the cleaner does not retry the guest's I/O. Do not treat
+an arbitrary guest `EIO` as retryable. Append-only members do not start a worker.
+
+To run the pressure test, compile the probe for the **guest** architecture and
+include it in the initrd. Use the same kernel and static BusyBox as above.
+Set `TIDEFS_TEST_GUEST_ARCH=x86_64` for an x86-64 kernel with serial console
+and virtio-blk support; the default is `aarch64`. Neither VM uses a raw disk.
+
+```sh
+"$guest_cc" -O2 -static validation/guest-block/reclaim.c -o "$work/reclaim"
+TIDEFS_TEST_GUEST_RECLAIM="$work/reclaim" validation/guest-block/mkinitrd.sh \
+  "$busybox" > "$work/probe.cpio.gz"
+export TIDEFS_TEST_GUEST_KERNEL="$kernel" TIDEFS_TEST_GUEST_INITRD="$work/probe.cpio.gz"
+cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_block \
+  reclaim::guest_writer_reuses_slots_on_the_original_linux_block_fd -- --exact --ignored --nocapture
+```
+
+The guest verifies the last acknowledged page on every refusal and reads back
+all 64 overwrites through one direct descriptor. The host checks a previously
+occupied slot, fixed member size, exactly 64 write publications after takeover,
+and every byte of the live and captured volumes after the guest disconnects.
