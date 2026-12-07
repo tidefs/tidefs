@@ -255,12 +255,19 @@ impl LocalPool {
         snapshot: [u8; 16],
         expected: NonZeroU64,
     ) -> Result<RootStamp, Error> {
+        // A caller pins the held checkpoint. Under the same exclusive owner,
+        // reject stale callers before draining, then capture the checkpoint
+        // that includes the owner's acknowledged writes.
+        let current = self.member.head.ok_or(Error::NoPublishedRoot)?.0.generation;
+        if !include!("capture_generation.in") {
+            return Err(Error::RootStampMismatch);
+        }
+        if self.intent.is_some() {
+            self.recover_held()?
+                .capture_leaf(source, snapshot, true, current)?;
+        }
         let (bytes, g, retained) = self.inspect_edit(|view| {
-            let current = view.stamp().generation;
-            if !include!("capture_generation.in") {
-                return Err(Error::RootStampMismatch);
-            }
-            view.capture_leaf(source, snapshot, true, current)
+            view.capture_leaf(source, snapshot, true, view.stamp().generation)
         })?;
         let bytes = bytes?;
         self.reserve_marked(2, retained)?;
@@ -314,5 +321,43 @@ impl LocalPool {
                 published: stamp,
                 cause: Box::new(cause),
             })
+    }
+}
+
+#[cfg(test)]
+mod intent_capture_tests {
+    use super::*;
+
+    #[test]
+    fn capture_from_the_held_checkpoint_includes_acknowledged_intents() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let dataset = DatasetId([3; 16]);
+        let snapshot = [4; 16];
+        let mut pool = LocalPool::create_replayable(&path, id, 4 << 20).unwrap();
+        pool.create_volume(dataset, 32768).unwrap();
+        pool.write_volume(dataset, 0, &[0x21; 4096]).unwrap();
+        let expected = pool.view().unwrap().stamp().generation;
+        pool.log_volume_write(dataset, 0, &[0xb1; 4096]).unwrap();
+        assert!(matches!(
+            pool.capture_attached(dataset, snapshot, expected.checked_add(1).unwrap()),
+            Err(Error::RootStampMismatch)
+        ));
+        assert!(pool.intent.is_some());
+        let stamp = pool.capture_attached(dataset, snapshot, expected).unwrap();
+        pool.write_volume(dataset, 0, &[0x54; 4096]).unwrap();
+        drop(pool);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let view = reader.recover_pool(stamp.generation.get()).unwrap();
+        assert_eq!(
+            view.read_volume_snapshot(dataset, snapshot, 0, 4096)
+                .unwrap(),
+            [0xb1; 4096]
+        );
+        assert_eq!(view.read_volume(dataset, 0, 4096).unwrap(), [0x54; 4096]);
     }
 }
