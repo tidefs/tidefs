@@ -123,6 +123,22 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+A bounded writeback drain now seals independent complete new-file images
+through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
+those caps also bound the number of encoded chunks and manifests. The first
+unsupported image uses the existing per-file path. Commit, fsync, and ordinary
+close still use their existing acknowledgement boundaries. A batch that fails
+placement or readback does not retire any of its dirty overlays.
+
+On the default mounted path, with 64 files held open until directory fsync,
+member sync calls during the barrier dropped from 233 to 170 (216 to 153
+`fdatasync`, 17 `fsync` both times). Untraced directory fsync took 466 ms
+before and 193 ms after; at 130 files it took 837 ms before and 382 ms after.
+Each case killed the mount owner as soon as directory fsync returned and
+verified names, modes, sizes, and bytes twice after mounting again. These
+cases measure draining already-accepted writes, not sequential tar closes
+or archive parity. The 600-second full-unpack gate remains in effect.
+
 The 32,768-file Linux 7.0 archive slice exposed two delayed tar symlink
 replacements that returned `EIO` while unlinking mode-zero placeholders at
 2,048/2,048 dirty permits. Namespace admission now commits its own existing

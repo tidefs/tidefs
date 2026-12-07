@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
-use tidefs_local_object_store::pool::{PlacementReceipt, PoolStoreMut};
+use tidefs_local_object_store::pool::{PlacementReceipt, PoolStoreMut, PrepublicationParent};
 use tidefs_local_object_store::DeviceIoClass;
 use tidefs_local_object_store::Pool;
 use tidefs_local_object_store::{
@@ -2207,21 +2207,8 @@ fn prepare_complete_sparse_batch(
             .with_min_len(2)
             .enumerate()
             .map(|(slot, chunk)| {
-                if chunk.iter().all(|&byte| byte == 0) {
-                    return Ok(None);
-                }
                 let index = (group_index * WRITE_WORK_ITEMS + slot) as u64;
-                let encoded = encode_content_chunk(record, index, chunk, compression_policy)?;
-                let checksum = checksum64(&encoded);
-                let key = content_chunk_object_key_for_version(
-                    record.inode_id,
-                    record.data_version,
-                    index,
-                );
-                Ok::<_, FileSystemError>(Some((
-                    (key, encoded),
-                    (index, chunk.len() as u32, checksum),
-                )))
+                prepare_complete_sparse_chunk(record, index, chunk, compression_policy)
             })
             .collect();
         // Indexed collect retains input order even when a later job finishes
@@ -2234,6 +2221,133 @@ fn prepare_complete_sparse_batch(
         }
     }
     Ok((batch, descriptors))
+}
+
+fn prepare_complete_sparse_chunk(
+    record: &InodeRecord,
+    index: u64,
+    bytes: &[u8],
+    compression_policy: &ContentCompressionPolicy,
+) -> Result<Option<(ChunkPayload, ChunkDescriptor)>> {
+    if bytes.iter().all(|&byte| byte == 0) {
+        return Ok(None);
+    }
+    let encoded = encode_content_chunk(record, index, bytes, compression_policy)?;
+    let checksum = checksum64(&encoded);
+    let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, index);
+    Ok(Some((
+        (key, encoded),
+        (index, bytes.len() as u32, checksum),
+    )))
+}
+
+fn sparse_manifest_with_generations(
+    record: &InodeRecord,
+    mut chunks: BTreeMap<u64, ContentChunkRef>,
+    descriptors: &[ChunkDescriptor],
+    generations: &[u64],
+) -> ContentManifestObject {
+    assert_eq!(generations.len(), descriptors.len());
+    for (&(chunk_index, len, checksum), &generation) in descriptors.iter().zip(generations) {
+        chunks.insert(
+            chunk_index,
+            ContentChunkRef {
+                chunk_index,
+                data_version: record.data_version,
+                len,
+                checksum,
+                placement_receipt_generation: generation,
+            },
+        );
+    }
+    ContentManifestObject {
+        inode_id: record.inode_id,
+        data_version: record.data_version,
+        file_size: record.size,
+        chunk_size: content_chunk_size(),
+        chunks: chunks.into_values().collect(),
+    }
+}
+
+/// The owner has accepted a complete, at most single-chunk new-file image.
+/// Keep encoding separate from Pool I/O so the group shares one seal.
+pub(crate) struct PreparedSmallFile {
+    pub(crate) record: InodeRecord,
+    chunk: Option<(ChunkPayload, ChunkDescriptor)>,
+}
+
+impl PreparedSmallFile {
+    pub(crate) fn new(
+        record: InodeRecord,
+        bytes: &[u8],
+        compression_policy: &ContentCompressionPolicy,
+    ) -> Result<Self> {
+        debug_assert_eq!(record.size, bytes.len() as u64);
+        debug_assert!(record.size <= u64::from(content_chunk_size()));
+        let chunk = prepare_complete_sparse_chunk(&record, 0, bytes, compression_policy)?;
+        Ok(Self { record, chunk })
+    }
+
+    pub(crate) fn has_chunk(&self) -> bool {
+        self.chunk.is_some()
+    }
+}
+
+impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
+    pub(crate) fn seal_small_files(
+        &mut self,
+        files: &[PreparedSmallFile],
+    ) -> Result<Vec<ContentWriteOutcome>> {
+        let mut leaves = Vec::with_capacity(files.len());
+        let mut parents = Vec::with_capacity(files.len());
+        for file in files {
+            let start = leaves.len();
+            if let Some(((key, bytes), _)) = &file.chunk {
+                leaves.push((self.keyspace.scope(*key), bytes.as_slice()));
+            }
+            parents.push(PrepublicationParent {
+                key: self.keyspace.scope(content_object_key_for_version(
+                    file.record.inode_id,
+                    file.record.data_version,
+                )),
+                leaves: start..leaves.len(),
+            });
+        }
+        let mut manifests = Vec::with_capacity(files.len());
+        let receipts = self.inner.put_prepublication_data_with_parents(
+            &leaves,
+            &parents,
+            |index, generations| {
+                let file = &files[index];
+                let descriptor = file.chunk.as_ref().map(|(_, descriptor)| *descriptor);
+                let manifest = sparse_manifest_with_generations(
+                    &file.record,
+                    BTreeMap::new(),
+                    descriptor.as_slice(),
+                    generations,
+                );
+                let bytes = encode_content_manifest_sparse(&manifest);
+                manifests.push(manifest);
+                bytes
+            },
+        )?;
+        if receipts.len() != files.len()
+            || manifests.len() != files.len()
+            || receipts
+                .iter()
+                .zip(&parents)
+                .any(|(receipt, parent)| receipt.object_key != parent.key)
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "grouped file placement returned unexpected parent identities",
+            });
+        }
+        Ok(manifests
+            .into_iter()
+            .zip(receipts)
+            .map(|(manifest, receipt)| ContentWriteOutcome::chunked(manifest, receipt))
+            .collect())
+    }
 }
 
 // Both sparse rewrite paths produce the same immutable graph. Encode its
@@ -2256,27 +2370,12 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     let mut prepared = None;
     let receipt =
         store.put_prepublication_data_with_parent(&payloads, manifest_key, |generations| {
-            assert_eq!(generations.len(), descriptors.len());
-            for (&(chunk_index, len, checksum), &generation) in descriptors.iter().zip(generations)
-            {
-                chunks.insert(
-                    chunk_index,
-                    ContentChunkRef {
-                        chunk_index,
-                        data_version: record.data_version,
-                        len,
-                        checksum,
-                        placement_receipt_generation: generation,
-                    },
-                );
-            }
-            let manifest = ContentManifestObject {
-                inode_id: record.inode_id,
-                data_version: record.data_version,
-                file_size: record.size,
-                chunk_size: content_chunk_size(),
-                chunks: std::mem::take(&mut chunks).into_values().collect(),
-            };
+            let manifest = sparse_manifest_with_generations(
+                record,
+                std::mem::take(&mut chunks),
+                &descriptors,
+                generations,
+            );
             let bytes = encode_content_manifest_sparse(&manifest);
             prepared = Some(manifest);
             bytes

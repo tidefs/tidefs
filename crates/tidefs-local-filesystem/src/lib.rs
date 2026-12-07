@@ -10412,10 +10412,144 @@ impl PoolDatasetOwner {
     pub fn flush_all_write_buffers(&mut self) -> Result<()> {
         self.ensure_mutation_allowed("flush all write buffers")?;
         let inodes: Vec<InodeId> = self.filesystem.write_buffers.keys().copied().collect();
-        for inode_id in inodes {
-            self.materialize_write_buffer(inode_id)?;
+        let mut next = 0;
+        while let Some(&inode_id) = inodes.get(next) {
+            let grouped = self.materialize_small_file_group(&inodes[next..])?;
+            if grouped == 0 {
+                self.materialize_write_buffer(inode_id)?;
+                next += 1;
+            } else {
+                next += grouped;
+            }
         }
         Ok(())
+    }
+
+    /// Seal a bounded prefix of complete, single-chunk file images together.
+    /// A sparse update, inherited payload, or policy requiring individual
+    /// admission uses the ordinary rewrite. No per-file close waits to fill
+    /// a group; only the already-admitted work of a filesystem drain joins.
+    fn materialize_small_file_group(&mut self, inodes: &[InodeId]) -> Result<usize> {
+        if inodes.len() < 2
+            || self.filesystem.dedup_enabled
+            || self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
+            || self.filesystem.content_compression_policy.algorithm
+                != ContentCompressionAlgorithm::None
+            || cfg!(feature = "policy-observation")
+        {
+            return Ok(0);
+        }
+        #[cfg(feature = "quorum-write")]
+        if self.filesystem.quorum_store.is_some() {
+            return Ok(0);
+        }
+
+        // Bound both record overhead and transient encoded bytes regardless
+        // of the size of the accepted writeback frontier.
+        const FILES: usize = 64;
+        const BYTES: usize = 4 << 20;
+        let mut credit = BYTES;
+        let mut selected = 0;
+        for &inode_id in inodes.iter().take(FILES) {
+            let (Some(base), Some(record), Some(buffer)) = (
+                self.filesystem.buffered_write_base_records.get(&inode_id),
+                self.filesystem.state.inodes.get(&inode_id),
+                self.filesystem.write_buffers.get(&inode_id),
+            ) else {
+                break;
+            };
+            if base.size != 0
+                || !matches!(record.kind(), NodeKind::File)
+                || record.data_version == base.data_version
+                || record.size > u64::from(content_chunk_size())
+            {
+                break;
+            }
+            let mut segments = buffer.segments();
+            let Some((0, data)) = segments.next() else {
+                break;
+            };
+            if segments.len() != 0 || data.len() as u64 != record.size || data.len() > credit {
+                break;
+            }
+            credit -= data.len();
+            selected += 1;
+        }
+        if selected < 2 {
+            return Ok(0);
+        }
+
+        self.ensure_mutation_allowed("seal buffered file group")?;
+        let mut old_layouts = Vec::with_capacity(selected);
+        let mut files = Vec::with_capacity(selected);
+        for &inode_id in &inodes[..selected] {
+            let base = &self.filesystem.buffered_write_base_records[&inode_id];
+            let old = self.read_committed_content_layout(inode_id, base)?;
+            if !matches!(&old, ContentLayout::Chunked(manifest) if manifest.chunks.is_empty()) {
+                // Preserve the ordinary behavior for legacy or unexpected
+                // empty layouts rather than synthesizing a different base.
+                return Ok(0);
+            }
+            let record = self.filesystem.state.inodes[&inode_id].clone();
+            let (_, data) = self.filesystem.write_buffers[&inode_id]
+                .segments()
+                .next()
+                .expect("selected complete write buffer");
+            files.push(PreparedSmallFile::new(
+                record,
+                data,
+                &self.filesystem.content_compression_policy,
+            )?);
+            old_layouts.push(old);
+        }
+        let dataset_id = self.object_keyspace().dataset_id();
+        let mut store =
+            FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
+        let outcomes = store.seal_small_files(&files)?;
+
+        let side_state: Vec<_> = files
+            .iter()
+            .zip(&old_layouts)
+            .zip(&outcomes)
+            .map(|((file, old), outcome)| {
+                self.rewrite_side_state_after_content_write(
+                    file.record.inode_id,
+                    old,
+                    &file.record,
+                    outcome,
+                )
+            })
+            .collect::<Result<_>>()?;
+
+        self.snapshot_write_buffers_for_rollback();
+        self.filesystem.mutation_recorded_commit_group_write = true;
+        for (file, (trim, entries)) in files.into_iter().zip(side_state) {
+            if file.has_chunk() {
+                self.filesystem.dedup_index.borrow_mut().record_chunk_written();
+            }
+            let record = file.record;
+            let inode_id = record.inode_id;
+            self.filesystem
+                .inode_cache
+                .borrow_mut()
+                .invalidate(inode_id);
+            self.filesystem
+                .buffered_write_base_records
+                .remove(&inode_id);
+            if let Some(entries) = entries {
+                self.filesystem
+                    .authenticated_content_allocation_cache
+                    .record_live_entries(&record, entries);
+            }
+            self.apply_rewrite_trim_plan(trim);
+            let buffer = self
+                .filesystem
+                .write_buffers
+                .remove(&inode_id)
+                .expect("sealed write buffer remains owned");
+            self.finalize_write_buffer(inode_id, &buffer);
+        }
+        Ok(selected)
     }
 
     fn flush_file_write_buffer_for_entry(&mut self, entry: &NamespaceEntry) -> Result<()> {
@@ -18214,6 +18348,75 @@ mod mutation_reopen_fence_tests {
             fs.lookup("/placeholder"),
             Err(FileSystemError::NotFound { .. })
         ));
+    }
+
+    #[cfg(not(feature = "policy-observation"))]
+    #[test]
+    fn grouped_writeback_refusal_preserves_both_overlays_until_exact_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let members = [root.path().join("member.img")];
+        std::fs::File::create(&members[0])
+            .unwrap()
+            .set_len(2 << 30)
+            .unwrap();
+        let open = || {
+            LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+                root.path().join("pool"),
+                LocalFileSystemOpenConfig {
+                    options: StoreOptions::default(),
+                    allocator_policy: LocalStorageAllocatorPolicy::pool_backed(),
+                    root_authentication_key: RootAuthenticationKey::demo_key(),
+                    encryption: None,
+                    compression: None,
+                    log_device_device_path: None,
+                    recovery_policy: RecoveryPolicy::default(),
+                    block_devices: Some(&members),
+                },
+            )
+            .unwrap()
+        };
+        let mut fs = open();
+        let guard = b"previously committed guard";
+        fs.create_file("/guard", DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.write_file("/guard", 0, guard).unwrap();
+        fs.fsync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.set_write_buffer_flush_threshold_bytes(2 << 20).unwrap();
+        let first = fs.create_file("/first", DEFAULT_FILE_PERMISSIONS).unwrap();
+        let second = fs.create_file("/second", DEFAULT_FILE_PERMISSIONS).unwrap();
+        let expected = [
+            b"first distinct write".as_slice(),
+            b"second has different bytes".as_slice(),
+        ];
+        for (path, bytes) in ["/first", "/second"].into_iter().zip(expected) {
+            fs.write_file(path, 0, bytes).unwrap();
+        }
+        let ids = [first.inode_id, second.inode_id];
+        let root_before = fs.selected_committed_root_summary().unwrap();
+        fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
+        assert!(matches!(
+            fs.materialize_small_file_group(&ids),
+            Err(FileSystemError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
+        assert!(ids.iter().all(|id| fs.write_buffers.contains_key(id)
+            && fs.buffered_write_base_records.contains_key(id)));
+        for (path, bytes) in ["/first", "/second"].into_iter().zip(expected) {
+            assert_eq!(fs.read_file(path).unwrap(), bytes);
+        }
+        fs.store.pool_mut().set_low_watermark_bytes(0);
+        assert_eq!(fs.materialize_small_file_group(&ids).unwrap(), 2);
+        assert!(ids.iter().all(|id| !fs.write_buffers.contains_key(id)
+            && !fs.buffered_write_base_records.contains_key(id)));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
+        fs.fsync_directory("/").unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let reopened = open();
+        assert_eq!(reopened.read_file("/guard").unwrap(), guard);
+        for (path, bytes) in ["/first", "/second"].into_iter().zip(expected) {
+            assert_eq!(reopened.read_file(path).unwrap(), bytes);
+        }
     }
 
     #[test]
