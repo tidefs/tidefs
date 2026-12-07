@@ -73,9 +73,7 @@
 //! The mounted-pool segment-freeing authority is the receipt-bound
 //! dead-object drain in `LocalObjectStore`. `drain_dead_segments()` only
 //! inspects the older B+tree reclaim queue and fails closed without committed
-//! dead-object clearance evidence. `BackgroundReclaim` and `ProcessedDelta` in
-//! `background_reclaim` are model/test surfaces quarantined behind
-//! `#[cfg(test)]` — they are not release reclaim validation.
+//! dead-object clearance evidence.
 //!
 //! The production reclaim chain:
 //! 1. `record_reclaim_delta()` records entries in the local B+tree queue

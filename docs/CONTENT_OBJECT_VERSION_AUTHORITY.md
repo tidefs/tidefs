@@ -180,10 +180,6 @@ change those paths.
   inode, namespace, extent-map, and orphan-marker reconciliation. When a
   committed unlink already removed the inode record, the persisted queue is
   the surviving content-key authority.
-- `crates/tidefs-local-filesystem/src/background_reclaim.rs:36`-`:44` and
-  `:90`-`:123` still describe deterministic B-tree-order reclaim queue
-  processing for the model/test surface. The production liveness decision must
-  remain with the receipt/commit/orphan guard named above.
 
 ## Boundary Rules
 
