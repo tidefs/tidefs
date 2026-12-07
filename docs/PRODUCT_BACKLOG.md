@@ -904,6 +904,9 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the test-only excess-retirement helper
+from placement runtime. Keep excess detection and receipt-backed cleanup.
+
 Removed the unused chunk-shipper framing prototype. The aggregate digest and
 active transfer paths are unchanged.
 
