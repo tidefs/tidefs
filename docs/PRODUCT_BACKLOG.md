@@ -609,6 +609,14 @@ Neither the read nor the write result qualifies extending this carrier. Split
 sync and receipt costs before changing the healthy path. Do not remove strict
 receipt validation to make a degraded open or benchmark succeed.
 
+**Taken — adaptive pool delivery:** avoid writing off-target EC tombstones
+for keys already absent on standalone, Pool-bound raw members. A traced
+four-write FUSE run on `2f61a239` issued 616 member sync calls for `2+1`
+versus 436 for three-way replication; each read back exact bytes. Keep
+publication barriers, real stale-shard deletion and all other delete paths
+unchanged. Scope is the immediate EC placement cleanup, not general FUSE
+batching, raw reuse, or degraded EC reads/rebuild.
+
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
 kept the excluded member `Present` and `Offline` in live status, refused
