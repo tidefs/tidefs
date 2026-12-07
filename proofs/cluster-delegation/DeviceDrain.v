@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder.
 Import ListNotations.
 (* One installed writer, block device tag space and attachment-lifetime pin.
@@ -224,3 +224,16 @@ Qed.
 Theorem numeric_delete_never_retargets_delegated events slot :
  numeric_delete slot=true -> fold_left under_numeric_lock events slot <> Delegated.
 Proof. intro H. apply numeric_lock_excludes_delegated. destruct slot; discriminate. Qed.
+
+(* One managed socket request. The input and reply windows bound socket
+   activity, not the intervening ublk call. The reply never authorizes
+   publication: the real path checks stop and the live holder on each send. *)
+Definition managed_reply now completed budget completed_io stopped live :=
+ completed_io && negb stopped && live && (now <? completed + budget).
+Theorem managed_reply_blocked_after_stop_or_recall now completed budget done stopped live :
+ stopped=true \/ live=false -> managed_reply now completed budget done stopped live=false.
+Proof. unfold managed_reply. intros [H|H]; rewrite H; destruct done, stopped, live; reflexivity. Qed.
+Theorem managed_reply_budget_starts_at_io_completion submitted completed budget :
+ submitted <= completed -> 0 < budget ->
+ managed_reply completed completed budget true false true = true.
+Proof. intros _ B. simpl. apply Nat.ltb_lt. lia. Qed.

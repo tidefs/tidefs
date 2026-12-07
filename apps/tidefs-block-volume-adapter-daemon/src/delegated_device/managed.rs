@@ -186,12 +186,17 @@ fn request(
     stop: &AtomicBool,
     mut publish: impl FnMut(&[u8]) -> io::Result<usize>,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + IO_WAIT;
+    let input_deadline = Instant::now() + IO_WAIT;
     let mut header = [0; 9];
     let mut input = socket;
-    exact(socket, PollFlags::IN, &mut header, stop, deadline, |b| {
-        input.read(b)
-    })?;
+    exact(
+        socket,
+        PollFlags::IN,
+        &mut header,
+        stop,
+        input_deadline,
+        |b| input.read(b),
+    )?;
     let index = u64::from_le_bytes(header[1..].try_into().unwrap());
     let offset = index.checked_mul(BLOCK as u64).filter(|&offset| {
         offset
@@ -199,9 +204,14 @@ fn request(
             .is_some_and(|end| end <= capacity)
     });
     if header[0] == 2 && offset.is_some() {
-        exact(socket, PollFlags::IN, &mut block.0, stop, deadline, |b| {
-            input.read(b)
-        })?;
+        exact(
+            socket,
+            PollFlags::IN,
+            &mut block.0,
+            stop,
+            input_deadline,
+            |b| input.read(b),
+        )?;
     }
     if stop.load(Ordering::Acquire) {
         return Err(io::ErrorKind::Interrupted.into());
@@ -213,6 +223,10 @@ fn request(
         (3, _) if index == 0 => disk.sync_all(),
         _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
     };
+    // Bound a slow consumer separately from the admitted ublk operation.
+    // Routing to a fresh majority can take longer than the socket budget.
+    // A reply still runs through the stop check and holder publication gate.
+    let reply_deadline = Instant::now() + IO_WAIT;
     let status = result
         .as_ref()
         .err()
@@ -222,13 +236,18 @@ fn request(
         PollFlags::OUT,
         &mut status.to_le_bytes(),
         stop,
-        deadline,
+        reply_deadline,
         |b| publish(b),
     )?;
     if status == 0 && header[0] == 1 {
-        exact(socket, PollFlags::OUT, &mut block.0, stop, deadline, |b| {
-            publish(b)
-        })?;
+        exact(
+            socket,
+            PollFlags::OUT,
+            &mut block.0,
+            stop,
+            reply_deadline,
+            |b| publish(b),
+        )?;
     }
     Ok(())
 }
@@ -292,7 +311,7 @@ mod tests {
             &server,
             &disk,
             false,
-            spec.client.volume_bytes(),
+            BLOCK as u64,
             &mut Aligned([0; BLOCK]),
             &AtomicBool::new(false),
             |b| response.write(b),
