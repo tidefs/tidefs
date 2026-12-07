@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use tidefs_kernel_storage_io::{KernelStorageIo, KernelStorageIoCapabilities};
+use tidefs_kernel_storage_io::KernelStorageIo;
 use tidefs_types_vfs_core::Errno;
 
 use crate::{IntentLogError, IntentLogFrame, IntentLogRecord};
@@ -193,6 +193,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
     use std::sync::Mutex;
+    use tidefs_kernel_storage_io::KernelStorageIoCapabilities;
 
     use super::*;
 

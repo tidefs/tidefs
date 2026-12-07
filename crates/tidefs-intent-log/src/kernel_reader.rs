@@ -13,7 +13,7 @@
 use alloc::vec;
 use core::fmt;
 
-use tidefs_kernel_storage_io::{KernelStorageIo, KernelStorageIoCapabilities};
+use tidefs_kernel_storage_io::KernelStorageIo;
 use tidefs_types_vfs_core::Errno;
 
 use crate::kernel_writer::{decode_sector_aligned_frame, FRAME_PREFIX_LEN};
@@ -562,6 +562,7 @@ fn padded_len_for_sectors(sector_count: u64, sector_size: usize) -> Result<usize
 mod tests {
     use alloc::{vec, vec::Vec};
     use std::sync::Mutex;
+    use tidefs_kernel_storage_io::KernelStorageIoCapabilities;
 
     use super::*;
     use crate::{IntentLogKernelWriter, KernelIntentFlush};

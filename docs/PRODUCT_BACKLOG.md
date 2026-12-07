@@ -621,8 +621,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 Removed the unused directory-segment compactor from `tidefs-intent-log`.
 Replay, checkpoints, and trimming are unchanged.
 
-**Taken — cleanup agent:** Remove the test-only imports from the production
-intent-log reader and writer so the standalone `kernel-io` feature builds.
+The standalone intent-log `kernel-io` build now passes with and without the
+default features. The reader and writer import the test-only type in tests.
 
 Removed the obsolete loopback integrity envelope and its tests. Live message
 framing and authentication are unchanged.
