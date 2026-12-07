@@ -15,6 +15,12 @@ const HEADER: usize = MAGIC.len() + 2;
 const ENTRY: usize = 2 * 4 + 32 + 32;
 pub(super) const BLOCK: usize = DEFAULT_VOLUME_BLOCK_SIZE as usize;
 pub(super) const BLOCKS: u16 = (VOLUME_CHUNK_SIZE / BLOCK) as u16;
+pub(super) const PAYLOAD_BLOCKS: usize = 64 * 1024 / BLOCK;
+
+pub(super) fn payload_object_blocks(payloads: usize, limit: usize) -> impl Iterator<Item = usize> {
+    std::iter::repeat_n(limit, payloads / limit)
+        .chain(Some(payloads % limit).filter(|&blocks| blocks != 0))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Span {
@@ -67,8 +73,8 @@ impl Span {
 }
 
 /// A handle's pending mutations of one leaf. Read the base mapping once;
-/// keep only changed blocks, and pack their nonzero data into one immutable
-/// allocation at flush. Zero edits remain explicit until the root commits.
+/// keep only changed blocks, and pack their nonzero data into bounded immutable
+/// allocations at flush. Zero edits remain explicit until the root commits.
 #[derive(Default)]
 pub(super) struct DirtyLeaf {
     pub base: Vec<Span>,
@@ -82,13 +88,17 @@ impl DirtyLeaf {
             .any(|span| span.start <= block && block < span.end())
     }
 
-    pub fn append_bytes(edits: usize, payloads: usize, base: usize) -> [Option<u64>; 2] {
+    pub fn append_bytes(
+        edits: usize,
+        payloads: usize,
+        base: usize,
+        limit: usize,
+    ) -> impl Iterator<Item = u64> {
         // Each edit can split one predecessor span and insert one new run.
         let spans = (base + 2 * edits).min(usize::from(BLOCKS));
-        [
-            (payloads != 0).then_some((payloads * BLOCK) as u64),
-            (edits != 0 && spans != 0).then_some(encoded_len(spans as u64)),
-        ]
+        payload_object_blocks(payloads, limit)
+            .map(|blocks| (blocks * BLOCK) as u64)
+            .chain((edits != 0 && spans != 0).then_some(encoded_len(spans as u64)))
     }
 }
 

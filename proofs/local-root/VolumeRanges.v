@@ -59,3 +59,35 @@ Theorem retained_slice_names_original old start len new i b key :
   (i < start \/ start + len <= i) -> old i = Some {| object := key; block := b |} ->
   names (paint old start len new) key.
 Proof. intros H E. exists i, b. rewrite untouched; assumption. Qed.
+
+(* Nonzero edits are packed in rank order, independent of their logical
+   gaps. At publication, a span ends before it would cross to the next
+   object. A reservation counts each full object and the optional tail. *)
+Section BoundedPayload.
+Variable width total : nat.
+Hypothesis nonzero_width : 0 < width.
+Definition part rank := rank / width.
+Definition part_offset rank := rank mod width.
+Definition part_len index := Nat.min width (total - index * width).
+Definition part_count := total / width + (if total mod width =? 0 then 0 else 1).
+
+Theorem bounded_payload_rank rank : rank < total ->
+  rank = part rank * width + part_offset rank /\
+  part rank < part_count /\ part_offset rank < part_len (part rank).
+Proof.
+  intros R. unfold part, part_offset, part_len, part_count.
+  pose proof (Nat.div_mod rank width ltac:(lia)) as D.
+  pose proof (Nat.div_mod total width ltac:(lia)) as T.
+  pose proof (Nat.mod_upper_bound rank width ltac:(lia)) as M.
+  pose proof (Nat.mod_upper_bound total width ltac:(lia)) as MT.
+  split; [nia|]. split.
+  - destruct (total mod width =? 0) eqn:E.
+    + apply Nat.eqb_eq in E; nia.
+    + nia.
+  - apply Nat.min_glb_lt; nia.
+Qed.
+
+Theorem reserved_payload_blocks :
+  total = (total / width) * width + total mod width.
+Proof. pose proof (Nat.div_mod total width ltac:(lia)); nia. Qed.
+End BoundedPayload.
