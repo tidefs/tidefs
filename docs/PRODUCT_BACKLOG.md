@@ -99,6 +99,12 @@ does not qualify near-full metadata progress, redundancy or sustained load.
 
 ### Clustered block: durable recovery and write cost
 
+**Taken — release integration agent:** fix the installed clustered ublk
+successor read quorum refusal after voter restart. Scope: authenticated
+voter transport and writer reads in `tidefs-pool-log`, and the
+durable-member restart/readback test. Keep the fresh majority barrier;
+this does not cover write persistence costs, local allocation, or RDMA.
+
 Candidate `fcfa7a5d` used a 64 MiB volume on five separate Linux guest
 kernels. The writer returned cleanly after 1,024 distinct direct, synchronous
 4 KiB writes. All three voter kernels were then killed without shutdown. A
