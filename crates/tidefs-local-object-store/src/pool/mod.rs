@@ -3447,6 +3447,27 @@ impl Pool {
             .store(false, Ordering::Release);
     }
 
+    fn extend_receipt_generation_reservation(&mut self, through: u64) -> Result<()> {
+        let from = self.reserved_placement_receipt_generation_through;
+        let pending = ReceiptGenerationAuthorityState::ReservationPending { from, through };
+        match self.receipt_generation_authority_state {
+            ReceiptGenerationAuthorityState::Converged => {
+                self.set_receipt_generation_authority_state(pending);
+            }
+            state if state == pending => {}
+            _ => self.ensure_receipt_generation_authority_converged()?,
+        }
+        publish_receipt_generation_high_water(&mut self.devices, self.pool_guid, from, through)?;
+        // Unlike import or topology changes, this only raises the marker on
+        // the same members. The exclusive owner publishes no receipts while
+        // the reservation is pending, and the marker publisher already syncs
+        // and verifies every copy. Previously admitted generations remain valid.
+        self.reserved_placement_receipt_generation_through = through;
+        self.receipt_generation_authority_state = ReceiptGenerationAuthorityState::Converged;
+        self.refresh_raw_store_mutation_gate();
+        Ok(())
+    }
+
     fn converge_receipt_generation_authority(&mut self) -> Result<()> {
         self.validate_loaded_receipt_generation_high_water()?;
         validate_receipts_within_generation_high_water(
@@ -5480,35 +5501,21 @@ impl Pool {
         if generation > self.reserved_placement_receipt_generation_through {
             let new_reserved_through =
                 generation.saturating_add(RECEIPT_GENERATION_RESERVATION_SIZE.saturating_sub(1));
-            match self.receipt_generation_authority_state {
-                ReceiptGenerationAuthorityState::Converged => {
-                    self.set_receipt_generation_authority_state(
-                        ReceiptGenerationAuthorityState::ReservationPending {
-                            from: self.reserved_placement_receipt_generation_through,
-                            through: new_reserved_through,
-                        },
-                    );
-                }
-                ReceiptGenerationAuthorityState::ReservationPending { from, through }
-                    if from == self.reserved_placement_receipt_generation_through
-                        && through == new_reserved_through => {}
-                _ => {
-                    self.ensure_receipt_generation_authority_converged()?;
-                }
+            let pending = ReceiptGenerationAuthorityState::ReservationPending {
+                from: self.reserved_placement_receipt_generation_through,
+                through: new_reserved_through,
+            };
+            if self.receipt_generation_authority_state != ReceiptGenerationAuthorityState::Converged
+                && self.receipt_generation_authority_state != pending
+            {
+                self.ensure_receipt_generation_authority_converged()?;
             }
             // Reservation publication changes durable device authority even
             // when the caller never reaches its later payload write. Mark the
             // mutation boundary before entering the fallible publisher so a
             // partial reservation cannot be reported as a no-write refusal.
             *persistent_write_started = true;
-            publish_receipt_generation_high_water(
-                &mut self.devices,
-                self.pool_guid,
-                self.reserved_placement_receipt_generation_through,
-                new_reserved_through,
-            )?;
-            self.reserved_placement_receipt_generation_through = new_reserved_through;
-            self.converge_receipt_generation_authority()?;
+            self.extend_receipt_generation_reservation(new_reserved_through)?;
         } else {
             self.ensure_receipt_generation_authority_converged()?;
         }
@@ -17844,26 +17851,15 @@ mod tests {
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let payload_key = ObjectKey::from_name(b"committed-wal-must-not-replay");
         let payload = b"payload hidden behind invalid marker".to_vec();
-        let generation = pool.allocate_placement_receipt_generation().unwrap();
-        let mut receipt = pool
-            .plan_pool_wide_placement(IoClass::Data, payload_key, payload.len(), &[0])
-            .unwrap();
-        receipt.generation = generation;
-        receipt.payload_digest = digest32(&payload);
-        for target in &mut receipt.targets {
-            target.stored_digest = receipt.payload_digest;
-        }
-        let receipt_key = placement_receipt_object_key(payload_key);
-        let receipt_payload = receipt.encode().unwrap();
+        pool.allocate_placement_receipt_generation().unwrap();
         let pool_guid = pool.pool_guid;
 
         let replica = &mut pool.raw_primary_store_mut().replicas[0];
-        stage_committed_wal_only(
-            replica,
-            &[(payload_key, payload), (receipt_key, receipt_payload)],
-        );
+        // A raw object spill can be replayed after a valid marker. Placement
+        // receipts cannot appear in the raw WAL at all; including one here
+        // would refuse the replica before Pool marker validation runs.
+        stage_committed_wal_only(replica, &[(payload_key, payload)]);
         assert!(replica.get(payload_key).unwrap().is_none());
-        assert!(replica.get(receipt_key).unwrap().is_none());
         replica
             .put_pool_internal(
                 receipt_generation_high_water_key(),
