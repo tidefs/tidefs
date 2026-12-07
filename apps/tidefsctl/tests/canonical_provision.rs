@@ -169,6 +169,18 @@ fn status_names_the_broken_retained_root_link() {
     assert!(tip >= 2);
     assert_eq!(report(run(&status))["root_digest"], created["root_digest"]);
 
+    let above_tip = (tip + 1).to_string();
+    let above_tip_status = [&status[..], &["--minimum-generation", &above_tip]].concat();
+    let stale = run(&above_tip_status);
+    assert!(
+        !stale.status.success() && stale.stdout.is_empty(),
+        "{stale:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("RootBelowFloor"),
+        "{stale:?}"
+    );
+
     // Both copies are canonical and agree. Change only the digest of the
     // unchanged lifecycle frame; its older logical revision is not an edit.
     let path = dir.path().join("member");
@@ -187,19 +199,21 @@ fn status_names_the_broken_retained_root_link() {
         image[offset..offset + B].copy_from_slice(&sector);
     }
     fs::write(&path, &image).unwrap();
-    let refused = run(&status);
-    assert!(
-        !refused.status.success() && refused.stdout.is_empty(),
-        "{refused:?}"
-    );
-    let error = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        error.contains(&format!(
-            "retained root generation {tip} does not follow generation {}",
-            tip - 1
-        )),
-        "{error}"
-    );
+    for args in [&status, &above_tip_status] {
+        let refused = run(args);
+        assert!(
+            !refused.status.success() && refused.stdout.is_empty(),
+            "{refused:?}"
+        );
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            error.contains(&format!(
+                "retained root generation {tip} does not follow generation {}",
+                tip - 1
+            )),
+            "{error}"
+        );
+    }
     assert_eq!(fs::read(path).unwrap(), image);
 }
 
