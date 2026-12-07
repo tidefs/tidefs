@@ -894,6 +894,14 @@ The installed voter at `9e8f0c4f` serves enrolled canonical writers. It does
 not serve the canonical frame witness needed by the RDMA source and sink;
 the inline fixture is not a fallback for that volume.
 
+**Taken — session nine (within #2719):** bind one aligned canonical block's
+RDMA frame references to the exact live read grant and applied Pool root.
+Only the selected block's references go to the sink over holder RPC; cold
+payload must go over RDMA. The source must use the same verified references,
+and the sink must not publish a partial block if recall, a mismatched frame,
+or a failed transfer interrupts it. This slice does not change the stored
+Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
+
 ### Unreleased cutover and removal of unused paths
 
 Removed the unused chunk-shipper framing prototype. The aggregate digest and
