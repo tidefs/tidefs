@@ -1,0 +1,199 @@
+# Local FUSE threading and asynchronous I/O
+
+Assessment, not an implementation or performance claim. The scope is ordinary
+Linux `/dev/fuse` served by the live local Pool owner. The field observation is
+from `2b073f37`; the source comparison includes `c226244d`. The
+[Pool writeback and reuse design](pool-writeback-and-reuse.md) owns the shared
+admission and recovery rules. The [local filesystem gate](../PRODUCT_BACKLOG.md#local-filesystem-repeat-the-source-tree-gate)
+owns qualification. Clustered POSIX is a separate mode, as explained by the
+[metadata engine boundary](metadata-engine-parallelism-multi-core-metadata-path.md).
+
+## Why a mount can use only one core
+
+There are **two independent serialization points**. First, each FUSE mount has
+one receive-and-dispatch thread. Ordinary callbacks run inline; a long request
+prevents that session from even dispatching the next independent request.
+Second, the root and attached child datasets share a Pool owner mutex, including
+for reads. Their separate FUSE threads can run, but cannot independently run
+work that holds this mutex. More FUSE readers by themselves would mostly move
+waiting from the kernel queue to an owner lock. More CPU threads by themselves
+would not let the FUSE lane return to dispatch while it waits on device I/O.
+
+The target is **several operations in flight per mount**, not one thread pool
+per subsystem. Use bounded CPU workers for independent byte transforms, a
+separate I/O completion path that can overlap device work, and one ordered
+publisher per Pool. Only conflicting operations and publication order need to be
+serialized. A serial client can still benefit from parallel preparation and I/O
+*inside* a sufficiently large request. No design can turn a dependent chain of
+small synchronous client calls into independent requests.
+
+## What runs where today
+
+| Stage | Actual execution and limits |
+| --- | --- |
+| Application and kernel | A normal `tar` or single `cp` may issue one dependent syscall at a time; compressed input can also spend CPU in a different process. Other clients, page-cache reads and kernel readahead can supply concurrent work. FUSE background queue depth, asynchronous-read negotiation, splice and `PARALLEL_DIROPS` are capabilities at the kernel boundary, not userspace worker counts. Direct and buffered opens, source and destination on different mounts, and server-side copy can follow different paths. |
+| FUSE ingress and replies | `spawn_mount2` launches `BackgroundSession` with one `Session::run` thread and one reused request buffer. It receives a request then calls `Request::dispatch` against a mutable `Filesystem`; ordinary read, write, lookup, create, readdir, copy, flush and sync callbacks send their replies inline. A blocking advisory-lock wait can defer its reply to a separate thread; that is not a general request executor. INIT, interrupt, FORGET, teardown and deferred replies have lifetimes a dispatcher must preserve. A mount's extra `/dev/fuse` file descriptors are not proof of extra dispatch threads. |
+| Adapter and namespace | The adapter has an engine mutex, handle and lookup tables, cache and mmap state, governor admission and rename/locking machinery. Worker-named crates and classification/dispatch helpers do not by themselves launch workers. The engine handle may be used by admin work as well as dispatch. `SharedPoolDatasetOwner::borrow` takes an exclusive mutex and selects the dataset inside the guard; `borrow_mut` is the same lock, not a separate write lane. Independent inode or directory work cannot progress under that shared guard just because it has per-object locks elsewhere. Append currently keeps EOF selection and write under the same mutable borrow. |
+| Reads and copies | Kernel cache hits can bypass the daemon. The adapter can serve daemon cache hits; some exclusive local noatime reads can retain cached data across closes, subject to generation and invalidation. An uncached local read selects the live inode/dirty overlay or the authenticated committed layout and reads ranges and chunks synchronously, with checked hole handling, receipt selection, validation and decode. Replica fallback is not parallel hedged I/O. `copy_file_range` has its own engine route and fallbacks; distinguish it from userspace read/write, reflink, sparse copies and cross-mount cases before interpreting a `cp` run. Those operations are not a general parallel data mover. |
+| Buffered writes, dirty state and close | Kernel FUSE writeback is optional; the ordinary default is off, and the secondary mount setup disables it. That is distinct from the filesystem's own dirty write buffers, which can accept writes and expose them before durable publication. Staging, pressure and flush can perform work inside the callback; a file-handle `FLUSH` can materialize content and report failure on close. `RELEASE` also manages handle/orphan lifetime and is not the durable-error reporting interface. Kernel writeback changes ingress and adds coherency obligations, not a data worker pool. Primary writable mount setup configures deferred commit and large buffering thresholds; do not infer identical child tuning from a separate session thread. |
+| Content preparation and checks | Dirty ranges are coalesced, clipped against EOF and old immutable chunks where necessary, then encoded. File content usually works in 128 KiB chunks (with inline and sparse cases). Filesystem chunk checksums, content fingerprints where used, member record checks, placement/receipt integrity and authenticated roots are separate checks with different inputs. Ordinary chunk encoding and per-object checksum work are inline; SIMD inside a hash is not multicore execution. There is a real exception: after a contiguous member-batch readback, independent record validation uses Rayon at four or more records **and** at least 512 KiB of payload. The caller waits for the joined results. Small batches stay inline. That is not async member I/O or general parallel checksum/write preparation. |
+| Compression, encryption, dedup and redundancy | Dataset chunk Zstd/LZ4 uses synchronous encode/decode calls when `data-policy` and effective policy select it; small or insufficiently compressible chunks can remain raw. This is separate from application decompression and from optional member device compression. The device wrappers transform per object inline when selected; encryption and authentication also depend on the exact Pool path and key policy, not on the presence of the wrapper type. Dedup adds content identity and reference dependencies; mirrored copies or parity add physical work but do not imply parallel FUSE dispatch. Do not infer the live codec or encryption setting from a Cargo feature list. |
+| Placement and member I/O | Pool placement chooses eligible members and charges their append tails; the mutable Pool controls reservations, receipt generations and publication. Several records can be coalesced into a positioned append; the ordinary path uses blocking file/member reads and writes, sync calls and verified readback. The Pool loops through member syncs. Batching saves syscalls and barriers, but does not on its own overlap waits or CPU and I/O. A file-backed member, kernel page cache or device firmware can perform work concurrently below TideFS without turning its blocking calls into a member I/O executor. |
+| Durability | Clean operations can skip work; dirty `fsync`/`fdatasync`, directory sync, synchronous writes and particular mounted rename acknowledgements can force root publication. A dirty `fdatasync` currently reaches the complete dirty filesystem root, not just a data-only write. The ordinary FUSE carrier cannot assume Linux `syncfs` will forward a barrier to this daemon. File/directory close, visibility of accepted writes, and recoverability after a barrier are different outcomes. `do_commit` and persistence verify data and metadata before publishing the root and advance the commit frontier in order. Device syncs and their dependent readbacks can block both the callback and other owner users. `c226244d` batches chunks with their dependent file manifest; it does not batch independent closes into an async worker or remove the root barrier. |
+| Background and control | The mount supervisor ticks registered services separately from the FUSE receive thread; live admin has a socket/service path and may contend on the same engine or Pool. Mounted idle reclaim tries the Pool lock and uses slices; manifest loading, synchronous pressure reclaim, commit-related work and export are different paths. Scrub is conditional; other scheduler construction paths can host orphan/optional defrag or scrub work but are not an ordinary FUSE writeback pool. Reopen/replay, authenticated root selection and topology changes are control paths, not steady-state workers. Optional replication, clustered lease/RPC, kernel carriers and ublk io_uring do not provide async local FUSE member I/O. |
+
+Source entry points:
+
+- [FUSE session](../../crates/tidefs-fuser/src/session.rs) and
+  [capability negotiation](../../crates/tidefs-fuser/src/lib.rs);
+  [adapter callbacks, locks, caches and replies](../../apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs).
+- [Primary mount and maintenance supervisor](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
+  and [secondary mounts and owner service](../../apps/tidefs-posix-filesystem-adapter-daemon/src/live_owner.rs).
+- [Shared Pool owner, write buffers and commit](../../crates/tidefs-local-filesystem/src/lib.rs),
+  [VFS engine](../../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs),
+  [content reads and preparation](../../crates/tidefs-local-filesystem/src/content.rs),
+  [encoding](../../crates/tidefs-local-filesystem/src/encoding.rs) and
+  [persistence](../../crates/tidefs-local-filesystem/src/persistence.rs).
+- [Pool placement and sync](../../crates/tidefs-local-object-store/src/pool/mod.rs),
+  [member carrier and transforms](../../crates/tidefs-local-object-store/src/device.rs),
+  [member batch I/O and verification](../../crates/tidefs-local-object-store/src/store.rs),
+  [raw selectors](../../crates/tidefs-local-object-store/src/store/raw_span.rs) and
+  [Pool runtime](../../crates/tidefs-pool-runtime/src/lib.rs).
+
+## Where concurrency belongs
+
+1. **Dispatch independent requests, not independent runtimes.** Keep one
+   reader per session initially. Hand bounded, owned request payloads and reply
+   tokens to an executor; never retain a slice into the reused receive buffer.
+   Reserve service for lightweight control and completion paths so a full data
+   queue cannot deadlock FORGET, interrupts, unlocks, flushes or unmount. Size
+   by queued bytes, requests, and pinned resources, not just thread count.
+   Give blocked lock waits cancellable state rather than a worker per waiter.
+   Leave `/dev/fuse` fd cloning, multiple readers or FUSE transport io_uring
+   for a measured ingress bottleneck. A compatible receipt-to-reply single
+   lane is a useful control: an extra queue alone does not count as scaling.
+2. **Make the Pool critical section short.** Start with concurrent authenticated
+   reads of already committed immutable data: pin the exact dataset/root,
+   receipt/placement incarnation and read rights under the owner, then release
+   it for I/O and CPU work. Dirty reads still need a consistent live overlay;
+   if the plan becomes stale, retry or serialize, never serve the old bytes
+   as current. Mutations need explicit owners for directories, inode/range and
+   handles, a stable lock order for multi-object operations, and generation
+   checks at handoff. Keep same-inode overlap, append and cross-directory rename
+   ordered; make different files/directories and two datasets independently
+   runnable. Do not replace the mutex with an `RwLock` while acquiring a read
+   still mutates dataset selection. Do not put an `await` inside a borrowed
+   Pool/engine guard or rely on undocumented lock ordering.
+3. **Run byte preparation on a bounded CPU pool.** Batch independent chunks or
+   files for checksum, encode/decode, compress/decompress, crypto, copy/zero and
+   parity work; a batch can also amortize metadata encoding. Keep small work
+   inline where dispatch and copies cost more than the transform. Reuse an
+   explicitly budgeted CPU executor rather than layering a pool per codec or
+   nested Rayon; measure each policy separately. Reserve memory for owned
+   buffers, dirty overlays and output expansion; publish only verified results
+   that still match the reserved input generation. Preserve what each digest
+   covers, dedup identity, authenticated associated data and nonce uniqueness.
+   Pool-specific receipt generation and per-member layout remain authority
+   decisions, not something CPU workers mint.
+4. **Overlap member I/O with dispatch and CPU preparation.** Start with bounded
+   positioned operations and completion notifications (blocking I/O workers
+   are a valid first implementation); use native Linux async I/O only if it
+   improves the same measured path. Keep per-member byte and queue limits,
+   explicit offsets and append reservations, short-I/O/error checks and bounded
+   read priority. Batch adjacent writes and allow independent members/ranges
+   to overlap where recovery permits. A submitted write is not complete, a
+   completed write is not durable, and a requested flush is not durable until
+   its member completion meets policy. Validate data and receipt copies before
+   root publication, including degraded/slow members and any reconstruct path.
+   FUSE ingress, async member I/O and the ublk front end are separate interfaces.
+5. **Use one publisher, not one synchronous execution lane.** Give the Pool a
+   bounded admission budget for all attached filesystems, volumes and worker
+   buffers, with completion credits and reserved space for maintenance and
+   recovery. Let preparation continue while a sealed group publishes within
+   budget. `fsync`, directory sync, `O_SYNC`/`O_DSYNC` and block FLUSH/FUA seal
+   finite dependency frontiers; newer arrivals must not indefinitely postpone
+   them. Wake each waiter only after its correct frontier is recoverable. Keep
+   prepublication failure, uncertain publication (fence until recovery),
+   durable success and post-publication cleanup failure distinct. Close batching
+   must preserve read-your-writes, error ownership and existing acknowledgment
+   semantics. Export drains accepted work or refuses safely; stale completions
+   cannot commit to a new owner or dataset incarnation.
+6. **Schedule maintenance without monopolizing the owner.** Do expensive scrub,
+   verification, compaction/relocation, snapshot walks and cleaning against
+   pinned state outside long foreground critical sections. Return to the
+   publisher for bounded ownership-changing steps. Give runnable maintenance a
+   budget even under sustained load; snapshots or unavailable members must not
+   hold all worker slots. Never free or reuse bytes still reachable from an
+   admissible predecessor root, reader, snapshot or replay prefix. Reopen and
+   recovery may parallelize verification of independent records after selecting
+   the authoritative view, but must not parallelize competing root decisions.
+
+Dispatch concurrency and short owner critical sections should ship together on
+one real path before generalizing them. A read overlapping a blocked member
+write is a better first acceptance test than a new worker count. Keep the
+current fast serial path for small requests if it wins; parallelism must not be
+required to preserve correctness. An `async fn` calling blocking syscalls
+under the same mutex does not change any of these boundaries.
+
+## How to measure and qualify it
+
+- Use a disposable Pool and the exact installed build, kernel, members and
+  policies. Compare the same revision with release and debug builds to avoid
+  attributing debug work to scheduling. Run the existing uncompressed
+  source-tree gate, syncs and manifest checks; also run a separate compressed
+  archive to attribute decompression. For copies, separate userspace read/write
+  from the observed `copy_file_range` path and use a source that is not the
+  bottleneck. Include small files, large sequential, sparse overwrite, cached
+  and cold reads, one synchronous stream and 2/4/8 independent clients. Sweep
+  CPU workers independently from I/O depth; vary one and two members and
+  single/multiple datasets. Repeat and bracket the production candidate with
+  same-host references at equivalent durability, including timed xfstests as
+  required by the [performance gate](../TEST_SIGNAL_POLICY.md#performance-acceptance).
+- Attribute wall time separately to client, FUSE pending/dispatch, queue wait,
+  Pool/engine lock wait and hold, CPU transforms, member submit-to-complete,
+  flush and receipt readback, publisher and reply. Track throughput, p50/p95/p99,
+  per-thread runnable CPU and off-CPU time, in-flight bytes and requests,
+  memory peaks, per-member depth/barriers and physical bytes, oldest sync
+  frontier and reclaim progress. Reuse the
+  [adapter latency and admission counters](../../apps/tidefs-posix-filesystem-adapter-daemon/src/observability.rs)
+  where useful. A real gain is overlapping the intended work, improving its
+  paired result, and keeping tiny foreground operations and the oldest barrier
+  responsive under overload, not simply seeing more cores busy.
+- Force one slow member and saturate each bounded queue. Exercise interrupts,
+  duplicate/late completions, ENOSPC/refusal without partial mutation, error
+  delivery on close and fsync, O_APPEND, overlapping and disjoint writes,
+  truncate/hole punch versus reads and writeback, mmap coherency, hard links and
+  rename, open-unlinked handles, snapshots, read-only/degraded states, export
+  and reopen. Check bytes and metadata both live and after cuts around data
+  preparation, receipts, publication and retirement. Owner kill is distinct
+  from guest or device power loss. Check the owning formal models before
+  changing behavior, including the [close barrier](../../proofs/mount-admission/CloseBarrier.v)
+  and [Pool copy publication](../../proofs/local-root/PublishCopies.v); extend
+  them where queue ownership, late completion or pin/reuse assumptions are new.
+- Do not claim full POSIX or persistence behavior from the profile, a worker
+  microbenchmark, or a passing model. The first deliverables should each name
+  the specific work that now overlaps and the mounted failure case that
+  continues to pass. Within-file close batching, mounted reclaim time bounds,
+  physical reuse and tiering remain separate work in the backlog.
+
+## Supporting live observation
+
+On December 7, 2026, an existing local extraction on Linux 6.8.0-147 had one
+FUSE owner, a mounted root and a mounted child, and a file-backed member. The
+running executable matched the retained `2b073f37c54c4a7d8dd28016d96a9bfb08bb4821`
+build artifact by SHA-256. It had 48 allowed logical CPUs and no CPU quota in
+its cgroup ancestry. In two two-second samples, one of five owner threads used
+100% and 99.5% of one CPU (userspace); the other four showed no measurable CPU
+use in either window. `tar` was waiting for a FUSE reply when sampled. This was
+read-only observation of an existing workload, not a controlled benchmark.
+
+In one six-second userspace profile, 289 of 294 samples on that thread passed
+through `plan_pool_wide_placement_with_credit`. The build executed the debug
+assertions in `LocalObjectStore::stats`, which walk the live index to check
+cached counters. Placement calls the broad stats helper even in the credited
+case where it then substitutes append credit. Use a release baseline and, if
+needed, separate planner inputs from diagnostic index scans without weakening
+validation; do not parallelize a redundant scan. This window does not rank
+compression, checksumming or member I/O for other workloads, and no copy run,
+release comparison, or live setting change was performed. The FUSE and owner
+serialization points exist independently of that debug hotspot.

@@ -99,10 +99,10 @@ in that trace. All 32 files and mode bits matched after explicit file and
 directory fsync followed by owner kill and reopen. This batches within a
 file, not across closes. It does not qualify archive-scale parity.
 
-**Taken — local FUSE concurrency note (snajpagent):** document the ordinary
-mount's threading, queues and durability boundaries, and propose measured
-steps to overlap independent work. Assessment only; no carrier, placement,
-close batching, or allocator implementation claim.
+The [local FUSE threading assessment](design/local-fuse-concurrency.md)
+traces request dispatch, the shared Pool lock, CPU work, member I/O and
+publication. It proposes bounded concurrent preparation and I/O without
+weakening durability. No concurrency implementation is claimed.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
