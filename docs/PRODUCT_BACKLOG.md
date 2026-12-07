@@ -369,14 +369,22 @@ and the expected 56 MiB file prefix. All five original member hashes stayed
 unchanged during these inspections. Keep the reservation work open: fix the
 live refusal and make both barrier orders work with the range writer.
 
-**Taken — session two, ordinary named ublk writes:** keep an aligned direct
-write within the fresh device's byte limit from being split by TideFS's
-segment count or discard geometry. Preserve the byte limit, reconnect
-behavior and discard limits. The single-member reproduction changed 24 KiB
-of a refused 1 MiB write. On four members, flushing the volume first made
-696 KiB of a refused 1 MiB write survive owner loss; the rest stayed zero.
-This concerns the ordinary named-volume queue, not the volume's object
-size, the fixed canonical carrier, or distributed writer handoff.
+`879d92de` fixes the fresh named-volume queue. A refused direct 1 MiB write
+previously changed 24 KiB on one member and persisted 696 KiB on four.
+With the fix, the single-member range remained zero. On four members with
+file reservations, both sync orders recovered the accepted 128 MiB, the
+twelve sparse files, and the untouched guard after owner loss. The queue's
+1 MiB ceiling did not change. `FixedSegmentBudget.v` models the queue limits,
+not syscall atomicity for requests split elsewhere by Linux.
+
+Shared-space admission is still open. After the whole MiB writes, separate
+4 KiB writes used another 696 KiB and left the first refused block unchanged.
+All twelve file syncs succeeded; the volume's flush then returned `ENOSPC`.
+Without any volume writes, syncing those files consumed 112 KiB more than
+the reservations had deducted from mounted available space. One, four, and
+24 dirty files showed differences of 44, 64, and 188 KiB. These are observed
+`statvfs` deltas, not an allocation formula. Keep the four-member 4 KiB
+boundary case for the shared admission and filesystem publication work.
 
 With the volume reservation candidate on `7505fcef`, a direct writer put
 56 MiB in an existing sparse mounted file. Mounted available space did not
