@@ -19,10 +19,8 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-#[cfg(test)]
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::device_health::{
@@ -549,23 +547,58 @@ enum DevicePutKind {
 // SingleDevice — one LocalObjectStore backing a single directory
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
+pub(crate) struct SingleReadAccounting {
+    operations: AtomicU64,
+    errors: AtomicU64,
+    health: Mutex<DeviceHealthState>,
+}
+
+impl SingleReadAccounting {
+    fn new(health: DeviceHealthState) -> Self {
+        Self {
+            operations: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            health: Mutex::new(health),
+        }
+    }
+
+    fn record_error(&self) {
+        let _ = self.errors.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.saturating_add(1))
+        });
+    }
+
+    pub(crate) fn observe<T>(&self, result: Result<T>) -> Result<T> {
+        let _ = self.operations.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.saturating_add(1))
+        });
+        if result.is_err() {
+            self.health.lock().unwrap().record_error(DeviceErrorKind::Read);
+            self.record_error();
+        }
+        result
+    }
+}
+
 /// A single-directory device backed by exactly one `LocalObjectStore`.
 #[derive(Debug)]
 pub struct SingleDevice {
     store: LocalObjectStore,
     health_config: DeviceHealthConfig,
-    health_tracker: RefCell<DeviceHealthState>,
+    read_accounting: Arc<SingleReadAccounting>,
     status: DeviceStatus,
-    /// Per-device read error counter (interior mutability for &self get).
-    read_errors: Cell<u64>,
     /// Per-device checksum error counter (interior mutability for &self get).
     checksum_errors: Cell<u64>,
-    read_ops: Cell<u64>,
     write_ops: u64,
     delete_ops: u64,
 }
 
 impl SingleDevice {
+    pub(crate) fn read_accounting(&self) -> Arc<SingleReadAccounting> {
+        Arc::clone(&self.read_accounting)
+    }
+
     /// Open (or create) the backing store at `path`.
     /// Open (or create) a SingleDevice with default health thresholds.
     pub fn open(path: impl AsRef<Path>, options: StoreOptions) -> Result<Self> {
@@ -632,19 +665,17 @@ impl SingleDevice {
         Self {
             store,
             health_config: DeviceHealthConfig::default(),
-            health_tracker: RefCell::new(DeviceHealthState::new(
+            read_accounting: Arc::new(SingleReadAccounting::new(DeviceHealthState::new(
                 Duration::from_secs(600),
                 1,
                 3,
                 true,
-            )),
+            ))),
             status: DeviceStatus {
                 state: DeviceState::Online,
                 ..Default::default()
             },
-            read_errors: Cell::new(0),
             checksum_errors: Cell::new(0),
-            read_ops: Cell::new(0),
             write_ops: 0,
             delete_ops: 0,
         }
@@ -671,19 +702,17 @@ impl SingleDevice {
         Self {
             store,
             health_config,
-            health_tracker: RefCell::new(DeviceHealthState::new(
+            read_accounting: Arc::new(SingleReadAccounting::new(DeviceHealthState::new(
                 Duration::from_secs(600),
                 health_config.degrade_threshold,
                 health_config.fault_threshold,
                 true, // non_redundant for single-disk devices
-            )),
+            ))),
             status: DeviceStatus {
                 state: DeviceState::Online,
                 ..Default::default()
             },
-            read_errors: Cell::new(0),
             checksum_errors: Cell::new(0),
-            read_ops: Cell::new(0),
             write_ops: 0,
             delete_ops: 0,
         }
@@ -693,7 +722,7 @@ impl SingleDevice {
         self.status.state = if offline {
             DeviceState::Offline
         } else {
-            match self.health_tracker.borrow().health {
+            match self.read_accounting.health.lock().unwrap().health {
                 DeviceHealth::Online => DeviceState::Online,
                 DeviceHealth::Degraded => DeviceState::Degraded,
                 DeviceHealth::Faulted => DeviceState::Faulted,
@@ -713,9 +742,7 @@ impl SingleDevice {
         {
             return;
         }
-        let total_errors = self
-            .read_errors
-            .get()
+        let total_errors = self.read_accounting.errors.load(Ordering::Relaxed)
             .saturating_add(self.status.write_errors)
             .saturating_add(self.status.checksum_errors)
             .saturating_add(self.checksum_errors.get());
@@ -736,8 +763,7 @@ impl SingleDevice {
     /// on the next mutable operation (put, delete, sync, or
     /// record_checksum_error).
     pub fn record_read_error(&self) {
-        self.read_errors
-            .set(self.read_errors.get().saturating_add(1));
+        self.read_accounting.record_error();
     }
 
     /// Increment the checksum error counter (interior mutability for &self contexts).
@@ -758,10 +784,9 @@ impl SingleDevice {
     /// the configured thresholds. Call this from mutable contexts (put,
     /// delete, scrub) where health state transitions should be immediate.
     pub fn record_checksum_error(&mut self) {
-        self.health_tracker
-            .get_mut()
+        self.read_accounting.health.lock().unwrap()
             .record_error(DeviceErrorKind::Checksum);
-        self.status.checksum_errors = self.health_tracker.get_mut().total_checksum_errors;
+        self.status.checksum_errors = self.read_accounting.health.lock().unwrap().total_checksum_errors;
         self.evaluate_health();
     }
 
@@ -773,10 +798,9 @@ impl SingleDevice {
             }
             Err(e) => {
                 if store_error_counts_as_device_write_fault(&e) {
-                    self.health_tracker
-                        .get_mut()
+                    self.read_accounting.health.lock().unwrap()
                         .record_error(DeviceErrorKind::Write);
-                    self.status.write_errors = self.health_tracker.get_mut().total_write_errors;
+                    self.status.write_errors = self.read_accounting.health.lock().unwrap().total_write_errors;
                 }
                 self.status.last_error = Some(format!("{e:?}"));
                 self.evaluate_health();
@@ -793,10 +817,9 @@ impl SingleDevice {
             }
             Err(e) => {
                 if store_error_counts_as_device_write_fault(&e) {
-                    self.health_tracker
-                        .get_mut()
+                    self.read_accounting.health.lock().unwrap()
                         .record_error(DeviceErrorKind::Write);
-                    self.status.write_errors = self.health_tracker.get_mut().total_write_errors;
+                    self.status.write_errors = self.read_accounting.health.lock().unwrap().total_write_errors;
                 }
                 self.status.last_error = Some(format!("{e:?}"));
                 self.evaluate_health();
@@ -825,10 +848,9 @@ impl SingleDevice {
             }
             Err(e) => {
                 if store_error_counts_as_device_write_fault(&e) {
-                    self.health_tracker
-                        .get_mut()
+                    self.read_accounting.health.lock().unwrap()
                         .record_error(DeviceErrorKind::Write);
-                    self.status.write_errors = self.health_tracker.get_mut().total_write_errors;
+                    self.status.write_errors = self.read_accounting.health.lock().unwrap().total_write_errors;
                 }
                 self.status.last_error = Some(format!("{e:?}"));
                 self.evaluate_health();
@@ -847,10 +869,9 @@ impl DeviceImpl for SingleDevice {
             }
             Err(e) => {
                 if store_error_counts_as_device_write_fault(&e) {
-                    self.health_tracker
-                        .get_mut()
+                    self.read_accounting.health.lock().unwrap()
                         .record_error(DeviceErrorKind::Write);
-                    self.status.write_errors = self.health_tracker.get_mut().total_write_errors;
+                    self.status.write_errors = self.read_accounting.health.lock().unwrap().total_write_errors;
                 }
                 self.status.last_error = Some(format!("{e:?}"));
                 self.evaluate_health();
@@ -867,10 +888,9 @@ impl DeviceImpl for SingleDevice {
             }
             Err(e) => {
                 if store_error_counts_as_device_write_fault(&e) {
-                    self.health_tracker
-                        .get_mut()
+                    self.read_accounting.health.lock().unwrap()
                         .record_error(DeviceErrorKind::Write);
-                    self.status.write_errors = self.health_tracker.get_mut().total_write_errors;
+                    self.status.write_errors = self.read_accounting.health.lock().unwrap().total_write_errors;
                 }
                 self.status.last_error = Some(format!("{e:?}"));
                 self.evaluate_health();
@@ -880,18 +900,7 @@ impl DeviceImpl for SingleDevice {
     }
 
     fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
-        self.read_ops.set(self.read_ops.get().saturating_add(1));
-        match self.store.get(key) {
-            Ok(val) => Ok(val),
-            Err(e) => {
-                self.health_tracker
-                    .borrow_mut()
-                    .record_error(DeviceErrorKind::Read);
-                self.read_errors
-                    .set(self.read_errors.get().saturating_add(1));
-                Err(e)
-            }
-        }
+        self.read_accounting.observe(self.store.get(key))
     }
 
     fn delete(&mut self, key: ObjectKey) -> Result<bool> {
@@ -902,10 +911,9 @@ impl DeviceImpl for SingleDevice {
             }
             Err(e) => {
                 if store_error_counts_as_device_write_fault(&e) {
-                    self.health_tracker
-                        .get_mut()
+                    self.read_accounting.health.lock().unwrap()
                         .record_error(DeviceErrorKind::Write);
-                    self.status.write_errors = self.health_tracker.get_mut().total_write_errors;
+                    self.status.write_errors = self.read_accounting.health.lock().unwrap().total_write_errors;
                 }
                 self.status.last_error = Some(format!("{e:?}"));
                 self.evaluate_health();
@@ -929,7 +937,7 @@ impl DeviceImpl for SingleDevice {
             live_bytes: s.live_bytes,
             segment_count: s.segment_count,
             next_sequence: s.next_sequence,
-            read_ops: self.read_ops.get(),
+            read_ops: self.read_accounting.operations.load(Ordering::Relaxed),
             write_ops: self.write_ops,
             delete_ops: self.delete_ops,
             ..Default::default()
@@ -943,7 +951,7 @@ impl DeviceImpl for SingleDevice {
             read_errors: self
                 .status
                 .read_errors
-                .saturating_add(self.read_errors.get()),
+                .saturating_add(self.read_accounting.errors.load(Ordering::Relaxed)),
             write_errors: self.status.write_errors,
             checksum_errors: self
                 .status
@@ -998,7 +1006,7 @@ impl DeviceImpl for SingleDevice {
     }
 
     fn health_state(&self) -> Option<DeviceHealthState> {
-        Some(self.health_tracker.borrow().clone())
+        Some(self.read_accounting.health.lock().unwrap().clone())
     }
 
     fn restore_health_from_label(
@@ -1015,7 +1023,7 @@ impl DeviceImpl for SingleDevice {
             2 => DeviceHealth::Faulted,
             _ => return,
         };
-        let mut tracker = self.health_tracker.borrow_mut();
+        let mut tracker = self.read_accounting.health.lock().unwrap();
         tracker.set_health(health);
         tracker.total_read_errors = read_errors;
         tracker.total_write_errors = write_errors;
@@ -1038,13 +1046,12 @@ impl DeviceImpl for SingleDevice {
     }
 
     fn drain_health_transitions(&self) -> Vec<DeviceHealthTransitionEntry> {
-        self.health_tracker.borrow_mut().drain_transitions()
+        self.read_accounting.health.lock().unwrap().drain_transitions()
     }
 
     #[cfg(test)]
     fn force_error_for_test(&self, kind: DeviceErrorKind, count: u64) -> Option<DeviceHealth> {
-        self.health_tracker
-            .borrow_mut()
+        self.read_accounting.health.lock().unwrap()
             .force_error_for_test(kind, count)
     }
 

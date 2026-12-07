@@ -1837,7 +1837,6 @@ enum BatchParent<'a> {
     Checkpoint(&'a mut RootAppendPlan),
 }
 
-/// A TideFS storage pool, analogous to a ZFS zpool.
 struct PreparedMemberRead {
     payload: crate::store::LeasedRawRecord,
     copy: crate::store::LeasedRawRecord,
@@ -1849,6 +1848,7 @@ struct PreparedMemberRead {
 /// until this plan is consumed or dropped.
 pub struct PreparedMemberReads {
     lease: crate::store::RawReadLease,
+    accounting: Arc<crate::device::SingleReadAccounting>,
     plans: Vec<PreparedMemberRead>,
 }
 
@@ -1859,21 +1859,21 @@ impl PreparedMemberReads {
         use rayon::prelude::*;
 
         let read = |plan: &PreparedMemberRead| {
-                let payload = self.lease.read(&plan.payload)?;
-                if payload.len() as u64 != plan.receipt.payload_len
-                    || digest32(&payload) != plan.receipt.payload_digest
-                {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "detached read payload disagrees with placement receipt",
-                    });
-                }
-                let copy = self.lease.read(&plan.copy)?;
-                if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "detached read placement receipt copy changed",
-                    });
-                }
-                Ok(payload)
+            let payload = self.accounting.observe(self.lease.read(&plan.payload))?;
+            if payload.len() as u64 != plan.receipt.payload_len
+                || digest32(&payload) != plan.receipt.payload_digest
+            {
+                return Err(StoreError::InvalidOptions {
+                    reason: "detached read payload disagrees with placement receipt",
+                });
+            }
+            let copy = self.accounting.observe(self.lease.read(&plan.copy))?;
+            if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "detached read placement receipt copy changed",
+                });
+            }
+            Ok(payload)
         };
         if parallel {
             self.plans.par_iter().map(read).collect()
@@ -1883,6 +1883,7 @@ impl PreparedMemberReads {
     }
 }
 
+/// A TideFS storage pool, analogous to a ZFS zpool.
 #[derive(Debug)]
 pub struct Pool {
     config: PoolConfig,
@@ -8753,11 +8754,12 @@ impl Pool {
     /// Select exact already-visible data records for a bounded, single-raw-member
     /// read. The caller must own the live Pool through selection. The plan
     /// pins the member until it is consumed; it grants no mutation authority.
+    /// Keep this Pool imported and the owner alive until the call has joined.
     pub fn prepare_member_reads(
         &self,
         keys: &[(ObjectKey, u64)],
     ) -> Result<Option<PreparedMemberReads>> {
-        let [device @ Device::Single(_)] = self.devices.as_slice() else {
+        let [device @ Device::Single(single)] = self.devices.as_slice() else {
             return Ok(None);
         };
         if self.locked
@@ -8809,7 +8811,11 @@ impl Pool {
             budget = remaining;
             plans.push(PreparedMemberRead { payload, copy, receipt });
         }
-        Ok(Some(PreparedMemberReads { lease, plans }))
+        Ok(Some(PreparedMemberReads {
+            lease,
+            accounting: single.read_accounting(),
+            plans,
+        }))
     }
 
     /// Read only through one current, internally consistent placement receipt.

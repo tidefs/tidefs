@@ -13165,6 +13165,41 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn leased_raw_reads_hold_their_birth_until_checkpoint_can_run() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        disk.set_len(8 * raw_span::TARGET).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut options = block_options(2 * raw_span::TARGET);
+        options.sync_on_write = false;
+        let mut owner = LocalObjectStore::open_block_device_writable_existing(&image, options, id).unwrap();
+        let key = ObjectKey::from_name(b"one exact physical unread birth");
+        owner.put(key, b"predecessor").unwrap();
+        owner.sync_data().unwrap();
+        let held = owner.leased_raw_record(key).unwrap();
+        let lease = owner.lease_raw_read().unwrap().unwrap();
+        assert!(owner.lease_raw_read().unwrap().is_none());
+
+        owner.put(key, b"successor").unwrap();
+        owner.sync_data().unwrap();
+        assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
+        let epoch = owner.raw_span.unwrap().epoch();
+        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
+        assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
+        assert_eq!(lease.read(&held).unwrap(), b"predecessor");
+        disk.write_all_at(b"X", held.location.payload_offset).unwrap();
+        assert!(lease.read(&held).is_err());
+        disk.write_all_at(b"p", held.location.payload_offset).unwrap();
+        disk.sync_all().unwrap();
+        drop(lease);
+        assert!(owner.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(owner.raw_span.unwrap().epoch() > epoch);
+        assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
+    }
+
+    #[test]
     fn raw_member_checkpoint_covers_old_descriptors_and_deletes() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
