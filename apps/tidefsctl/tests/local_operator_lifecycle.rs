@@ -131,6 +131,92 @@ impl Drop for Pool<'_> {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_reopen_reads_from_the_selected_raw_relocation() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let mut pool = Pool::new(&work, "relocated");
+        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        pool.mount_again(&[]);
+        let mut data = vec![0_u8; 1 << 20];
+        let mut word = 0xb55a_a51e_b451_0eff_u64;
+        let mut files = Vec::new();
+        for i in 0..12 {
+            for chunk in data.chunks_exact_mut(8) {
+                word ^= word << 13;
+                word ^= word >> 7;
+                word ^= word << 17;
+                chunk.copy_from_slice(&word.to_le_bytes());
+            }
+            let path = pool.mount.join(format!("acknowledged-{i}"));
+            fs::write(&path, &data).unwrap();
+            File::open(&path).unwrap().sync_all().unwrap();
+            File::open(&pool.mount).unwrap().sync_all().unwrap();
+            files.push((path, data.clone()));
+        }
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+        let mut owner = PoolRuntime::open_block_devices(
+            &work.join("maintenance"),
+            std::slice::from_ref(&pool.member),
+            &pool.name,
+            PoolRedundancyPolicy::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let protected = owner.canonical_root_object_keys().unwrap();
+        let generation = owner.generation();
+        let report = owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
+        assert!((8 << 20..=16 << 20).contains(&report.relocated_raw_bytes));
+        assert!(report.retired_segments.is_empty());
+        assert_eq!(owner.generation(), generation);
+        drop(owner);
+
+        // Destroy only the old record bytes in this disposable member, not
+        // the descriptor that still publishes their logical range.
+        let raw = File::options()
+            .read(true)
+            .write(true)
+            .open(&pool.member)
+            .unwrap();
+        let mut prefix = vec![0; 1 << 20];
+        raw.read_exact_at(&mut prefix, 0).unwrap();
+        let second_selector = prefix
+            .chunks_exact(4096)
+            .rposition(|block| &block[..8] == b"TFRAWSEL")
+            .unwrap();
+        let source = (second_selector as u64 + 1) * 4096;
+        raw.write_all_at(&vec![0; report.relocated_raw_bytes as usize], source)
+            .unwrap();
+        raw.sync_all().unwrap();
+
+        pool.mount_again(&[]);
+        for (path, expected) in &files {
+            assert_eq!(fs::read(path).unwrap(), *expected, "{}", path.display());
+        }
+        let later = pool.mount.join("after-relocation");
+        fs::write(&later, b"new committed record stream").unwrap();
+        File::open(&later).unwrap().sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        pool.export();
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(fs::read(later).unwrap(), b"new committed record stream");
+        assert_eq!(fs::read(&files[0].0).unwrap(), files[0].1);
+        pool.export();
+        eprintln!(
+            "relocated {} raw bytes and recovered all 12 acknowledged MiB plus a later write",
+            report.relocated_raw_bytes
+        );
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
 #[ignore = "requires root, Linux device-mapper linear/error targets, and /dev/fuse"]
 fn mounted_read_only_recovers_with_one_unreadable_raw_selector() {
     use std::os::unix::fs::FileExt;
@@ -1105,7 +1191,10 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
         warm.read_exact(&mut bytes).unwrap();
         assert_eq!(bytes, new);
         for member in [None, Some(pool.member.as_path())] {
-            refuse(rollback(&target, member), "export the Pool, then retry with --devices");
+            refuse(
+                rollback(&target, member),
+                "export the Pool, then retry with --devices",
+            );
             warm.rewind().unwrap();
             warm.read_exact(&mut bytes).unwrap();
             assert_eq!(bytes, new);
