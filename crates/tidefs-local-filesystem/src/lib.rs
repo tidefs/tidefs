@@ -229,10 +229,8 @@
 //!
 //! 1. **Pool open**: `default_development_pool` opens the [`LocalObjectStore`] with
 //!    the requested device, encryption, and compression configuration.
-//! 2. **Root select**: `load_latest_committed_state_pool` scans committed root
-//!    slots and selects the newest root whose nonempty content remains readable
-//!    through current Pool placement authority. If no current root exists, a
-//!    fresh `initial_state()` is created.
+//! 2. **Root select**: load the filesystem root published in the committed
+//!    typed Pool catalog, or provision a missing dataset during writable open.
 //! 3. **Intent-log policy**: read-only recovery preserves pending entries
 //!    without replay. Mutable recovery validates the selected base and each
 //!    payload, publishes receipt-backed content and a new root, then clears the
@@ -1548,7 +1546,7 @@ impl BackgroundService for BackgroundScrubber {
 
         self.last_scrub = Instant::now();
 
-        let mut pool = match Pool::open_read_only_existing(
+        let pool = match Pool::open_read_only_existing(
             self.pool_config.clone(),
             self.pool_properties.clone(),
             &self.options,
@@ -1566,146 +1564,37 @@ impl BackgroundService for BackgroundScrubber {
             }
         };
 
-        let state = if self.dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID {
-            match crate::recovery::verify_online_pool(&mut pool, self.root_authentication_key) {
-                Ok(report) => {
-                    let verifier_errors = report
-                        .issues
-                        .iter()
-                        .filter(|issue| issue.severity == OnlineVerifierIssueSeverity::Error)
-                        .count() as u64;
-                    if !report.issues.is_empty() {
-                        eprintln!(
-                            "background-scrub: {} verifier issue(s) found in {} root slots",
-                            report.issues.len(),
-                            report.root_slots_seen,
-                        );
-                        for issue in &report.issues {
-                            eprintln!(
-                                "  background-scrub: severity={} slot={:?} tx={:?} {}",
-                                issue.severity.human_name(),
-                                issue.slot,
-                                issue.transaction_id,
-                                issue.reason
-                            );
-                        }
-                    }
-                    if verifier_errors > 0 {
-                        self.corruption_detected.store(true, Ordering::SeqCst);
-                        return Ok(TickReport {
-                            processed: report.issues.len() as u64,
-                            errors: verifier_errors,
-                            has_more: false,
-                            ..TickReport::default()
-                        });
-                    }
-                }
-                Err(e) => {
-                    eprintln!("background-scrub: verification error: {e}");
-                    return Ok(TickReport {
-                        errors: 1,
-                        ..TickReport::default()
-                    });
-                }
+        let runtime = match PoolRuntime::open(pool) {
+            Ok(runtime) => runtime,
+            Err(e) => {
+                eprintln!("background-scrub: failed to load canonical Pool root: {e}");
+                return Ok(TickReport {
+                    errors: 1,
+                    ..TickReport::default()
+                });
             }
-            match crate::recovery::load_latest_committed_state_pool(
-                &mut pool,
-                self.root_authentication_key,
-                RecoveryPolicy::ReadOnly,
-            ) {
-                Ok(Some(state)) => state,
-                Ok(None) => {
-                    eprintln!("background-scrub: imported pool has no committed filesystem root");
-                    return Ok(TickReport {
-                        errors: 1,
-                        ..TickReport::default()
-                    });
-                }
-                Err(e) => {
-                    eprintln!("background-scrub: failed to load committed state: {e}");
-                    return Ok(TickReport {
-                        errors: 1,
-                        ..TickReport::default()
-                    });
-                }
-            }
-        } else {
-            let mut runtime = match PoolRuntime::open(pool) {
-                Ok(runtime) => runtime,
-                Err(e) => {
-                    eprintln!("background-scrub: failed to load canonical Pool root: {e}");
-                    return Ok(TickReport {
-                        errors: 1,
-                        ..TickReport::default()
-                    });
-                }
-            };
-            match crate::recovery::verify_online_canonical_dataset(
-                &mut runtime,
-                self.dataset_id,
-                self.root_authentication_key,
-            ) {
-                Ok(report) => {
-                    let verifier_errors = report
-                        .issues
-                        .iter()
-                        .filter(|issue| issue.severity == OnlineVerifierIssueSeverity::Error)
-                        .count() as u64;
-                    if !report.issues.is_empty() {
-                        eprintln!(
-                            "background-scrub: {} verifier issue(s) found in the canonical dataset root",
-                            report.issues.len(),
-                        );
-                        for issue in &report.issues {
-                            eprintln!(
-                                "  background-scrub: severity={} slot={:?} tx={:?} {}",
-                                issue.severity.human_name(),
-                                issue.slot,
-                                issue.transaction_id,
-                                issue.reason
-                            );
-                        }
-                    }
-                    if verifier_errors > 0 {
-                        self.corruption_detected.store(true, Ordering::SeqCst);
-                        return Ok(TickReport {
-                            processed: report.issues.len() as u64,
-                            errors: verifier_errors,
-                            has_more: false,
-                            ..TickReport::default()
-                        });
-                    }
-                }
-                Err(e) => {
-                    eprintln!("background-scrub: canonical dataset verification error: {e}");
-                    return Ok(TickReport {
-                        errors: 1,
-                        ..TickReport::default()
-                    });
-                }
-            }
-            let state = match crate::recovery::load_canonical_committed_state_for_dataset(
-                &runtime,
-                self.dataset_id,
-                self.root_authentication_key,
-            ) {
-                Ok((state, _root)) => state,
-                Err(e) => {
-                    eprintln!("background-scrub: failed to load selected dataset root: {e}");
-                    return Ok(TickReport {
-                        errors: 1,
-                        ..TickReport::default()
-                    });
-                }
-            };
-            pool = runtime.into_pool();
-            state
         };
-
+        // Both root and named filesystems are published through the typed
+        // Pool catalog. Raw root slots are only for recovery diagnostics.
+        let verified = match crate::recovery::verify_canonical_dataset_roots(
+            &runtime,
+            self.dataset_id,
+            self.root_authentication_key,
+        ) {
+            Ok(verified) => verified,
+            Err(e) => {
+                eprintln!("background-scrub: canonical dataset verification error: {e}");
+                return Ok(TickReport {
+                    errors: 1,
+                    ..TickReport::default()
+                });
+            }
+        };
+        let pool = runtime.pool();
         match crate::scrub::scrub_inodes_content_with_pool_in_keyspace(
             pool.raw_primary_store(),
-            &state.inodes,
-            Some(&pool),
+            &verified.state.inodes,
+            Some(pool),
             FilesystemObjectKeyspace::new(self.dataset_id),
         ) {
             Ok(scrub_report) => {
@@ -1728,6 +1617,11 @@ impl BackgroundService for BackgroundScrubber {
                             violation.outcome,
                         );
                     }
+                } else if scrub_report.blocks_scanned > 0 && scrub_report.blocks_no_checksum == 0 {
+                    eprintln!(
+                        "background-scrub: verified transaction {} ({} blocks scanned)",
+                        verified.root.transaction_id, scrub_report.blocks_scanned,
+                    );
                 }
                 Ok(TickReport {
                     processed: scrub_report.blocks_scanned,

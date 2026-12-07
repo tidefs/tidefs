@@ -29,8 +29,10 @@ use crate::intent_log::{
 };
 use crate::merge_allocation_entries;
 use crate::object_keys::*;
+#[cfg(test)]
+use crate::persistence::persist_state_with_pool_at_transaction;
 use crate::persistence::{
-    manifest_page_keys, next_mounted_commit_transaction_id, persist_state_with_pool_at_transaction,
+    manifest_page_keys, next_mounted_commit_transaction_id,
     persist_state_with_runtime_at_transaction, read_transaction_manifest_payload,
     root_slot_for_transaction,
 };
@@ -112,6 +114,7 @@ fn namespace_entry_matches_target_inode(entry: &NamespaceEntry, target: &InodeRe
 pub(crate) struct RootSelection {
     report: RecoveryProbeReport,
     state: Option<FileSystemState>,
+    #[cfg(test)]
     selected_root: Option<CommittedRootSummary>,
 }
 
@@ -345,8 +348,9 @@ pub(crate) fn load_latest_committed_state(
     }
 }
 
-/// Select a mounted recovery root only when its committed content remains
-/// readable through current Pool placement authority.
+/// Replay against a legacy raw root slot in fixture pools. Ordinary mounts
+/// recover through their canonical typed dataset root.
+#[cfg(test)]
 pub(crate) fn load_latest_committed_state_pool(
     pool: &mut Pool,
     root_authentication_key: RootAuthenticationKey,
@@ -834,11 +838,20 @@ pub(crate) fn verify_online_pool(
     verify_online_source(pool, root_authentication_key)
 }
 
-pub(crate) fn verify_online_canonical_dataset(
-    runtime: &mut PoolRuntime,
+/// The authenticated selected root and the exact namespace it covers.
+pub(crate) struct VerifiedCanonicalDatasetRoots {
+    pub(crate) state: FileSystemState,
+    pub(crate) root: RootCommitRecord,
+    mount_invariant: MountInvariantReport,
+    verified_snapshot_roots: u64,
+}
+
+/// Check the current and retained roots without choosing a payload scan policy.
+pub(crate) fn verify_canonical_dataset_roots(
+    runtime: &PoolRuntime,
     dataset_id: DatasetId,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<OnlineVerifierReport> {
+) -> Result<VerifiedCanonicalDatasetRoots> {
     let (state, root) =
         load_canonical_committed_state_for_dataset(runtime, dataset_id, root_authentication_key)?;
     if !root.has_manifest() {
@@ -853,8 +866,6 @@ pub(crate) fn verify_online_canonical_dataset(
     }
 
     let mount_invariant = mount_invariant_report_from_state(&state)?;
-    let (checked_content_objects, checked_content_chunks) =
-        online_verifier_content_counts_pool_for_dataset(runtime.pool(), &state, dataset_id)?;
     let verified_snapshot_roots = online_verifier_snapshot_roots_pool_for_dataset(
         runtime.pool(),
         &root,
@@ -862,6 +873,27 @@ pub(crate) fn verify_online_canonical_dataset(
         dataset_id,
         root_authentication_key,
     )?;
+    Ok(VerifiedCanonicalDatasetRoots {
+        state,
+        root,
+        mount_invariant,
+        verified_snapshot_roots,
+    })
+}
+
+pub(crate) fn verify_online_canonical_dataset(
+    runtime: &mut PoolRuntime,
+    dataset_id: DatasetId,
+    root_authentication_key: RootAuthenticationKey,
+) -> Result<OnlineVerifierReport> {
+    let VerifiedCanonicalDatasetRoots {
+        state,
+        root,
+        mount_invariant,
+        verified_snapshot_roots,
+    } = verify_canonical_dataset_roots(runtime, dataset_id, root_authentication_key)?;
+    let (checked_content_objects, checked_content_chunks) =
+        online_verifier_content_counts_pool_for_dataset(runtime.pool(), &state, dataset_id)?;
     let root_report = OnlineVerifierRootReport {
         root: root.summary(),
         mount_invariant,
@@ -2420,7 +2452,6 @@ fn select_latest_committed_root_from_source<S: CommittedRootRecoverySource>(
             }
         }
         if let Some((root, state)) = selected {
-            let selected_root = root.summary();
             report.selected_slot = Some(root.slot);
             report.selected_transaction_id = Some(root.transaction_id);
             report.selected_generation = Some(root.generation);
@@ -2429,7 +2460,8 @@ fn select_latest_committed_root_from_source<S: CommittedRootRecoverySource>(
             return Ok(RootSelection {
                 report,
                 state: Some(state),
-                selected_root: Some(selected_root),
+                #[cfg(test)]
+                selected_root: Some(root.summary()),
             });
         }
     }
@@ -2440,6 +2472,7 @@ fn select_latest_committed_root_from_source<S: CommittedRootRecoverySource>(
     Ok(RootSelection {
         report,
         state: None,
+        #[cfg(test)]
         selected_root: None,
     })
 }

@@ -555,6 +555,7 @@ pub(crate) fn persist_state_with_pool(
 /// transaction id identifies one durable publication in the root-slot ring.
 /// A batched commit may therefore need a later transaction id without
 /// inventing mutations or changing the generation exposed after recovery.
+#[cfg(test)]
 pub(crate) fn persist_state_with_pool_at_transaction(
     pool: &mut Pool,
     state: &FileSystemState,
