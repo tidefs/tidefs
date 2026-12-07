@@ -66,6 +66,23 @@ Proof.
     pose proof (proj2 (transaction_floor_covers_sources sources generation) source Member). lia.
 Qed.
 
+(* A torn publication may leave some prepared objects behind but cannot
+   make its root visible. The next publication must use another vacant id
+   from the same successor slot, not overwrite the abandoned objects. *)
+Theorem interrupted_preparation_is_not_reused :
+  forall occupied fuel previous start selected,
+    previous < start -> occupied start = true ->
+    first_absent occupied start 4 fuel = Some selected ->
+    start < selected /\ occupied selected = false /\
+    previous < selected /\ selected mod 4 = start mod 4.
+Proof.
+  intros occupied fuel previous start selected After Collision Pick.
+  apply selection_is_absent_and_advances in Pick as [Free [steps At]].
+  assert (start <> selected) by (intro Eq; rewrite <- Eq in Free; congruence).
+  repeat split; try lia; try exact Free.
+  rewrite At. apply Nat.Div0.mod_add.
+Qed.
+
 Example skip_occupied_snapshot_successor :
   first_absent (fun tx => tx =? 4) 4 1 2 = Some 5.
 Proof. reflexivity. Qed.
@@ -77,3 +94,4 @@ Proof. reflexivity. Qed.
 Print Assumptions selection_is_absent_and_advances.
 Print Assumptions transaction_floor_covers_sources.
 Print Assumptions canonical_selection_preserves_ring_and_follows_retained_sources.
+Print Assumptions interrupted_preparation_is_not_reused.

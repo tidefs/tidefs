@@ -3592,7 +3592,7 @@ impl PoolDatasetOwner {
         let current_root = self.selected_committed_root_summary()?;
         let transaction_id =
             next_mounted_commit_transaction_id(self.filesystem.state.generation, &current_root)?;
-        persist_state_with_runtime_at_transaction(
+        persist_state_with_runtime_at_vacant_successor(
             &mut self.store,
             &self.filesystem.state,
             transaction_id,
@@ -16038,7 +16038,7 @@ impl PoolDatasetOwner {
             let publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
-                persistence::TransactionIdentity::Exact(transaction_id),
+                persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
             ) {
@@ -16079,7 +16079,7 @@ impl PoolDatasetOwner {
             self.discard_mutation_delta();
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
             self.mark_metalogue_committed(
-                transaction_id,
+                publication.root.transaction_id,
                 &publication.inode_write_ids,
                 &publication.directory_write_ids,
             )?;
