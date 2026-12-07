@@ -1,0 +1,154 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool.
+Require Import Holder.
+Import ListNotations.
+(* One installed writer, block device tag space and attachment-lifetime pin.
+   ExactReply is an authenticated durable write decision for a request digest;
+   CleanClose represents evidence from the carrier, not a local FD close. *)
+Record queue := Queue { pending:nat; applied:nat; closed:bool; detached:bool }.
+Inductive event := Submit (key:nat) | ExactReply (key slot:nat) | Ambiguous | Recall | CleanClose.
+Definition step q e := if detached q then q else match e with
+ | Submit k => if (pending q =? 0) && negb (closed q) then Queue k (applied q) false false else q
+ | ExactReply k i => if negb (k =? 0) && (pending q =? k) && (applied q <? i) then
+     Queue 0 i (closed q) false else q
+ | Ambiguous => q | Recall => Queue (pending q) (applied q) true false
+ | CleanClose => if pending q =? 0 then Queue 0 (applied q) true true else q end.
+Definition flush q := if (pending q =? 0) && negb (closed q) && negb (detached q) then Some (applied q) else None.
+Theorem unknown_blocks_flush q : pending q<>0 -> flush q=None.
+Proof. unfold flush. destruct (Nat.eqb_spec (pending q) 0); simpl; congruence. Qed.
+Theorem ack_not_teardown q k i : detached (step q (ExactReply k i))=detached q.
+Proof. unfold step. destruct (detached q) eqn:D; [exact D|].
+ destruct (negb (k =? 0) && (pending q =? k) && (applied q <? i)); simpl; auto. Qed.
+Theorem detach_requires_clean_close q e : detached q=false -> detached (step q e)=true -> e=CleanClose /\ pending q=0.
+Proof. intros D. unfold step; rewrite D. destruct e; simpl; try rewrite D; try discriminate.
+ - destruct ((pending q =? 0) && negb (closed q)); simpl; congruence.
+ - destruct (negb (key =? 0) && (pending q =? key) && (applied q <? slot)); simpl; congruence.
+ - destruct (Nat.eqb_spec (pending q) 0); simpl; intuition congruence. Qed.
+Theorem unknown_preserves_operand q : step q Ambiguous=q.
+Proof. unfold step. destruct (detached q); reflexivity. Qed.
+(* No ordinary queue event discharges the attachment's Holder use. *)
+Definition advance_gate h q e g pin :=
+ if detached (step q e) && negb (detached q) then end_use (recall h g) g pin
+ else match e with Recall => recall h g | _ => h end.
+Theorem device_pin_survives_without_clean_close h q e g pin : pinned h g pin -> e<>CleanClose ->
+ pinned (advance_gate h q e g pin) g pin.
+Proof. intros P N. unfold advance_gate. destruct (detached (step q e) && negb (detached q)) eqn:E.
+ - apply andb_true_iff in E as [D B]. apply negb_true_iff in B. apply (detach_requires_clean_close q e B) in D. tauto.
+ - destruct e; auto. apply (pin_survives h g pin (Holder.Recall g)); simpl; auto. Qed.
+
+(* An idle device samples the holder floor between bounded RPC attempts. A
+   route failure alone does not close an open grant. After actual local recall,
+   even a missing or delayed negative reply cannot reverse the stop request. *)
+Definition stop_observed h g (remote_recall:bool) := (g <=? stopped h) || remote_recall.
+Theorem route_failure_alone_does_not_stop h g : stopped h<g -> stop_observed h g false=false.
+Proof. intro O. unfold stop_observed. rewrite orb_false_r. now apply Nat.leb_gt. Qed.
+Theorem locally_recalled_device_stops_before_return h g pin answer : pinned h g pin ->
+ stop_observed (recall h g) g answer=true /\ can_return (recall h g) g=false.
+Proof. intro P. split.
+ - unfold stop_observed, recall. rewrite settled_floor. apply orb_true_iff; left.
+   apply Nat.leb_le, Nat.le_max_l.
+ - exact (cannot_return_undrained h g pin [Holder.Recall g] P ltac:(constructor; [simpl; tauto|constructor])). Qed.
+
+(* Two read-only devices may pin one serial. A confirmed clean close stops
+   both, but can discharge only the closing attachment's use. *)
+Theorem sibling_close_stops_but_cannot_return h g first other applied closed answer es :
+ first<>other -> pinned h g other -> Forall (fun e=>~discharges e g other) es ->
+ let after := advance_gate h (Queue 0 applied closed false) CleanClose g first in
+ stop_observed after g answer=true /\ can_return (run es after) g=false.
+Proof. intros D P E. change (stop_observed (end_use (recall h g) g first) g answer=true /\
+ can_return (run es (end_use (recall h g) g first)) g=false). split.
+ - unfold stop_observed; apply orb_true_iff; left; apply Nat.leb_le.
+   assert (F:stopped (recall h g)=Nat.max g (stopped h)) by apply settled_floor.
+   unfold end_use. destruct (resident (recall h g)) as [s|];
+   [destruct (g =? serial (ticket s)); [rewrite settled_floor|]|]; rewrite F; apply Nat.le_max_l.
+ - apply (cannot_return_undrained _ g other es); [|exact E].
+   apply (pin_survives (recall h g) g other (EndUse g first)); [|simpl; tauto].
+   apply (pin_survives h g other (Holder.Recall g)); simpl; tauto. Qed.
+
+(* A sibling can have all the required immutable frames in hand. A local
+   clean close, without an authority recall message, still bars publication. *)
+Require BlockCacheRead.
+Theorem sibling_close_refuses_staged_block h g first prior closed es root view need present :
+ let after := advance_gate h (Queue 0 prior closed false) CleanClose g first in
+ BlockCacheRead.complete_block (run es after) g root view need present=None.
+Proof. change (BlockCacheRead.complete_block (run (EndUse g first :: es) (recall h g))
+ g root view need present=None). apply BlockCacheRead.late_block_refuses, Nat.le_refl. Qed.
+
+(* Refine CleanClose at the boundary exercised by the Linux carrier. The
+   kernel's clean report and the consumer callback are distinct observations.
+   Failure consumes the callback, not the attachment's lifetime pin. *)
+Inductive close_phase := Serving | AwaitingConsumers | Stranded | Quiesced.
+Inductive close_observation := KernelClean | KernelFailed | ConsumersGone | ConsumersRefuse.
+Definition observe phase obs := match phase, obs with
+ | Serving, KernelClean => AwaitingConsumers
+ | Serving, KernelFailed | AwaitingConsumers, ConsumersRefuse => Stranded
+ | AwaitingConsumers, ConsumersGone => Quiesced
+ | _, _ => phase end.
+Definition emit_close q phase obs := match phase, obs with
+ | AwaitingConsumers, ConsumersGone => step q CleanClose | _, _ => q end.
+Theorem device_removed_alone_never_detaches q : emit_close q Serving KernelClean=q.
+Proof. reflexivity. Qed.
+Theorem consumer_detach_needs_both q phase obs : detached q=false ->
+ detached (emit_close q phase obs)=true ->
+ phase=AwaitingConsumers /\ obs=ConsumersGone /\ pending q=0.
+Proof. intros D. destruct phase,obs; cbn [emit_close]; try congruence.
+ intro E. apply (detach_requires_clean_close q CleanClose D) in E. tauto. Qed.
+Theorem stranded_after_any_observations es : fold_left observe es Stranded=Stranded.
+Proof. induction es as [|e es IH]; [reflexivity|]. simpl. destruct e; exact IH. Qed.
+Theorem refused_observer_stays_stranded es :
+ fold_left observe es (observe AwaitingConsumers ConsumersRefuse)=Stranded.
+Proof. apply stranded_after_any_observations. Qed.
+Theorem failed_kernel_drain_stays_stranded es :
+ fold_left observe es (observe Serving KernelFailed)=Stranded.
+Proof. apply stranded_after_any_observations. Qed.
+Theorem stranded_observer_never_emits q obs : emit_close q Stranded obs=q.
+Proof. destruct obs; reflexivity. Qed.
+
+(* The read-only RPC consults one replica's applied history. A successful
+   Written result supplies ExactReply. Refused mutations cannot yield a clean
+   successful device drain; this projection models only the success path. *)
+Require WriteHistory CommittedWrite.
+Definition history_event who op hash hist :=
+ match WriteHistory.recover who op hash hist with
+ | Some r => match CommittedWrite.code (WriteHistory.decided r) with
+   | CommittedWrite.Written => ExactReply (WriteHistory.digest r)
+                               (CommittedWrite.slot (WriteHistory.decided r))
+   | _ => Ambiguous end
+ | None => Ambiguous end.
+Theorem replica_miss_preserves_queue q who op hash hist :
+ WriteHistory.recover who op hash hist=None -> step q (history_event who op hash hist)=q.
+Proof. unfold history_event. intros ->. apply unknown_preserves_operand. Qed.
+Theorem replica_hit_requires_applied_decision who op hash hist k i :
+ history_event who op hash hist=ExactReply k i ->
+ exists r, In r hist /\ WriteHistory.peer r=who /\ WriteHistory.id r=op /\ k=hash /\
+  WriteHistory.digest r=hash /\ CommittedWrite.slot (WriteHistory.decided r)=i /\
+  CommittedWrite.code (WriteHistory.decided r)=CommittedWrite.Written.
+Proof. unfold history_event. destruct (WriteHistory.recover who op hash hist) as [r|] eqn:E; [|discriminate].
+ destruct (CommittedWrite.code (WriteHistory.decided r)) eqn:C; try discriminate.
+ intros [= <- <-]. pose proof (WriteHistory.historical_reply_exact _ _ _ _ _ E) as [A [B D]].
+ exists r. repeat split; auto. unfold WriteHistory.recover in E.
+ destruct (WriteHistory.first who op hist) as [v|] eqn:F; [|discriminate].
+ destruct (Nat.eqb hash (WriteHistory.digest v)); inversion E; subst.
+ clear -F. induction hist as [|x xs IH]; simpl in F; [discriminate|].
+ destruct (_ && _) eqn:T in F; [inversion F; now left|right; auto]. Qed.
+
+(* Cancellation and failed probes supply no decision. Recover the exact
+   applied receipt from any replica without a Submit event. Recovery preserves
+   the attachment and the original gate state, whether open or recalled. *)
+Theorem resumed_replica_hit_settles_without_detach who op k hist r prior stopped misses :
+ WriteHistory.recover who op k hist=Some r ->
+ CommittedWrite.code (WriteHistory.decided r)=CommittedWrite.Written ->
+ k<>0 -> prior<CommittedWrite.slot (WriteHistory.decided r) ->
+ fold_left step (repeat Ambiguous misses ++ [history_event who op k hist])
+   (Queue k prior stopped false) = Queue 0 (CommittedWrite.slot (WriteHistory.decided r)) stopped false.
+Proof. intros H W K A. induction misses as [|n IH]; [|exact IH].
+ cbn [repeat app fold_left]. pose proof (WriteHistory.historical_reply_exact _ _ _ _ _ H) as [_ [_ D]].
+ unfold history_event; rewrite H,W,<-D. cbn [step detached pending applied closed].
+ apply Nat.eqb_neq in K. apply Nat.ltb_lt in A. now rewrite K,Nat.eqb_refl,A. Qed.
+Theorem recalled_origin_miss_blocks_clean_close who op k hist prior :
+ WriteHistory.recover who op k hist=None -> k<>0 ->
+ let after := step (Queue k prior true false) (history_event who op k hist) in
+ flush after=None /\ step after CleanClose=Queue k prior true false.
+Proof. intros H K; cbv zeta. rewrite (replica_miss_preserves_queue _ _ _ _ _ H).
+ split; [now apply unknown_blocks_flush|]. cbn [step pending detached].
+ apply Nat.eqb_neq in K. now rewrite K. Qed.

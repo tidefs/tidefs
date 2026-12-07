@@ -301,6 +301,32 @@ mod tests {
     }
 
     #[test]
+    fn read_only_geometry_disables_mutating_queue_limits() {
+        let geometry = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 4096, 64, 1);
+        let params = |read_only| {
+            build_ublk_parameter_spec_report_with_geometry(geometry, 1, 16, read_only)
+                .unwrap()
+                .params
+                .discard
+        };
+        let rw = params(false);
+        assert!(
+            rw.max_discard_sectors > 0
+                && rw.max_discard_segments > 0
+                && rw.max_write_zeroes_sectors > 0
+        );
+        let ro = params(true);
+        assert_eq!(
+            (
+                ro.max_discard_sectors,
+                ro.max_discard_segments,
+                ro.max_write_zeroes_sectors
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
     fn writable_pool_volume_advertises_volatile_cache_without_fua() {
         let geometry = BlockDeviceGeometry::from_pool(
             tidefs_pool_runtime::VolumeGeometry::new(4 * 1024 * 1024)

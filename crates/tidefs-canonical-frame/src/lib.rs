@@ -65,6 +65,29 @@ impl FrameKey {
     }
 }
 
+/// Logical volume map identity, independent of physical placement. The caller
+/// must supply the complete recovered map in strictly increasing ordinal order.
+pub fn volume_root<'a>(
+    pool: [u8; 16],
+    dataset: DatasetId,
+    capacity: u64,
+    refs: impl ExactSizeIterator<Item = &'a FrameRef>,
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"TIDEFS:VOLUME:READ-MAP:v1\0");
+    h.update(&pool);
+    h.update(&dataset.0);
+    h.update(&capacity.to_le_bytes());
+    h.update(&(refs.len() as u64).to_le_bytes());
+    for r in refs {
+        h.update(&r.key.ordinal.to_le_bytes());
+        h.update(&r.key.version.to_le_bytes());
+        h.update(&r.payload_len.to_le_bytes());
+        h.update(&r.digest);
+    }
+    *h.finalize().as_bytes()
+}
+
 /// Form a candidate reference without allocating a frame on the kernel stack.
 /// An oversized payload leaves the caller's output unchanged.
 pub fn encode_into(

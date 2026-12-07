@@ -102,6 +102,7 @@ enum UblkDataQueueIoLoopFailureClass {
     FetchReqSubmissionFailed,
     StartDevFailed,
     IoLoopErrno,
+    CompletionSubmitFailed,
     IoLoopPrematureExit,
 }
 
@@ -122,6 +123,7 @@ impl UblkDataQueueIoLoopFailureClass {
             Self::FetchReqSubmissionFailed => "fetch_req_submission_failed",
             Self::StartDevFailed => "start_dev_failed",
             Self::IoLoopErrno => "io_loop_errno",
+            Self::CompletionSubmitFailed => "completion_submit_failed",
             Self::IoLoopPrematureExit => "io_loop_premature_exit",
         }
     }
