@@ -2253,6 +2253,8 @@ fn live_snapshot_receipt_pins_the_checkpoint_of_pending_ublk_writes() {
     struct Page([u8; 4096]);
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(t.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let socket = t.path().join("job.sock");
     let mut pool = LocalPool::create_replayable(&path, ID, 4 << 20).unwrap();
     let tip = pool.create_volume(VOL, 8192).unwrap();
