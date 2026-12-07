@@ -43,13 +43,19 @@ the issue explicitly changes repository policy.
 
 ## Ordinary Definition Of Done
 
+Before starting a feature that adds functionality, name the existing product
+path it depends on and show that it meets the [performance acceptance gate](docs/TEST_SIGNAL_POLICY.md#performance-acceptance).
+If it does not, scope the work to the bottleneck, correctness fix, or missing
+comparison instead. Re-run the affected comparisons on the proposed change.
+
 An ordinary TideFS product pull request is complete when all five conditions
 hold:
 
 1. It delivers one named observable carrier or failure behavior.
 2. It changes the actual carrier path, not only a model, type, parser, fixture,
    or harness.
-3. The smallest meaningful outer-boundary test for that behavior passes.
+3. The smallest meaningful outer-boundary test passes. For feature work, the
+   representative workload and any applicable timed xfstests comparisons also pass.
 4. Focused touched-package build and static checks plus `git diff --check`
    pass.
 5. The pull request gives a short residual product-risk statement.
