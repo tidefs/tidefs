@@ -13940,28 +13940,6 @@ impl PoolDatasetOwner {
         Ok(record.xattrs.get(name).cloned())
     }
 
-    #[allow(dead_code)] // INTENT: path-dispatch support retained for crate tests; VFS hot path uses inode dispatch.
-    pub(crate) fn xattr_exists_and_count(
-        &self,
-        path: impl AsRef<str>,
-        name: &[u8],
-    ) -> Result<(bool, usize)> {
-        let path = path.as_ref();
-        let parts = parse_absolute_path(path)?;
-        let inode_id = self.resolve_parts(&parts, path)?;
-        self.xattr_exists_and_count_by_inode(inode_id, name)
-    }
-
-    pub(crate) fn xattr_exists_and_count_by_inode(
-        &self,
-        inode_id: InodeId,
-        name: &[u8],
-    ) -> Result<(bool, usize)> {
-        self.ensure_xattr_inode_exists(inode_id)?;
-        let record = self.inode(inode_id)?;
-        Ok((record.xattrs.contains_key(name), record.xattrs.len()))
-    }
-
     pub fn list_xattr(&self, path: impl AsRef<str>) -> Result<Vec<u8>> {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
