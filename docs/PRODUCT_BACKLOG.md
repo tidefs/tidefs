@@ -231,7 +231,8 @@ Each row names a concrete concern to check against current `master` before doing
 ### Local pool lifecycle, retention and jobs
 
 **Taken — dataset CLI delivery:** design one operator-facing command family
-for filesystem and volume datasets without losing existing operations. First
+for filesystem and volume datasets without losing existing operations; see
+the [command map and target rules](design/dataset-cli.md). First
 slice: `dataset defrag` accepts a filesystem dataset name or local path and
 verifies mounted behavior and explicit refusals. This does not claim dataset
 naming or mount defaults, existing lifecycle internals, or physical relocation.
