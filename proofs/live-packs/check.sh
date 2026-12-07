@@ -34,3 +34,4 @@ check pressure_cause crates/tidefs-local-member/src/pressure_cause.in
 check external_read crates/tidefs-local-member/src/external_read.in
 check pack_takeover crates/tidefs-local-member/src/pack_takeover.in
 check authority_publish crates/tidefs-local-member/src/authority_publish.in
+check authority_unlink crates/tidefs-local-member/src/authority_unlink.in

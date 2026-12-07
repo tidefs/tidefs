@@ -34,6 +34,8 @@ pub(super) enum Op {
     Cancel,
     /// Publish at most one member frame into the permanent local pack.
     CompactOne,
+    /// Allow one session-owned pack replacement in a private, unshared store.
+    RecycleOne,
 }
 impl Op {
     fn code(self) -> u8 {
@@ -43,6 +45,7 @@ impl Op {
             Self::Resume => 2,
             Self::Cancel => 3,
             Self::CompactOne => 4,
+            Self::RecycleOne => 5,
         }
     }
 }
@@ -283,6 +286,7 @@ fn serve_one(
         2 => Some(Action::Resume),
         3 => Some(Action::Cancel),
         4 => Some(Action::CompactOne),
+        5 => Some(Action::RecycleOne),
         _ => None,
     };
     match op {

@@ -2,7 +2,7 @@
 //! One external placement edit under the same lock as foreground volume I/O.
 use super::*;
 impl AttachedVolume {
-    pub(super) fn compact_one(&mut self, cut: RootStamp) -> Result<bool, Error> {
+    pub(super) fn compact_one(&mut self, cut: RootStamp, recycle: bool) -> Result<bool, Error> {
         let p = &mut self.owner;
         p.member.require_writer()?;
         if p.member.head.map(|h| h.0) != Some(cut) {
@@ -42,7 +42,11 @@ impl AttachedVolume {
             .authority
             .as_ref()
             .ok_or(Error::UnsupportedBacking)?;
-        let durable = store.persist(&old.frame, &bytes)?;
+        // begin_edit collected both retained graphs at the admitted root,
+        // including every volume snapshot. A missing mark never grants unlink.
+        let unmarked = p.member.head.map(|h| h.0) == Some(cut)
+            && edit.retained.as_ref().is_some_and(|r| !r.external);
+        let durable = store.persist(&old, &bytes, recycle, unmarked)?;
         let same_cut = p.member.head.map(|h| h.0) == Some(cut);
         let member_row = layout.contains_frame(old.offset);
         let metadata_room = p.reserve(3).is_ok();

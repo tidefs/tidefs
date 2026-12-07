@@ -37,3 +37,41 @@ Local Open Scope string_scope.
 Definition name c:=match c with Current=>"same_cut"|LocalRow=>"member_row"|Durable=>"durable"|Room=>"metadata_room" end.
 Set Printing Width 1000000.
 Redirect "authority_publish" Eval vm_compute in (concat " && " (map name checks)).
+
+(* Retirement operates only on the writer's newly minted inode.  The scan
+   contains both retained catalogs, including their captured volume maps.
+   Replacing a directory name can never change a Member read.  No external
+   read may survive this cut, even if it is only in the predecessor. *)
+Inductive retire_req := Session | SameMember | ExactInode | Unmarked.
+Definition retire_checks := [Session; SameMember; ExactInode; Unmarked].
+Definition retire_ok session member exact unmarked := forallb (fun req =>
+  match req with Session=>session | SameMember=>member | ExactInode=>exact
+               | Unmarked=>unmarked end) retire_checks.
+Definition external (r:row) := match snd r with External=>true | Member _=>false end.
+Definition is_clear (stamp cut:nat) (retained:list row) :=
+  Nat.eqb stamp cut && negb (existsb external retained).
+Theorem retire_exact s m e stamp cut rows :
+  retire_ok s m e (is_clear stamp cut rows)=true ->
+  s=true /\ m=true /\ e=true /\ stamp=cut /\
+  forall r, In r rows -> external r=false.
+Proof.
+  unfold retire_ok,retire_checks,is_clear;simpl;rewrite andb_true_r,!andb_true_iff,
+    Nat.eqb_eq,negb_true_iff. intros [S [M [E [C N]]]]; repeat split;auto.
+  intros r I;destruct (external r) eqn:X;auto.
+  assert (existsb external rows=true) by (apply existsb_exists;exists r;auto). congruence.
+Qed.
+Theorem unlink_or_replace_preserves_every_retained_read s m e stamp cut rows member before after r :
+  retire_ok s m e (is_clear stamp cut rows)=true -> In r rows ->
+  read member before r=read member after r.
+Proof. intros H I. apply retire_exact in H as [_ [_ [_ [_ All]]]].
+  specialize (All _ I);destruct r as [k [slot|]];[reflexivity|discriminate]. Qed.
+Example predecessor_prevents_retirement :
+  retire_ok true true true (is_clear 2 2 [(1,Member 9);(0,External)])=false.
+Proof. reflexivity. Qed.
+Example replacing_after_last_predecessor_rotates :
+  retire_ok true true true (is_clear 3 3 [(2,Member 7);(1,Member 9)])=true /\
+  read (fun _=>None) (Some 2) (2,External)=Some 2.
+Proof. split; reflexivity. Qed.
+Definition retire_name c:=match c with Session=>"session"|SameMember=>"same_member"
+  |ExactInode=>"exact"|Unmarked=>"unmarked" end.
+Redirect "authority_unlink" Eval vm_compute in (concat " && " (map retire_name retire_checks)).

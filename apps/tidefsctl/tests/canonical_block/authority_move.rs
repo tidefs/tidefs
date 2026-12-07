@@ -30,72 +30,93 @@ fn backend_loss_after_pack_publication_requires_pack_even_before_member_reuse() 
 fn backend_loss_after_source_slot_reuse_recovers_pack_and_snapshot() {
     run(64, true)
 }
-fn run(writes: u8, cut: bool) {
-    assert_eq!(
-        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
-        Ok("1")
-    );
-    let tmp = tempfile::tempdir().unwrap();
-    let t = tmp.path();
-    fs::set_permissions(t, fs::Permissions::from_mode(0o700)).unwrap();
-    let member = t.join("member");
-    let tier = t.join("pack");
-    fs::create_dir(&tier).unwrap();
-    fs::set_permissions(&tier, fs::Permissions::from_mode(0o700)).unwrap();
-    let sock = t.join("job.sock");
-    let obj = tier.join("tidefs-authority-1.tpack");
-    let pool = "07".repeat(16);
-    let mem = "08".repeat(16);
-    let target = format!("{}/{}", pool, "04".repeat(16));
-    let size = 2 * LABEL_AREA_BYTES + 48 * 4096;
-    let created = cli(&[
-        "pool",
-        "create",
-        &pool,
-        "--file-devices",
-        "--canonical-member",
-        &mem,
-        "--external-volume",
-        "--member-bytes",
-        &size.to_string(),
-        "--devices",
-        member.to_str().unwrap(),
-        "--json",
-    ]);
-    let args = [
-        "volume",
-        "create",
-        &target,
-        "--size",
-        "20480",
-        "--canonical-member",
-        &mem,
-        "--devices",
-        member.to_str().unwrap(),
-        "--authoritative-pack-dir",
-        tier.to_str().unwrap(),
-        "--expected-root-digest",
-        created["root_digest"].as_str().unwrap(),
-        "--json",
-    ];
-    let volume = cli(&args);
-    let mut serve = export_command(&member, VOL, volume["generation"].as_u64().unwrap(), None);
-    serve
-        .arg("--expected-root-digest")
-        .arg(volume["root_digest"].as_str().unwrap())
-        .arg("--authoritative-pack-dir")
-        .arg(&tier)
-        .arg("--job-socket")
-        .arg(&sock);
-    let (srv, dev, _) = wait_for_device(Server(serve.spawn().unwrap()), true);
-    let direct = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_DIRECT)
-        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
-        .unwrap();
-    let path = sock.to_str().unwrap();
-    let job = |name: &str, tok: Option<&str>| {
+struct Fixture {
+    _dir: tempfile::TempDir,
+    member: PathBuf,
+    tier: PathBuf,
+    sock: PathBuf,
+    size: u64,
+}
+impl Fixture {
+    fn new(arena: u64) -> (Self, serde_json::Value) {
+        assert_eq!(
+            std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+            Ok("1")
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        fs::set_permissions(t, fs::Permissions::from_mode(0o700)).unwrap();
+        let member = t.join("member");
+        let tier = t.join("pack");
+        fs::create_dir(&tier).unwrap();
+        fs::set_permissions(&tier, fs::Permissions::from_mode(0o700)).unwrap();
+        let sock = t.join("job.sock");
+        let pool = "07".repeat(16);
+        let mem = "08".repeat(16);
+        let target = format!("{}/{}", pool, "04".repeat(16));
+        let size = 2 * LABEL_AREA_BYTES + arena * 4096;
+        let created = cli(&[
+            "pool",
+            "create",
+            &pool,
+            "--file-devices",
+            "--canonical-member",
+            &mem,
+            "--external-volume",
+            "--member-bytes",
+            &size.to_string(),
+            "--devices",
+            member.to_str().unwrap(),
+            "--json",
+        ]);
+        let args = [
+            "volume",
+            "create",
+            &target,
+            "--size",
+            "20480",
+            "--canonical-member",
+            &mem,
+            "--devices",
+            member.to_str().unwrap(),
+            "--authoritative-pack-dir",
+            tier.to_str().unwrap(),
+            "--expected-root-digest",
+            created["root_digest"].as_str().unwrap(),
+            "--json",
+        ];
+        let volume = cli(&args);
+        (
+            Self {
+                _dir: tmp,
+                member,
+                tier,
+                sock,
+                size,
+            },
+            volume,
+        )
+    }
+    fn attach(&self, generation: u64, digest: &str) -> (Server, File, File) {
+        let mut serve = export_command(&self.member, VOL, generation, None);
+        serve
+            .arg("--expected-root-digest")
+            .arg(digest)
+            .arg("--authoritative-pack-dir")
+            .arg(&self.tier)
+            .arg("--job-socket")
+            .arg(&self.sock);
+        let (srv, dev, _) = wait_for_device(Server(serve.spawn().unwrap()), true);
+        let direct = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+            .unwrap();
+        (srv, dev, direct)
+    }
+    fn job(&self, name: &str, tok: Option<&str>) -> serde_json::Value {
+        let path = self.sock.to_str().unwrap();
         let end = Instant::now() + Duration::from_secs(8);
         loop {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
@@ -114,41 +135,62 @@ fn run(writes: u8, cut: bool) {
             );
             thread::sleep(Duration::from_millis(5));
         }
-    };
-    direct.write_all_at(&Page([0x35; 4096]).0, 8192).unwrap();
-    let observed = job("status", None);
-    let token = observed["instance"].as_str().unwrap();
-    cli(&[
-        "block",
-        "snapshot",
-        &"05".repeat(16),
-        "--expected-generation",
-        &observed["generation"].as_u64().unwrap().to_string(),
-        "--instance",
-        token,
-        "--socket",
-        path,
-        "--json",
-    ]);
-    job("pause", Some(token));
-    job("compact-one", Some(token));
-    direct.write_all_at(&Page([0x96; 4096]).0, 8192).unwrap();
-    let g = job("status", None)["generation"].as_u64().unwrap();
-    let wait = |want: &str| {
+    }
+    fn wait(&self, want: &str) -> serde_json::Value {
         let end = Instant::now() + Duration::from_secs(8);
         loop {
-            let s = job("status", None);
+            let s = self.job("status", None);
             if s["state"] == want {
                 break s;
             }
             assert!(Instant::now() < end, "{s}");
             thread::sleep(Duration::from_millis(5));
         }
-    };
+    }
+    fn snap(&self, name: &str, token: &str, g: u64) {
+        cli(&[
+            "block",
+            "snapshot",
+            name,
+            "--expected-generation",
+            &g.to_string(),
+            "--instance",
+            token,
+            "--socket",
+            self.sock.to_str().unwrap(),
+            "--json",
+        ]);
+    }
+}
+fn run(writes: u8, cut: bool) {
+    let (f, vol) = Fixture::new(48);
+    let size = f.size;
+    let member = f.member.as_path();
+    let tier = f.tier.as_path();
+    let obj = tier.join("tidefs-authority-1.tpack");
+    let t = f._dir.path();
+    let (srv, dev, direct) = f.attach(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+    );
+    let job = |name: &str, tok: Option<&str>| f.job(name, tok);
+    let wait = |want: &str| f.wait(want);
+    direct.write_all_at(&Page([0x35; 4096]).0, 8192).unwrap();
+    let observed = job("status", None);
+    let token = observed["instance"].as_str().unwrap();
+    f.snap(
+        &"05".repeat(16),
+        token,
+        observed["generation"].as_u64().unwrap(),
+    );
+    job("pause", Some(token));
+    job("compact-one", Some(token));
+    direct.write_all_at(&Page([0x96; 4096]).0, 8192).unwrap();
+    let g = job("status", None)["generation"].as_u64().unwrap();
     job("resume", Some(token));
     assert_eq!(wait("blocked")["generation"], g);
     assert!(!obj.exists());
-    let prior = fs::read(&member).unwrap();
+    let prior = fs::read(member).unwrap();
     job("compact-one", Some(token));
     assert_eq!(wait("complete")["generation"], g + 1);
     let sealed = fs::read(&obj).unwrap();
@@ -161,10 +203,7 @@ fn run(writes: u8, cut: bool) {
         .collect();
     assert_eq!(offsets.len(), 1);
     let src = offsets[0];
-    assert_eq!(
-        &fs::read(&member).unwrap()[src..src + 4096],
-        &sealed[4096..]
-    );
+    assert_eq!(&fs::read(member).unwrap()[src..src + 4096], &sealed[4096..]);
     let mut seen = Page([0; 4096]);
     let mut refusals = 0;
     for value in 1..=writes {
@@ -192,7 +231,7 @@ fn run(writes: u8, cut: bool) {
     }
     let tip = job("status", None)["generation"].as_u64().unwrap();
     assert_eq!(tip, g + 1 + u64::from(writes));
-    let after = fs::read(&member).unwrap();
+    let after = fs::read(member).unwrap();
     assert_eq!(after.len(), size as usize);
     if writes > 0 {
         assert_ne!(&after[src..src + 4096], &sealed[4096..]);
@@ -216,21 +255,21 @@ fn run(writes: u8, cut: bool) {
     // kill case the old bytes are still present at exactly the old address.
     let held = t.join("withheld");
     fs::rename(&obj, &held).unwrap();
-    let missing = MemberReader::open_with_authoritative_pack(&member, ID, &tier);
+    let missing = MemberReader::open_with_authoritative_pack(member, ID, tier);
     assert!(missing.is_err());
     let root = {
         let latest = ((tip % 2 + 1) * 4096) as usize;
         blake3::Hash::from_bytes(after[latest + 4064..latest + 4096].try_into().unwrap()).to_hex()
     };
-    let mut deny = export_command(&member, VOL, tip, None);
+    let mut deny = export_command(member, VOL, tip, None);
     deny.arg("--authoritative-pack-dir")
-        .arg(&tier)
+        .arg(tier)
         .arg("--expected-root-digest")
         .arg(root.as_str());
     expect_refused(deny, "No such file");
-    assert!(fs::read(&member).unwrap() == after);
+    assert!(fs::read(member).unwrap() == after);
     fs::rename(held, &obj).unwrap();
-    let r = MemberReader::open_with_authoritative_pack(&member, ID, &tier).unwrap();
+    let r = MemberReader::open_with_authoritative_pack(member, ID, tier).unwrap();
     let v = r.recover_pool(tip).unwrap();
     let mut image = vec![0; 20480];
     image[..4096].fill(writes);
@@ -244,4 +283,132 @@ fn run(writes: u8, cut: bool) {
             == image
     );
     eprintln!("published generation {}; verified predecessor slot {src}, {writes} overwrites on one FD, {refusals} space refusals; SIGKILL={cut}, recovered live and snapshot at {tip}",g+1);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn recycle_returns_physical_blocks_and_stops_at_snapshot() {
+    use std::os::unix::fs::MetadataExt;
+    // Leave metadata room throughout so no refusal can be explained by ENOSPC.
+    let (f, vol) = Fixture::new(192);
+    let (mut srv, dev, direct) = f.attach(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+    );
+    let obj = f.tier.join("tidefs-authority-1.tpack");
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    let job = |op, want| {
+        f.job(op, Some(token));
+        f.wait(want)["generation"].as_u64().unwrap()
+    };
+    let write = |v| direct.write_all_at(&Page([v; 4096]).0, 0).unwrap();
+    let read = |v| {
+        let mut p = Page([0; 4096]);
+        direct.read_exact_at(&mut p.0, 0).unwrap();
+        assert_eq!(p.0, [v; 4096]);
+    };
+    write(1);
+    let mut g = job("recycle-one", "complete");
+    let mut returned = 0;
+    for i in 1..=9u8 {
+        let old = File::open(&obj).unwrap();
+        let orig = fs::read(&obj).unwrap();
+        let ino = old.metadata().unwrap().ino();
+        write(i + 1);
+        assert_eq!(job("recycle-one", "blocked"), g + 1);
+        assert_eq!(fs::metadata(&obj).unwrap().ino(), ino); // predecessor
+        write(i + 10);
+        assert_eq!(job("compact-one", "blocked"), g + 2); // permanent mode never unlinks
+        assert_eq!(job("recycle-one", "complete"), g + 3);
+        g += 3;
+        read(i + 10);
+        assert_eq!(old.metadata().unwrap().nlink(), 0);
+        assert_ne!(fs::metadata(&obj).unwrap().ino(), ino);
+        assert_ne!(fs::read(&obj).unwrap(), orig);
+        let mut held = [0; 8192];
+        old.read_exact_at(&mut held, 0).unwrap();
+        assert_eq!(&held[..], orig);
+        let dir = File::open(&f.tier).unwrap();
+        let free = || {
+            rustix::fs::syncfs(&dir).unwrap();
+            rustix::fs::fstatvfs(&dir).unwrap().f_bfree
+        };
+        let before = free();
+        drop(old);
+        let after = free();
+        assert!(
+            after > before,
+            "ext4 blocks held {before}, after close {after}"
+        );
+        returned += after - before;
+        assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 1);
+    }
+    let pin = fs::metadata(&obj).unwrap().ino();
+    let snap = "ab".repeat(16);
+    f.snap(&snap, token, g);
+    write(0x99);
+    write(0x98);
+    assert_eq!(job("recycle-one", "blocked"), g + 3);
+    assert_eq!(fs::metadata(&obj).unwrap().ino(), pin);
+    read(0x98);
+    srv.0.kill().unwrap();
+    assert_eq!(srv.0.wait().unwrap().signal(), Some(9));
+    drop(direct);
+    drop(dev);
+    let r = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let v = r.recover_pool(g + 3).unwrap();
+    let mut expected = vec![0; 20480];
+    expected[..4096].fill(0x98);
+    assert!(v.read_volume(VOL, 0, 20480).unwrap() == expected);
+    expected[..4096].fill(19);
+    assert!(v.read_volume_snapshot(VOL, [0xab; 16], 0, 20480).unwrap() == expected);
+    assert_eq!(fs::metadata(&f.member).unwrap().len(), f.size);
+    eprintln!("9 live pack replacements; {returned} ext4 blocks returned after last old fd closes; predecessor and snapshot refused retirement; cold SIGKILL images exact at {}",g+3);
+}
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn neither_a_permanent_pack_nor_an_inherited_recyclable_pack_can_be_unlinked() {
+    use std::os::unix::fs::MetadataExt;
+    for mode in ["compact-one", "recycle-one"] {
+        let (f, vol) = Fixture::new(64);
+        let (srv, dev, direct) = f.attach(
+            vol["generation"].as_u64().unwrap(),
+            vol["root_digest"].as_str().unwrap(),
+        );
+        let obj = f.tier.join("tidefs-authority-1.tpack");
+        let status = f.job("status", None);
+        let token = status["instance"].as_str().unwrap();
+        direct.write_all_at(&Page([1; 4096]).0, 0).unwrap();
+        f.job(mode, Some(token));
+        let published = f.wait("complete")["generation"].as_u64().unwrap();
+        let ino = fs::metadata(&obj).unwrap().ino();
+        let orig = fs::read(&obj).unwrap();
+        direct.write_all_at(&Page([2; 4096]).0, 0).unwrap();
+        direct.write_all_at(&Page([3; 4096]).0, 0).unwrap();
+        if mode == "compact-one" {
+            f.job("recycle-one", Some(token));
+            assert_eq!(f.wait("blocked")["generation"], published + 2);
+        }
+        drop(direct);
+        drop(dev);
+        stop_export(srv);
+        let stamp = {
+            let r = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+            r.recover_pool(published + 2).unwrap().stamp()
+        };
+        let (srv, dev, direct) = f.attach(
+            stamp.generation.get(),
+            blake3::Hash::from_bytes(stamp.digest).to_hex().as_str(),
+        );
+        let now = f.job("status", None);
+        assert_ne!(now["instance"], token);
+        f.job("recycle-one", now["instance"].as_str());
+        assert_eq!(f.wait("blocked")["generation"], now["generation"]);
+        assert_eq!(fs::metadata(&obj).unwrap().ino(), ino);
+        assert_eq!(fs::read(&obj).unwrap(), orig);
+        drop(direct);
+        drop(dev);
+        stop_export(srv);
+    }
 }

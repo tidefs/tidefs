@@ -97,6 +97,7 @@ pub enum NodeJobAction {
     Resume,
     Cancel,
     CompactOne,
+    RecycleOne,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NodeReclaimState {
@@ -153,18 +154,21 @@ impl NodeJobControl {
     pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
         self.with_writer(|v| {
             let p = &mut v.owner;
-            let cut = if action == NodeJobAction::CompactOne {
+            let cut = if matches!(
+                action,
+                NodeJobAction::CompactOne | NodeJobAction::RecycleOne
+            ) {
                 if p.member.member.authority.is_none() {
                     return Err(Error::UnsupportedBacking);
                 }
-                Some(Cut::current(p)?)
+                Some((Cut::current(p)?, action == NodeJobAction::RecycleOne))
             } else {
                 None
             };
             let progress = if let Some(link) = &mut p.pressure {
                 let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
                 match action {
-                    NodeJobAction::CompactOne => {
+                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne => {
                         if link.pending.is_some() || link.compact.is_some() {
                             return Err(Error::MemberBusy);
                         }
@@ -229,7 +233,7 @@ pub(super) struct Pressure {
     wake: Weak<SyncSender<()>>,
     last: Option<Cut>,
     pending: Option<SlotScan>,
-    compact: Option<Cut>,
+    compact: Option<(Cut, bool)>,
 }
 impl LocalPool {
     pub(super) fn request_reclaim(&mut self, retained: Retained) -> Result<(), Error> {
@@ -300,9 +304,9 @@ impl BackgroundService for Service {
                     return Ok(TickReport::default());
                 };
                 if !link.progress.paused {
-                    if let Some(cut) = link.compact.take() {
+                    if let Some((cut, recycle)) = link.compact.take() {
                         link.progress.dispatches = link.progress.dispatches.saturating_add(1);
-                        let result = v.compact_one(cut.root);
+                        let result = v.compact_one(cut.root, recycle);
                         let link = v.owner.pressure.as_mut().expect("same owner");
                         link.progress.state = match result {
                             Ok(true) => NodeReclaimState::Complete,
