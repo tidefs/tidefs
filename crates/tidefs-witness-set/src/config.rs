@@ -3,8 +3,7 @@
 // quorum decisions, their voting weights, and the quorum threshold parameters.
 //
 // The WitnessSetConfig is the persistent, committed-root-stable definition of
-// a witness set. Node health is tracked separately via WitnessHealth per member
-// and fed into quorum_available() for runtime quorum evaluation.
+// a witness set. Node health is tracked separately via WitnessHealth.
 
 use serde::{Deserialize, Serialize};
 

@@ -1283,8 +1283,8 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused witness quorum advisory module.
-Keep the witness acknowledgment quorum and receipt verification.
+Removed the unused witness quorum advisory module. The acknowledgment
+quorum and receipt verification are unchanged.
 
 Removed the unused frame scheduler from `tidefs-tdma-scheduler`. The slot
 allocators and transport gate are unchanged.

@@ -2,8 +2,7 @@
 // Per-member health tracking for witness set members.
 //
 // WitnessHealth tracks the liveness state of each witness set member.
-// Health transitions are driven by external heartbeat/timeout events
-// and feed into quorum_available() for runtime quorum evaluation.
+// Health transitions are driven by external heartbeat and timeout events.
 
 use serde::{Deserialize, Serialize};
 
