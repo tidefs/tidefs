@@ -296,11 +296,11 @@ selector, then combine barriers only where recovery can select and validate
 the entire committed transition. Neither run tested guest power loss or
 physical reuse.
 
-**Taken — session six:** close the ordinary FUSE full-pool commit/export
-failure. Complete submissions already accepted by the owner without borrowing
-another request's budget. Trace the refusing phase, then fix Pool publication
-admission and the mounted close boundary as needed. This does not claim named
-volume map staging, idle reclaim scheduling, or physical extent reuse.
+**Taken — session six:** ensure ordinary FUSE commits and exports at the
+append limit. Reserve the per-member space needed to finish filesystem
+publication; don't spend it on payload or retry writes. Session two owns
+shared FUSE/ublk payload admission. This does not claim named volume map
+staging, idle reclaim scheduling, or physical extent reuse.
 
 `40ac65b5` checks the next raw reclaim-queue delta before staging it. A
 refused delta leaves the prior queue syncable; all 25 raw-member tests passed
@@ -308,6 +308,17 @@ on `e10153a9`. On that same build, three ordinary FUSE runs on two 64 MiB
 loop members returned `ENOSPC` and reopened with all 94–102 acknowledged MiB
 intact. Two exported cleanly; one required owner termination. This fixes
 queue admission, not full-pool export.
+
+`df84a3a5` keeps an accepted buffered write and its inode together when
+immutable preparation fails. The regression on `d0bab69d` checks that
+retry commits the unchanged bytes of two accepted inodes. On the exact
+build, two ordinary FUSE runs on two 64 MiB Linux loop members first saw
+`ENOSPC` on file sync. A subsequent close either succeeded or returned
+`ENOSPC`, not `EIO`. Both runs refused clean export and required owner loss
+before read-only reopen; all 95 and 104 previously synced files matched,
+respectively. This verifies error handling and prior-data recovery, not
+successful commit at the limit. The gate remains an early refusal of work
+that cannot finish, clean export, and exact readback on fresh import.
 
 **Taken — session three:** implement physical extent publication and reuse on
 ordinary raw Pool members. Start by binding the recovered member prefix to the
