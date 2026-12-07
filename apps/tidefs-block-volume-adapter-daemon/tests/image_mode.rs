@@ -1486,3 +1486,57 @@ fn fio_suite_preserves_populated_peer() {
     peer.stop("-TERM");
     assert!(fs::read(path).unwrap() == bytes);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn bounded_diagnostic_preserves_occupied_slot() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("peer");
+    let contents = vec![0x6d; 32768];
+    fs::write(&path, &contents).unwrap();
+    let peer = LiveDisk::image(&path, &tmp.path().join("peer.log"), contents.len() / 4096);
+    let identity = peer.identity_and_size();
+    let controls = || {
+        fs::read_dir("/sys/class/ublk-char")
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = controls();
+    let out = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+        .args([
+            "ublk-data-io-loop",
+            "--nr-hw-queues",
+            "1",
+            "--max-polls",
+            "0",
+        ])
+        .env_remove("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report = String::from_utf8(out.stdout).unwrap();
+    for fact in [
+        "start_dev.uring_cmd_completed=true",
+        "io_loop.completed_iterations=0",
+        "ublk_device_pair_deleted=true",
+    ] {
+        assert!(
+            report.lines().any(|line| line == fact),
+            "missing {fact}: {report}"
+        );
+    }
+    assert_eq!(controls(), before);
+    assert_eq!(disks(), vec![peer.sys.clone()]);
+    assert_eq!(peer.identity_and_size(), identity);
+    let mut actual = vec![0; contents.len()];
+    peer.disk.read_exact_at(&mut actual, 0).unwrap();
+    assert!(actual == contents, "peer disk changed");
+    peer.stop("-TERM");
+    assert!(fs::read(path).unwrap() == contents, "peer backing changed");
+}
