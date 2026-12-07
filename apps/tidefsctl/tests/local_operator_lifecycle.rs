@@ -628,3 +628,103 @@ fn check_truncate_regrow(extend_with_set_len: bool) {
         assert_eq!(mismatch, None, "{phase} first mismatching byte");
     }
 }
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn two_member_pressure_preserves_acknowledged_files() {
+    use std::io::Write;
+    use std::os::unix::fs::FileExt;
+
+    // Incompressible and reproducible; each file has distinct contents.
+    fn fill_bytes(index: u64, buf: &mut [u8]) {
+        let mut word = index + 1;
+        for chunk in buf.chunks_exact_mut(8) {
+            word ^= word << 13;
+            word ^= word >> 7;
+            word ^= word << 17;
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let mut pool = Pool::new(&work, "pressure");
+        let other = work.join("second.img");
+        for path in [&pool.member, &other] {
+            let member = File::create(path).unwrap();
+            rustix::fs::fallocate(&member, rustix::fs::FallocateFlags::empty(), 0, 64 << 20)
+                .unwrap();
+        }
+        assert_eq!(
+            json(pool.create().arg(&other).arg("--no-mount"))["state"],
+            "EXPORTED"
+        );
+        pool.mount_again_on(&[], &[&other]);
+        success(
+            Command::new("mountpoint")
+                .arg("-q")
+                .arg(&pool.mount)
+                .output()
+                .unwrap(),
+        );
+        let mut data = vec![0; 1 << 20];
+        let mut acknowledged = 0;
+        let mut full = false;
+        let parent = File::open(&pool.mount).unwrap();
+        for index in 0..128 {
+            fill_bytes(index, &mut data);
+            let result = (|| {
+                let mut file = File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(pool.mount.join(format!("data-{index:04}")))?;
+                file.write_all(&data)?;
+                file.sync_all()?;
+                drop(file);
+                parent.sync_all()
+            })();
+            match result {
+                Ok(()) => acknowledged += 1,
+                Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => {
+                    full = true;
+                    break;
+                }
+                Err(error) => panic!("file {index} failed without ENOSPC: {error}"),
+            }
+            // Compaction at a just-acknowledged commit previously made even
+            // statfs and the first acknowledged file inaccessible.
+            rustix::fs::statvfs(&pool.mount)
+                .unwrap_or_else(|e| panic!("after {acknowledged} acknowledgements: statvfs: {e}"));
+        }
+        drop(parent);
+        assert!(
+            full && acknowledged >= 80,
+            "need real pressure after filling the pool; {acknowledged} MiB acknowledged"
+        );
+
+        let verify = |mount: &Path, expected: &mut [u8]| {
+            for index in 0..acknowledged {
+                fill_bytes(index, expected);
+                let file = File::open(mount.join(format!("data-{index:04}"))).unwrap();
+                assert_eq!(file.metadata().unwrap().len(), expected.len() as u64);
+                let mut actual = vec![0; expected.len()];
+                file.read_exact_at(&mut actual, 0).unwrap();
+                assert!(
+                    actual == expected,
+                    "wrong bytes for acknowledged file {index}"
+                );
+            }
+        };
+        verify(&pool.mount, &mut data);
+        let integrity = json(ctl().args(["pool", "integrity-check", &pool.name]));
+        assert_eq!(integrity["pass"], true);
+        pool.export();
+        pool.mount_again_on(&["--read-only"], &[&other]);
+        verify(&pool.mount, &mut data);
+        pool.export();
+        eprintln!(
+            "two members: {acknowledged} acknowledged MiB verified live and after read-only reopen"
+        );
+    }
+    fs::remove_dir_all(work).unwrap();
+}
