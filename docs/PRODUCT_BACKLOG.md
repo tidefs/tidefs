@@ -439,10 +439,10 @@ cache admission, or a production format migration.
 
 ### M3: FUSE-to-native VFS on the same canonical member
 
-**Taken — release integration agent:** reopen a closed canonical FUSE
-filesystem through native Linux VFS, preserving the published name, bytes,
-and inode identity. This covers the native canonical read/admission path and
-its Linux handoff test, not native block writes or clustered native mounts.
+**Taken — release integration agent:** deliver the bounded canonical
+read-only handoff from an installable Linux package. This covers the direct
+CLI mount, VFS kmod packaging/source closure and same-member admission test.
+This does not claim native block, wider native semantics or clustered mounts.
 
 The installed `5670024d0` CLI wrote and synced a replacement and a hard link
 in a Linux `7.0.0-44-generic` VM; the old descriptor still read the old bytes
