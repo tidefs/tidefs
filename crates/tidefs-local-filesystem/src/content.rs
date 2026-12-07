@@ -70,6 +70,35 @@ pub(crate) trait ContentWriteStore {
             .collect()
     }
 
+    /// Seal dependent and leaf content without exposing unverified receipts.
+    fn put_prepublication_data_with_parent(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        parent: ObjectKey,
+        mut encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+    ) -> Result<PlacementReceipt> {
+        let receipts = self.put_prepublication_batch_with_receipts(entries)?;
+        if receipts.len() != entries.len()
+            || receipts
+                .iter()
+                .zip(entries)
+                .any(|(receipt, (key, _))| receipt.object_key != self.physical_key(*key))
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "prepublication content batch returned unexpected receipts",
+            });
+        }
+        let generations: Vec<_> = receipts.iter().map(|receipt| receipt.generation).collect();
+        let mut parents =
+            self.put_prepublication_batch_with_receipts(&[(parent, &encode_parent(&generations))])?;
+        if parents.len() != 1 || parents[0].object_key != self.physical_key(parent) {
+            return Err(FileSystemError::CorruptState {
+                reason: "prepublication manifest batch returned an unexpected receipt",
+            });
+        }
+        Ok(parents.remove(0))
+    }
+
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject>;
 
     fn raw_store(&self) -> &LocalObjectStore;
@@ -161,6 +190,23 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
         self.inner.put_prepublication_batch_with_receipts(&scoped)
     }
 
+    fn put_prepublication_data_with_parent(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        parent: ObjectKey,
+        encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+    ) -> Result<PlacementReceipt> {
+        let scoped: Vec<_> = entries
+            .iter()
+            .map(|(key, payload)| (self.keyspace.scope(*key), *payload))
+            .collect();
+        self.inner.put_prepublication_data_with_parent(
+            &scoped,
+            self.keyspace.scope(parent),
+            encode_parent,
+        )
+    }
+
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
         self.inner.put(self.keyspace.scope(key), payload)
     }
@@ -196,6 +242,20 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
     ) -> Result<Vec<PlacementReceipt>> {
         Ok(PoolStoreMut::put_prepublication_data_batch(self, entries)?)
     }
+    fn put_prepublication_data_with_parent(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        parent: ObjectKey,
+        encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+    ) -> Result<PlacementReceipt> {
+        Ok(PoolStoreMut::put_prepublication_data_with_parent(
+            self,
+            entries,
+            parent,
+            encode_parent,
+        )?)
+    }
+
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
         Ok(PoolStoreMut::put(self, key, payload)?)
     }
@@ -1830,64 +1890,15 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
         chunk_batch.push((per_inode_key, encoded));
     }
 
-    let chunk_payloads = chunk_batch
-        .iter()
-        .map(|(key, payload)| (*key, payload.as_slice()))
-        .collect::<Vec<_>>();
-    let chunk_receipts = store.put_prepublication_batch_with_receipts(&chunk_payloads)?;
-    if chunk_receipts.len() != chunk_batch.len() {
-        return Err(FileSystemError::CorruptState {
-            reason: "prepublication content batch returned the wrong receipt count",
-        });
-    }
-    for (((chunk_key, _encoded), (chunk_index, len, checksum)), receipt) in chunk_batch
-        .iter()
-        .zip(chunk_descriptors)
-        .zip(chunk_receipts)
-    {
-        if receipt.object_key != store.physical_key(*chunk_key) {
-            return Err(FileSystemError::CorruptState {
-                reason: "prepublication content batch returned a receipt for another object",
-            });
-        }
+    publish_sparse_patch_batch(
+        store,
+        new_record,
+        chunks_by_index,
+        chunk_batch,
+        chunk_descriptors,
         #[cfg(feature = "quorum-write")]
-        if let Some(ref mut qs) = quorum_store {
-            let _ = qs.quorum_put(store.physical_key(*chunk_key), _encoded);
-        }
-        chunks_by_index.insert(
-            chunk_index,
-            ContentChunkRef {
-                chunk_index,
-                data_version: new_record.data_version,
-                len,
-                checksum,
-                placement_receipt_generation: receipt.generation,
-            },
-        );
-    }
-
-    let manifest = ContentManifestObject {
-        inode_id: new_record.inode_id,
-        data_version: new_record.data_version,
-        file_size: new_record.size,
-        chunk_size: content_chunk_size(),
-        chunks: chunks_by_index.into_values().collect(),
-    };
-    let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
-    let manifest_encoded = encode_content_manifest_sparse(&manifest);
-    let mut receipts =
-        store.put_prepublication_batch_with_receipts(&[(manifest_key, &manifest_encoded)])?;
-    if receipts.len() != 1 || receipts[0].object_key != store.physical_key(manifest_key) {
-        return Err(FileSystemError::CorruptState {
-            reason: "prepublication manifest batch returned an unexpected receipt",
-        });
-    }
-    let manifest_receipt = receipts.remove(0);
-    #[cfg(feature = "quorum-write")]
-    if let Some(ref mut qs) = quorum_store {
-        let _ = qs.quorum_put(store.physical_key(manifest_key), &manifest_encoded);
-    }
-    Ok(ContentWriteOutcome::chunked(manifest, manifest_receipt))
+        quorum_store,
+    )
 }
 
 fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
@@ -1920,7 +1931,6 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
         }
     }
 
-    let mut chunks_by_index = BTreeMap::new();
     let mut chunk_batch = Vec::new();
     let mut chunk_descriptors = Vec::new();
     {
@@ -1980,64 +1990,74 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
         }
     }
 
-    let chunk_payloads = chunk_batch
-        .iter()
-        .map(|(key, payload)| (*key, payload.as_slice()))
-        .collect::<Vec<_>>();
-    let chunk_receipts = store.put_prepublication_batch_with_receipts(&chunk_payloads)?;
-    if chunk_receipts.len() != chunk_batch.len() {
-        return Err(FileSystemError::CorruptState {
-            reason: "prepublication content batch returned the wrong receipt count",
-        });
-    }
-    for (((chunk_key, _encoded), (chunk_index, len, checksum)), receipt) in chunk_batch
-        .iter()
-        .zip(chunk_descriptors)
-        .zip(chunk_receipts)
-    {
-        if receipt.object_key != store.physical_key(*chunk_key) {
-            return Err(FileSystemError::CorruptState {
-                reason: "prepublication content batch returned a receipt for another object",
-            });
-        }
+    publish_sparse_patch_batch(
+        store,
+        new_record,
+        BTreeMap::new(),
+        chunk_batch,
+        chunk_descriptors,
         #[cfg(feature = "quorum-write")]
-        if let Some(ref mut qs) = quorum_store {
-            let _ = qs.quorum_put(store.physical_key(*chunk_key), _encoded);
+        quorum_store,
+    )
+}
+
+// Both sparse rewrite paths produce the same immutable graph. Encode its
+// parent only after placement has assigned exact identities to its leaves.
+fn publish_sparse_patch_batch<S: ContentWriteStore>(
+    store: &mut S,
+    record: &InodeRecord,
+    mut chunks: BTreeMap<u64, ContentChunkRef>,
+    chunk_batch: Vec<(ObjectKey, Vec<u8>)>,
+    descriptors: Vec<(u64, u32, IntegrityDigest64)>,
+    #[cfg(feature = "quorum-write")] quorum_store: Option<
+        &mut tidefs_quorum_write_runtime::QuorumObjectStore,
+    >,
+) -> Result<ContentWriteOutcome> {
+    let payloads: Vec<_> = chunk_batch
+        .iter()
+        .map(|(key, bytes)| (*key, bytes.as_slice()))
+        .collect();
+    let manifest_key = content_object_key_for_version(record.inode_id, record.data_version);
+    let mut prepared = None;
+    let receipt =
+        store.put_prepublication_data_with_parent(&payloads, manifest_key, |generations| {
+            assert_eq!(generations.len(), descriptors.len());
+            for (&(chunk_index, len, checksum), &generation) in descriptors.iter().zip(generations)
+            {
+                chunks.insert(
+                    chunk_index,
+                    ContentChunkRef {
+                        chunk_index,
+                        data_version: record.data_version,
+                        len,
+                        checksum,
+                        placement_receipt_generation: generation,
+                    },
+                );
+            }
+            let manifest = ContentManifestObject {
+                inode_id: record.inode_id,
+                data_version: record.data_version,
+                file_size: record.size,
+                chunk_size: content_chunk_size(),
+                chunks: std::mem::take(&mut chunks).into_values().collect(),
+            };
+            let bytes = encode_content_manifest_sparse(&manifest);
+            prepared = Some(manifest);
+            bytes
+        })?;
+    let manifest = prepared.expect("publishing content encodes its manifest");
+    #[cfg(feature = "quorum-write")]
+    if let Some(qs) = quorum_store {
+        for (key, bytes) in &chunk_batch {
+            let _ = qs.quorum_put(store.physical_key(*key), bytes);
         }
-        chunks_by_index.insert(
-            chunk_index,
-            ContentChunkRef {
-                chunk_index,
-                data_version: new_record.data_version,
-                len,
-                checksum,
-                placement_receipt_generation: receipt.generation,
-            },
+        let _ = qs.quorum_put(
+            store.physical_key(manifest_key),
+            &encode_content_manifest_sparse(&manifest),
         );
     }
-
-    let manifest = ContentManifestObject {
-        inode_id: new_record.inode_id,
-        data_version: new_record.data_version,
-        file_size: new_record.size,
-        chunk_size: content_chunk_size(),
-        chunks: chunks_by_index.into_values().collect(),
-    };
-    let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
-    let manifest_encoded = encode_content_manifest_sparse(&manifest);
-    let mut receipts =
-        store.put_prepublication_batch_with_receipts(&[(manifest_key, &manifest_encoded)])?;
-    if receipts.len() != 1 || receipts[0].object_key != store.physical_key(manifest_key) {
-        return Err(FileSystemError::CorruptState {
-            reason: "prepublication manifest batch returned an unexpected receipt",
-        });
-    }
-    let manifest_receipt = receipts.remove(0);
-    #[cfg(feature = "quorum-write")]
-    if let Some(ref mut qs) = quorum_store {
-        let _ = qs.quorum_put(store.physical_key(manifest_key), &manifest_encoded);
-    }
-    Ok(ContentWriteOutcome::chunked(manifest, manifest_receipt))
+    Ok(ContentWriteOutcome::chunked(manifest, receipt))
 }
 
 fn write_sparse_size_change<S: ContentWriteStore>(

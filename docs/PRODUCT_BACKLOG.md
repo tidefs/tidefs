@@ -92,6 +92,13 @@ for placement batches: the existing single-object path already verifies all
 new marker copies under the same owner without rescanning the unchanged
 inventory. Keep full validation at import, recovery and topology transitions.
 
+The buffered patch path now seals changed chunks and their file manifest in
+the same verified Pool append batch. In 32 mounted 4 KiB writes, every close
+issued one member sync instead of two; median close fell from 13.0 to 6.7 ms
+in that trace. All 32 files and mode bits matched after explicit file and
+directory fsync followed by owner kill and reopen. This batches within a
+file, not across closes. It does not qualify archive-scale parity.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside

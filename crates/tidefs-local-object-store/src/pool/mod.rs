@@ -6462,7 +6462,8 @@ impl Pool {
     ) -> Result<(StoredObject, PlacementReceipt)> {
         if receipt.object_key != key
             || receipt.epoch != self.placement_epoch
-            || receipt.generation != 0
+            || (receipt.generation != 0
+                && receipt.generation != self.next_placement_receipt_generation)
             || receipt.payload_len != payload.len() as u64
             || receipt.policy != self.properties.redundancy_policy
         {
@@ -7694,6 +7695,15 @@ impl Pool {
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
     ) -> Result<Vec<(PlacementReceipt, IntegrityDigest64)>> {
+        self.put_prepublication_batch_and_dependent(class, entries, None)
+    }
+
+    fn put_prepublication_batch_and_dependent(
+        &mut self,
+        class: IoClass,
+        entries: &[(ObjectKey, &[u8])],
+        dependent: Option<(ObjectKey, &mut dyn FnMut(&[u64]) -> Vec<u8>)>,
+    ) -> Result<Vec<(PlacementReceipt, IntegrityDigest64)>> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
             IoClass::Metadata => "pool prepublication metadata batch",
@@ -7709,7 +7719,7 @@ impl Pool {
                 reason: "pool is locked: encryption key required for I/O",
             });
         }
-        if entries.is_empty() {
+        if entries.is_empty() && dependent.is_none() {
             return Ok(Vec::new());
         }
         if self.requires_receipt_authority_recovery() {
@@ -7737,6 +7747,7 @@ impl Pool {
         }
         self.validate_receipt_generation_high_water()?;
 
+        let dependent_payload;
         let mut expected_payloads = BTreeMap::<ObjectKey, (&[u8], IntegrityDigest64)>::new();
         for (key, payload) in entries {
             if crate::is_pool_placement_scan_internal_key(*key)
@@ -7785,6 +7796,61 @@ impl Pool {
             }
         }
 
+        let mut planned_generations = BTreeMap::new();
+        let dependent_key = if let Some((key, encode)) = dependent {
+            if expected_payloads.contains_key(&key)
+                || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_pool_pending_deletion_key(key)
+                || self.pending_deletion_for_subject(class, key).is_some()
+            {
+                return Err(StoreError::InvalidOptions {
+                    reason: "dependent prepublication object conflicts with input or authority",
+                });
+            }
+            // Preflight visits unique subjects in key order. Only absent
+            // objects consume a new generation; the dependent object goes
+            // last. No mutation has happened, and the same exclusive Pool
+            // borrow owns the subsequent reservation and allocation.
+            for (position, (key, _, _)) in absent.iter().enumerate() {
+                let generation = self
+                    .next_placement_receipt_generation
+                    .checked_add(position as u64)
+                    .filter(|generation| *generation != 0 && *generation < u64::MAX)
+                    .ok_or(StoreError::InvalidOptions {
+                        reason: "placement receipt generation exhausted",
+                    })?;
+                planned_generations.insert(*key, generation);
+            }
+            let input_generations: Vec<_> = entries
+                .iter()
+                .map(|(key, _)| {
+                    expected_receipts
+                        .get(key)
+                        .map_or_else(|| planned_generations[key], |receipt| receipt.generation)
+                })
+                .collect();
+            dependent_payload = encode(&input_generations);
+            let payload = dependent_payload.as_slice();
+            let checksum = crate::store::checksum64(payload);
+            expected_payloads.insert(key, (payload, checksum));
+            match self.get_with_current_receipt(class, key)? {
+                Some((current, receipt)) if absent.is_empty() && current == payload => {
+                    expected_receipts.insert(key, receipt);
+                }
+                Some(_) => {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "dependent prepublication object conflicts with existing authority",
+                    })
+                }
+                None => {
+                    absent.push((key, payload, checksum));
+                }
+            }
+            Some(key)
+        } else {
+            None
+        };
+
         if absent.is_empty() {
             // Reusing an exact batch must not bypass a pending or failed
             // authority transition just because there are no new generations.
@@ -7795,13 +7861,16 @@ impl Pool {
             let mut credit = self.batch_member_credit(class, &authority_indices, absent.len())?;
             let mut planned = Vec::with_capacity(absent.len());
             for (key, payload, checksum) in absent {
-                let placement = self.plan_pool_wide_placement_with_credit(
+                let mut placement = self.plan_pool_wide_placement_with_credit(
                     class,
                     key,
                     payload.len(),
                     &authority_indices,
                     &credit,
                 )?;
+                if let Some(generation) = planned_generations.get(&key) {
+                    placement.generation = *generation;
+                }
                 let part = placement.policy.target_payload_len(placement.payload_len);
                 for target in &placement.targets {
                     let idx =
@@ -7915,7 +7984,9 @@ impl Pool {
             }
             entries
                 .iter()
-                .map(|(key, _payload)| {
+                .map(|(key, _)| key)
+                .chain(dependent_key.iter())
+                .map(|key| {
                     let receipt =
                         expected_receipts
                             .get(key)
@@ -12455,6 +12526,24 @@ impl<'a> PoolStoreMut<'a> {
                     .map(|(receipt, _checksum)| receipt)
                     .collect()
             })
+    }
+
+    /// Publish immutable data and one dependent parent in a single append,
+    /// durability and strict-readback batch. The parent encoder receives the
+    /// exact receipt generations in input order. Neither it nor callers get
+    /// an early durable acknowledgement; the dataset root is still separate.
+    pub fn put_prepublication_data_with_parent(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        parent: ObjectKey,
+        mut encode_parent: impl FnMut(&[u64]) -> Vec<u8>,
+    ) -> Result<PlacementReceipt> {
+        let mut published = self.pool.put_prepublication_batch_and_dependent(
+            IoClass::Data,
+            entries,
+            Some((parent, &mut encode_parent)),
+        )?;
+        Ok(published.pop().expect("batch contains its parent").0)
     }
 
     /// Durably publish immutable data objects and return both their exact
@@ -23921,6 +24010,81 @@ mod tests {
         );
         drop(pool);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepublication_dependent_batch_binds_receipts_and_refuses_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(root.path());
+        let properties = PoolProperties::default();
+        let options = test_options();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let old = ObjectKey::from_name(b"existing immutable leaf");
+        let new = ObjectKey::from_name(b"new leaf");
+        let parent = ObjectKey::from_name(b"parent of both leaves");
+        let guard = pool
+            .put_prepublication_data_batch(&[(old, b"old".to_vec())])
+            .unwrap()
+            .remove(0);
+        let inputs = [(new, &b"new"[..]), (old, &b"old"[..]), (new, &b"new"[..])];
+        let encode = |generations: &[u64]| {
+            generations
+                .iter()
+                .flat_map(|id| id.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        let publication = pool
+            .pool_store_mut()
+            .put_prepublication_data_with_parent(&inputs, parent, encode)
+            .unwrap();
+        let new_receipt = pool
+            .get_with_current_receipt(IoClass::Data, new)
+            .unwrap()
+            .unwrap()
+            .1;
+        let expected = encode(&[
+            new_receipt.generation,
+            guard.generation,
+            new_receipt.generation,
+        ]);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, parent)
+                .unwrap(),
+            Some((expected.clone(), publication.clone()))
+        );
+        assert_eq!(
+            pool.pool_store_mut()
+                .put_prepublication_data_with_parent(&inputs, parent, encode)
+                .unwrap(),
+            publication
+        );
+        let refused = ObjectKey::from_name(b"unwritten leaf");
+        let generation = pool.next_placement_receipt_generation;
+        assert!(pool
+            .pool_store_mut()
+            .put_prepublication_data_with_parent(&[(refused, b"never stage")], parent, encode)
+            .is_err());
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert!(pool
+            .get_with_current_receipt(IoClass::Data, refused)
+            .unwrap()
+            .is_none());
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            reopened
+                .get_with_current_receipt(IoClass::Data, parent)
+                .unwrap(),
+            Some((expected, publication))
+        );
+        assert_eq!(
+            reopened
+                .get_with_current_receipt(IoClass::Data, new)
+                .unwrap()
+                .unwrap()
+                .1,
+            new_receipt
+        );
     }
 
     #[test]
