@@ -30,3 +30,12 @@ single-frame format-4 writer and a format-5 writer preparing a two-frame pack. E
 exact pre-cut root, keep the same surviving inode, and recover the expected
 live and snapshot data. Virtual power loss discards the guest and its caches;
 it does not simulate failure of the physical host's drive or flush hardware.
+
+Pass `--replayable` instead to cut a local ublk write immediately before its
+first root descriptor store, then run a separate VM cut after successful
+`O_DIRECT` write and sync. The first boot blocks the real daemon at the
+selected descriptor offset only; it does not simulate a successful write.
+The two cold boots check different expected roots, compare the live volume
+and snapshot byte-for-byte, and perform another write through ublk. The
+partial-persistence matrix and post-acknowledgment media corruption are
+separate tests in `tidefs-local-member`, not claimed by this VM experiment.

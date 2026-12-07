@@ -1,18 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
+use std::{os::fd::AsRawFd, os::unix::fs::OpenOptionsExt};
+
+#[repr(align(4096))]
+struct Page([u8; 4096]);
+
+fn direct(dev: &File) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap()
+}
 use tidefs_local_member::{MemberReader, ReadOnlyVolume, RootExpectation};
 
 #[test]
 #[ignore = "isolated nested VM created by validation/pack-power/run.py --replayable"]
 fn acknowledged_block_write() {
-    assert_eq!(
-        std::env::var("TIDEFS_TEST_PACK_POWER").as_deref(),
-        Ok("replayable")
-    );
+    let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
+    assert!(matches!(point.as_str(), "replayable" | "replayable-before"));
+    let preack = point == "replayable-before";
     let member = Path::new("/member/replayable");
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
     let new = [0xa7; 4096];
+    let want = if preack { old } else { new };
     let mut output = [0; 4096];
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
         let reader = MemberReader::open(member, ID).unwrap();
@@ -41,17 +54,17 @@ fn acknowledged_block_write() {
             },
         )
         .unwrap();
-        assert_eq!(recovered.read(0, new.len()).unwrap(), new);
+        assert_eq!(recovered.read(0, want.len()).unwrap(), want);
         drop(recovered);
         let (server, dev, _) = attach(member, expected.generation.get());
         dev.read_exact_at(&mut output, 0).unwrap();
-        assert_eq!(output, new);
+        assert_eq!(output, want);
         assert_eq!(dev.write_at(&old, 4096).unwrap(), old.len());
         dev.sync_all().unwrap();
         drop(dev);
         stop_export(server);
         println!(
-            "COLD-CHECKED replayable generation={} digest={digest}",
+            "COLD-CHECKED {point} generation={} digest={digest}",
             expected.generation
         );
         return;
@@ -87,6 +100,41 @@ fn acknowledged_block_write() {
     let before =
         LocalPool::snapshot_volume_offline(member, ID, before.generation.get(), VOL, snapshot)
             .unwrap();
+    const MEMBER_BYTES: u64 = 8388608;
+    let generation = before.generation.get() + 2; // takeover then one write
+    let rel = |g| (3 + 2 * (g % 4)) * 4096;
+    let raw = File::open(member).unwrap();
+    let exact = |generation| {
+        let mut sector = [0; 4096];
+        raw.read_exact_at(&mut sector, rel(generation)).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(sector[56..64].try_into().unwrap()),
+            generation
+        );
+        sector[328..4064].fill(0); // recover the exact ordinary descriptor body
+        blake3::hash(&sector[..4064]).to_hex().to_string()
+    };
+    if preack {
+        // Takeover itself has not happened yet. Its descriptor digest is
+        // known after attach. The interposer receives that digest via a
+        // guest-local file populated before submitting the real block write.
+        let mut export = export_command(member, VOL, before.generation.get(), None);
+        let (server, dev, _) = ublk::wait_for_export(Server(
+            export
+                .env("LD_PRELOAD", "/cut-before-seal.so")
+                .env(
+                    "TIDEFS_TEST_CUT_SEAL",
+                    (MEMBER_BYTES - LABEL_AREA_BYTES + rel(generation)).to_string(),
+                )
+                .spawn()
+                .unwrap(),
+        ));
+        fs::write("/run/replayable-cut-prior", exact(generation - 1)).unwrap();
+        // If the request returns, the cut missed the real publication.
+        let result = direct(&dev).write_at(&Page(new).0, 0);
+        drop(server);
+        panic!("write unexpectedly completed before the cut: {result:?}");
+    }
     let (_server, dev, sys) = attach(member, before.generation.get());
     assert_eq!(
         fs::read_to_string(sys.join("queue/write_cache"))
@@ -95,35 +143,26 @@ fn acknowledged_block_write() {
         "write through"
     );
     let counter = flushes(&sys);
-    assert_eq!(dev.write_at(&new, 0).unwrap(), new.len());
+    let dev = direct(&dev);
+    assert_eq!(dev.write_at(&Page(new).0, 0).unwrap(), new.len());
     dev.sync_all().unwrap();
     assert_eq!(flushes(&sys), counter);
-    dev.read_exact_at(&mut output, 0).unwrap();
-    assert_eq!(output, new);
+    let mut page = Page([0; 4096]);
+    dev.read_exact_at(&mut page.0, 0).unwrap();
+    assert_eq!(page.0, new);
     // Extract the expected descriptor hash without acquiring a second owner.
     // The test will fail if the write used the preexisting descriptor pairs.
-    let raw = File::open(member).unwrap();
     let mut sector = [0; 4096];
     for off in [
         4096,
         8192,
-        8388608 - LABEL_AREA_BYTES + 4096,
-        8388608 - LABEL_AREA_BYTES + 8192,
+        MEMBER_BYTES - LABEL_AREA_BYTES + 4096,
+        MEMBER_BYTES - LABEL_AREA_BYTES + 8192,
     ] {
         raw.read_exact_at(&mut sector, off).unwrap();
         assert_eq!(sector, [0; 4096]);
     }
-    let generation = before.generation.get() + 2; // takeover then one write
-    raw.read_exact_at(&mut sector, (3 + generation % 4) * 4096)
-        .unwrap();
-    assert_eq!(
-        u64::from_le_bytes(sector[56..64].try_into().unwrap()),
-        generation
-    );
-    println!(
-        "POWER-CUT replayable {}",
-        blake3::hash(&sector[..4064]).to_hex()
-    );
+    println!("POWER-CUT {point} {}", exact(generation));
     // Do not close the client or server: wait for the runner to kill the VM.
     loop {
         thread::park();

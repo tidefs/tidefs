@@ -15,4 +15,5 @@ for exe in "$1" "$2";do
 done
 case "$4" in *.zst) zstd -dq -c "$4" >"$D/ublk_drv.ko";; *) cp "$4" "$D/ublk_drv.ko";; esac
 cc -O2 -Wall -Wextra -Werror -static "$here/gate.c" -o "$D/gate"
+cc -O2 -Wall -Wextra -Werror -fPIC -shared "$here/cut-before-seal.c" -o "$D/cut-before-seal.so"
 (cd "$D" && find . -print0 | cpio --null -o -H newc >"$tmp/init.cpio");gzip -1c "$tmp/init.cpio" >"$tmp/init.gz"; (set -C;cat "$tmp/init.gz" >"$out")
