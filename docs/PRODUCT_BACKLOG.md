@@ -405,6 +405,11 @@ abrupt stops and torn root writes, and the corrupt frame was refused.
 Console SHA-256: clustered
 `36c19e8824921bc2b631f9cf4175c283c0c617c74f78f03adaee13dac3eb10aa`;
 local `37b27963c1be9ebca8187eace9b85eec63914b9859a8a5f584868c8b8377c89f`.
+On the same clean source revision, Verus checked the production rotation
+predicate; Coq checked the production write, batch, receipt and software
+Join correspondence. The Kôika/Rust/RTL frame tests passed, including 24
+clocked complete-frame hashes and the file-backed receipt replay. Proof log
+SHA-256: `14d2d6f177f181ba4d97ab5423ebf428979be0c4057ff60991e9bea0ba514e0b`.
 These checks cover this package and the named VM histories only. They do
 not qualify lost replies with this installed CLI, the remaining carrier
 matrix, physical power loss or the board.
