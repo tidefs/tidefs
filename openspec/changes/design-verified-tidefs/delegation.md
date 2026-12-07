@@ -287,6 +287,20 @@ frame identities and lengths; capacity and absent entries determine holes.
 Unlike the physical pool root stamp, this identity excludes member addresses,
 allocator state, and unrelated datasets. It is not a pool checkpoint.
 
+`run_member_read_device` can serve the 32 KiB inline volume from an already
+recovered member projection. Before starting ublk it checks the pool, dataset,
+capacity and logical digest against the proposed read offer; the client and
+holder must also accept that exact installed offer. On each read the cache
+checks the grant and projection and publishes under the holder gate. A miss
+reads the member, never a voter or an RDMA peer. Recall and consumer teardown
+follow the same device path as a peer reader.
+
+This selects a replica; it does not create one. A member generation and a Raft
+log index are different clocks. The carrier test deliberately aligns frame
+versions for one write, then rejects a second member containing the same bytes
+with different frame versions. This does not import an arbitrary member root,
+replicate future writes to the member, or add a named-volume attach command.
+
 The cache retains at most 32 immutable, verified frame payloads, keyed by pool
 and full `FrameRef`. A miss reads and verifies the whole member frame. A staged
 range (at most 128 KiB) and any fills remain private. Under the same holder lock

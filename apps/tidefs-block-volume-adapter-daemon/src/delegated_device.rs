@@ -192,7 +192,7 @@ impl Drop for Stop {
 }
 
 mod reader;
-pub use reader::{run_delegated_read_device, ReaderDevice};
+pub use reader::{run_delegated_read_device, run_member_read_device, ReaderDevice};
 
 #[cfg(feature = "delegated-peer-reader")]
 mod peer_reader;
