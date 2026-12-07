@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Each mirrored slot is a complete redo record; its sector hashes bind the
-//! staged replacement frames, rather than depend on the arena write order.
-//! A partial copy cannot publish a higher descriptor. Two independent copies
-//! are confirmed before acknowledgment; losing both copies requires a floor.
+//! The primary header binds the staged arena frames, and the backup
+//! header binds a self-contained copy. Neither can publish a successor
+//! with only its header durable. The entire arena batch and both header
+//! copies must be confirmed before acknowledgment.
 use super::*;
 use std::io;
 
@@ -66,17 +66,18 @@ pub(crate) struct Encoded {
 impl Encoded {
     pub(crate) fn write(&self, file: &File, backup: u64) -> io::Result<()> {
         let offsets = [backup + self.rel, self.rel];
-        for offset in offsets {
-            file.write_all_at(&self.bytes, offset)?;
-        }
+        let header = &self.bytes[..FRAME_BYTES];
+        file.write_all_at(&self.bytes, offsets[0])?;
+        file.write_all_at(header, offsets[1])?;
         #[cfg(target_os = "linux")]
         file.sync_data()?;
         #[cfg(not(target_os = "linux"))]
         file.sync_all()?;
         let mut check = vec![0; self.bytes.len()];
-        for offset in offsets {
-            file.read_exact_at(&mut check, offset)?;
-            if check != self.bytes {
+        for (offset, expected) in offsets.into_iter().zip([self.bytes.as_slice(), header]) {
+            let check = &mut check[..expected.len()];
+            file.read_exact_at(check, offset)?;
+            if check != expected {
                 return Err(io::Error::other("root redo readback mismatch"));
             }
         }
@@ -102,12 +103,12 @@ impl Copy {
         rows(&self.image)
     }
 
-    fn source(&self) -> u64 {
-        self.offsets[usize::from(!self.present[0])]
-    }
-
     fn restore(&self, reader: &MemberReader) -> Result<(), Error> {
-        let bytes = payload(&reader.file, &self.image, self.source())?.ok_or(Error::InvalidRoot)?;
+        if !self.present[1] {
+            return Ok(()); // Selection already authenticated the arena batch.
+        }
+        let bytes =
+            payload(&reader.file, &self.image, self.offsets[1])?.ok_or(Error::InvalidRoot)?;
         let mut seen = [0; FRAME_BYTES];
         for ((at, expected), frame) in self.rows().zip(bytes.chunks_exact(FRAME_BYTES)) {
             if reader.file.read_exact_at(&mut seen, at).is_err()
@@ -138,35 +139,40 @@ fn payload(file: &File, header: &Sector, at: u64) -> Result<Option<Vec<u8>>, Err
     Ok(None)
 }
 
+fn arena(file: &File, header: &Sector) -> Result<Option<Vec<u8>>, Error> {
+    let mut frames = vec![0; rows(header).len() * FRAME_BYTES];
+    for ((off, expected), bytes) in rows(header).zip(frames.chunks_exact_mut(FRAME_BYTES)) {
+        file.read_exact_at(bytes, off)?;
+        if blake3::hash(bytes).as_bytes() != expected {
+            return Ok(None);
+        }
+    }
+    Ok(Some(frames))
+}
+
 pub(crate) fn read_repair(
     reader: &MemberReader,
     placement: &FramePlacement,
 ) -> Result<Option<Sector>, Error> {
     let generation = placement.allocation_generation;
     let rel = relative(generation);
-    for off in [rel, reader.layout.backup() + rel] {
-        let Some((record, header)) = read_copy_header(reader, rel, off)? else {
-            continue;
-        };
-        if record.root.stamp.generation != generation {
-            continue;
-        }
-        let Some(index) = rows(&header)
-            .position(|(at, hash)| at == placement.offset && hash == placement.frame.digest)
-        else {
-            continue;
-        };
-        // Do not recover from a partially published descriptor, including
-        // when it describes an exact arena sector that never reached media.
-        if let Some(bytes) = payload(&reader.file, &header, off)? {
-            return Ok(Some(
-                bytes[index * FRAME_BYTES..(index + 1) * FRAME_BYTES]
-                    .try_into()
-                    .unwrap(),
-            ));
-        }
+    let off = reader.layout.backup() + rel;
+    let Some((record, header)) = read_copy_header(reader, rel, off)? else {
+        return Ok(None);
+    };
+    if record.root.stamp.generation != generation {
+        return Ok(None);
     }
-    Ok(None)
+    let Some(index) = rows(&header)
+        .position(|(at, hash)| at == placement.offset && hash == placement.frame.digest)
+    else {
+        return Ok(None);
+    };
+    Ok(payload(&reader.file, &header, off)?.map(|bytes| {
+        bytes[index * FRAME_BYTES..(index + 1) * FRAME_BYTES]
+            .try_into()
+            .unwrap()
+    }))
 }
 
 fn read_copy_header(
@@ -231,14 +237,15 @@ impl Scan {
                 if present {
                     continue;
                 }
-                // Repair the complete record under the same custody. No
-                // arena frames are changed by descriptor-only repair.
-                let bytes =
-                    payload(&reader.file, &copy.image, copy.source())?.ok_or(Error::InvalidRoot)?;
-                if !bytes.is_empty() {
-                    reader.file.write_all_at(&bytes, off + BLOCK)?;
-                    reader.file.sync_all()?;
-                    payload(&reader.file, &copy.image, off)?.ok_or(Error::InvalidRoot)?;
+                // Only a missing backup needs inline frames. Descriptor
+                // repair itself never changes any arena frame.
+                if off == copy.offsets[1] {
+                    let bytes = arena(&reader.file, &copy.image)?.ok_or(Error::InvalidRoot)?;
+                    if !bytes.is_empty() {
+                        reader.file.write_all_at(&bytes, off + BLOCK)?;
+                        reader.file.sync_all()?;
+                        payload(&reader.file, &copy.image, off)?.ok_or(Error::InvalidRoot)?;
+                    }
                 }
                 store_copy(&reader.file, off, &copy.image)?;
                 n += 1;
@@ -261,18 +268,9 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
     for slot in 0..SLOTS {
         let rel = (START_BLOCK + slot * SLOT_BLOCKS) * BLOCK;
         let offsets = [rel, backup + rel];
-        let read = |off| -> Result<_, Error> {
-            let Some((record, header)) = read_copy_header(reader, rel, off)? else {
-                return Ok(None);
-            };
-            if reader.replay_frames && payload(&reader.file, &header, off)?.is_none() {
-                return Ok(None);
-            }
-            Ok(Some((record, header)))
-        };
-        let first = read(offsets[0])?;
-        let second = read(offsets[1])?;
-        let same = match (&first, &second) {
+        let primary = read_copy_header(reader, rel, offsets[0])?;
+        let secondary = read_copy_header(reader, rel, offsets[1])?;
+        let same = match (&primary, &secondary) {
             (Some((a, x)), Some((b, y))) if a.root.stamp.generation == b.root.stamp.generation => {
                 if x != y {
                     return Err(Error::AmbiguousRoots);
@@ -281,16 +279,32 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
             }
             _ => false,
         };
-        for (i, candidate) in [first, second].into_iter().enumerate() {
-            if let Some((record, image)) = candidate.filter(|_| i == 0 || !same) {
+        let backup = secondary
+            .map(|(record, image)| {
+                if !reader.replay_frames || payload(&reader.file, &image, offsets[1])?.is_some() {
+                    Ok::<_, Error>(Some(Copy {
+                        record,
+                        image,
+                        offsets,
+                        present: [same, true],
+                    }))
+                } else {
+                    Ok(None)
+                }
+            })
+            .transpose()?
+            .flatten();
+        if let Some((record, image)) = primary.filter(|_| !(same && backup.is_some())) {
+            if !reader.replay_frames || arena(&reader.file, &image)?.is_some() {
                 copies.push(Copy {
                     record,
                     image,
                     offsets,
-                    present: [i == 0, i == 1 || same],
+                    present: [true, false],
                 });
             }
         }
+        copies.extend(backup);
     }
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
     let top = copies.pop().ok_or(Error::NoPublishedRoot)?;
@@ -384,7 +398,7 @@ mod tests {
         let cuts = [(false, 0), (true, 0), (true, full), (false, full)];
         // Every arena subset, combined with old, incomplete, and complete
         // copies. Either complete record alone supplies the whole candidate.
-        for (case, ((header_a, mask_a), (header_b, mask_b))) in cuts
+        for (case, ((header_a, _), (header_b, mask_b))) in cuts
             .into_iter()
             .flat_map(|a| cuts.into_iter().map(move |b| (a, b)))
             .enumerate()
@@ -393,8 +407,7 @@ mod tests {
                 let path = t.path().join(format!("cut-{case}-{arena}"));
                 fs::write(&path, &stable).unwrap();
                 let file = OpenOptions::new().write(true).open(&path).unwrap();
-                for (off, (keep, mask)) in [(rel, (header_a, mask_a)), (backup, (header_b, mask_b))]
-                {
+                for (off, (keep, mask)) in [(rel, (header_a, 0)), (backup, (header_b, mask_b))] {
                     if keep {
                         file.write_all_at(sector(off), off).unwrap();
                     }
@@ -412,7 +425,7 @@ mod tests {
                 }
                 file.sync_all().unwrap();
                 drop(file);
-                let installed = (header_a && mask_a == full) || (header_b && mask_b == full);
+                let installed = (header_a && arena == full) || (header_b && mask_b == full);
                 let reader = MemberReader::open(&path, id).unwrap();
                 let view = reader.recover_pool(previous.generation.get()).unwrap();
                 assert_eq!(
@@ -444,15 +457,15 @@ mod tests {
                 fs::remove_file(path).unwrap();
             }
         }
-        // Even total arena loss of the staged batch is repairable from one
-        // complete copy; a missing generation floor forbids stale recovery.
+        // The entire arena batch may be lost with an intact backup; after
+        // both copies are lost a known generation floor forbids fallback.
         let multi = t.path().join("ack-double-damage");
         fs::write(&multi, &final_image).unwrap();
         let file = OpenOptions::new().write(true).open(&multi).unwrap();
         for target in &rows {
             file.write_all_at(&[0; FRAME_BYTES], *target).unwrap();
         }
-        file.write_all_at(&[0; FRAME_BYTES], rel + BLOCK).unwrap();
+        file.write_all_at(&[0; FRAME_BYTES], rel).unwrap();
         file.sync_all().unwrap();
         drop(file);
         let r = MemberReader::open(&multi, id).unwrap();
