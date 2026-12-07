@@ -19,13 +19,13 @@ UPDATE = hashlib.shake_256(b"different file").digest(1 << 20)
 
 
 def actor(kind, path):
-    if kind == "read":
+    if kind in ("read", "read-replaced"):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, len(PAYLOAD)) as buf:
             print("open", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
             assert os.preadv(fd, [buf], 0) == len(PAYLOAD)
-            assert buf[:] == PAYLOAD
+            assert buf[:] == (UPDATE if kind == "read-replaced" else PAYLOAD)
             print("verified", flush=True)
         os.close(fd)
     else:
@@ -37,7 +37,7 @@ def actor(kind, path):
             print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap, read_first):
+def scenario(cli, work, mode, require_overlap, read_first, replace_child):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -109,10 +109,17 @@ def scenario(cli, work, mode, require_overlap, read_first):
         owner = mount("cold", child_env)
         wait_ready(owner)
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
-        writer, reader = start("write", mnt / "writer"), start("read", read_dir / "readable")
+        writer = start("write", mnt / "writer")
+        reader = start("read-replaced" if replace_child else "read", read_dir / "readable")
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
+        if replace_child:
+            # Keep the original read handle open. The old plan must not
+            # return old bytes once another handle rewrites the inode.
+            with (read_dir / "readable").open("r+b", buffering=0) as f:
+                assert f.write(UPDATE) == len(UPDATE)
+                os.fsync(f.fileno())
         first, second = (reader, writer) if read_first else (writer, reader)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
@@ -138,6 +145,8 @@ def scenario(cli, work, mode, require_overlap, read_first):
         print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
         if require_overlap:
             assert completed, f"independent {observer} did not complete before member release"
+        if replace_child:
+            assert not completed, "a rewritten child must not use the parked predecessor"
     finally:
         os.close(gate)
         for process in (reader, writer, owner):
@@ -163,5 +172,9 @@ if __name__ == "__main__":
         parser.add_argument("mode", choices=("same", "child"))
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
+        parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the parent")
         args = parser.parse_args()
-        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.require_overlap, args.read_first)
+        if args.replace_child_before_write and (args.mode != "child" or args.read_first or args.require_overlap):
+            parser.error("--replace-child-before-write requires child write-first without --require-overlap")
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
+                 args.require_overlap, args.read_first, args.replace_child_before_write)

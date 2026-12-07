@@ -13347,7 +13347,7 @@ mod block_device_open_tests {
         owner.put(key, b"predecessor").unwrap();
         owner.sync_data().unwrap();
         let held = owner.leased_raw_record(key).unwrap();
-        let lease = owner.lease_raw_read().unwrap().unwrap();
+        let mut lease = owner.lease_raw_read().unwrap().unwrap();
         assert!(owner.lease_raw_read().unwrap().is_none());
 
         owner.put(key, b"successor").unwrap();
@@ -13361,9 +13361,12 @@ mod block_device_open_tests {
         assert!(lease.read(&held).is_err());
         disk.write_all_at(b"p", held.location.payload_offset).unwrap();
         disk.sync_all().unwrap();
-        drop(lease);
+        lease.park();
+        assert!(lease.resume());
+        lease.park();
         assert!(owner.checkpoint_raw_inventory(&[], false, None).unwrap().0 > 0);
         assert!(owner.raw_span.unwrap().epoch() > epoch);
+        assert!(!lease.resume(), "a parked predecessor cannot resume across a checkpoint");
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
     }
 
