@@ -22,6 +22,13 @@ Proof. unfold perform,reserve. destruct (count xs id =? 0) eqn:E;[discriminate|]
  destruct (step l (Live xs) id Grant) as [[zs|] [|]] eqn:S;try discriminate.
  destruct b;[|discriminate]. intros H;inversion H;subst.
  apply N.eqb_neq in E. pose proof (exact_grant _ _ _ _ S). intuition lia. Qed.
+(* A second name for the same source does not need a new ledger row. *)
+Theorem full_table_can_link xs id : id<>0 -> 0<count xs id<max_count ->
+ perform (N.of_nat (List.length xs)) xs id true = (put xs id (count xs id+1),true,true).
+Proof. intros I [P B]. unfold perform,reserve,step,next.
+ assert (NZ:count xs id<>0) by lia.
+ rewrite (proj2 (N.eqb_neq _ _) NZ),
+         (proj2 (N.eqb_neq _ _) I), (proj2 (N.ltb_lt _ _) P), (proj2 (N.ltb_lt _ _) B);reflexivity. Qed.
 Local Open Scope string_scope.
 (* Emit the same early-return order for an exclusive borrow of the credit row.
    lookup-grant.inc is checked separately against the Credits model. *)
