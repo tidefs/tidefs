@@ -1311,8 +1311,8 @@ voter persistence changes, or physical RNIC coverage.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused GitHub issue triage module from
-`tidefs-validation`. Keep validation results and failure reporting unchanged.
+Removed the unused GitHub issue triage module from `tidefs-validation`.
+Validation results and failure reporting are unchanged.
 
 Removed the unused `QuorumOutcome` type from `tidefs-witness-set`. The
 membership epoch result type is unchanged.
