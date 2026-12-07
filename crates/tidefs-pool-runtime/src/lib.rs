@@ -187,8 +187,8 @@ pub type Result<T> = std::result::Result<T, PoolRuntimeError>;
 
 /// Caller-neutral live physical capacity of the opened Pool.
 ///
-/// This is a read-only view of the allocator-owned counters. It is not a
-/// second ledger: every call is reconstructed directly from [`Pool`].
+/// Used bytes and object count describe storage, not reservations. Available
+/// bytes exclude append headroom already promised to unpublished datasets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PoolPhysicalCapacity {
     pub total_bytes: u64,
@@ -707,6 +707,12 @@ impl PoolRuntime {
     /// the same allocator state without copying counters into either dataset
     /// engine.
     pub fn physical_capacity(&self) -> Result<PoolPhysicalCapacity> {
+        self.capacity_after_claims(self.pending_payload.total())
+    }
+
+    // A publisher may spend its own reservation. External observers and new
+    // requests may not spend anyone's. Never acquire the claim lock here.
+    fn capacity_after_claims(&self, claimed: u64) -> Result<PoolPhysicalCapacity> {
         let stats = self.pool.pool_stats();
         if stats.used_bytes > stats.total_capacity_bytes
             || stats.available_bytes != stats.total_capacity_bytes.saturating_sub(stats.used_bytes)
@@ -720,11 +726,14 @@ impl PoolRuntime {
         Ok(PoolPhysicalCapacity {
             total_bytes: stats.total_capacity_bytes,
             used_bytes: stats.used_bytes,
-            available_bytes: stats.available_bytes.min(
-                self.pool
-                    .raw_data_append_credit()?
-                    .unwrap_or(stats.available_bytes),
-            ),
+            available_bytes: stats
+                .available_bytes
+                .min(
+                    self.pool
+                        .raw_data_append_credit()?
+                        .unwrap_or(stats.available_bytes),
+                )
+                .saturating_sub(claimed),
             object_count: stats.object_count,
         })
     }
@@ -748,8 +757,7 @@ impl PoolRuntime {
         if data_bytes == 0 {
             return Ok(());
         }
-        let capacity = self.physical_capacity()?;
-        let available = capacity.available_bytes.saturating_sub(other_claims);
+        let available = self.capacity_after_claims(other_claims)?.available_bytes;
         let no_space = || PoolRuntimeError::PhysicalNoSpace {
             requested_bytes: request,
             available_bytes: available,
