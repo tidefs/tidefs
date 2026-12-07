@@ -66,6 +66,25 @@ pub struct HoldInfo {
     pub hold_tag: Option<String>,
 }
 
+impl std::fmt::Display for HoldInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.kind {
+            SnapshotKind::Snapshot => "snapshot",
+            SnapshotKind::Clone => "clone",
+            SnapshotKind::Bookmark => "bookmark",
+        };
+        write!(
+            f,
+            "snapshot hold '{}' kind={kind} holds={}",
+            self.snapshot_name, self.hold_count
+        )?;
+        if let Some(tag) = &self.hold_tag {
+            write!(f, " tag={tag}")?;
+        }
+        Ok(())
+    }
+}
+
 /// Result of promoting a clone to an independent snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PromoteReport {
@@ -1170,11 +1189,17 @@ impl LocalFileSystem {
             });
         }
 
+        let mut updated = record;
+        updated.hold_count =
+            updated
+                .hold_count
+                .checked_add(1)
+                .ok_or(FileSystemError::Unsupported {
+                    operation: "hold snapshot",
+                    reason: "maximum active hold count reached",
+                })?;
         self.begin_mutation("hold snapshot")?;
         self.bump_generation();
-
-        let mut updated = record;
-        updated.hold_count += 1;
         if tag.is_some() {
             updated.hold_tag = tag.map(|t| t.to_string());
         }
@@ -1188,9 +1213,9 @@ impl LocalFileSystem {
         self.state.snapshots.insert(name_bytes, updated);
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        self.commit_mutation(())?;
-
-        Ok(info)
+        // An acknowledged protection must survive owner loss even when
+        // ordinary mounted writes use deferred commit batching.
+        self.force_commit(info)
     }
 
     /// Place a general-purpose hold (no tag).
@@ -1248,9 +1273,7 @@ impl LocalFileSystem {
         self.state.snapshots.insert(name_bytes, updated);
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        self.commit_mutation(())?;
-
-        Ok(info)
+        self.force_commit(info)
     }
 
     /// Query hold state for a snapshot or clone.

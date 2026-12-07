@@ -16,9 +16,9 @@ use clap::{Args, Subcommand};
 #[cfg(feature = "replication-io")]
 use tidefs_local_filesystem::{ChangedRecordExport, RootAuthenticationKey};
 use tidefs_local_filesystem::{
-    HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
-    RecoveryPolicy, SnapshotDescriptor, SnapshotKind, SnapshotRetentionPolicy,
-    SnapshotRetentionReport, SnapshotSummary,
+    LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy, RecoveryPolicy,
+    SnapshotDescriptor, SnapshotKind, SnapshotRetentionPolicy, SnapshotRetentionReport,
+    SnapshotSummary,
 };
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
@@ -1401,20 +1401,6 @@ fn snapshot_descriptor_line(descriptor: &SnapshotDescriptor) -> String {
     )
 }
 
-fn hold_info_line(info: &HoldInfo) -> String {
-    let tag_part = info
-        .hold_tag
-        .as_ref()
-        .map(|t| format!(" tag={t}"))
-        .unwrap_or_default();
-    format!(
-        "snapshot hold '{}' kind={} holds={}{tag_part}",
-        info.snapshot_name,
-        snapshot_kind_label(info.kind),
-        info.hold_count
-    )
-}
-
 fn retention_policy_from_args(args: &SnapshotPruneArgs) -> Result<SnapshotRetentionPolicy, String> {
     if args.keep_latest.is_none() && args.max_age_generations.is_none() {
         return Err(
@@ -2275,7 +2261,7 @@ fn handle_hold(args: SnapshotHoldArgs) {
 
     match fs.hold_snapshot(&name) {
         Ok(info) => {
-            println!("{} held", hold_info_line(&info));
+            println!("{info} held");
         }
         Err(err) => {
             eprintln!("tidefsctl snapshot hold: failed to hold '{name}': {err}");
@@ -2300,7 +2286,7 @@ fn handle_release(args: SnapshotReleaseArgs) {
 
     match fs.release_snapshot(&name) {
         Ok(info) => {
-            println!("{} released", hold_info_line(&info));
+            println!("{info} released");
         }
         Err(err) => {
             eprintln!("tidefsctl snapshot release: failed to release '{name}': {err}");
@@ -2326,7 +2312,7 @@ fn handle_holds(args: SnapshotHoldsArgs) {
 
     if let Some(name) = name {
         match fs.hold_info(&name) {
-            Ok(info) => println!("{}", hold_info_line(&info)),
+            Ok(info) => println!("{info}"),
             Err(err) => {
                 eprintln!("tidefsctl snapshot holds: failed to inspect '{name}': {err}");
                 process::exit(1);
@@ -2342,7 +2328,7 @@ fn handle_holds(args: SnapshotHoldsArgs) {
         return;
     }
     for info in holds {
-        println!("{}", hold_info_line(&info));
+        println!("{info}");
     }
 }
 

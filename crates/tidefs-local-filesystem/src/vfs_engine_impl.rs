@@ -1392,6 +1392,10 @@ impl VfsLocalFileSystem {
                         self.live_snapshot_create(&args, wants_json)
                     }
                     LivePoolAdminCommand::SnapshotList => self.live_snapshot_list(wants_json),
+                    LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease => {
+                        self.live_change_snapshot_hold(*command, &args)
+                    }
+                    LivePoolAdminCommand::SnapshotHolds => self.live_snapshot_holds(&args),
                     LivePoolAdminCommand::SnapshotCloneCreate => {
                         self.live_snapshot_clone_create(&args, wants_json)
                     }
@@ -1464,6 +1468,8 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::DatasetSealKey
             | LivePoolAdminCommand::DatasetRotateKey
             | LivePoolAdminCommand::SnapshotCreate
+            | LivePoolAdminCommand::SnapshotHold
+            | LivePoolAdminCommand::SnapshotRelease
             | LivePoolAdminCommand::SnapshotCloneCreate
             | LivePoolAdminCommand::SnapshotCloneDelete
             | LivePoolAdminCommand::SnapshotClonePromote
@@ -1487,6 +1493,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::DatasetGet
             | LivePoolAdminCommand::DatasetListProps
             | LivePoolAdminCommand::SnapshotList
+            | LivePoolAdminCommand::SnapshotHolds
             | LivePoolAdminCommand::DeviceStatus
             | LivePoolAdminCommand::DeviceOffline
             | LivePoolAdminCommand::DeviceOnline
@@ -2894,6 +2901,66 @@ impl VfsLocalFileSystem {
                 ),
             ),
         }
+    }
+
+    fn live_change_snapshot_hold(
+        &self,
+        command: LivePoolAdminCommand,
+        args: &Value,
+    ) -> LivePoolAdminResponse {
+        let (_, operation) = command.parts();
+        if self.read_only {
+            return live_admin_error(
+                1,
+                format!("snapshot {operation}: mounted filesystem is read-only"),
+            );
+        }
+        let name = match live_admin_arg(args, "name") {
+            Ok(name) => name,
+            Err(err) => return live_admin_error(2, err),
+        };
+        let mut fs = self.fs.borrow_mut();
+        let (result, outcome) = if command == LivePoolAdminCommand::SnapshotHold {
+            (fs.hold_snapshot(name), "held")
+        } else {
+            (fs.release_snapshot(name), "released")
+        };
+        match result {
+            Ok(info) => live_admin_ok_text(format!("{info} {outcome}")),
+            Err(err) => live_admin_error(
+                1,
+                format!("snapshot {operation}: failed for '{name}': {err}"),
+            ),
+        }
+    }
+
+    fn live_snapshot_holds(&self, args: &Value) -> LivePoolAdminResponse {
+        let fs = self.fs.borrow();
+        if !matches!(args.get("name"), None | Some(Value::Null)) {
+            let name = match live_admin_arg(args, "name") {
+                Ok(name) => name,
+                Err(err) => return live_admin_error(2, err),
+            };
+            return match fs.hold_info(name) {
+                Ok(info) => live_admin_ok_text(info.to_string()),
+                Err(err) => live_admin_error(
+                    1,
+                    format!("snapshot holds: failed to inspect '{name}': {err}"),
+                ),
+            };
+        }
+        let mut holds = fs.list_holds();
+        if holds.is_empty() {
+            return live_admin_ok_text("no snapshot holds");
+        }
+        holds.sort_by(|a, b| a.snapshot_name.cmp(&b.snapshot_name));
+        live_admin_ok_text(
+            holds
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 
     fn live_snapshot_list(&self, wants_json: bool) -> LivePoolAdminResponse {

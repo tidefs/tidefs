@@ -746,6 +746,9 @@ fn dispatch_request(
         | LivePoolAdminCommand::DatasetSealKey
         | LivePoolAdminCommand::DatasetRotateKey
         | LivePoolAdminCommand::SnapshotList
+        | LivePoolAdminCommand::SnapshotHold
+        | LivePoolAdminCommand::SnapshotRelease
+        | LivePoolAdminCommand::SnapshotHolds
         | LivePoolAdminCommand::SnapshotExtract
         | LivePoolAdminCommand::SnapshotSend
         | LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
