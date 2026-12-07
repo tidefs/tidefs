@@ -359,6 +359,12 @@ never repairs it. On `119cc1b9`, replay ignored damaged old terminators,
 rejected an unpublished descriptor, recovered from one surviving current
 copy, and refused corruption in a selected descriptor. Mounted FUSE
 snapshot and accounting recovery and both named ublk recovery tests passed.
+`318e5af3` also recovers when either selector sector returns an I/O error.
+On `f7a3678c`, Linux device-mapper returned `EIO` for each selector in turn;
+the ordinary read-only FUSE mount recovered and returned exact bytes from
+before and after the span transition. This does not test writable operation
+with a permanently unreadable sector.
+
 The descriptor chain still names every old span. Relocate a selected span
 out of place and publish a new range map before exposing any retired space
 to the writer. Old development raw media are not migrated.
