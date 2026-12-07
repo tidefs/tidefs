@@ -230,6 +230,11 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
+**Taken — pool defrag delivery:** replace the pathname-based defrag CLI with
+`pool defrag <pool>`, route it to the uniquely identified live owner, and
+verify the mounted behavior and explicit refusals. Scope: the defrag command
+and its owner dispatch; no physical relocation or writeback redesign.
+
 **Taken — session five:** make ordinary local filesystem snapshot rollback
 safe against a live FUSE mount and verify the restored state on fresh reopen.
 Scope: `tidefsctl snapshot rollback`, the local rollback owner boundary, and
