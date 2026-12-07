@@ -811,6 +811,15 @@ write, and the previous flush and its independent guard survived owner loss.
 This closes the equal-size single-copy capacity regression for that workload,
 not whole-transaction admission, mixed-geometry balancing, or physical reuse.
 
+`939b3882` makes the ordinary FUSE regression require that the next write
+returns `ENOSPC` before any accepted file or directory sync can fail. The
+exact landed CLI passed on paired 64 MiB image members and recovered all
+108 MiB. On paired Linux loop devices of the same size, an unlink and
+its directory sync also succeeded after the write refusal. Read-only
+reopen still omitted the deleted file and recovered the other 107 files;
+live integrity and both exports passed. The test did not reclaim physical
+space or simulate a power cut.
+
 **Taken — session three:** make space reuse repeatable on ordinary raw Pool
 members under the shared Pool commit. The first target is a fixed live set
 with an old snapshot on a small real member: keep overwriting through several
