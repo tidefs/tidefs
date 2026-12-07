@@ -300,6 +300,10 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the four unregistered `nix/vm` expressions
+for readdir pagination, kmod crash E2E, pool-device fixture and ublk crash,
+plus the guest script used only by the detached kmod crash expression.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2709 | Update every active caller and remove superseded unreleased paths; do not add migration readers or bump format versions. |
