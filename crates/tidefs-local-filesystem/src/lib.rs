@@ -1991,6 +1991,16 @@ impl FsyncStats {
     }
 }
 
+struct FileSystemNamespaceStats {
+    inode_count: usize,
+    directory_count: usize,
+    file_count: usize,
+    symlink_count: usize,
+    snapshot_count: usize,
+    next_inode_id: u64,
+    generation: u64,
+}
+
 /// Snapshot of [`FsyncStats`] counters at a point in time.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FsyncStatsSnapshot {
@@ -7782,8 +7792,21 @@ impl PoolDatasetOwner {
         Ok(stats)
     }
 
-    #[allow(dead_code)] // INTENT: kept for planned architecture; callers in test modules or pending wiring into FUSE dispatch
     pub fn stats(&self) -> FileSystemStats {
+        let namespace = self.namespace_stats();
+        FileSystemStats {
+            inode_count: namespace.inode_count,
+            directory_count: namespace.directory_count,
+            file_count: namespace.file_count,
+            symlink_count: namespace.symlink_count,
+            snapshot_count: namespace.snapshot_count,
+            next_inode_id: namespace.next_inode_id,
+            filesystem_generation: namespace.generation,
+            object_store: self.store.pool().store_stats(),
+        }
+    }
+
+    fn namespace_stats(&self) -> FileSystemNamespaceStats {
         let mut directory_count = 0_usize;
         let mut file_count = 0_usize;
         let mut symlink_count = 0_usize;
@@ -7795,16 +7818,26 @@ impl PoolDatasetOwner {
                 _ => {}
             }
         }
-        FileSystemStats {
+        FileSystemNamespaceStats {
             inode_count: self.filesystem.state.inodes.len(),
             directory_count,
             file_count,
             symlink_count,
             snapshot_count: self.filesystem.state.snapshots.len(),
             next_inode_id: self.filesystem.state.next_inode_id_raw(),
-            filesystem_generation: self.filesystem.state.generation,
-            object_store: self.store.pool().store_stats(),
+            generation: self.filesystem.state.generation,
         }
+    }
+
+    fn attached_namespace_stats(&mut self, dataset: DatasetId) -> Option<FileSystemNamespaceStats> {
+        if !self.filesystem_is_attached(dataset) {
+            return None;
+        }
+        let previous = self.mounted_dataset_id();
+        self.select_attached_filesystem(*dataset.as_bytes());
+        let stats = self.namespace_stats();
+        self.select_attached_filesystem(previous);
+        Some(stats)
     }
 
     /// Attach cache-governor accounting to the inode cache.

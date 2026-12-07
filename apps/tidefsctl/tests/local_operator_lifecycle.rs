@@ -154,6 +154,12 @@ fn get_all_projects_configured_and_read_only_properties() {
     json(pool.create().arg("--mountpoint").arg(&pool.mount));
     let dormant = format!("{}/dormant", pool.name);
     let volume = format!("{}/volume", pool.name);
+    let mounted_child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "mk", &mounted_child]));
+    let child_path = pool.mount.join("child");
+    fs::write(child_path.join("file"), b"content counted only in the child").unwrap();
+    fs::create_dir(child_path.join("dir")).unwrap();
+    std::os::unix::fs::symlink("file", child_path.join("link")).unwrap();
     json(ctl().args(["fs", "mk", &dormant, "--no-mount"]));
     json(ctl().args(["vol", "mk", &volume, "--size", "1MiB"]));
     let row = |report: &Value, key| report["items"].as_array().unwrap().iter()
@@ -162,6 +168,11 @@ fn get_all_projects_configured_and_read_only_properties() {
     assert_eq!(row(&root, "space.used")["value"], 0);
     assert_eq!(row(&root, "space.used")["readonly"], true);
     assert_eq!(row(&root, "access.readonly")["source"], "default");
+    assert_eq!(row(&root, "objects.files")["value"], 0);
+    let child = json(ctl().args(["fs", "get", &mounted_child, "all"]));
+    assert_eq!(row(&child, "objects.files")["value"], 1);
+    assert_eq!(row(&child, "objects.directories")["value"], 2);
+    assert_eq!(row(&child, "objects.symlinks")["value"], 1);
     let one = json(ctl().args(["fs", "get", &pool.name, "space.used"]));
     for key in ["property", "value", "source", "readonly", "value_type"] {
         assert_eq!(one[key], row(&root, "space.used")[key]);
@@ -169,10 +180,12 @@ fn get_all_projects_configured_and_read_only_properties() {
     let dormant = json(ctl().args(["fs", "get", &dormant, "all"]));
     assert_eq!(row(&dormant, "space.used")["value"], Value::Null);
     assert_eq!(row(&dormant, "space.used")["source"], "unavailable");
+    assert_eq!(row(&dormant, "objects.files")["value"], Value::Null);
     let volume = json(ctl().args(["vol", "get", &volume, "all"]));
     assert_eq!(row(&volume, "space.capacity")["value"], 1 << 20);
     let measured_pool = json(ctl().args(["pool", "get", &pool.name, "all"]));
     let stats = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(row(&measured_pool, "members.present")["value"], stats["members_present"]);
     assert_eq!(row(&measured_pool, "objects.count")["value"], stats["physical_capacity"]["object_count"]);
     let status = json(ctl().args(["device", "status", &pool.name]));
     let guid = status["members"][0]["device_guid"].as_str().unwrap();
