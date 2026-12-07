@@ -41,11 +41,12 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 ### Local filesystem: repeat the source-tree gate
 
-**Taken — session five:** reduce repeated authenticated inode and directory
-object reads during cold ordinary FUSE reopen. Scope: the committed namespace
-load and validation in `recovery.rs`, with matched recovery timing and exact
-source-tree readback. This excludes the foreground `persistence.rs` commit
-path, idle reclaim, write admission, and member placement or reuse.
+**Taken — session five:** speed up authenticated filesystem root recovery on
+ordinary FUSE reopen. A first candidate to reuse namespace indexes preserved
+exact readback but did not materially reduce startup time. Scope now includes
+the duplicate Pool placement-receipt lookup for authenticated root metadata;
+keep content validation and degraded-read policy unchanged. This excludes
+write-time placement, Pool-wide receipt inventory, idle reclaim, and reuse.
 
 Mounted idle reclaim now checks authenticated objects in slices and releases
 the Pool owner between them. The completed protection set is scoped to the
