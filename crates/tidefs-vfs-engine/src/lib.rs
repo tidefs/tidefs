@@ -932,13 +932,11 @@ pub trait VfsEngine {
 
     /// Allocate or manipulate file space.
     ///
-    /// `mode` is the `fallocate(2)` flags: 0 (allocate), `FALLOC_FL_KEEP_SIZE`
-    /// (1), `FALLOC_FL_PUNCH_HOLE` (2), `FALLOC_FL_ZERO_RANGE` (16),
-    /// `FALLOC_FL_UNSHARE_RANGE` (64).
-    ///
-    /// The default (mode=0) allocates `length` bytes starting at `offset` and
-    /// extends the file size to `offset+length` unless KEEP_SIZE is set.
-    /// Errors: `ENOSPC`, `EOPNOTSUPP`, `EINVAL`.
+    /// `mode` selects one [`tidefs_types_vfs_core::FallocateOperation`].
+    /// A carrier may support fewer operations than the local engine. Do not
+    /// execute part of an unsupported combination. Mode 0 may extend the file;
+    /// KEEP_SIZE alone reserves space without changing its size.
+    /// Errors include `EBADF`, `ENOSPC`, `EOPNOTSUPP` and `EINVAL`.
     /// Corresponds to §6.7.
     fn fallocate(
         &self,
@@ -3575,20 +3573,9 @@ mod tests {
                 return Err(Errno::EBADF);
             }
 
-            let known_flags = FALLOC_FL_KEEP_SIZE
-                | FALLOC_FL_PUNCH_HOLE
-                | FALLOC_FL_ZERO_RANGE
-                | FALLOC_FL_UNSHARE_RANGE;
-            if mode & !known_flags != 0 {
-                return Err(Errno::EINVAL);
-            }
-            if mode & FALLOC_FL_UNSHARE_RANGE != 0 {
+            use tidefs_types_vfs_core::FallocateOperation as Op;
+            if matches!(Op::from_mode(mode)?, Op::Collapse | Op::Insert) {
                 return Err(Errno::EOPNOTSUPP);
-            }
-            if mode & FALLOC_FL_PUNCH_HOLE != 0
-                && (mode & FALLOC_FL_KEEP_SIZE == 0 || mode & FALLOC_FL_ZERO_RANGE != 0)
-            {
-                return Err(Errno::EINVAL);
             }
 
             let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
@@ -6186,6 +6173,27 @@ mod tests {
     }
 
     #[test]
+    fn fallocate_mode_words_match_admission_model() {
+        use tidefs_types_vfs_core::FallocateOperation::{self as Op, *};
+        for word in (0..=127).chain([0x8000_0003, u32::MAX]) {
+            let expected = match word {
+                0 => Allocate,
+                1 => Reserve,
+                3 => Punch,
+                8 => Collapse,
+                16 => Zero { keep_size: false },
+                17 => Zero { keep_size: true },
+                32 => Insert,
+                _ => {
+                    assert_eq!(Op::from_mode(word), Err(Errno::EOPNOTSUPP));
+                    continue;
+                }
+            };
+            assert_eq!(Op::from_mode(word), Ok(expected));
+        }
+    }
+
+    #[test]
     fn file_io_fallocate_rejects_unsupported_and_invalid_modes() {
         let engine = FileIoTestEngine::new();
         let ctx = file_io_ctx();
@@ -6197,11 +6205,11 @@ mod tests {
         );
         assert_eq!(
             engine.fallocate(&fh, FALLOC_FL_PUNCH_HOLE, 0, 4, &ctx),
-            Err(Errno::EINVAL)
+            Err(Errno::EOPNOTSUPP)
         );
         assert_eq!(
             engine.fallocate(&fh, 0x8000_0000, 0, 4, &ctx),
-            Err(Errno::EINVAL)
+            Err(Errno::EOPNOTSUPP)
         );
         assert_eq!(
             engine.fallocate(&fh, 0, u64::MAX, 2, &ctx),
