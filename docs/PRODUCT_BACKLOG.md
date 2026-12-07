@@ -625,6 +625,15 @@ addressed record in both attachments, and read exact bytes after restore.
 The comparison does not establish parity, sustained write cost, or cache
 admission. It did not change packed/native geometry.
 
+### M3: reject pending host operations when the server dies
+
+**Taken — release integration agent:** use the canonical host FUSE and ublk
+fixtures to stop each owner with one confirmed pending client operation,
+kill the owner, and check the existing open handle for an error and a fresh
+attach for the acknowledged data. This checks unreported in-flight failure;
+existing clean reopen tests do not hold a request across owner death. It
+does not change ordinary local leases, transport or guest reset semantics.
+
 ### M3: exact-package native handoff gate
 
 **Taken — release integration agent:** make the same-member FUSE/native VFS
