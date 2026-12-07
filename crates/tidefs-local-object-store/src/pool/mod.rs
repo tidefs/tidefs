@@ -5532,28 +5532,7 @@ impl Pool {
 
         let new_reserved_through =
             last.saturating_add(RECEIPT_GENERATION_RESERVATION_SIZE.saturating_sub(1));
-        match self.receipt_generation_authority_state {
-            ReceiptGenerationAuthorityState::Converged => {
-                self.set_receipt_generation_authority_state(
-                    ReceiptGenerationAuthorityState::ReservationPending {
-                        from: self.reserved_placement_receipt_generation_through,
-                        through: new_reserved_through,
-                    },
-                );
-            }
-            ReceiptGenerationAuthorityState::ReservationPending { from, through }
-                if from == self.reserved_placement_receipt_generation_through
-                    && through == new_reserved_through => {}
-            _ => self.ensure_receipt_generation_authority_converged()?,
-        }
-        publish_receipt_generation_high_water(
-            &mut self.devices,
-            self.pool_guid,
-            self.reserved_placement_receipt_generation_through,
-            new_reserved_through,
-        )?;
-        self.reserved_placement_receipt_generation_through = new_reserved_through;
-        self.converge_receipt_generation_authority()
+        self.extend_receipt_generation_reservation(new_reserved_through)
     }
 
     fn allocate_placement_receipt_generation_reporting_writeback(
@@ -18892,6 +18871,39 @@ mod tests {
 
         assert_invalid_options_reason_contains(
             Pool::create(config, properties, &test_options()),
+            "markers conflict",
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepublication_reservation_failure_stages_no_payload_and_fences_writes() {
+        let root = temp_dir("prepublication-reservation-failure");
+        let config = multi_data_device_config(&root, 2);
+        let properties = PoolProperties::default();
+        let options = test_options();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"refused prepublication leaf");
+        let batch = [(key, b"must not stage".to_vec())];
+        let mut failure = crate::FaultInjectionConfig::off();
+        failure.write_failure_probability = 1.0;
+        pool.devices[1].store_mut().enable_fault_injection(failure);
+        assert!(pool.put_prepublication_data_batch(&batch).is_err());
+        assert_eq!(pool.next_placement_receipt_generation, 1);
+        for device in &pool.devices {
+            assert!(device.get(key).unwrap().is_none());
+            assert!(device
+                .get(placement_receipt_object_key(key))
+                .unwrap()
+                .is_none());
+        }
+        pool.devices[1].store_mut().disable_fault_injection();
+        assert!(pool.put_prepublication_data_batch(&batch).is_err());
+        assert_eq!(pool.next_placement_receipt_generation, 1);
+        sync_receipt_generation_high_water_devices(&mut pool.devices).unwrap();
+        drop(pool);
+        assert_invalid_options_reason_contains(
+            Pool::open(config, properties, &options),
             "markers conflict",
         );
         let _ = std::fs::remove_dir_all(&root);

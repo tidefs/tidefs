@@ -1,0 +1,74 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool Lia List.
+
+(* The members and admitted receipt inventory do not change while the
+   exclusive Pool owner publishes new marker copies. The marker authority
+   has been authenticated before this transition. `Some n` denotes a synced,
+   verified copy for that member and Pool; None provides no authority. *)
+Definition uniform (copies : list (option nat)) (n : nat) : Prop :=
+  copies <> nil /\ Forall (eq (Some n)) copies.
+Definition inventory_within (ceiling : nat) (receipts : list nat) : Prop :=
+  Forall (fun g => 0 < g /\ g <= ceiling) receipts.
+
+Inductive live_authority : Type :=
+  | Ready (ceiling : nat)
+  | Pending (old proposed : nat).
+
+Definition reservation_result old proposed writes_synced copies :=
+  if writes_synced && negb (Nat.eqb (length copies) 0)
+     && forallb (fun c => match c with Some n => n =? proposed | None => false end) copies
+  then Ready proposed else Pending old proposed.
+
+Definition may_stage state first count :=
+  match state with
+  | Ready ceiling => (0 <? first) && (0 <? count) && (first + count - 1 <=? ceiling)
+  | Pending _ _ => false
+  end.
+
+Lemma complete_reservation_verifies_every_copy old proposed synced copies :
+  reservation_result old proposed synced copies = Ready proposed ->
+  synced = true /\ uniform copies proposed.
+Proof.
+  unfold reservation_result, uniform.
+  destruct (_ && _) eqn:E; [intros _|discriminate].
+  apply andb_true_iff in E as [E H]; apply andb_true_iff in E as [Hs L].
+  split; [exact Hs|]. split.
+  - intro N. subst copies. discriminate.
+  - apply Forall_forall. intros c C. apply forallb_forall with (x:=c) in H; [|exact C].
+    destruct c as [n|]; [|discriminate]. apply Nat.eqb_eq in H. now subst n.
+Qed.
+
+Theorem same_roster_extension_keeps_inventory old proposed synced copies receipts :
+  old <= proposed -> inventory_within old receipts ->
+  reservation_result old proposed synced copies = Ready proposed ->
+  uniform copies proposed /\ inventory_within proposed receipts.
+Proof.
+  intros Bound Prior ReadyResult; split.
+  - now apply complete_reservation_verifies_every_copy in ReadyResult as [_ ?].
+  - unfold inventory_within in *. rewrite Forall_forall in *. intros g G.
+    specialize (Prior g G). lia.
+Qed.
+
+Theorem pending_reservation_never_stages old proposed first count :
+  may_stage (Pending old proposed) first count = false.
+Proof. reflexivity. Qed.
+
+Theorem allocated_batch_fits ceiling first count index :
+  may_stage (Ready ceiling) first count = true -> index < count ->
+  0 < first + index /\ first + index <= ceiling.
+Proof.
+  cbn [may_stage]. intros E I. apply andb_true_iff in E as [E Max].
+  apply andb_true_iff in E as [First Count]. apply Nat.ltb_lt in First, Count.
+  apply Nat.leb_le in Max. lia.
+Qed.
+
+(* No writable reopen obtains authority by choosing one marker from a split
+   roster, even if both values are individually well-formed. Open still has
+   to independently validate the inventory against the converged ceiling. *)
+Theorem split_reservation_refuses_writable_reopen old proposed copies :
+  old <> proposed -> In (Some old) copies -> In (Some proposed) copies ->
+  forall n, ~ uniform copies n.
+Proof.
+  unfold uniform. intros Different Old New n [_ E]. rewrite Forall_forall in E.
+  pose proof (E _ Old); pose proof (E _ New); congruence.
+Qed.

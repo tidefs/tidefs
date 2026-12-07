@@ -87,10 +87,18 @@ boundaries so a burst of small closes does not require one device barrier per
 file. Keep dirty data visible and ordered, surface writeback failures, and
 preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
-flush, or physical reuse. This also covers live receipt-ceiling extension
-for placement batches: the existing single-object path already verifies all
-new marker copies under the same owner without rescanning the unchanged
-inventory. Keep full validation at import, recovery and topology transitions.
+flush, or physical reuse. Also reduce redundant authenticated filesystem
+content lookups during healthy pressure commits. This concerns content
+references in the mounted filesystem successor manifest, not generic Pool root
+publication, cold import, or the named-volume path.
+
+Live batch reservations now extend the receipt ceiling through the same sync
+and exact marker readback used by immediate writes, without scanning the
+unchanged inventory. Import and topology changes still validate inventory.
+The receipt-ceiling model checks the monotone bound and partial-marker refusal;
+the Pool fault test refuses staged payload and writable reopen on a split
+roster. A mounted 4,096-file Linux archive slice matched all modes, targets,
+and bytes after the file and directory fsyncs, owner kill, and fresh mount.
 
 The buffered patch path now seals changed chunks and their file manifest in
 the same verified Pool append batch. In 32 mounted 4 KiB writes, every close
