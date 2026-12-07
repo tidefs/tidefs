@@ -249,6 +249,55 @@ impl Drop for VolumeExportPin {
     }
 }
 
+#[derive(Debug, Default)]
+struct VolumeReadPins {
+    next_id: u64,
+    roots: BTreeMap<u64, DatasetRootRef>,
+}
+
+/// A volume handle keeps its exact committed view, even after the catalog
+/// selects a different root. The read pin is independent of export exclusion.
+struct VolumeReadPin {
+    owner: Arc<Mutex<VolumeReadPins>>,
+    id: u64,
+}
+
+impl VolumeReadPin {
+    fn new(owner: &Arc<Mutex<VolumeReadPins>>, root: DatasetRootRef) -> Result<Self> {
+        let mut pins = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = pins.next_id;
+        pins.next_id = id.checked_add(1).ok_or(PoolRuntimeError::Bounds)?;
+        pins.roots.insert(id, root);
+        Ok(Self {
+            owner: Arc::clone(owner),
+            id,
+        })
+    }
+
+    fn advance(&mut self, root: DatasetRootRef) {
+        let mut pins = self
+            .owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *pins
+            .roots
+            .get_mut(&self.id)
+            .expect("an open handle owns its pin") = root;
+    }
+}
+
+impl Drop for VolumeReadPin {
+    fn drop(&mut self) {
+        self.owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .roots
+            .remove(&self.id);
+    }
+}
+
 /// Process-local monotonic deadline shared with an external writer authority.
 ///
 /// The authority source supplies the remaining validity after authenticating
@@ -440,6 +489,7 @@ pub struct PoolRuntime {
     external_mutation_deadline: Option<ExternalMutationDeadline>,
     last_volume_reclaim: VolumeReclaimOutcome,
     active_volume_exports: Arc<ActiveVolumeExports>,
+    volume_read_pins: Arc<Mutex<VolumeReadPins>>,
     pending_payload: Arc<PendingPayload>,
     canonical_root_len: u64,
 }
@@ -482,6 +532,7 @@ impl PoolRuntime {
             external_mutation_deadline: None,
             last_volume_reclaim: VolumeReclaimOutcome::default(),
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
+            volume_read_pins: Arc::default(),
             pending_payload: Arc::default(),
         };
         runtime.root.catalog.validate_published_lineage()?;
@@ -1538,12 +1589,12 @@ impl PoolRuntime {
                 "pending metadata must publish before volume destroy",
             ));
         }
-        let volume = self.open_volume(path)?;
-        self.ensure_volume_not_exported(volume.dataset_id, "destroying the volume")?;
+        let dataset_id = self.open_volume(path)?.dataset_id;
+        self.ensure_volume_not_exported(dataset_id, "destroying the volume")?;
         if self
             .list_volume_snapshots()?
             .iter()
-            .any(|snapshot| snapshot.source_dataset_id == volume.dataset_id)
+            .any(|snapshot| snapshot.source_dataset_id == dataset_id)
         {
             return Err(PoolRuntimeError::InvalidVolume(
                 "volume has snapshots; destroy them before destroying the volume",
@@ -1552,17 +1603,17 @@ impl PoolRuntime {
         let released_reference = *self
             .root
             .dataset_roots
-            .get(&volume.dataset_id)
-            .ok_or(PoolRuntimeError::MissingRoot(volume.dataset_id))?;
+            .get(&dataset_id)
+            .ok_or(PoolRuntimeError::MissingRoot(dataset_id))?;
         let mut next = self.root.clone();
         next.catalog.destroy(path)?;
-        next.dataset_roots.remove(&volume.dataset_id);
+        next.dataset_roots.remove(&dataset_id);
         next.generation = next_generation(next.generation)?;
         let candidate_objects = self.stage_volume_reclaim(released_reference, &mut next)?;
         self.publish_root(next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeDestroyResult {
-            dataset_id: volume.dataset_id,
+            dataset_id,
             reclaim,
         })
     }
@@ -1667,6 +1718,7 @@ impl PoolRuntime {
             dirty_ranges: BTreeMap::new(),
             range_append_bytes: 0,
             export_pin: None,
+            read_pin: VolumeReadPin::new(&self.volume_read_pins, reference)?,
             claim: PayloadClaim::new(&self.pending_payload),
         })
     }
@@ -1874,6 +1926,9 @@ impl PoolRuntime {
             outcome.handoff_error = Some(PoolRuntimeError::PublicationRequiresReopen.to_string());
             return outcome;
         }
+        if self.root.volume_reclaim_cursors.is_empty() {
+            return outcome;
+        }
         let protected: BTreeSet<_> = match canonical_root_object_keys_for(&self.pool, &self.root) {
             Ok(keys) => keys.into_iter().collect(),
             Err(error) => {
@@ -1881,9 +1936,17 @@ impl PoolRuntime {
                 return outcome;
             }
         };
+        let held = match self.detached_volume_read_keys(&protected) {
+            Ok(keys) => keys,
+            Err(error) => {
+                outcome.handoff_error = Some(error.to_string());
+                return outcome;
+            }
+        };
 
         let mut remaining = limit;
-        while let Some(cursor) = self.root.volume_reclaim_cursors.first().copied() {
+        let mut plan_index = 0;
+        while let Some(cursor) = self.root.volume_reclaim_cursors.get(plan_index).copied() {
             if cursor.next_index < cursor.candidate_count {
                 if remaining == 0 {
                     break;
@@ -1920,9 +1983,13 @@ impl PoolRuntime {
                 let mut advanced = 0usize;
                 let mut handed_off = 0usize;
                 for key in &plan[start..end] {
+                    remaining -= 1;
                     if protected.contains(key) {
                         advanced += 1;
                         continue;
+                    }
+                    if held.contains(key) {
+                        break;
                     }
                     match self.pool.delete(DeviceIoClass::Data, *key) {
                         Ok(_) => {
@@ -1936,11 +2003,14 @@ impl PoolRuntime {
                     }
                 }
                 if advanced == 0 {
-                    break;
+                    if outcome.handoff_error.is_some() {
+                        break;
+                    }
+                    plan_index += 1;
+                    continue;
                 }
                 outcome.handed_off_objects =
                     outcome.handed_off_objects.saturating_add(handed_off as u64);
-                remaining = remaining.saturating_sub(advanced);
                 let mut next = self.root.clone();
                 next.generation = match next_generation(next.generation) {
                     Ok(generation) => generation,
@@ -1949,14 +2019,19 @@ impl PoolRuntime {
                         break;
                     }
                 };
-                next.volume_reclaim_cursors[0].next_index =
+                next.volume_reclaim_cursors[plan_index].next_index =
                     cursor.next_index.saturating_add(advanced as u64);
                 if let Err(error) = self.publish_root(next) {
                     outcome.handoff_error = Some(error.to_string());
                     break;
                 }
-                if advanced < end.saturating_sub(start) {
+                if outcome.handoff_error.is_some() {
                     break;
+                }
+                if advanced < end - start {
+                    // This plan still owns the parked key. Another plan can
+                    // make progress without waiting for this handle to close.
+                    plan_index += 1;
                 }
                 continue;
             }
@@ -1980,7 +2055,7 @@ impl PoolRuntime {
                     break;
                 }
             };
-            next.volume_reclaim_cursors.remove(0);
+            next.volume_reclaim_cursors.remove(plan_index);
             if let Err(error) = self.publish_root(next) {
                 outcome.handoff_error = Some(error.to_string());
                 break;
@@ -1990,6 +2065,34 @@ impl PoolRuntime {
         outcome.pending_objects = self.pending_volume_reclaim_objects();
         outcome.pending_plans = self.root.volume_reclaim_cursors.len() as u64;
         outcome
+    }
+
+    fn detached_volume_read_keys(
+        &self,
+        protected: &BTreeSet<ObjectKey>,
+    ) -> Result<BTreeSet<ObjectKey>> {
+        // The caller holds exclusive runtime authority. Since handles open
+        // and advance their pins only through that owner, a concurrent drop
+        // can only make this snapshot more conservative.
+        let roots: Vec<_> = self
+            .volume_read_pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .roots
+            .values()
+            .copied()
+            .filter(|root| !protected.contains(&root.object_key))
+            .collect();
+        let mut held = BTreeSet::new();
+        for root in roots {
+            if held.insert(root.object_key) {
+                let volume = decode_volume_root(&load_immutable_object(&self.pool, root)?)?;
+                visit_volume_root_object_keys(&self.pool, &volume, &mut |key| {
+                    held.insert(key);
+                })?;
+            }
+        }
+        Ok(held)
     }
 
     fn stage_immutable_dependencies(&mut self, entries: &[(ObjectKey, &[u8])]) -> Result<()> {
@@ -2371,6 +2474,7 @@ pub struct PoolVolume {
     dirty_ranges: BTreeMap<u64, volume_ranges::DirtyLeaf>,
     range_append_bytes: u64,
     export_pin: Option<VolumeExportPin>,
+    read_pin: VolumeReadPin,
     claim: PayloadClaim,
 }
 
@@ -2391,6 +2495,7 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<Vec<u8>> {
+        self.claim.check_owner(runtime, self.dataset_id)?;
         self.check_range(start_block, block_count)?;
         let block_size = usize::try_from(self.root.geometry.block_size_bytes)
             .map_err(|_| PoolRuntimeError::Bounds)?;
@@ -2735,6 +2840,7 @@ impl PoolVolume {
         }
         self.root = next_root;
         self.committed_reference = reference;
+        self.read_pin.advance(reference);
         self.dirty_ranges.clear();
         self.range_append_bytes = 0;
         self.claim.clear();
@@ -4401,6 +4507,10 @@ mod tests {
             successor.read_blocks(&reopened, 0, 1).unwrap(),
             vec![0; 4096]
         );
+        assert!(matches!(
+            predecessor.read_blocks(&reopened, 0, 1),
+            Err(PoolRuntimeError::StaleVolumeHandle(_))
+        ));
 
         drop(predecessor);
         drop(successor);
@@ -4925,6 +5035,7 @@ mod tests {
         next.generation = next_generation(next.generation).unwrap();
         let candidates = volume_reclaim_candidates(&owner.pool, released_reference, &next).unwrap();
 
+        drop(volume);
         let result = owner.destroy_volume("vol").unwrap();
         assert_eq!(result.reclaim.candidate_objects, candidates.len() as u64);
         assert_eq!(result.reclaim.handed_off_objects, candidates.len() as u64);
@@ -5691,6 +5802,36 @@ mod tests {
                 ..snapshot
             }]
         );
+    }
+
+    #[test]
+    fn released_volume_stays_readable_through_the_original_open_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "held", 43);
+        let mut handle = owner.open_volume("held").unwrap();
+        let payload = vec![0x71; 8192];
+        handle.write_blocks(&owner, 0, &payload).unwrap();
+        handle.flush(&mut owner).unwrap();
+
+        let removed = owner.destroy_volume("held").unwrap();
+        assert!(!owner.dataset_catalog().contains("held"));
+        assert_eq!(handle.read_blocks(&owner, 0, 2).unwrap(), payload);
+        assert!(removed.reclaim.pending_objects > 0);
+        assert!(removed.reclaim.handoff_error.is_none());
+
+        create_volume(&mut owner, "unrelated", 44);
+        let unrelated = owner.destroy_volume("unrelated").unwrap();
+        assert_eq!(unrelated.reclaim.pending_plans, 1);
+        assert!(unrelated.reclaim.handed_off_objects > 0);
+        assert_eq!(handle.read_blocks(&owner, 0, 2).unwrap(), payload);
+
+        drop(handle);
+        let resumed = owner.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+        assert!(resumed.handed_off_objects > 0);
+        assert_eq!(resumed.pending_objects, 0);
+        assert_eq!(resumed.pending_plans, 0);
+        assert!(resumed.handoff_error.is_none());
     }
 
     #[test]
