@@ -755,6 +755,9 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the mock-only shard dispatcher from
+`tidefs-placement-runtime`. Keep the separate placement dispatch path.
+
 Removed the unused bandwidth throttle from `tidefs-placement-runtime`.
 Placement budgets and recovery throttles are unchanged.
 
