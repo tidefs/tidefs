@@ -885,11 +885,15 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-13 current model mappings cover selected observations; the remaining rows
+14 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
-Next extend the sparse write/truncate family (`generic/014`) and check
-observable byte preservation, zero fill, EOF and refusal on real carriers.
+The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
+fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
+companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
+passed separately. This was not a full upstream runner verdict or a native
+K7 result. Those checks, crash/reopen coverage for the sparse family, and
+the remaining rows stay open.
 The proof gate now compares extracted OCaml using token boundaries, so line
 wrapping no longer masks whether the downstream oracle checks run. The full
 gate passed on Rocq 9.3 with OCaml 4.14 host controls; this is not a mounted

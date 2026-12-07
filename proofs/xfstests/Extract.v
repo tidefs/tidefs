@@ -32,3 +32,6 @@ Require Import Collapse.
 Extraction "collapse_oracle.ml" Collapse.plan Collapse.tag Collapse.expected Collapse.matches.
 Require Import FsStress.
 Extraction "fsstress_oracle.ml" FsStress.row FsStress.accepts.
+Require Import SparseTruncate.
+Extraction "sparse_truncate.ml" SparseTruncate.empty SparseTruncate.eof
+  SparseTruncate.step SparseTruncate.match_byte.

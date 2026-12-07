@@ -27,6 +27,7 @@ MODELS = {
     "generic/011": "DirStress.v",
     "generic/012": "Collapse.v",
     "generic/013": "FsStress.v",
+    "generic/014": "SparseTruncate.v",
 }
 
 

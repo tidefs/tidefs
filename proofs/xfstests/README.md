@@ -1,10 +1,9 @@
 # xfstests observation models
 
-This directory covers the thirteen default upstream rows (`generic/001`–`013`)
-selected by the FUSE and K7 VFS guests. Each model covers the observations named
-below, not all behavior of the filesystem calls in the row. `RowRun.v` checks
-which single upstream attempt a guest can credit. A custom row outside this
-list has no row-specific model here.
+This directory models selected observations for the thirteen default upstream
+rows (`generic/001`–`013`) and the optional `generic/014`. No mapping covers
+all filesystem behavior in its row. `RowRun.v` checks which single upstream
+attempt a guest can credit.
 
 ## Whole-suite inventory
 
@@ -39,13 +38,34 @@ gate and are reported as unresolved; this does not change their guest
 selection. `kmod-xfstests-smoke` tests two internal authority/mount labels,
 not upstream rows.
 
-The TSV maps **13 rows to observation models** and leaves **1,877 unmapped**.
+The TSV maps **14 rows to observation models** and leaves **1,876 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
 is shared, then connect each row's observed success, refusal and recovery
 conditions to the relevant properties. Keep mounted evidence separate for
 each carrier and do not infer it from static admission.
+
+## Sparse write and truncate (`generic/014`)
+
+The pinned row runs 10,000 seek/write/truncate iterations on one file and
+checks completion. It does not read back the bytes. `SparseTruncate.v` models
+one live, open regular file. It proves exact EOF, prefix preservation,
+zero-filled holes and growth, and that discarded bytes stay zero through an
+arbitrary sequence of writes and resizes unless a committed write covers
+them. A refused resize, or an empty committed write prefix, leaves the model
+unchanged. The model takes the committed write prefix and truncate outcome as
+inputs; it does not decide which errors to return.
+
+The extracted observer checks bytes, EOF, cursor preservation across truncate,
+and descriptor identity after each operation in a separate deterministic
+companion schedule. It tries a refused truncate through a read-only descriptor
+and checks the already-open writable descriptor again. `check.sh` runs this
+companion on the host control filesystem, or with `--observe` on the supplied
+mount. It checks logical bytes, not block placement, partial-write error
+selection, crash durability or recovery. It is not the upstream runner.
+
+## Default row observers
 
 For `001`, `002`, and `004`, the patched upstream row runs an additional
 observer in a fresh directory under its own `TEST_DIR`, before teardown. Its
