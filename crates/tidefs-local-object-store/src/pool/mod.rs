@@ -7573,6 +7573,63 @@ impl Pool {
         Ok(())
     }
 
+    /// Preflight the planned physical records against each member's append
+    /// tail. Unpublished user data must leave a small separate budget for
+    /// metadata, rollback records and close. This is a containment reserve
+    /// for append-only members, not usable space or a TXG reservation.
+    fn preflight_data_batch_append_space<'a>(
+        &self,
+        authority_indices: &[usize],
+        placements: impl Iterator<Item = &'a PlacementReceipt>,
+    ) -> Result<()> {
+        let limits = authority_indices
+            .iter()
+            .filter_map(|&idx| {
+                let (capacity, remaining) =
+                    self.devices[idx].store().pool_member_append_capacity()?;
+                let reserve = (capacity / 32).min(8 * 1024 * 1024);
+                Some((idx, remaining.saturating_sub(reserve)))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if limits.is_empty() {
+            return Ok(());
+        }
+        let mut data_bytes = BTreeMap::<usize, u64>::new();
+        let mut receipt_bytes = 0_u64;
+        for placement in placements {
+            let receipt_payload_len = placement.encode()?.len() as u64;
+            receipt_bytes = receipt_bytes
+                .checked_add(LocalObjectStore::checked_record_total_len_u64(
+                    receipt_payload_len,
+                ))
+                .ok_or(StoreError::NoSpace)?;
+            let data_len = match placement.policy {
+                PoolRedundancyPolicy::Replicated { .. } => placement.payload_len,
+                PoolRedundancyPolicy::Erasure { data_shards, .. } => placement
+                    .payload_len
+                    .div_ceil(u64::from(data_shards))
+                    .max(1),
+            };
+            let record_len = LocalObjectStore::checked_record_total_len_u64(data_len);
+            for target in &placement.targets {
+                let idx =
+                    self.resolve_receipt_target(target)
+                        .ok_or(StoreError::InvalidOptions {
+                            reason: "batch append preflight references unavailable device",
+                        })?;
+                let member = data_bytes.entry(idx).or_default();
+                *member = member.checked_add(record_len).ok_or(StoreError::NoSpace)?;
+            }
+        }
+        for (idx, remaining) in limits {
+            if receipt_bytes.saturating_add(data_bytes.get(&idx).copied().unwrap_or(0)) > remaining
+            {
+                return Err(StoreError::NoSpace);
+            }
+        }
+        Ok(())
+    }
+
     fn put_prepublication_batch_with_receipts(
         &mut self,
         class: IoClass,
@@ -7684,6 +7741,12 @@ impl Pool {
         }
         let mut newly_staged = BTreeSet::new();
         if !absent.is_empty() {
+            if class == IoClass::Data {
+                self.preflight_data_batch_append_space(
+                    &authority_indices,
+                    absent.iter().map(|(_, _, _, placement)| placement),
+                )?;
+            }
             self.reserve_placement_receipt_generations(absent.len())?;
             for &idx in &authority_indices {
                 self.devices[idx].begin_prepublication_append_batch();
@@ -23620,6 +23683,43 @@ mod tests {
         );
         drop(pool);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn full_raw_member_refuses_entire_data_batch_before_appending() {
+        let root = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(root.path());
+        let properties = PoolProperties::default();
+        let options = test_options();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let guard = ObjectKey::from_name(b"guard");
+        pool.put_prepublication_data_batch(&[(guard, b"acknowledged".to_vec())])
+            .unwrap();
+        let paths: Vec<_> = config.devices.iter().map(|member| &member.path).collect();
+        let before: Vec<_> = paths
+            .iter()
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        let generations = pool.next_placement_receipt_generation;
+        let batch: Vec<_> = (0_u8..32)
+            .map(|index| (ObjectKey::from_name(&[index]), vec![index; 128 * 1024]))
+            .collect();
+
+        assert!(matches!(
+            pool.put_prepublication_data_batch(&batch),
+            Err(StoreError::NoSpace)
+        ));
+        assert_eq!(pool.next_placement_receipt_generation, generations);
+        for (path, image) in paths.iter().zip(before) {
+            assert_eq!(std::fs::read(path).unwrap(), image);
+        }
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            reopened.get(IoClass::Data, guard).unwrap().as_deref(),
+            Some(&b"acknowledged"[..])
+        );
+        assert!(reopened.get(IoClass::Data, batch[0].0).unwrap().is_none());
     }
 
     #[test]

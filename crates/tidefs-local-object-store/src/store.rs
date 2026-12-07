@@ -739,6 +739,8 @@ pub struct LocalObjectStore {
     /// a directory of segment files. Segment files are not created;
     /// all I/O goes through current_file which points to the block device.
     pub(crate) block_device_mode: bool,
+    // Set on identity-validated Pool opens, before the live writer guard is installed.
+    pool_bound_block_member: bool,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -2438,6 +2440,7 @@ impl LocalObjectStore {
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
             block_device_mode: true,
+            pool_bound_block_member: expected_identity.is_some(),
         };
 
         // Block/regular-file devices persist reclaim authority as named
@@ -2790,6 +2793,7 @@ impl LocalObjectStore {
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
             block_device_mode: false,
+            pool_bound_block_member: false,
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
             if payload.len() != 8 {
@@ -3426,6 +3430,26 @@ impl LocalObjectStore {
         self.options
             .segment_count
             .saturating_mul(self.options.max_segment_bytes)
+    }
+
+    fn requires_append_only_raw_member(&self) -> bool {
+        self.pool_bound_block_member
+            || (self.block_device_mode && self.pool_raw_mutation_allowed.is_some())
+    }
+
+    /// Observed contiguous space in the current Pool member append range.
+    /// A forgotten, superseded or tombstoned record does not enlarge it.
+    pub(crate) fn pool_member_append_capacity(&self) -> Option<(u64, u64)> {
+        self.requires_append_only_raw_member().then(|| {
+            let end = self.capacity_bytes();
+            let remaining = end
+                .saturating_sub(self.current_offset)
+                .saturating_sub(RECORD_HEADER_LEN_U64);
+            (
+                end.saturating_sub(Self::block_device_data_start()),
+                remaining,
+            )
+        })
     }
 
     /// Maximum size of a single segment file in bytes.
@@ -8123,6 +8147,7 @@ impl LocalObjectStore {
         ) {
             Err(StoreError::NoSpace)
                 if self.block_device_mode
+                    && !self.requires_append_only_raw_member()
                     && !is_strict_pool_authority_key(key)
                     && !self.dead_object_reclaim_queue_dirty
                     && !self.reclaim_receipts_dirty
@@ -8339,6 +8364,12 @@ impl LocalObjectStore {
     ) -> Result<()> {
         debug_assert!(self.block_device_mode);
         self.ensure_writable("compact_block_device_locations")?;
+        if self.requires_append_only_raw_member() {
+            // Pool recovery still admits the old root and its placements.
+            // A whole-prefix rewrite destroys those allocations before any
+            // durable successor can select replacements.
+            return Err(StoreError::NoSpace);
+        }
 
         let mut desired_live_locations = BTreeMap::new();
         let mut retained_location_set = BTreeSet::new();
@@ -8758,6 +8789,10 @@ impl LocalObjectStore {
             return Ok(());
         }
 
+        if self.requires_append_only_raw_member() {
+            return Err(StoreError::NoSpace);
+        }
+
         // Retain pending dead-object lifetimes while named receipt or pin
         // authority recovers append space. Dead-object entry deltas preflight
         // their own constant-sized records through the focused helper.
@@ -8813,6 +8848,10 @@ impl LocalObjectStore {
             return Ok(());
         }
 
+        if self.requires_append_only_raw_member() {
+            return Err(StoreError::NoSpace);
+        }
+
         // Compaction must retain both the last durable queue and the current
         // in-memory candidate. The latter can contain a newly installed row
         // whose per-entry record has not been appended yet.
@@ -8842,7 +8881,7 @@ impl LocalObjectStore {
 
     /// Compute total record length from payload_len
     /// (header + payload + footer + trailer).
-    fn checked_record_total_len_u64(payload_len: u64) -> u64 {
+    pub(crate) fn checked_record_total_len_u64(payload_len: u64) -> u64 {
         payload_len
             .saturating_add(RECORD_HEADER_LEN_U64)
             .saturating_add(RECORD_FOOTER_LEN_U64)
@@ -12030,6 +12069,42 @@ mod block_device_open_tests {
         let reopened = LocalObjectStore::open_block_device(&image, block_options(record_bytes))
             .expect("reopen block image");
         assert_eq!(reopened.get(key).expect("get reopened"), Some(latest));
+    }
+
+    #[test]
+    fn pool_member_full_append_preserves_committed_locations() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let options = block_options(128 * 1024);
+        let payload_len = options.max_object_bytes() as usize;
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image,
+            options.clone(),
+            block_test_identity(),
+        )
+        .unwrap();
+        let key = ObjectKey::from_name(b"pool-member/overwrite");
+        let mut latest = None;
+        for i in 0..16_u8 {
+            let payload = vec![i; payload_len];
+            let before = std::fs::read(&image).unwrap();
+            let append_offset = store.current_offset;
+            match store.put(key, &payload) {
+                Ok(_) => latest = Some(payload),
+                Err(StoreError::NoSpace) => {
+                    assert!(latest.is_some());
+                    assert_eq!(store.current_offset, append_offset);
+                    assert_eq!(std::fs::read(&image).unwrap(), before);
+                    assert_eq!(store.get(key).unwrap(), latest);
+                    drop(store);
+                    let reopened = LocalObjectStore::open_block_device(&image, options).unwrap();
+                    assert_eq!(reopened.get(key).unwrap(), latest);
+                    return;
+                }
+                Err(error) => panic!("expected append or ENOSPC, got {error}"),
+            }
+        }
+        panic!("append never reached ENOSPC; the member may have rewritten its live prefix");
     }
 
     #[test]
