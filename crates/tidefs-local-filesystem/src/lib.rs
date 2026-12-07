@@ -18810,6 +18810,45 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn healthy_mounted_commit_leaves_unprocessed_reclaim_durable() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.set_auto_commit(false).unwrap();
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.write_file("/keep", 0, &[0x33; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        {
+            let mut queue = fs.reclaim_queue.lock().unwrap();
+            for i in 0..MOUNTED_RECLAIM_DEBT_THRESHOLD {
+                let key = ObjectKey::from_name(format!("bounded-absent-{i}").as_bytes());
+                queue.insert(ReclaimQueueEntry::new(
+                    ReclaimObjectKey(*key.as_bytes()),
+                    -1,
+                    QueueFamily::Extent,
+                ));
+            }
+        }
+        fs.write_file("/keep", 0, &[0x44; 4096]).unwrap();
+        let before = fs.reclaim_stats();
+        fs.sync_all().unwrap();
+        let after = fs.reclaim_stats();
+        assert_eq!(
+            after.total_reclaim_entries_drained - before.total_reclaim_entries_drained,
+            MOUNTED_RECLAIM_COMMIT_SLICE as u64,
+        );
+        let persisted =
+            load_filesystem_reclaim_queue(fs.store.pool(), fs.object_keyspace()).unwrap();
+        assert_eq!(
+            persisted.entries(),
+            fs.reclaim_queue.lock().unwrap().entries()
+        );
+        assert!(persisted.len() >= MOUNTED_RECLAIM_DEBT_THRESHOLD - MOUNTED_RECLAIM_COMMIT_SLICE);
+        assert_eq!(fs.read_file("/keep").unwrap(), vec![0x44; 4096]);
+    }
+
+    #[test]
     fn mounted_idle_reclaim_reports_fault_and_requires_reopen() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
