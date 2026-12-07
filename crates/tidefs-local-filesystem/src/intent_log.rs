@@ -2769,6 +2769,7 @@ impl ReplayBatcher {
                     #[cfg(feature = "quorum-write")]
                     quorum_store: None,
                     compression_policy: &compression_policy,
+                    workers: None,
                 },
             )?;
 

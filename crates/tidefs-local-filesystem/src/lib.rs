@@ -2047,6 +2047,7 @@ pub struct PoolDatasetOwner {
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
     secondary_mountpoints: BTreeMap<[u8; 16], String>,
     idle_reclaim: bool,
+    write_chunk_workers: content::WriteChunkWorkers,
 }
 
 /// Membership through a set of exact, immutable, canonical roots. Never
@@ -5174,6 +5175,7 @@ impl PoolDatasetOwner {
             store,
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
+            write_chunk_workers: content::WriteChunkWorkers::default(),
             secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
         };
@@ -10079,6 +10081,7 @@ impl PoolDatasetOwner {
                     #[cfg(feature = "quorum-write")]
                     quorum_store: self.filesystem.quorum_store.as_mut(),
                     compression_policy: &self.filesystem.content_compression_policy,
+                    workers: Some(&self.write_chunk_workers),
                 })?
             };
             self.rewrite_side_state_after_content_write(

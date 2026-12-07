@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
-use std::sync::{LazyLock, Mutex};
+use std::sync::OnceLock;
 use std::vec;
 
 use rayon::prelude::*;
@@ -367,6 +367,7 @@ pub(crate) struct WriteChunkedContentPatchBatch<'a, S: ContentWriteStore> {
     #[cfg(feature = "quorum-write")]
     pub quorum_store: Option<&'a mut tidefs_quorum_write_runtime::QuorumObjectStore>,
     pub compression_policy: &'a ContentCompressionPolicy,
+    pub workers: Option<&'a WriteChunkWorkers>,
 }
 
 pub(crate) struct PunchHoleContent<'a, S: ContentWriteStore> {
@@ -2004,25 +2005,26 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     )
 }
 
-// A busy write pool never queues another file: that caller can use the
-// existing inline path. Read, scrub and maintenance work do not submit here.
-struct WriteChunkWorkers {
-    admission: Mutex<()>,
-    pool: rayon::ThreadPool,
-}
+// Owned by the imported Pool, not by each dataset. A caller already holds
+// the shared owner, so at most one complete image per Pool enters this lane.
+#[derive(Debug, Default)]
+pub(crate) struct WriteChunkWorkers(OnceLock<Option<rayon::ThreadPool>>);
 
-static WRITE_CHUNK_WORKERS: LazyLock<Option<WriteChunkWorkers>> = LazyLock::new(|| {
-    let threads = std::thread::available_parallelism().ok()?.get().min(4);
-    if threads < 2 {
-        return None;
+impl WriteChunkWorkers {
+    fn pool(&self) -> Option<&rayon::ThreadPool> {
+        self.0.get_or_init(|| {
+            let threads = std::thread::available_parallelism().ok()?.get().min(4);
+            if threads < 2 {
+                return None;
+            }
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|id| format!("tidefs-write-{id}"))
+                .build()
+                .ok()
+        }).as_ref()
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|id| format!("tidefs-write-{id}"))
-        .build()
-        .ok()?;
-    Some(WriteChunkWorkers { admission: Mutex::new(()), pool })
-});
+}
 
 type ChunkPayload = (ObjectKey, Vec<u8>);
 type ChunkDescriptor = (u64, u32, IntegrityDigest64);
@@ -2586,6 +2588,7 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
         #[cfg(feature = "quorum-write")]
         quorum_store,
         compression_policy,
+        workers,
     } = request;
     let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
     if allow_holes {
@@ -2602,27 +2605,22 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
                 && patch.bytes.len() as u64 == new_record.size
                 && patch.bytes.len() >= (4 * chunk_size).max(512 * 1024)
             {
-                if let Some(workers) = WRITE_CHUNK_WORKERS.as_ref() {
-                    let prepared = workers.admission.try_lock().ok().map(|_admitted| {
-                        workers.pool.install(|| {
-                            prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
-                        })
-                    });
-                    if let Some(prepared) = prepared {
-                        let (batch, descriptors) = prepared?;
-                        for _ in &batch {
-                            dedup_index.record_chunk_written();
-                        }
-                        return publish_sparse_patch_batch(
-                            store,
-                            new_record,
-                            BTreeMap::new(),
-                            batch,
-                            descriptors,
-                            #[cfg(feature = "quorum-write")]
-                            None,
-                        );
+                if let Some(pool) = workers.and_then(WriteChunkWorkers::pool) {
+                    let (batch, descriptors) = pool.install(|| {
+                        prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
+                    })?;
+                    for _ in &batch {
+                        dedup_index.record_chunk_written();
                     }
+                    return publish_sparse_patch_batch(
+                        store,
+                        new_record,
+                        BTreeMap::new(),
+                        batch,
+                        descriptors,
+                        #[cfg(feature = "quorum-write")]
+                        None,
+                    );
                 }
             }
         }
