@@ -116,6 +116,7 @@ def main(executable, suite=None):
         fixture = root/'fixture'; fixture.mkdir(); trace = root/'012.collapse'
         expected = ['fuse','s8',str(fixture)]
         if suite:
+            (src/'tidefs-xfs-io').symlink_to(Path(suite).resolve()/'src/tidefs-xfs-io')
             common = root/'common'; common.mkdir()
             (common/'preamble').write_text('_begin_fstest() { :; }; _supported_fs() { :; }; _require_test() { :; }; _require_xfs_io_command() { :; }; _check_test_fs() { :; }\n')
             (common/'filter').touch(); (common/'punch').write_text('_test_generic_punch() { :; }\n')
@@ -123,7 +124,7 @@ def main(executable, suite=None):
             key = root/'identity'; key.unlink(missing_ok=True)
             key.with_suffix('.called').unlink(missing_ok=True)
             env = dict(os.environ, mode=mode, identity=str(key), PYTHONDONTWRITEBYTECODE='1',
-                       here=str(root), XFS_IO_PROG=str(adapter), FSTYP='fuse', TEST_DEV='s8', TEST_DIR=str(fixture),
+                       here=str(root), XFS_IO_PROG=str(adapter)+' -F -i', FSTYP='fuse', TEST_DEV='s8', TEST_DIR=str(fixture),
                        seqres=str(root/'012'), TIDEFS_CAPTURE_COLLAPSE='1', packaged=str(int(suite is not None)))
             want = mode not in ('wrong-mount','replace','missing-call','wrong-operation','foreign-call')
             if suite:
@@ -172,6 +173,9 @@ def main(executable, suite=None):
     print('generic/012: 14 tagged image pairs; refused reservation rejected despite matching bytes; missing or misattributed calls inconclusive')
 
 if __name__ == '__main__':
+    if os.environ.get('packaged') == '1' and sys.argv[1] not in ('--trace','--launch'):
+        assert sys.argv[1:3] == ['-F','-i']
+        del sys.argv[1:3]
     if sys.argv[1] == '-c':
         byte_io(sys.argv[2],sys.argv[3])
     elif sys.argv[1] == '--trace':

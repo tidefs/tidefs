@@ -34,6 +34,7 @@ def capture_replay(checker, suite):
         (common/'punch').symlink_to(suite/'common/punch')
         (common/'preamble').write_text('_begin_fstest() { :; }; _require_test() { :; }; _require_xfs_io_command() { :; }; _fail() { exit 1; }\n')
         (common/'filter').write_text('_filter_xfs_io_unique() { cat; }\n')
+        (src/'tidefs-xfs-io').symlink_to(suite/'src/tidefs-xfs-io')
         (src/'tidefs-check-zerorange').symlink_to(checker)
         image_dir = w/'test'; image_dir.mkdir(); trace = w/'008.zerorange'
         def fixture(name, body):
@@ -56,8 +57,14 @@ runpy.run_path(os.environ['reader'], run_name='__main__')
         fixture('tidefs-strace', '''import os, sys
 from pathlib import Path
 args = sys.argv[sys.argv.index('--')+1:]
-assert args[0] == 'fixture-io'
-if args[1:] == ['-V']: sys.exit(0)
+os.environ['trace_note'] = sys.argv[sys.argv.index('-o')+1]
+os.execv(args[0], args)
+''')
+        fixture('fixture-io', '''import os, sys
+from pathlib import Path
+assert sys.argv[1:3] == ['-F', '-i']
+args = sys.argv[3:]
+if args == ['-V']: sys.exit(0)
 image, = Path(os.environ['TEST_DIR']).glob('008.*')
 assert args[-1] == '/proc/self/fd/8' and os.path.samestat(os.fstat(8), image.stat())
 commands = [args[i+1].split() for i,k in enumerate(args) if k == '-c']
@@ -68,11 +75,11 @@ with os.fdopen(8, 'r+b') as f:
             flag,pattern,off,length = fields; assert flag == '-S'; f.seek(int(off)); f.write(bytes([int(pattern,0)])*int(length))
         elif op == 'fzero':
             off,length = map(int,fields); f.seek(off); f.write(bytes(length))
-            Path(sys.argv[sys.argv.index('-o')+1]).write_text(f'fallocate(3<{image}>, FALLOC_FL_ZERO_RANGE, {off}, {length}) = 0\\n')
+            Path(os.environ['trace_note']).write_text(f'fallocate(3<{image}>, FALLOC_FL_ZERO_RANGE, {off}, {length}) = 0\\n')
         else: assert op == 'pread'
 ''')
         env = dict(os.environ, here=str(w), FSTYP='fuse', TEST_DEV='s8', TEST_DIR=str(image_dir),
-                   seqres=str(w/'008'), XFS_IO_PROG='fixture-io', TIDEFS_CAPTURE_ZERORANGE='1',
+                   seqres=str(w/'008'), XFS_IO_PROG=str(src/'fixture-io')+' -F -i', TIDEFS_CAPTURE_ZERORANGE='1',
                    reader=str(checker.parent/'mount_witness.py'), PYTHONDONTWRITEBYTECODE='1')
         for fault in ('0','36'):
             (w/'count').write_text('0')

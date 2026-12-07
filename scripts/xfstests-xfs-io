@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# Pinned common/rc appends -F and then -i to the path from common/config.
+# Give descriptor-aware observers one executable without evaluating shell text.
+tool=${TIDEFS_CAPTURE_XFS_IO:?missing upstream xfs_io command}
+case $tool in *' -i') tool=${tool% -i}; set -- -i "$@";; esac
+case $tool in *' -F') tool=${tool% -F}; set -- -F "$@";; esac
+exec "$tool" "$@"

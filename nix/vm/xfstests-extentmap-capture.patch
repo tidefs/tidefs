@@ -1,6 +1,6 @@
 --- a/tests/generic/009
 +++ b/tests/generic/009
-@@ -22,4 +22,71 @@
+@@ -22,4 +22,72 @@
  testfile=$TEST_DIR/009.$$
 
 +tidefs_map_filter=_filter_fiemap
@@ -15,7 +15,8 @@
 +    tidefs_io_note=$(mktemp "$tmp.fiemap-note.XXXXXX") || _fail "cannot create held-file observation"
 +    # Pipeline EOF follows the wrapper exit: the held-file observation is ready
 +    # before the filter appends it. The next pipeline cannot reuse it yet.
-+    tidefs_real_io=$XFS_IO_PROG
++    export TIDEFS_CAPTURE_XFS_IO="$XFS_IO_PROG"
++    tidefs_real_io="$here/src/tidefs-xfs-io"
 +    # Let the parent see a refused map even in case 17's three-stage pipe.
 +    # Other producer exits retain the upstream filter's original status.
 +    set -o pipefail
@@ -72,7 +73,7 @@
 +
  # Disable extent zeroing for ext4 as that change where holes are created
  if [ "$FSTYP" = "ext4" ]; then
-@@ -31,14 +98,24 @@
+@@ -31,14 +99,24 @@
 
  # Standard zero range tests
 -_test_generic_punch falloc fzero fzero fiemap _filter_fiemap $testfile

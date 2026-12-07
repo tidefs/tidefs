@@ -66,6 +66,7 @@
             '';
             postInstall = (old.postInstall or "") + ''
               helpers="$out/lib/xfstests/src"
+              install -m755 ${./scripts/xfstests-xfs-io} "$helpers/tidefs-xfs-io"
               bash ${./proofs/xfstests/test_nametest_writer.sh} "$helpers/nametest"
               cp ${./proofs/xfstests/copy_chain.ml} copy_chain.ml
               cp ${./proofs/xfstests/observe_copies.ml} observe_copies.ml
