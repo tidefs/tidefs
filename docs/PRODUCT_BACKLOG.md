@@ -777,6 +777,9 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the test-only Pool label writer from
+`tidefs-local-filesystem`. Keep the CLI's Pool creator and label format.
+
 Removed the unused stream multiplexer from `tidefs-transport`. The channel
 layer and active wire framing are unchanged.
 
