@@ -604,6 +604,51 @@ fn ops_mix_setattr_crash_recovery() {
     );
 }
 
+/// Dropping an unsynced symlink must not poison the allocator after recovery.
+#[test]
+fn uncommitted_symlink_does_not_poison_later_file_sync() {
+    let mut mount = MountHarness::new_or_fail("prepared symlink content recovery");
+    let sync_dir = |mount: &MountHarness| {
+        std::fs::File::open(mount.mount_path())
+            .and_then(|dir| dir.sync_all())
+            .expect("sync parent directory");
+    };
+    mount
+        .create_file("anchor", b"anchor bytes")
+        .expect("anchor");
+    mount.fsync_file("anchor").expect("sync anchor");
+    sync_dir(&mount);
+    mount
+        .symlink("anchor", "discarded")
+        .expect("create unsynced symlink");
+    mount
+        .crash_and_remount()
+        .expect("reopen after unsynced symlink");
+    assert_eq!(
+        mount.readlink("discarded").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    let replacement = patterned_bytes(2721, 13_317);
+    mount
+        .create_file("replacement", &replacement)
+        .expect("new file");
+    mount
+        .fsync_file("replacement")
+        .expect("sync new file after crash");
+    mount
+        .symlink("replacement", "committed")
+        .expect("new symlink");
+    sync_dir(&mount);
+    mount.crash_and_remount().expect("reopen after sync");
+    assert_eq!(mount.read_file("replacement").unwrap(), replacement);
+    assert_eq!(
+        mount.readlink("committed").unwrap(),
+        std::path::Path::new("replacement")
+    );
+    assert_eq!(mount.read_file("anchor").unwrap(), b"anchor bytes");
+}
+
 // ── test 9: crash recovery loop (5 cycles with mixed ops) ──────────────────
 
 /// Run 5 crash-recovery cycles, each performing a different mix of
