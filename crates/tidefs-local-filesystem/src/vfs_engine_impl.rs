@@ -6943,11 +6943,12 @@ impl VfsLocalFileSystem {
         if live.enforce_access_mode && !open_flags_allow_read(live.open_flags) {
             return Err(Errno::EBADF);
         }
-        let data = match self.fs.borrow().read_file_range_by_inode(
-            fh.inode_id,
-            offset,
-            size as usize,
-        ) {
+        let result = if live.open_flags & tidefs_posix_semantics::O_DIRECT != 0 {
+            self.fs.direct_member_read(fh.inode_id, offset, size as usize)
+        } else {
+            self.fs.borrow().read_file_range_by_inode(fh.inode_id, offset, size as usize)
+        };
+        let data = match result {
             Ok(data) => data,
             Err(err) => {
                 let errno = map_errno(&err);

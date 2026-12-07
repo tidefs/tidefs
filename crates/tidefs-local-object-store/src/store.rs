@@ -609,6 +609,55 @@ enum PutReplication<'a> {
     RawAuthority(&'a [u8]),
 }
 
+/// One borrowed raw member interval set. It cannot change index or placement,
+/// and holds the member file description through completion.
+pub(crate) struct RawReadLease {
+    current_file: File,
+    path: PathBuf,
+    data_end: u64,
+    in_flight: Arc<AtomicBool>,
+}
+
+pub(crate) struct LeasedRawRecord {
+    location: ObjectLocation,
+    checksum: Option<ObjectDigest>,
+}
+
+impl LeasedRawRecord {
+    pub(crate) fn stored_len(&self) -> u64 {
+        self.location.payload_len
+    }
+}
+
+impl RawReadLease {
+    pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Vec<u8>> {
+        let (payload, compression) = LocalObjectStore::read_raw_record(
+            &self.current_file,
+            &self.path,
+            self.data_end,
+            record.location,
+        )?;
+        let payload = LocalObjectStore::decode_location_payload(record.location, payload, compression)?;
+        if let Some(expected) = &record.checksum {
+            let domain = DomainTag::ReadVerify.derive_key();
+            if !expected.verify(&payload, &domain) {
+                return Err(StoreError::ObjectChecksumMismatch {
+                    key: record.location.key,
+                    expected: *expected,
+                    actual: ObjectDigest::compute(&payload, &domain),
+                });
+            }
+        }
+        Ok(payload)
+    }
+}
+
+impl Drop for RawReadLease {
+    fn drop(&mut self) {
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Debug)]
 pub struct LocalObjectStore {
     root: PathBuf,
@@ -760,6 +809,7 @@ pub struct LocalObjectStore {
     raw_span: Option<raw_span::Active>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<u64>,
+    raw_read_in_flight: Arc<AtomicBool>,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -2563,6 +2613,7 @@ impl LocalObjectStore {
             raw_span: expected_identity.map(|_| active),
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
+            raw_read_in_flight: Arc::new(AtomicBool::new(false)),
         };
 
         // Block/regular-file devices persist reclaim authority as named
@@ -2919,6 +2970,7 @@ impl LocalObjectStore {
             raw_span: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
+            raw_read_in_flight: Arc::new(AtomicBool::new(false)),
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
             if payload.len() != 8 {
@@ -8401,11 +8453,48 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
+    pub(crate) fn lease_raw_read(&self) -> Result<Option<RawReadLease>> {
+        if !self.pool_bound_block_member
+            || self.raw_span.is_none()
+            || self.raw_span_transition_uncertain
+            || !self.replicas.is_empty()
+            || self.prepublication_append_start.is_some()
+        {
+            return Ok(None);
+        }
+        let Some(capacity) = self.block_device_capacity else {
+            return Ok(None);
+        };
+        if self.raw_read_in_flight.swap(true, Ordering::AcqRel) {
+            return Ok(None);
+        }
+        match self.current_file.try_clone() {
+            Ok(current_file) => Ok(Some(RawReadLease {
+                current_file,
+                path: self.root.clone(),
+                data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+                in_flight: Arc::clone(&self.raw_read_in_flight),
+            })),
+            Err(error) => {
+                self.raw_read_in_flight.store(false, Ordering::Release);
+                Err(io_error("retain raw member read handle", &self.root, error))
+            }
+        }
+    }
+
+    pub(crate) fn leased_raw_record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
+        Some(LeasedRawRecord {
+            location: self.index.get(&key).copied()?,
+            checksum: self.options.verify_read_checksums.then(|| self.checksums.get(&key).copied()).flatten(),
+        })
+    }
+
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
         !self.read_only
             && !self.raw_span_transition_uncertain
+            && !self.raw_read_in_flight.load(Ordering::Acquire)
             && self.supports_raw_retirement()
             && self.raw_checkpoint_attempt != Some(self.next_sequence)
             && self
@@ -8436,6 +8525,11 @@ impl LocalObjectStore {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok((0, 0));
         };
+        // A detached read has admitted exact offsets from this member. Only
+        // the checkpoint can reassign old PUT spans to a new append window.
+        if self.raw_read_in_flight.load(Ordering::Acquire) {
+            return Ok((0, 0));
+        }
         if self.prepublication_append_start.is_some()
             || self.prepublication_tail_verification_deferred
             || self.dead_object_reclaim_queue_dirty
@@ -9985,41 +10079,7 @@ impl LocalObjectStore {
                     return result;
                 }
             }
-            let mut header = [0_u8; RECORD_HEADER_LEN];
-            self.current_file
-                .read_exact_at(&mut header, location.record_offset)
-                .map_err(|source| io_error("read_exact_at header", path, source))?;
-
-            let record = decode_header(&header, location.segment_id, location.record_offset)?;
-            let range = checked_record_range(record, location.segment_id, location.record_offset)?;
-            if range.end_offset > data_end {
-                return Err(StoreError::CorruptHeader {
-                    segment_id: location.segment_id,
-                    offset: location.record_offset,
-                    reason: "record extends beyond the admitted data region",
-                });
-            }
-            let tail_len =
-                usize::try_from(range.end_offset - range.payload_offset).map_err(|_| {
-                    StoreError::PayloadTooLarge {
-                        len: record.payload_len,
-                        max: usize::MAX as u64,
-                    }
-                })?;
-            let mut tail = vec![0_u8; tail_len];
-            self.current_file
-                .read_exact_at(&mut tail, range.payload_offset)
-                .map_err(|source| io_error("read_exact_at record", path, source))?;
-            let mut tail = io::Cursor::new(tail);
-            let decoded = decode_stored_record_after_header(
-                &mut tail,
-                path,
-                location.segment_id,
-                location.record_offset,
-                data_end,
-                header,
-            )?;
-            return validate_location_record(location, decoded);
+            return Self::read_raw_record(&self.current_file, path, data_end, location);
         }
 
         let path = segment_path(&self.segments_dir, location.segment_id);
@@ -10082,6 +10142,56 @@ impl LocalObjectStore {
             )?;
             validate_location_record(location, decoded)
         })())
+    }
+
+    fn read_raw_record(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<(Vec<u8>, u8)> {
+        let mut header = [0_u8; RECORD_HEADER_LEN];
+        file
+            .read_exact_at(&mut header, location.record_offset)
+            .map_err(|source| io_error("read_exact_at header", path, source))?;
+
+        let record = decode_header(&header, location.segment_id, location.record_offset)?;
+        if record.payload_len != location.payload_len {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "record length differs from its indexed location",
+            });
+        }
+        let range = checked_record_range(record, location.segment_id, location.record_offset)?;
+        if range.end_offset > data_end {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "record extends beyond the admitted data region",
+            });
+        }
+        let tail_len =
+            usize::try_from(range.end_offset - range.payload_offset).map_err(|_| {
+                StoreError::PayloadTooLarge {
+                    len: record.payload_len,
+                    max: usize::MAX as u64,
+                }
+            })?;
+        let mut tail = vec![0_u8; tail_len];
+        file
+            .read_exact_at(&mut tail, range.payload_offset)
+            .map_err(|source| io_error("read_exact_at record", path, source))?;
+        let mut tail = io::Cursor::new(tail);
+        let decoded = decode_stored_record_after_header(
+            &mut tail,
+            path,
+            location.segment_id,
+            location.record_offset,
+            data_end,
+            header,
+        )?;
+        validate_location_record(location, decoded)
     }
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {

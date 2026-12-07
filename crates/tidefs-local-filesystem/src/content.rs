@@ -817,6 +817,79 @@ impl<'a> MountedContentReadAuthority<'a> {
     }
 }
 
+pub(crate) struct MemberReadPlan {
+    manifest: ContentManifestObject,
+    read: tidefs_local_object_store::pool::PreparedMemberReads,
+    offset: u64,
+    len: usize,
+}
+
+impl MemberReadPlan {
+    pub(crate) fn prepare(
+        reader: &MountedContentReadAuthority<'_>,
+        inode_id: InodeId,
+        record: &InodeRecord,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Self>> {
+        let len = record.size.saturating_sub(offset).min(len as u64) as usize;
+        if !(256 * 1024..=1024 * 1024).contains(&len) {
+            return Ok(None);
+        }
+        let ContentLayout::Chunked(mut manifest) = reader.read_layout(inode_id, record)? else {
+            return Ok(None);
+        };
+        let size = u64::from(manifest.chunk_size);
+        let first = offset / size;
+        let last = (offset + len as u64 - 1) / size;
+        if last - first >= 8 {
+            return Ok(None);
+        }
+        let range = manifest.chunks.partition_point(|c| c.chunk_index < first)
+            ..manifest.chunks.partition_point(|c| c.chunk_index <= last);
+        let refs = &manifest.chunks[range.clone()];
+        if refs.iter().map(|chunk| u64::from(chunk.len)).sum::<u64>() > 2 * 1024 * 1024 {
+            return Ok(None);
+        }
+        let keys: Vec<_> = refs
+            .iter()
+            .filter(|chunk| !chunk.is_hole())
+            .map(|chunk| {
+                let key = content_chunk_object_key_for_version(inode_id, chunk.data_version, chunk.chunk_index);
+                (reader.keyspace.scope(key), chunk.placement_receipt_generation)
+            })
+            .collect();
+        if keys.len() < 2 {
+            return Ok(None);
+        }
+        let Some(read) = reader.pool.prepare_member_reads(&keys)? else {
+            return Ok(None);
+        };
+        manifest.chunks = manifest.chunks[range].to_vec();
+        Ok(Some(Self { manifest, read, offset, len }))
+    }
+
+    pub(crate) fn read(self, parallel: bool) -> Result<Option<Vec<u8>>> {
+        let Self { manifest, read, offset, len } = self;
+        let output = read.read(parallel);
+        // Redirects require a new selection using the current exact authority.
+        if output.iter().any(|result| result.as_ref().is_ok_and(|bytes| is_dedup_redirect(bytes))) {
+            return Ok(None);
+        }
+        let mut output = output.into_iter();
+        read_content_range_with(&ContentLayout::Chunked(manifest), offset, len, |inode_id, chunk_ref| {
+            let raw = output.next().ok_or(FileSystemError::CorruptState {
+                reason: "leased read is missing an exact chunk result",
+            })??;
+            try_validate_chunk_bytes_with_get(inode_id, chunk_ref, &raw, |_| Ok(None))?
+                .map(|(chunk, _)| chunk)
+                .ok_or(FileSystemError::CorruptState {
+                    reason: "Pool-authorized content chunk checksum or decode mismatch",
+                })
+        }).map(Some)
+    }
+}
+
 pub(crate) fn read_content_layout_from_store(
     store: &LocalObjectStore,
     inode_id: InodeId,

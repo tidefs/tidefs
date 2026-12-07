@@ -1838,6 +1838,51 @@ enum BatchParent<'a> {
 }
 
 /// A TideFS storage pool, analogous to a ZFS zpool.
+struct PreparedMemberRead {
+    payload: crate::store::LeasedRawRecord,
+    copy: crate::store::LeasedRawRecord,
+    receipt: PlacementReceipt,
+}
+
+/// One bounded selection of immutable, strictly receipted member reads.
+/// A live owner may continue appending, but cannot reuse selected addresses
+/// until this plan is consumed or dropped.
+pub struct PreparedMemberReads {
+    lease: crate::store::RawReadLease,
+    plans: Vec<PreparedMemberRead>,
+}
+
+impl PreparedMemberReads {
+    /// Execute exact positioned reads and check the same receipt copy again.
+    /// Each result stays in request order, including when a record fails.
+    pub fn read(self, parallel: bool) -> Vec<Result<Vec<u8>>> {
+        use rayon::prelude::*;
+
+        let read = |plan: &PreparedMemberRead| {
+                let payload = self.lease.read(&plan.payload)?;
+                if payload.len() as u64 != plan.receipt.payload_len
+                    || digest32(&payload) != plan.receipt.payload_digest
+                {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "detached read payload disagrees with placement receipt",
+                    });
+                }
+                let copy = self.lease.read(&plan.copy)?;
+                if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "detached read placement receipt copy changed",
+                    });
+                }
+                Ok(payload)
+        };
+        if parallel {
+            self.plans.par_iter().map(read).collect()
+        } else {
+            self.plans.iter().map(read).collect()
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Pool {
     config: PoolConfig,
@@ -8703,6 +8748,68 @@ impl Pool {
             });
         }
         Ok(())
+    }
+
+    /// Select exact already-visible data records for a bounded, single-raw-member
+    /// read. The caller must own the live Pool through selection. The plan
+    /// pins the member until it is consumed; it grants no mutation authority.
+    pub fn prepare_member_reads(
+        &self,
+        keys: &[(ObjectKey, u64)],
+    ) -> Result<Option<PreparedMemberReads>> {
+        let [device @ Device::Single(_)] = self.devices.as_slice() else {
+            return Ok(None);
+        };
+        if self.locked
+            || self.expected_device_count != 1
+            || self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || self.allocation_fenced_device_guid.is_some()
+            || self.requires_receipt_authority_recovery()
+            || self.class_map.get(IoClass::Data) != [0]
+            || !(1..=8).contains(&keys.len())
+        {
+            return Ok(None);
+        }
+        let member = device.store();
+        let Some(lease) = member.lease_raw_read()? else {
+            return Ok(None);
+        };
+        let mut budget = 2_u64 * 1024 * 1024;
+        let mut plans = Vec::with_capacity(keys.len());
+        for &(key, generation) in keys {
+            let Some(receipt) = self.load_current_placement_receipt_strict(&[0], key)? else {
+                return Ok(None);
+            };
+            if receipt.generation != generation
+                || self.pending_deletion_hides_generation(IoClass::Data, key, Some(generation))
+            {
+                return Ok(None);
+            }
+            let [target] = receipt.targets.as_slice() else {
+                return Ok(None);
+            };
+            if self.resolve_receipt_target(target) != Some(0)
+                || target.stored_digest != receipt.payload_digest
+            {
+                return Ok(None);
+            }
+            self.ensure_receipt_replay_authority(&receipt)?;
+            self.verify_strict_receipt_target_copies(&receipt)?;
+            let Some(payload) = member.leased_raw_record(key) else {
+                return Ok(None);
+            };
+            let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else {
+                return Ok(None);
+            };
+            let Some(remaining) = budget.checked_sub(
+                payload.stored_len().max(receipt.payload_len).saturating_add(copy.stored_len()),
+            ) else {
+                return Ok(None);
+            };
+            budget = remaining;
+            plans.push(PreparedMemberRead { payload, copy, receipt });
+        }
+        Ok(Some(PreparedMemberReads { lease, plans }))
     }
 
     /// Read only through one current, internally consistent placement receipt.

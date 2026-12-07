@@ -2300,6 +2300,7 @@ pub type LocalFileSystem = PoolDatasetOwner;
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     dataset: [u8; 16],
+    member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
 }
 
 impl SharedPoolDatasetOwner {
@@ -2308,6 +2309,7 @@ impl SharedPoolDatasetOwner {
         let dataset = owner.mounted_dataset_id();
         Self {
             owner: Arc::new(Mutex::new(owner)),
+            member_read_workers: Arc::new(std::sync::OnceLock::new()),
             dataset,
         }
     }
@@ -2319,6 +2321,47 @@ impl SharedPoolDatasetOwner {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owner.select_attached_filesystem(self.dataset);
         owner
+    }
+
+    pub(crate) fn direct_member_read(
+        &self,
+        inode_id: InodeId,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>> {
+        let prepared = {
+            let owner = self.borrow();
+            let record = owner.inode(inode_id)?;
+            if record.kind() != NodeKind::File
+                || owner.filesystem.write_buffers.contains_key(&inode_id)
+                || owner.filesystem.state.corrupted_inodes.contains(&inode_id)
+            {
+                return owner.read_file_range_by_inode(inode_id, offset, len);
+            }
+            match MemberReadPlan::prepare(&owner.mounted_content_reader(), inode_id, &record, offset, len)? {
+                Some(plan) => plan,
+                None => return owner.read_file_range_by_inode(inode_id, offset, len),
+            }
+        };
+        let workers = self.member_read_workers.get_or_init(|| {
+            let count = std::thread::available_parallelism().ok()?.get().min(2);
+            if count < 2 {
+                return None;
+            }
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(count)
+                .thread_name(|id| format!("tidefs-read-{id}"))
+                .build().ok()
+        });
+        let result = if let Some(workers) = workers {
+            workers.install(|| prepared.read(true))
+        } else {
+            prepared.read(false)
+        };
+        if let Some(bytes) = result? {
+            return Ok(bytes);
+        }
+        self.borrow().read_file_range_by_inode(inode_id, offset, len)
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.
@@ -2377,6 +2420,7 @@ impl SharedPoolDatasetOwner {
             .attach_filesystem_engine(path, read_only)?;
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            member_read_workers: Arc::clone(&self.member_read_workers),
             dataset,
         })
     }
