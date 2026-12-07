@@ -379,6 +379,13 @@ the ordinary read-only FUSE mount recovered and returned exact bytes from
 before and after the span transition. This does not test writable operation
 with a permanently unreadable sector.
 
+`74b36419` requires a valid footer and integrity trailer before raw replay
+applies a deletion. In `b1f4eee1`, a torn active-tail delete preserved the
+preceding value and could not satisfy a Pool root that required the delete's
+end. Damage to a selected span's delete instead refused open. The ordinary
+mounted accounting, snapshot recovery, and selector read-failure tests and
+both named ublk recovery tests passed. No space became reusable.
+
 The descriptor chain still names every old span. Relocate a selected span
 out of place and publish a new range map before exposing any retired space
 to the writer. Old development raw media are not migrated.
