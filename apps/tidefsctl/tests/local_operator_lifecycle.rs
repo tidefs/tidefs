@@ -148,6 +148,37 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn get_all_projects_configured_and_read_only_properties() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "getall");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let dormant = format!("{}/dormant", pool.name);
+    let volume = format!("{}/volume", pool.name);
+    json(ctl().args(["fs", "mk", &dormant, "--no-mount"]));
+    json(ctl().args(["vol", "mk", &volume, "--size", "1MiB"]));
+    let row = |report: &Value, key| report["items"].as_array().unwrap().iter()
+        .find(|row| row["property"] == key).unwrap().clone();
+    let root = json(ctl().args(["fs", "get", "all", &pool.name]));
+    assert_eq!(row(&root, "space.used")["value"], 0);
+    assert_eq!(row(&root, "space.used")["readonly"], true);
+    assert_eq!(row(&root, "access.readonly")["source"], "default");
+    let one = json(ctl().args(["fs", "get", &pool.name, "space.used"]));
+    for key in ["property", "value", "source", "readonly", "value_type"] {
+        assert_eq!(one[key], row(&root, "space.used")[key]);
+    }
+    let dormant = json(ctl().args(["fs", "get", &dormant, "all"]));
+    assert_eq!(row(&dormant, "space.used")["value"], Value::Null);
+    assert_eq!(row(&dormant, "space.used")["source"], "unavailable");
+    let volume = json(ctl().args(["vol", "get", &volume, "all"]));
+    assert_eq!(row(&volume, "space.capacity")["value"], 1 << 20);
+    let measured_pool = json(ctl().args(["pool", "get", &pool.name, "all"]));
+    let stats = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(row(&measured_pool, "objects.count")["value"], stats["physical_capacity"]["object_count"]);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn rm_alias_preserves_live_volume_removal_and_refusals() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "rm");

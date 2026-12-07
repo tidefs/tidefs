@@ -51,3 +51,38 @@ pub(crate) fn property(value: &tidefs_dataset_properties::PropertyValue) -> Stri
         value => value.to_string(),
     }
 }
+
+/// Keep the established target-first syntax, including reads on a pool named
+/// `all`. Accept selector-first `get all TARGET` for unambiguous operands.
+pub(crate) fn property_operands<'a>(
+    target: &'a str,
+    property: &'a str,
+    known_property: impl FnOnce(&str) -> bool,
+) -> (&'a str, &'a str) {
+    if target == "all" && property != "all" && !known_property(property) {
+        (property, target)
+    } else {
+        (target, property)
+    }
+}
+
+/// Print an offline property response in the same shape as the live route.
+pub(crate) fn print_property_report(response: tidefs_vfs_engine::LivePoolAdminResponse, json: bool) {
+    use tidefs_vfs_engine::LivePoolAdminResponseBody::{Error, MachineJson, Text};
+    match response.body {
+        Text(text) => println!("{text}"),
+        MachineJson(value) => {
+            let value: serde_json::Value = serde_json::from_str(&value).expect("valid property JSON");
+            println!("{}", serde_json::to_string_pretty(&value).expect("property JSON serializes"));
+        }
+        Error { message, .. } => {
+            if json {
+                println!("{}", serde_json::json!({"ok": false, "operation": "get", "error": message}));
+            } else {
+                eprintln!("tidefsctl: {message}");
+            }
+            std::process::exit(response.exit_code);
+        }
+        _ => unreachable!("property report has text, JSON, or an error"),
+    }
+}

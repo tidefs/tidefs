@@ -313,6 +313,8 @@ mod intent_log;
 mod namespace;
 mod object_keys;
 pub mod open_dispatch;
+pub mod operator_properties;
+
 mod orphan_cleanup;
 pub mod page_cache;
 pub mod parity_raid;

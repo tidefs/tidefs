@@ -484,7 +484,7 @@ pub struct DatasetGetArgs {
     #[arg(value_name = "DATASET")]
     pub target: String,
 
-    /// Property name (e.g. "access.readonly", "layout.recordsize")
+    /// Property name or `all` (e.g. "access.readonly", "space.used")
     pub property: String,
 
     /// Block devices for offline/not-yet-imported property access
@@ -796,10 +796,6 @@ fn parse_target_or_exit(
 
 fn parse_pool_or_exit(raw: &str, operation: &str, json: bool) -> String {
     parser::parse_pool_name(raw).unwrap_or_else(|err| exit_dataset_error(operation, err, json))
-}
-
-fn parse_property_key_or_exit(raw: &str, operation: &str, json: bool) -> String {
-    parser::parse_property_key(raw).unwrap_or_else(|err| exit_dataset_error(operation, err, json))
 }
 
 fn parse_property_assignment_or_exit(raw: &str, operation: &str, json: bool) -> PropertyAssignment {
@@ -2076,9 +2072,9 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
 
 fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("get");
-    let target = parse_target_or_exit(&args.target, command, args.json, object_type);
-    let property = parse_property_key_or_exit(&args.property, command, args.json);
-    let fs = open_filesystem_with_live_args(
+    let (raw_target, property) = crate::output::property_operands(&args.target, &args.property, tidefs_local_filesystem::operator_properties::known_dataset_property);
+    let target = parse_target_or_exit(raw_target, command, args.json, object_type);
+    let mut fs = open_filesystem_with_live_args(
         &target.pool,
         args.devices.as_deref(),
         "get",
@@ -2086,7 +2082,7 @@ fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
         RecoveryPolicy::ReadOnly,
         args.json,
         super::live_owner::live_admin_args([
-            ("target", LivePoolAdminArg::String(args.target.clone())),
+            ("target", LivePoolAdminArg::String(raw_target.to_string())),
             ("name", LivePoolAdminArg::String(target.dataset.clone())),
             (
                 "type",
@@ -2099,51 +2095,13 @@ fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
     require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)
         .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
-    let path = target.dataset.as_str();
-    // Resolve properties with full parent-chain inheritance.
-    let effective = match fs.dataset_catalog().get_properties_with_inheritance(path) {
-        Ok(props) => props,
-        Err(e) => {
-            exit_dataset_error(
-                command,
-                format!("cannot read properties for '{}': {e}", target.dataset),
-                args.json,
-            );
-        }
-    };
-
-    let key = PropertyKey::new(&property);
-
-    // Show the effective value with source.
-    match effective.get(&key) {
-        Some(entry) => {
-            if args.json {
-                print_json_or_exit(serde_json::json!({
-                    "ok": true,
-                    "operation": "get",
-                    "pool": target.pool,
-                    "name": target.dataset,
-                    "type": object_type.label(),
-                    "property": property,
-                    "value": property_value_json(&entry.value),
-                    "display_value": entry.value.to_string(),
-                    "source": entry.source.to_string(),
-                }));
-            } else {
-                println!("property:  {property}");
-                println!("value:     {}", crate::output::property(&entry.value));
-                println!("source:    {}", entry.source);
-            }
-        }
-        None => {
-            exit_dataset_error(
-                command,
-                format!("internal error resolving '{property}'"),
-                args.json,
-            );
-        }
-    }
+    let rows = fs.operator_dataset_properties(&target.dataset, property, false)
+        .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
+    crate::output::print_property_report(rows.render(
+        &target.pool, &target.dataset, object_type.label(), property, args.json, crate::output::units(),
+    ), args.json);
 }
+
 fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("set");
     let _guard = super::authz::require_local_only(command);

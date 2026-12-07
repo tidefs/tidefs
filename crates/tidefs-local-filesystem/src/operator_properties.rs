@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Read-only operator projection of configured values and existing measurements.
+
+use crate::{DatasetType, PoolDatasetOwner};
+use serde_json::{json, Value};
+use std::fmt::Write as _;
+use tidefs_dataset_properties::{PropertyDefinitionV1, PropertySet, PropertySource, PropertyType, PropertyValue};
+use tidefs_vfs_engine::{ByteUnits, LivePoolAdminResponse};
+
+const POOL_CAPACITY: [&str; 4] = ["space.capacity", "space.used", "space.available", "objects.count"];
+const FILESYSTEM_CAPACITY: [&str; 2] = ["space.used", "space.available"];
+const VOLUME_GEOMETRY: [&str; 2] = ["space.capacity", "layout.blocksize"];
+
+pub fn known_pool_property(name: &str) -> bool {
+    POOL_CAPACITY.contains(&name)
+        || tidefs_dataset_properties::build_pool_registry().iter().any(|def| def.name.as_str() == name)
+}
+
+pub fn known_dataset_property(name: &str) -> bool {
+    matches!(name, "identity.guid" | "sync.guarantee")
+        || FILESYSTEM_CAPACITY.contains(&name)
+        || VOLUME_GEOMETRY.contains(&name)
+        || tidefs_dataset_properties::build_registry().iter().any(|def| def.name.as_str() == name)
+}
+
+struct PropertyRow {
+    name: String,
+    ty: PropertyType,
+    value: PropertyValue,
+    source: String,
+    readonly: bool,
+}
+
+impl PropertyRow {
+    fn json(&self) -> Value {
+        let value = match &self.value {
+            PropertyValue::None => Value::Null,
+            PropertyValue::U64(v) | PropertyValue::Size(v) => json!(v),
+            PropertyValue::I64(v) => json!(v),
+            PropertyValue::String(v) => json!(v),
+            PropertyValue::Bool(v) => json!(v),
+            PropertyValue::EnumVariant(v) => json!(v),
+            PropertyValue::Bytes(v) => json!(v),
+        };
+        json!({
+            "property": self.name, "value": value, "display_value": self.display(ByteUnits::Raw),
+            "value_type": self.ty.label(), "source": self.source, "readonly": self.readonly,
+        })
+    }
+
+    fn display(&self, units: ByteUnits) -> String {
+        match self.value {
+            PropertyValue::Size(n) => units.display(n).to_string(),
+            PropertyValue::None if self.readonly => "-".to_string(),
+            _ => self.value.to_string(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PropertyRows(Vec<PropertyRow>);
+
+impl PropertyRows {
+    pub fn wants(selector: &str, name: &str) -> bool {
+        selector == "all" || selector == name
+    }
+
+    pub fn configured(selector: &str, definitions: &[PropertyDefinitionV1], effective: &PropertySet) -> Self {
+        Self(definitions.iter().filter(|def| Self::wants(selector, def.name.as_str())).map(|def| {
+            let (value, source) = effective.get(&def.name).map_or_else(
+                || (def.default_value.clone(), PropertySource::Default.to_string()),
+                |entry| (entry.value.clone(), entry.source.to_string()),
+            );
+            PropertyRow { name: def.name.as_str().to_string(), ty: def.value_type, value, source, readonly: false }
+        }).collect())
+    }
+
+    pub fn measured(&mut self, selector: &str, name: &str, ty: PropertyType, value: Option<PropertyValue>, source: &str) {
+        if Self::wants(selector, name) {
+            let (value, source) = match value {
+                Some(value) => (value, source),
+                None => (PropertyValue::None, "unavailable"),
+            };
+            self.0.push(PropertyRow { name: name.into(), ty, value, source: source.into(), readonly: true });
+        }
+    }
+
+    pub fn render(self, pool: &str, object: &str, kind: &str, selector: &str, json: bool, units: ByteUnits) -> LivePoolAdminResponse {
+        let mut rows = self.0;
+        if selector == "all" {
+            rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            if json {
+                return LivePoolAdminResponse::ok_machine_json(json!({
+                    "ok": true, "operation": "get", "pool": pool, "name": object, "type": kind,
+                    "items": rows.iter().map(PropertyRow::json).collect::<Vec<_>>(),
+                }).to_string());
+            }
+            let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(8).max(8);
+            let displays: Vec<_> = rows.iter().map(|row| row.display(units)).collect();
+            let value_width = displays.iter().map(|value| value.chars().count()).max().unwrap_or(5).max(5);
+            let mut out = format!("{:<width$}  {:<value_width$}  {:<7}  SOURCE", "PROPERTY", "VALUE", "ACCESS");
+            for (row, value) in rows.iter().zip(displays) {
+                let access = if row.readonly { "ro" } else { "rw" };
+                let _ = write!(out, "\n{:<width$}  {value:<value_width$}  {access:<7}  {}", row.name, row.source);
+            }
+            LivePoolAdminResponse::ok_text(out)
+        } else if let Some(row) = rows.pop() {
+            if json {
+                let mut value = row.json();
+                let fields = value.as_object_mut().expect("property row is an object");
+                fields.extend([
+                    ("ok".into(), json!(true)), ("operation".into(), json!("get")),
+                    ("pool".into(), json!(pool)), ("name".into(), json!(object)), ("type".into(), json!(kind)),
+                ]);
+                LivePoolAdminResponse::ok_machine_json(value.to_string())
+            } else {
+                let suffix = if row.readonly { "\naccess:    read-only" } else { "" };
+                LivePoolAdminResponse::ok_text(format!("property:  {}\nvalue:     {}\nsource:    {}{suffix}", row.name, row.display(units), row.source))
+            }
+        } else {
+            LivePoolAdminResponse::error(1, format!("{kind} get: unknown property '{selector}'"))
+        }
+    }
+}
+
+impl PoolDatasetOwner {
+    pub fn operator_dataset_properties(&mut self, path: &str, selector: &str, live: bool) -> Result<PropertyRows, String> {
+        use PropertyType::Size;
+        let catalog = self.dataset_catalog();
+        let id = catalog.lookup(path).map_err(|error| error.to_string())?;
+        let kind = catalog.dataset_type(path).map_err(|error| error.to_string())?;
+        let effective = catalog.get_properties_with_inheritance(path).map_err(|error| error.to_string())?;
+        let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_registry(), &effective);
+        let source = if live { "live-owner" } else { "offline-root" };
+        rows.measured(selector, "identity.guid", PropertyType::String, Some(PropertyValue::String(id.to_string())), source);
+        rows.measured(selector, "sync.guarantee", PropertyType::String, catalog.sync_guarantee(path).ok().map(|s| PropertyValue::String(s.to_string())), source);
+        if kind == DatasetType::Filesystem {
+            let names = FILESYSTEM_CAPACITY;
+            if names.iter().any(|name| PropertyRows::wants(selector, name)) {
+                // Offline attachment of the root is not a live mount, and another
+                // mounted dataset's accounting must never leak into this row.
+                let measured = (live && self.filesystem_is_attached(id))
+                    .then(|| self.attached_dataset_capacity(id).ok()).flatten();
+                rows.measured(selector, names[0], Size, measured.map(|(used, _)| PropertyValue::Size(used)), source);
+                rows.measured(selector, names[1], Size, measured.map(|(_, available)| PropertyValue::Size(available)), source);
+            }
+        } else if kind == DatasetType::Volume {
+            let names = VOLUME_GEOMETRY;
+            if names.iter().any(|name| PropertyRows::wants(selector, name)) {
+                let volume = self.open_pool_volume(path).ok();
+                let geometry = volume.as_ref().map(|volume| volume.geometry());
+                rows.measured(selector, names[0], Size, geometry.map(|v| PropertyValue::Size(v.capacity_bytes)), source);
+                rows.measured(selector, names[1], Size, geometry.map(|v| PropertyValue::Size(v.block_size_bytes.into())), source);
+            }
+        }
+        Ok(rows)
+    }
+
+    pub fn operator_pool_properties(&self, selector: &str, live: bool) -> PropertyRows {
+        let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_pool_registry(), self.pool_properties());
+        let source = if live { "live-owner" } else { "offline-root" };
+        let names = POOL_CAPACITY;
+        if names.iter().any(|name| PropertyRows::wants(selector, name)) {
+            let capacity = self.pool_runtime().physical_capacity().ok();
+            rows.measured(selector, names[0], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.total_bytes)), source);
+            rows.measured(selector, names[1], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.used_bytes)), source);
+            rows.measured(selector, names[2], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.available_bytes)), source);
+            rows.measured(selector, names[3], PropertyType::U64, capacity.map(|v| PropertyValue::U64(v.object_count)), source);
+        }
+        rows
+    }
+}

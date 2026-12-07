@@ -250,6 +250,13 @@ are short command names. `ls` and `mk` are aliases for `list` and `create`;
 For example, `tidefsctl ds ls` lists datasets and `tidefsctl ds mk fs tank/home`
 creates a filesystem.
 
+Use `tidefsctl pool get tank all`, `tidefsctl fs get tank/home all`, or
+`tidefsctl vol get tank/data all` to see effective properties and available
+read-only measurements. Replace `all` with a property name (for example,
+`space.used`) to inspect just that value. JSON keeps exact counts and uses
+`null` for unavailable measurements. An unmounted filesystem does not
+borrow usage from the mounted pool root.
+
 Run `tidefsctl dataset defrag <dataset>` on a mounted writable filesystem
 using the name printed by `dataset list` (`tank` for its root filesystem or
 `tank/home` for a named filesystem). This merges compatible extent-map entries;

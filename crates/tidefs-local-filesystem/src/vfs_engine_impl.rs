@@ -2659,51 +2659,10 @@ impl VfsLocalFileSystem {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
         };
-        let registry = tidefs_dataset_properties::build_registry();
-        let key = tidefs_dataset_properties::PropertyKey::new(property);
-        if tidefs_dataset_properties::lookup_property(&registry, &key).is_none() {
-            return live_admin_error(
-                1,
-                format!("{object_label} get: unknown property '{property}'"),
-            );
-        }
-
-        let path = name;
-        let fs = self.fs.borrow();
-        let effective = match fs.dataset_catalog().get_properties_with_inheritance(path) {
-            Ok(props) => props,
-            Err(err) => {
-                return live_admin_error(
-                    1,
-                    format!("{object_label} get: cannot read properties for '{name}': {err}"),
-                )
-            }
-        };
-        match effective.get(&key) {
-            Some(entry) => {
-                if wants_json {
-                    live_admin_ok_json(json!({
-                        "ok": true,
-                        "operation": "get",
-                        "pool": pool,
-                        "name": name,
-                        "type": object_label,
-                        "property": property,
-                        "value": live_property_value_json(&entry.value),
-                        "display_value": entry.value.to_string(),
-                        "source": entry.source.to_string(),
-                    }))
-                } else {
-                    live_admin_ok_text(format!(
-                        "property:  {property}\nvalue:     {}\nsource:    {}",
-                        live_property_text(&entry.value, units), entry.source
-                    ))
-                }
-            }
-            None => live_admin_error(
-                1,
-                format!("{object_label} get: internal error resolving '{property}'"),
-            ),
+        let mut fs = self.fs.borrow_mut();
+        match fs.operator_dataset_properties(name, property, true) {
+            Ok(rows) => rows.render(pool, name, &object_label, property, wants_json, units),
+            Err(error) => live_admin_error(1, format!("{object_label} get: cannot read properties for '{name}': {error}")),
         }
     }
 
@@ -3590,27 +3549,13 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
-    fn live_pool_get(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
+    fn live_pool_get(&self, pool: &str, args: &Value, wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let property = match live_admin_arg(args, "property") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
         };
-        let registry = tidefs_dataset_properties::build_pool_registry();
-        let key = tidefs_dataset_properties::PropertyKey::new(property);
-        let Some(def) = tidefs_dataset_properties::lookup_property(&registry, &key) else {
-            return live_admin_error(1, format!("pool get: unknown property '{property}'"));
-        };
-        let fs = self.borrow();
-        match fs.pool_properties().get(&key) {
-            Some(entry) => live_admin_ok_text(format!(
-                "property:  {property}\nvalue:     {}\nsource:    {}",
-                live_property_text(&entry.value, units), entry.source
-            )),
-            None => live_admin_ok_text(format!(
-                "property:  {property}\nvalue:     {}\nsource:    default",
-                live_property_text(&def.default_value, units)
-            )),
-        }
+        self.borrow().operator_pool_properties(property, true)
+            .render(pool, pool, "pool", property, wants_json, units)
     }
 
     fn live_pool_set(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
@@ -4018,7 +3963,7 @@ impl SharedPoolDatasetOwner {
         let args = live_admin_args_to_json(&request.args);
         let wants_json = request.output.wants_json();
         match request.command {
-            LivePoolAdminCommand::PoolGet => self.live_pool_get(&args, request.byte_units),
+            LivePoolAdminCommand::PoolGet => self.live_pool_get(&request.pool, &args, wants_json, request.byte_units),
             LivePoolAdminCommand::PoolSet => self.live_pool_set(&args, request.byte_units),
             LivePoolAdminCommand::PoolListProps => self.live_pool_list_props(&args, request.byte_units),
             LivePoolAdminCommand::PoolIntegrityCheck => {

@@ -460,12 +460,16 @@ pub enum PoolCommand {
         /// Pool name (imported-pool identity; routed through the live owner)
         pool: String,
 
-        /// Property name (e.g. "space.quota")
+        /// Property name or `all` (e.g. "space.used")
         property: String,
 
         /// Block devices for offline/not-yet-imported property access
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
+
+        /// Emit machine-parseable JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// Set a typed pool property value with validation
@@ -870,7 +874,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             property,
             pool,
             devices,
-        } => handle_pool_get(&pool, devices.as_deref(), &property),
+            json,
+        } => handle_pool_get(&pool, devices.as_deref(), &property, json),
         PoolCommand::Set {
             assignment,
             pool,
@@ -2114,20 +2119,22 @@ fn open_pool_property_filesystem_with_live_args(
     devices: Option<&[PathBuf]>,
     operation: &str,
     recovery_policy: RecoveryPolicy,
+    json: bool,
     live_args: LivePoolAdminArgs,
 ) -> LocalFileSystem {
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
-        super::live_owner::route_with_args("pool", operation, pool, live_args);
+        super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args);
     };
 
     let config = assemble_device_pool_config(devs, operation);
     ensure_device_pool_name(pool, operation, &config);
-    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "pool",
         operation,
         pool,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
+        json,
         live_args,
     );
 
@@ -2154,40 +2161,16 @@ fn open_pool_property_filesystem_with_live_args(
     }
 }
 
-fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str) {
+fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str, json: bool) {
+    let (pool, property) = crate::output::property_operands(pool, property, tidefs_local_filesystem::operator_properties::known_pool_property);
     let fs = open_pool_property_filesystem_with_live_args(
-        pool,
-        devices,
-        "get",
-        RecoveryPolicy::ReadOnly,
-        super::live_owner::live_admin_args([(
-            "property",
-            LivePoolAdminArg::String(property.to_string()),
-        )]),
+        pool, devices, "get", RecoveryPolicy::ReadOnly, json,
+        super::live_owner::live_admin_args([("property", LivePoolAdminArg::String(property.into()))]),
     );
-
-    let registry = tidefs_dataset_properties::build_pool_registry();
-    let key = tidefs_dataset_properties::PropertyKey::new(property);
-
-    if tidefs_dataset_properties::lookup_property(&registry, &key).is_none() {
-        eprintln!("tidefsctl pool get: unknown property '{}'", property);
-        process::exit(1);
-    }
-
-    let props = fs.pool_properties();
-    match props.get(&key) {
-        Some(entry) => {
-            println!("property:  {}", property);
-            println!("value:     {}", crate::output::property(&entry.value));
-            println!("source:    {}", entry.source);
-        }
-        None => {
-            let def = tidefs_dataset_properties::lookup_property(&registry, &key).unwrap();
-            println!("property:  {}", property);
-            println!("value:     {}", crate::output::property(&def.default_value));
-            println!("source:    default");
-        }
-    }
+    let rows = fs.operator_pool_properties(property, false);
+    crate::output::print_property_report(rows.render(
+        pool, pool, "pool", property, json, crate::output::units(),
+    ), json);
 }
 
 fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
@@ -2198,6 +2181,7 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
         devices,
         "set",
         RecoveryPolicy::default(),
+        false,
         super::live_owner::live_admin_args([(
             "assignment",
             LivePoolAdminArg::String(assignment.to_string()),
@@ -2280,6 +2264,7 @@ fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Optio
         devices,
         "list-props",
         RecoveryPolicy::ReadOnly,
+        false,
         super::live_owner::live_admin_args([(
             "family",
             super::live_owner::live_admin_optional_string(family.map(str::to_string)),
