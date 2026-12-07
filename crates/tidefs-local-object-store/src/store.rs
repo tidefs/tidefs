@@ -6059,7 +6059,7 @@ impl LocalObjectStore {
         key: ObjectKey,
         unavailable_reason: &'static str,
         conflict_reason: &'static str,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<(Vec<u8>, u8)>> {
         if self.options.replica_count() != self.replicas.len()
             || self.replica_healthy.iter().any(|healthy| !healthy)
         {
@@ -6071,10 +6071,7 @@ impl LocalObjectStore {
             .index
             .get(&key)
             .copied()
-            .map(|location| {
-                self.read_location_stored_payload(location)
-                    .map(|(payload, _)| payload)
-            })
+            .map(|location| self.read_location_stored_payload(location))
             .transpose()?;
         for replica in &self.replicas {
             if replica.get_pool_internal_stored_replica_consensus(
@@ -6104,7 +6101,9 @@ impl LocalObjectStore {
         )?;
         match (stored, self.index.get(&key).copied()) {
             (None, None) => Ok(None),
-            (Some(_), Some(location)) => self.read_location(location).map(Some),
+            (Some((payload, encoding)), Some(location)) => {
+                Self::decode_location_payload(location, payload, encoding).map(Some)
+            }
             _ => Err(StoreError::InvalidOptions {
                 reason: conflict_reason,
             }),
@@ -8432,7 +8431,14 @@ impl LocalObjectStore {
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
         let (payload, compression_algorithm) = self.read_location_stored_payload(location)?;
-        // Decompress inline if the record was stored with compression.
+        Self::decode_location_payload(location, payload, compression_algorithm)
+    }
+
+    fn decode_location_payload(
+        location: ObjectLocation,
+        payload: Vec<u8>,
+        compression_algorithm: u8,
+    ) -> Result<Vec<u8>> {
         if compression_algorithm != 0 {
             tidefs_frame::decompress_frame(&payload).map_err(|_e| StoreError::CorruptHeader {
                 segment_id: location.segment_id,
@@ -12095,6 +12101,40 @@ mod checksum_persistence_tests {
         let opts = StoreOptions::test_fast();
         let store = LocalObjectStore::open_with_options(dir.path(), opts).expect("open store");
         (store, dir)
+    }
+
+    #[test]
+    fn strict_authority_replica_consensus_includes_record_encoding() {
+        let dir = tempdir().unwrap();
+        let opts = StoreOptions {
+            replica_paths: vec![dir.path().join("replica")],
+            ..StoreOptions::test_fast()
+        };
+        let mut store =
+            LocalObjectStore::open_with_options(dir.path().join("primary"), opts).unwrap();
+        let key = crate::pool_receipt_generation_high_water_key();
+        let data = vec![0x71; 2048];
+        let frame =
+            tidefs_frame::compress_frame(&data, &Default::default(), &mut Default::default());
+        let encoding = frame[0];
+        assert_ne!(encoding, 0);
+        assert_eq!(store.get(key).unwrap(), None);
+        store
+            .put_preencoded_internal(key, &frame, encoding)
+            .unwrap();
+        assert_eq!(store.get(key).unwrap(), Some(data));
+        // Both stores still hold the very same frame. Only its interpretation differs.
+        store.replicas[0]
+            .put_preencoded_internal(key, &frame, 0)
+            .unwrap();
+        assert!(matches!(
+            store.get(key),
+            Err(StoreError::InvalidOptions {
+                reason: "strict pool authority conflicts across store replicas"
+            })
+        ));
+        store.put_preencoded_internal(key, &frame, 0).unwrap();
+        assert_eq!(store.get(key).unwrap(), Some(frame));
     }
 
     #[test]
