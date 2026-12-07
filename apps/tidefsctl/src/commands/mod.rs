@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 mod authz;
+mod auto_mount;
 #[cfg(feature = "block-volume")]
 pub mod block;
 pub mod classification;

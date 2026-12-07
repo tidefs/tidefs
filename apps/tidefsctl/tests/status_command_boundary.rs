@@ -664,6 +664,7 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
         .args([
             "pool",
             "create",
+            "--no-mount",
             &pool_name,
             "--file-devices",
             "--devices",
@@ -750,6 +751,7 @@ fn filesystem_root_create_lists_canonical_root_after_named_filesystem() {
         .args([
             "pool",
             "create",
+            "--no-mount",
             &pool_name,
             "--file-devices",
             "--devices",

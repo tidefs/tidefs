@@ -31,6 +31,7 @@ impl CommandClass {
         Self::DevelopmentDiagnostic,
     ];
 
+    #[cfg(any(test, feature = "diagnostics"))]
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::PublicOperator => "public-operator",
@@ -284,7 +285,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "pool create",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
-        summary: "create an exported pool from explicit byte-addressable devices",
+        summary: "create a pool and mount its root, or leave it exported with --no-mount",
     },
     CommandSurface {
         path: "pool scan",
@@ -293,10 +294,16 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "scan explicit devices for pool labels",
     },
     CommandSurface {
+        path: "pool list",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "list discovered live userspace pools",
+    },
+    CommandSurface {
         path: "pool status",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "query the live owner by pool name, or scan explicit offline devices",
+        summary: "query one or all live owners, or scan explicit offline devices",
     },
     CommandSurface {
         path: "pool import",
@@ -580,6 +587,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "create mountable filesystems through owner authority or explicit devices",
     },
     CommandSurface {
+        path: "dataset list",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
+        summary: "list datasets in one or all live pools, or inspect explicit offline devices",
+    },
+    CommandSurface {
         path: "filesystem list",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
@@ -819,13 +832,6 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "query live cluster status through the live owner; fail closed when no live owner is reachable",
     },
     CommandSurface {
-        path: "pool list",
-        class: CommandClass::RemovedOrUnsupported,
-        routing: RoutingSemantics::Removed,
-        summary:
-            "no authoritative pool registry exists; use pool scan --devices or pool status <pool>",
-    },
-    CommandSurface {
         path: "directory-backed pool media",
         class: CommandClass::RemovedOrUnsupported,
         routing: RoutingSemantics::Removed,
@@ -865,10 +871,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
 ];
 
+#[cfg(test)]
 pub(crate) fn find_surface(path: &str) -> Option<&'static CommandSurface> {
     COMMAND_SURFACES.iter().find(|surface| surface.path == path)
 }
 
+#[cfg(test)]
 pub(crate) fn removed_surface_error(path: &str) -> String {
     match find_surface(path) {
         Some(surface) if surface.class == CommandClass::RemovedOrUnsupported => format!(
@@ -1084,7 +1092,6 @@ mod tests {
     #[test]
     fn removed_surfaces_are_classified_and_error_clearly() {
         for path in [
-            "pool list",
             "directory-backed pool media",
             "pool integrity-check --backing-dir",
         ] {

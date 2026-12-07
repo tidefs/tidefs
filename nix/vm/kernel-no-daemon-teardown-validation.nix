@@ -399,8 +399,8 @@ else
 fi
 
 if [ "$POOL_DEVICE_READY" -eq 1 ] && command -v tidefsctl >/dev/null 2>&1; then
-  echo "tidefsctl pool create $POOL_NAME --devices $POOL_DEV --json"
-  COUT=$(tidefsctl pool create "$POOL_NAME" --devices "$POOL_DEV" --json 2>&1); RC=$?
+  echo "tidefsctl pool create --no-mount $POOL_NAME --devices $POOL_DEV --json"
+  COUT=$(tidefsctl pool create --no-mount "$POOL_NAME" --devices "$POOL_DEV" --json 2>&1); RC=$?
   echo "  create exit=$RC"
   if [ "$RC" -eq 0 ]; then
     pass "configured_pool_member_created"

@@ -255,7 +255,7 @@ done
 echo "--- Phase 0c: Pool create ---"
 POOL_NAME="soak_pool"
 if command -v tidefsctl >/dev/null 2>&1 && [ -n "$POOL_DEV0" ] && [ -n "$POOL_DEV1" ]; then
-    COUT=$(tidefsctl pool create "$POOL_NAME" --devices "$POOL_DEV0" "$POOL_DEV1" --json 2>&1); RC=$?
+    COUT=$(tidefsctl pool create --no-mount "$POOL_NAME" --devices "$POOL_DEV0" "$POOL_DEV1" --json 2>&1); RC=$?
     if [ "$RC" -eq 0 ]; then
         pass "phase0c_pool_create"
     else

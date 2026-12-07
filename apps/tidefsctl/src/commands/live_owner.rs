@@ -13,6 +13,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::time::Duration;
 
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
@@ -782,12 +783,256 @@ fn send_live_owner_request_at(
     let request = live_owner_request(route)?;
     let manifest = find_live_owner_manifest_at(root, route)?;
     let socket_path = manifest_socket_endpoint(&manifest, route)?;
-    let mut stream = UnixStream::connect(&socket_path).map_err(|err| {
+    let stream = UnixStream::connect(&socket_path).map_err(|err| {
         LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", socket_path.display()))
     })?;
+    let response = exchange_live_owner_request(stream, &request)?;
+    print_live_owner_response(response, route)
+}
+
+/// A cached manifest locates a candidate; only its live endpoint answers an inventory query.
+pub(crate) fn report_inventory(
+    command: &str,
+    operation: &str,
+    json: bool,
+    args: LivePoolAdminArgs,
+) {
+    let root = pool_runtime_root();
+    let mut errors = Vec::new();
+    let mut pools = Vec::new();
+    match std::fs::read_dir(&root) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry.and_then(|entry| Ok((entry.file_type()?, entry.file_name()))) {
+                    Ok((kind, name)) if kind.is_dir() => {
+                        if let Some(uuid) = name.to_str().and_then(parse_hex_uuid) {
+                            pools.push(uuid);
+                        }
+                    }
+                    Ok(_) => (),
+                    Err(err) => errors.push(format!("read {} entry: {err}", root.display())),
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+        Err(err) => errors.push(format!("read {}: {err}", root.display())),
+    }
+    pools.sort_unstable();
+    pools.dedup();
+    let list_pools = command == "pool" && operation == "list";
+    let mut rows = Vec::new();
+    let mut found = false;
+    for uuid in pools {
+        let manifest = match read_manifest_if_exists(&owner_manifest_path(&root, &uuid)) {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => continue,
+            Err(err) => {
+                errors.push(request_error_message(err));
+                continue;
+            }
+        };
+        // The socket protocol is the userspace carrier, not a kernel UAPI client.
+        if !matches!(
+            manifest_owner_kind(&manifest),
+            Some("fuse" | "ublk" | "daemon" | "userspace") | None
+        ) {
+            continue;
+        }
+        let Some(pool) =
+            manifest_pool_name(&manifest).filter(|_| manifest_uuid_matches(&manifest, &uuid))
+        else {
+            errors.push(format!(
+                "invalid live-owner manifest identity for {}",
+                hex_uuid(&uuid)
+            ));
+            continue;
+        };
+        let route = LivePoolRoute {
+            command,
+            operation: if list_pools { "status" } else { operation },
+            pool,
+            pool_uuid: Some(uuid),
+            json: json || list_pools,
+            args: args.clone(),
+        };
+        let result =
+            manifest_socket_endpoint(&manifest, &route).and_then(|path| match UnixStream::connect(
+                &path,
+            ) {
+                Ok(stream) => bounded_inventory_request(stream, &route).map(Some),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(err) => Err(LiveOwnerRequestError::Unavailable(format!(
+                    "connect {}: {err}",
+                    path.display()
+                ))),
+            });
+        let response = match result {
+            Ok(Some(response)) => response,
+            Ok(None) => continue,
+            Err(err) => {
+                errors.push(format!(
+                    "{pool} ({}): {}",
+                    hex_uuid(&uuid),
+                    request_error_message(err)
+                ));
+                continue;
+            }
+        };
+        let result = if response.exit_code != 0 {
+            match response.body {
+                LivePoolAdminResponseBody::Error { message, .. }
+                | LivePoolAdminResponseBody::Text(message) => Err(message),
+                _ => Err(format!("owner returned exit code {}", response.exit_code)),
+            }
+        } else if list_pools {
+            if json {
+                rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
+            } else {
+                if !found {
+                    println!("{:<24} POOL UUID", "NAME");
+                }
+                println!("{pool:<24} {}", hex_uuid(&uuid));
+            }
+            Ok(())
+        } else if json {
+            append_inventory_json(&route, response.body, &mut rows)
+        } else {
+            if found {
+                println!();
+            }
+            print_live_owner_response(response, &route)
+                .map(|_| ())
+                .map_err(request_error_message)
+        };
+        match result {
+            Ok(()) => found = true,
+            Err(err) => errors.push(format!("{pool} ({}): {err}", hex_uuid(&uuid))),
+        }
+    }
+    if json {
+        let key = if command == "dataset" {
+            "items"
+        } else {
+            "pools"
+        };
+        println!(
+            "{}",
+            serde_json::json!({"ok": errors.is_empty(), (key): rows, "errors": errors})
+        );
+    } else {
+        if !found && errors.is_empty() {
+            println!("No live pools.");
+        }
+        for error in &errors {
+            eprintln!("tidefsctl {command} {operation}: {error}");
+        }
+    }
+    if !errors.is_empty() {
+        process::exit(1);
+    }
+}
+
+fn append_inventory_json(
+    route: &LivePoolRoute<'_>,
+    body: LivePoolAdminResponseBody,
+    rows: &mut Vec<serde_json::Value>,
+) -> Result<(), String> {
+    let mut value = match body {
+        LivePoolAdminResponseBody::MachineJson(body) => {
+            parse_live_owner_machine_json(&body).map_err(request_error_message)?
+        }
+        LivePoolAdminResponseBody::Text(text) if route.command == "pool" => {
+            live_owner_status_text_json(route, &text)
+        }
+        _ => return Err("unexpected owner inventory response".into()),
+    };
+    if route.command == "dataset" {
+        let items = value
+            .get_mut("items")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| "missing items in owner dataset response".to_owned())?;
+        rows.append(items);
+    } else {
+        annotate_live_owner_status_json(route, &mut value);
+        rows.push(serde_json::json!({"pool_name": route.pool, "pool_uuid": route.pool_uuid.as_ref().map(hex_uuid), "status": value}));
+    }
+    Ok(())
+}
+
+/// Readiness requires the new FUSE child itself to answer for the exact pool.
+pub(crate) fn created_mount_ready(pool: &str, uuid: [u8; 16], pid: u32, mountpoint: &Path) -> bool {
+    let root = pool_runtime_root();
+    let route = LivePoolRoute {
+        command: "pool",
+        operation: "status",
+        pool,
+        pool_uuid: Some(uuid),
+        json: true,
+        args: LivePoolAdminArgs::default(),
+    };
+    let request = || {
+        let manifest = read_manifest(&owner_manifest_path(&root, &uuid))?;
+        let path = manifest_socket_endpoint(&manifest, &route)?;
+        let stream = UnixStream::connect(path)
+            .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
+        bounded_inventory_request(stream, &route)
+    };
+    match request() {
+        Ok(LivePoolAdminResponse {
+            exit_code: 0,
+            body: LivePoolAdminResponseBody::MachineJson(body),
+            ..
+        }) => {
+            let Ok(value) = parse_live_owner_machine_json(&body) else {
+                return false;
+            };
+            value.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
+                && value.get("owner_kind").and_then(serde_json::Value::as_str) == Some("fuse")
+                && value
+                    .get("mountpoint")
+                    .and_then(serde_json::Value::as_str)
+                    .map(Path::new)
+                    == Some(mountpoint)
+        }
+        _ => false,
+    }
+}
+
+fn bounded_inventory_request(
+    stream: UnixStream,
+    route: &LivePoolRoute<'_>,
+) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
+    let timeout = Some(Duration::from_secs(3));
+    stream
+        .set_read_timeout(timeout)
+        .and_then(|()| stream.set_write_timeout(timeout))
+        .map_err(|err| {
+            LiveOwnerRequestError::Unavailable(format!("configure owner request timeout: {err}"))
+        })?;
+    exchange_live_owner_request(stream, &live_owner_request(route)?)
+}
+
+fn request_error_message(error: LiveOwnerRequestError) -> String {
+    match error {
+        LiveOwnerRequestError::Unavailable(message)
+        | LiveOwnerRequestError::Owner { message, .. } => message,
+    }
+}
+
+fn exchange_live_owner_request(
+    mut stream: UnixStream,
+    request: &LivePoolAdminRequest,
+) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
     stream
         .write_all(
-            serde_json::to_string(&request)
+            serde_json::to_string(request)
                 .map_err(|err| LiveOwnerRequestError::Owner {
                     exit_code: 2,
                     message: format!("encode live-owner request: {err}"),
@@ -815,6 +1060,13 @@ fn send_live_owner_request_at(
     let response =
         decode_live_pool_admin_response(&line).map_err(live_admin_error_to_request_error)?;
     validate_live_owner_response_envelope(&response)?;
+    Ok(response)
+}
+
+fn print_live_owner_response(
+    response: LivePoolAdminResponse,
+    route: &LivePoolRoute<'_>,
+) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
     match response.body {
         LivePoolAdminResponseBody::BytesHex {
@@ -1800,7 +2052,7 @@ fn manifest_backing_dir_matches(manifest: &serde_json::Value, backing_dir: &Path
 }
 
 fn parse_hex_uuid(value: &str) -> Option<[u8; 16]> {
-    if value.len() != 32 {
+    if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0_u8; 16];

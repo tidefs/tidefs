@@ -532,7 +532,7 @@ let
           }}
           ${diskTool} ready test {pool_dev} || exit 79
           ${diskTool} ready scratch {scratch_dev} || exit 79
-          tidefsctl pool create k7_vfs_xfstests_pool --devices {pool_dev} --json
+          tidefsctl pool create --no-mount k7_vfs_xfstests_pool --devices {pool_dev} --json
           mount_tidefs_test_dev {pool_dev} /mnt/tidefs
           cat > /tmp/xfstests-tidefs.config <<'EOF'
           export FSTYP=tidefs

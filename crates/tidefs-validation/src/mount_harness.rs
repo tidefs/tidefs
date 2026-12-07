@@ -943,6 +943,7 @@ fn create_file_device_pool(
         .arg("pool")
         .arg("create")
         .arg(pool_name)
+        .arg("--no-mount")
         .arg("--file-devices")
         .arg("--devices")
         .args(device_paths)

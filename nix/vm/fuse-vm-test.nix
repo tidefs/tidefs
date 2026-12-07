@@ -479,7 +479,7 @@ if [ "$SYNC_WRITE_CRASH" -eq 1 ]; then
         mkdir -p "$MNT"
         printf '%s' "$PAYLOAD" > "$EXPECTED_FILE"
         truncate -s 268435456 "$DEVICE"
-        if ! tidefsctl pool create "$POOL" --file-devices --devices "$DEVICE" >"$ROOT/create.log" 2>&1; then
+        if ! tidefsctl pool create --no-mount "$POOL" --file-devices --devices "$DEVICE" >"$ROOT/create.log" 2>&1; then
             cat "$ROOT/create.log"
             sync_write_product_fail "$ROW" "fresh pool creation failed"
             rm -rf "$ROOT"
@@ -622,7 +622,7 @@ SNAPSHOT=before-overwrite
 mkdir -p "$LIFECYCLE_ROOT" "$MNT"
 truncate -s 268435456 "$DEVICE"
 
-if tidefsctl pool create "$POOL" --file-devices --devices "$DEVICE" >/tmp/pool-create.log 2>&1; then
+if tidefsctl pool create --no-mount "$POOL" --file-devices --devices "$DEVICE" >/tmp/pool-create.log 2>&1; then
     pass "pool_create"
 else
     cat /tmp/pool-create.log

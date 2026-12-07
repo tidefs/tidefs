@@ -88,6 +88,12 @@ enum Command {
         cmd: commands::snapshot::SnapshotCommand,
     },
 
+    /// Inspect datasets across TideFS pools
+    Dataset {
+        #[command(subcommand)]
+        cmd: commands::dataset::DatasetCommand,
+    },
+
     /// Manage mountable filesystems in a TideFS pool
     Filesystem {
         #[command(subcommand)]
@@ -188,6 +194,7 @@ fn main() {
         Command::Block { cmd } => commands::block::handle_block(cmd),
         Command::Device { cmd } => commands::device::handle_device(cmd),
         Command::Snapshot { cmd } => commands::snapshot::handle_snapshot(cmd),
+        Command::Dataset { cmd } => commands::dataset::handle_dataset(cmd),
         Command::Filesystem { cmd } => commands::dataset::handle_filesystem(cmd),
         Command::Volume { cmd } => commands::dataset::handle_volume(cmd),
         #[cfg(feature = "storage-intent")]
@@ -372,12 +379,12 @@ mod tests {
     }
 
     #[test]
-    fn cli_parse_pool_list_as_hidden_removed_surface() {
+    fn cli_accepts_unqualified_live_pool_inventory() {
         use clap::Parser;
-        let args = Cli::try_parse_from(["tidefsctl", "pool", "list"]);
+        assert!(Cli::try_parse_from(["tidefsctl", "pool", "list", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["tidefsctl", "pool", "status", "--json"]).is_ok());
         assert!(
-            args.is_ok(),
-            "pool list is a hidden removed surface so it can fail with a clear runtime error"
+            Cli::try_parse_from(["tidefsctl", "pool", "status", "--devices", "/dev/sda"]).is_err()
         );
     }
 
@@ -414,13 +421,6 @@ mod tests {
         use clap::Parser;
         let args = Cli::try_parse_from(["tidefsctl", "pool", "status", "mypool", "--json"]);
         assert!(args.is_ok(), "pool status --json should parse");
-    }
-
-    #[test]
-    fn cli_parse_pool_status_rejects_no_name() {
-        use clap::Parser;
-        let args = Cli::try_parse_from(["tidefsctl", "pool", "status"]);
-        assert!(args.is_err(), "pool status without name should fail");
     }
 
     #[test]
@@ -762,13 +762,8 @@ mod tests {
     #[test]
     fn command_help_hides_removed_surfaces_and_exposes_device_lifecycle() {
         let pool_command = commands::pool::PoolCommand::command();
-        assert!(pool_command
-            .get_subcommands()
-            .find(|command| command.get_name() == "list")
-            .expect("hidden pool list command exists")
-            .is_hide_set());
         let pool_help = render_long_help(pool_command);
-        assert!(!pool_help
+        assert!(pool_help
             .lines()
             .any(|line| line.trim_start().starts_with("list ")));
 
@@ -1841,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_rejects_generic_dataset_object_and_parses_pool_key_rotation() {
+    fn cli_exposes_read_only_dataset_listing_and_parses_pool_key_rotation() {
         use clap::Parser;
         let root = Cli::command();
         let root_commands: Vec<_> = root
@@ -1850,9 +1845,10 @@ mod tests {
             .collect();
         assert!(root_commands.contains(&"filesystem"));
         assert!(root_commands.contains(&"volume"));
-        assert!(!root_commands.contains(&"dataset"));
+        assert!(root_commands.contains(&"dataset"));
 
-        assert!(Cli::try_parse_from(["tidefsctl", "dataset", "list"]).is_err());
+        assert!(Cli::try_parse_from(["tidefsctl", "dataset", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["tidefsctl", "dataset", "create", "tank/data"]).is_err());
         assert!(Cli::try_parse_from([
             "tidefsctl",
             "volume",

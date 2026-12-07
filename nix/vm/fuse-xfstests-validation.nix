@@ -549,7 +549,7 @@ mkdir -p "$pool_root"
 if [ ! -f "$device" ]; then
     truncate -s 2147483648 "$device"
     TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$AUTH" \
-      /bin/tidefsctl pool create "$pool_name" --file-devices --devices "$device" \
+      /bin/tidefsctl pool create --no-mount "$pool_name" --file-devices --devices "$device" \
       >>"$mount_log" 2>&1
 fi
 TIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS="$mount_slow_request_diagnostics" \

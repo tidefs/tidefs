@@ -18,8 +18,8 @@ table, writeback/cache capability manual, or runtime proof.
 
 ## Developer Entry Points
 
-Use `tidefsctl pool create` and `tidefsctl pool mount --devices` for every
-mounted lifecycle. The package binary retains only focused development
+For a two-step lifecycle, use `tidefsctl pool create --no-mount` followed by
+`tidefsctl pool mount --devices`. The package binary retains only focused development
 diagnostics; it does not create, import, or mount a filesystem.
 
 Current entry-point commands live in `docs/GETTING_STARTED.md`; CI lane and

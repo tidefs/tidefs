@@ -393,7 +393,7 @@ POOL=writeback_validation_pool
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=4141414141414141414141414141414141414141414141414141414141414141
 if [ "$BOOT_COUNT" -eq 0 ] || [ ! -f "$DEVICE" ]; then
     truncate -s 1073741824 "$DEVICE"
-    /bin/tidefsctl pool create "$POOL" --file-devices --devices "$DEVICE"
+    /bin/tidefsctl pool create --no-mount "$POOL" --file-devices --devices "$DEVICE"
 fi
 
 # ── Phase 0: FUSE kernel module ──────────────────────────────────────

@@ -157,6 +157,7 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "snapshot prune-scheduled refusals",
     "snapshot prune-scheduled results",
     "block list",
+    "dataset list",
     "filesystem list",
     "filesystem get",
     "filesystem list-props",

@@ -703,7 +703,7 @@ verify_mtime() {
 mkdir -p "$MNT"
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$ROOT_KEY"
 truncate -s 268435456 "$DEVICE"
-/bin/tidefsctl pool create "$POOL" --file-devices --devices "$DEVICE"
+/bin/tidefsctl pool create --no-mount "$POOL" --file-devices --devices "$DEVICE"
 
 echo "=== TideFS FUSE Inode Metadata Validation ==="
 echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"

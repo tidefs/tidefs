@@ -302,7 +302,7 @@ if [ "$BOOT_COUNT" -eq 0 ] && [ -n "$PERSISTENT_DISK" ]; then
 fi
 if [ "$BOOT_COUNT" -eq 0 ] || [ ! -f "$FUSE_DEVICE" ]; then
     truncate -s 268435456 "$FUSE_DEVICE"
-    /bin/tidefsctl pool create "$FUSE_POOL" --file-devices --devices "$FUSE_DEVICE"
+    /bin/tidefsctl pool create --no-mount "$FUSE_POOL" --file-devices --devices "$FUSE_DEVICE"
 fi
 
 # ── Phase 0: Kernel module support ──────────────────────────────────────

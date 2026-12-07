@@ -268,7 +268,7 @@ MOUNTED=0
 mkdir -p "$MNT"
 if [ -e /dev/fuse ] && grep -q fuse /proc/filesystems 2>/dev/null; then
     truncate -s 1073741824 "$DEVICE"
-    /bin/tidefsctl pool create "$POOL" --file-devices --devices "$DEVICE"
+    /bin/tidefsctl pool create --no-mount "$POOL" --file-devices --devices "$DEVICE"
     /bin/tidefsctl pool mount "$POOL" "$MNT" --devices "$DEVICE" \
       > /tmp/tidefs-fuse-daemon.log 2>&1 &
     DAEMON_PID=$!
