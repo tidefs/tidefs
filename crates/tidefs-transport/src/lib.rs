@@ -341,7 +341,6 @@ pub mod transport_session_set;
 pub mod types;
 pub mod unreachable_peer;
 pub mod write_gate;
-pub mod writev_batcher;
 
 pub use addr::{AddrParseError, TransportAddr, TransportCarrier};
 pub use backend::TransportBackend;
@@ -553,7 +552,6 @@ pub use transfer_control::{
 pub use transport_session_set::{SessionBinding, SessionHealth, TransportSessionSet};
 pub use unreachable_peer::{UnreachablePeerCallback, UnreachablePeerCallbackRef};
 pub use write_gate::WriteGate;
-pub use writev_batcher::{WritevBatcher, WritevBatcherConfig};
 
 pub use backpressure::{
     BackpressureCallback, BackpressureController, BackpressureMode, BackpressureRejected,
