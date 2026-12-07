@@ -8358,7 +8358,10 @@ impl VfsEngine for VfsLocalFileSystem {
         if self.read_only {
             return Ok(());
         }
-        self.fs.borrow_mut().sync_all().map_err(|e| map_errno(&e))
+        self.fs
+            .borrow_mut()
+            .sync_mounted_barrier()
+            .map_err(|e| map_errno(&e))
     }
 
     // == Extended attribute operations ======================================

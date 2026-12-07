@@ -5252,6 +5252,17 @@ impl Pool {
     // I/O: device-class-aware put / get / delete
     // ------------------------------------------------------------------
 
+    /// Whether data placement can retain the configured redundancy width.
+    /// This does not imply free space or writable Pool authority.
+    pub fn has_data_placement_width(&self) -> Result<bool> {
+        let class = IoClass::Data;
+        let required = self.properties.redundancy_policy.total_targets()?;
+        Ok(self
+            .placement_candidates_for_targets(class, self.class_map.get(class), required)
+            .len()
+            >= required)
+    }
+
     /// Check whether a data write of `payload_len` bytes is admitted by the
     /// current topology and configured low-watermark policy.
     ///
@@ -5261,15 +5272,10 @@ impl Pool {
     /// reclaim, compaction, and allocator forward progress remain possible.
     pub fn check_write_admission(&self, class: IoClass, payload_len: u64) -> Result<()> {
         self.ensure_writable("pool write admission")?;
-        if class == IoClass::Data {
-            let required = self.properties.redundancy_policy.total_targets()?;
-            let indices = self.class_map.get(class);
-            let candidates = self.placement_candidates_for_targets(class, indices, required);
-            if candidates.len() < required {
-                return Err(StoreError::InvalidOptions {
-                    reason: "not enough eligible pool devices for redundancy policy",
-                });
-            }
+        if class == IoClass::Data && !self.has_data_placement_width()? {
+            return Err(StoreError::InvalidOptions {
+                reason: "not enough eligible pool devices for redundancy policy",
+            });
         }
         if self.properties.low_watermark_bytes == 0 {
             // Watermark disabled; always admit.

@@ -4335,26 +4335,26 @@ impl PoolDatasetOwner {
         let _released_locks = self.release_all_locks_for_mount();
         self.stop_background_scheduler();
 
-        let result = if let Some(error) = self.filesystem.idle_reclaim_error.take() {
-            Err(error)
-        } else if self.filesystem.recovery_policy.allows_any_mutation() {
-            if self.mounted_mutation_quiescence_failure().is_none() {
-                self.store
-                    .pool_mut()
-                    .sync_all()
-                    .map_err(FileSystemError::from)
-            } else {
-                self.fsync_all()
+        let result = (|| {
+            if let Some(error) = self.filesystem.idle_reclaim_error.take() {
+                return Err(error);
             }
-        } else {
-            Ok(())
-        };
-        let result = result.and_then(|()| {
-            if drain_idle_reclaim && self.filesystem.recovery_policy.allows_any_mutation() {
+            if !self.filesystem.recovery_policy.allows_any_mutation() {
+                return Ok(());
+            }
+            if self.mounted_mutation_quiescence_failure().is_none() {
+                if !self.store.pool().has_data_placement_width()? {
+                    return self.sync_retaining_reclaim_queue();
+                }
+                self.store.pool_mut().sync_all()?;
+            } else {
+                self.fsync_all()?;
+            }
+            if drain_idle_reclaim {
                 self.drain_local_reclaim_queue_into_store()?;
             }
             Ok(())
-        });
+        })();
         self.arm_mutation_reopen_fence();
         result
     }
@@ -6192,15 +6192,11 @@ impl PoolDatasetOwner {
         self.root_retention_plan(RootRetentionPolicy::safe_default())
     }
 
-    /// Persist the exact mounted reclaim queue through current Pool receipt
-    /// authority. The encoded queue is compared before writing so ordinary
-    /// commits do not manufacture replacement placements for unchanged state.
-    ///
-    /// When `durability_required` is true, `sync_all` runs even if the queue
-    /// bytes were already current. Reclaim uses that mode to order redirect
-    /// deletion/refcount handoff before completed original entries disappear.
-    fn persist_local_reclaim_queue(&mut self, durability_required: bool) -> Result<bool> {
-        let encoded = self.filesystem.reclaim_queue.lock().unwrap().encode();
+    fn pending_reclaim_queue_publication(&self) -> Result<Option<(ObjectKey, Vec<u8>)>> {
+        let (encoded, empty) = {
+            let queue = self.filesystem.reclaim_queue.lock().unwrap();
+            (queue.encode(), queue.is_empty())
+        };
         let key = self
             .object_keyspace()
             .scope(filesystem_reclaim_queue_object_key());
@@ -6208,7 +6204,6 @@ impl PoolDatasetOwner {
             .store
             .pool()
             .get_with_current_receipt(DeviceIoClass::Data, key)?;
-
         let changed = match current {
             Some((current_bytes, _receipt)) => {
                 let current_queue =
@@ -6223,24 +6218,28 @@ impl PoolDatasetOwner {
                     .map_err(|_| FileSystemError::CorruptState {
                         reason: "mounted filesystem reclaim queue failed B+tree validation",
                     })?;
-                if current_bytes == encoded {
-                    false
-                } else {
-                    self.store
-                        .pool_mut()
-                        .put_with_receipt(DeviceIoClass::Data, key, &encoded)?;
-                    true
-                }
+                current_bytes != encoded
             }
-            None if self.filesystem.reclaim_queue.lock().unwrap().is_empty() => false,
-            None => {
-                self.store
-                    .pool_mut()
-                    .put_with_receipt(DeviceIoClass::Data, key, &encoded)?;
-                true
-            }
+            None => !empty,
         };
+        Ok(changed.then_some((key, encoded)))
+    }
 
+    /// Persist the exact mounted reclaim queue through current Pool receipt
+    /// authority. The encoded queue is compared before writing so ordinary
+    /// commits do not manufacture replacement placements for unchanged state.
+    ///
+    /// When `durability_required` is true, `sync_all` runs even if the queue
+    /// bytes were already current. Reclaim uses that mode to order redirect
+    /// deletion/refcount handoff before completed original entries disappear.
+    fn persist_local_reclaim_queue(&mut self, durability_required: bool) -> Result<bool> {
+        let pending = self.pending_reclaim_queue_publication()?;
+        let changed = pending.is_some();
+        if let Some((key, encoded)) = pending {
+            self.store
+                .pool_mut()
+                .put_with_receipt(DeviceIoClass::Data, key, &encoded)?;
+        }
         if durability_required {
             self.store.pool_mut().sync_all()?;
         }
@@ -6576,6 +6575,11 @@ impl PoolDatasetOwner {
         self.idle_reclaim
             && self.filesystem.idle_reclaim_error.is_none()
             && self.reclaim_queue_depth() != 0
+            && self
+                .store
+                .pool()
+                .has_data_placement_width()
+                .is_ok_and(|ready| ready)
             && self.mounted_mutation_quiescence_failure().is_none()
     }
 
@@ -8395,6 +8399,34 @@ impl PoolDatasetOwner {
         fs.fsid_hi = 0;
         fs.fsid_lo = self.filesystem.pool_uuid as u32;
         Ok(fs)
+    }
+
+    /// The FUSE-wide barrier may reach a clean, administratively degraded
+    /// owner during shutdown. Do not start a new metadata or reclaim write
+    /// just to synchronize the already committed state.
+    fn sync_mounted_barrier(&mut self) -> Result<()> {
+        if self.mounted_mutation_quiescence_failure().is_none()
+            && !self.store.pool().has_data_placement_width()?
+        {
+            return self.sync_retaining_reclaim_queue();
+        }
+        self.sync_all()
+    }
+
+    fn sync_retaining_reclaim_queue(&mut self) -> Result<()> {
+        self.ensure_mutation_allowed("synchronize underwidth mounted filesystem")?;
+        if !self.filesystem.deferred_rewrite_trims.is_empty()
+            || self.pending_reclaim_queue_publication()?.is_some()
+        {
+            return Err(FileSystemError::Unsupported {
+                operation: "synchronize underwidth mounted filesystem",
+                reason: "unpublished reclaim obligations require the configured redundancy width",
+            });
+        }
+        self.store
+            .pool_mut()
+            .sync_all()
+            .map_err(FileSystemError::from)
     }
 
     pub fn sync_all(&mut self) -> Result<()> {
@@ -16189,6 +16221,11 @@ impl PoolDatasetOwner {
             || self.filesystem.commit_group.inflight_writes != 0
         {
             return Some("mounted commit group is not quiescent");
+        }
+        if self.filesystem.state.space_accounting.has_pending_delta()
+            || self.filesystem.orphan_index.lock().unwrap().has_pending()
+        {
+            return Some("mounted accounting or orphan publication is pending");
         }
         if !self.filesystem.pending_snapshot_root_rewrites.is_empty() {
             return Some("mounted snapshot root publication is pending");
