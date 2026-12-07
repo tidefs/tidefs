@@ -410,13 +410,17 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
-The next write-path check is the cut between replacement of the Pool root
-payload and publication of its placement receipt. Cold recovery must find the
-previous complete commit or the new complete commit, never an empty catalog
-because a known root could not be read. Use one Pool checkpoint to bind the
-dataset roots to exact placements and the member allocation boundary. Verify
-this boundary before combining syncs or giving any predecessor space back to
-the allocator.
+On `8eede3ac`, a Linux 7.0.0-44 guest cut after an acknowledged `fdatasync`
+recovered the exact live page, guard and snapshot through ordinary Pool import
+and named ublk attach. A second cut stopped the same production binary after
+the replacement Pool root payload crossed the member's `fdatasync`, before
+its placement receipt was written. Fresh `pool mount` succeeded, but the live
+owner refused `block attach` because the committed volume was missing from
+the catalog. The older receipt could no longer read the overwritten root,
+and the permissive root read treated that as an empty catalog. Keep the
+receipt-selected predecessor readable while staging the replacement. Verify
+this cut before combining syncs or giving any predecessor space back to the
+allocator. Neither cut demonstrates live physical reuse.
 
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
 append limit. Reserve the per-member space needed to finish filesystem
