@@ -30,13 +30,14 @@ use tidefs_local_object_store::{
 };
 
 mod replicated_volume;
+mod volume_ranges;
 pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 const POOL_ROOT_VERSION: u16 = 2;
 const VOLUME_ROOT_MAGIC: &[u8; 8] = b"TFSVOL02";
 const VOLUME_ROOT_VERSION: u16 = 2;
-const VOLUME_ROOT_PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 1 + 64;
+const VOLUME_ROOT_PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 2 + 1 + 64;
 const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
 const SNAPSHOT_ROOT_VERSION: u16 = 2;
 const VOLUME_MAP_MAGIC: &[u8; 8] = b"TFSVMAP1";
@@ -463,7 +464,10 @@ impl PoolRuntime {
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;
         for reference in root.dataset_roots.values().copied() {
-            let _ = load_immutable_object(&pool, reference)?;
+            let bytes = load_immutable_object(&pool, reference)?;
+            if reference.kind == DatasetRootKind::Volume {
+                decode_volume_root(&bytes)?;
+            }
         }
         let canonical_root_len = encode_pool_root(&root).len() as u64;
         let mut runtime = Self {
@@ -1113,42 +1117,27 @@ impl PoolRuntime {
                 let final_chunk_index = retained_chunk_count
                     .checked_sub(1)
                     .ok_or(PoolRuntimeError::Bounds)?;
-                let truncated_root = VolumeRoot {
-                    map_root,
-                    ..volume.root.clone()
-                };
-                if let Some(mut bytes) = load_volume_chunk(
-                    &self.pool,
-                    volume.dataset_id,
-                    &truncated_root,
-                    final_chunk_index,
-                )? {
-                    bytes[tail_bytes..].fill(0);
-                    let replacement = if bytes.iter().all(|byte| *byte == 0) {
-                        None
-                    } else {
-                        let digest = *blake3::hash(&bytes).as_bytes();
-                        let reference = ImmutableObjectRef {
-                            object_key: volume_chunk_key(
-                                volume.dataset_id,
-                                final_chunk_index,
-                                generation,
-                                digest,
-                            ),
-                            digest,
-                        };
-                        self.pool
-                            .put(DeviceIoClass::Data, reference.object_key, &bytes)?;
-                        Some(reference)
-                    };
-                    map_root = update_volume_map(
-                        &mut self.pool,
+                if let Some(leaf) =
+                    lookup_volume_map(&self.pool, volume.dataset_id, map_root, final_chunk_index)?
+                {
+                    let mut spans = volume_leaf_spans(&self.pool, leaf)?;
+                    volume_ranges::replace(
+                        &mut spans,
+                        (tail_bytes / volume_ranges::BLOCK) as u16,
+                        volume_ranges::BLOCKS,
+                        None,
+                    );
+                    let mut objects = Vec::new();
+                    let replacement = prepare_volume_leaf(volume.dataset_id, &spans, &mut objects);
+                    map_root = prepare_volume_map(
+                        &self.pool,
                         volume.dataset_id,
                         map_root,
                         VOLUME_MAP_ROOT_LEVEL,
-                        final_chunk_index,
-                        replacement,
+                        &[(final_chunk_index, replacement)],
+                        &mut objects,
                     )?;
+                    append_volume_dependencies(&mut self.pool, &objects, false)?;
                 }
             }
         }
@@ -1670,10 +1659,10 @@ impl PoolRuntime {
             dataset_id: id,
             committed_reference: reference,
             root,
-            dirty_chunks: BTreeMap::new(),
+            dirty_ranges: BTreeMap::new(),
+            range_append_bytes: 0,
             export_pin: None,
             claim: PayloadClaim::new(&self.pending_payload),
-            dirty_payloads: 0,
         })
     }
 
@@ -2362,21 +2351,22 @@ impl SnapshotRoot {
 struct VolumeMapNode {
     level: u8,
     children: BTreeMap<u8, ImmutableObjectRef>,
+    // Only the bottom radix node can mark a reference as a span list.
 }
 
-/// Pool-backed named volume using immutable chunk and radix-map objects.
+/// Pool-backed named volume using immutable block spans and radix-map objects.
 ///
 /// Writes remain private to this handle until `flush`. A flush writes new
-/// immutable chunks and copy-on-write map nodes, syncs them, then publishes
+/// payloads and copy-on-write map nodes, syncs them, then publishes
 /// one new volume root through the canonical Pool root.
 pub struct PoolVolume {
     dataset_id: DatasetId,
     committed_reference: DatasetRootRef,
     root: VolumeRoot,
-    dirty_chunks: BTreeMap<u64, Option<Vec<u8>>>,
+    dirty_ranges: BTreeMap<u64, volume_ranges::DirtyLeaf>,
+    range_append_bytes: u64,
     export_pin: Option<VolumeExportPin>,
     claim: PayloadClaim,
-    dirty_payloads: u64,
 }
 
 impl PoolVolume {
@@ -2417,9 +2407,12 @@ impl PoolVolume {
                 .map_err(|_| PoolRuntimeError::Bounds)?;
             let within = absolute % VOLUME_CHUNK_SIZE;
             let take = (VOLUME_CHUNK_SIZE - within).min(byte_len - copied);
-            if let Some(chunk) = self.visible_chunk(runtime, chunk_index)? {
-                output[copied..copied + take].copy_from_slice(&chunk[within..within + take]);
-            }
+            self.read_chunk_range(
+                runtime,
+                chunk_index,
+                within,
+                &mut output[copied..copied + take],
+            )?;
             copied += take;
         }
         Ok(output)
@@ -2469,8 +2462,8 @@ impl PoolVolume {
         self.edit_range(runtime, offset, len, None)
     }
 
-    /// Authenticate old bytes and calculate the charge before changing any visible byte.
-    /// The plan only owns buffers for newly touched chunks, never copies resident dirty chunks.
+    /// Authenticate the existing mappings and charge before changing visible bytes.
+    /// The admission plan borrows payload bytes until the charge succeeds.
     fn edit_range(
         &mut self,
         runtime: &PoolRuntime,
@@ -2482,102 +2475,107 @@ impl PoolVolume {
         if len == 0 {
             return Ok(());
         }
-        let chunk = VOLUME_CHUNK_SIZE as u64;
-        let end = offset
-            .checked_add(u64::try_from(len).map_err(|_| PoolRuntimeError::Bounds)?)
-            .ok_or(PoolRuntimeError::Bounds)?;
-        // A submission touching one chunk needs no heap allocation for a plan.
-        let mut first = None;
-        let mut rest = Vec::new();
-        let mut payloads = self.dirty_payloads;
-        let mut paths = self.dirty_chunks.len() as u64;
-        let mut pos = offset;
-        while pos < end {
-            let index = pos / chunk;
-            let within = (pos % chunk) as usize;
-            let take = (end - pos).min(chunk - pos % chunk) as usize;
-            let part = (pos - offset) as usize;
-            let incoming = data.map(|d| &d[part..part + take]);
-            let covered_zero = incoming.is_none() && take == VOLUME_CHUNK_SIZE;
-            let dirty = self.dirty_chunks.get(&index);
-            let loaded = if dirty.is_none() && !covered_zero {
-                load_volume_chunk(runtime.pool(), self.dataset_id, &self.root, index)?
-            } else {
-                None
-            };
-            let old = dirty.and_then(Option::as_deref).or(loaded.as_deref());
-            let keep = incoming.is_some_and(|b| b.iter().any(|&v| v != 0))
-                || (!covered_zero
-                    && old.is_some_and(|b| {
-                        b[..within]
-                            .iter()
-                            .chain(&b[within + take..])
-                            .any(|&v| v != 0)
-                    }));
-            // A hole in a never-populated volume needs no map edit. Reverting
-            // our own dirty bytes to that hole releases its entire debit.
-            let needs_path = if keep {
-                true
-            } else if self.root.map_root.is_none() {
-                false
-            } else if dirty.is_none() && !covered_zero {
-                loaded.is_some()
-            } else {
-                lookup_volume_map(runtime.pool(), self.dataset_id, self.root.map_root, index)?
-                    .is_some()
-            };
-            match (dirty.is_some(), needs_path) {
-                (false, true) => paths = paths.checked_add(1).ok_or(PoolRuntimeError::Bounds)?,
-                (true, false) => paths = paths.checked_sub(1).ok_or(PoolRuntimeError::Bounds)?,
-                _ => (),
-            }
-            match (dirty.is_some_and(Option::is_some), keep) {
-                (false, true) => {
-                    payloads = payloads.checked_add(1).ok_or(PoolRuntimeError::Bounds)?
+        self.edit_block_range(runtime, offset, len, data)
+    }
+
+    fn edit_block_range(
+        &mut self,
+        runtime: &PoolRuntime,
+        offset: u64,
+        len: usize,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        use volume_ranges::{BLOCK, BLOCKS, DirtyLeaf};
+        let cost = |edits, payloads, base| -> Result<u64> {
+            DirtyLeaf::append_bytes(edits, payloads, base)
+                .into_iter()
+                .flatten()
+                .try_fold(0u64, |a, b| {
+                    a.checked_add(runtime.pool.data_object_append_cost(b)?)
+                        .ok_or(PoolRuntimeError::Bounds)
+                })
+        };
+        let mut next_bytes = self.range_append_bytes;
+        let mut paths = self.dirty_ranges.len() as u64;
+        let mut ordinal = offset / BLOCK as u64;
+        let mut consumed = 0;
+        let mut plan = Vec::new();
+        while consumed < len {
+            let index = ordinal / u64::from(BLOCKS);
+            let start = (ordinal % u64::from(BLOCKS)) as u16;
+            let count = usize::from(BLOCKS - start).min((len - consumed) / BLOCK);
+            let mut fresh = DirtyLeaf::default();
+            let existing = self.dirty_ranges.get(&index);
+            if existing.is_none() {
+                if let Some(leaf) =
+                    lookup_volume_map(runtime.pool(), self.dataset_id, self.root.map_root, index)?
+                {
+                    fresh.base = volume_leaf_spans(runtime.pool(), leaf)?;
                 }
-                (true, false) => {
-                    payloads = payloads.checked_sub(1).ok_or(PoolRuntimeError::Bounds)?
-                }
-                _ => (),
             }
-            let edit = (index, within, take, incoming, keep, needs_path, loaded);
-            if first.is_none() {
-                first = Some(edit);
-            } else {
-                rest.push(edit);
+            let source = existing.unwrap_or(&fresh);
+            let previous_edits = source.edits.len();
+            let previous_payloads = source.edits.values().filter(|v| v.is_some()).count();
+            let mut edits = previous_edits;
+            let mut payloads = previous_payloads;
+            let mut changes = Vec::with_capacity(count);
+            for i in 0..count {
+                let block = start + i as u16;
+                let at = consumed + i * BLOCK;
+                let bytes = data
+                    .map(|bytes| &bytes[at..at + BLOCK])
+                    .filter(|bytes| bytes.iter().any(|&v| v != 0));
+                let prev = source.edits.get(&block);
+                let keep = bytes.is_some() || source.contains_base(block);
+                edits = edits - usize::from(prev.is_some()) + usize::from(keep);
+                payloads = payloads - usize::from(prev.is_some_and(Option::is_some))
+                    + usize::from(bytes.is_some());
+                changes.push((block, keep, bytes));
             }
-            pos += take as u64;
+            let old = cost(previous_edits, previous_payloads, source.base.len())?;
+            let next = cost(edits, payloads, source.base.len())?;
+            next_bytes = next_bytes
+                .checked_sub(old)
+                .and_then(|b| b.checked_add(next))
+                .ok_or(PoolRuntimeError::Bounds)?;
+            paths = paths
+                .checked_sub(u64::from(existing.is_some()))
+                .and_then(|n| n.checked_add(u64::from(edits != 0)))
+                .ok_or(PoolRuntimeError::Bounds)?;
+            plan.push((index, fresh, changes, edits != 0));
+            ordinal += count as u64;
+            consumed += count * BLOCK;
         }
-        let next = self.commit_bound(runtime, paths, payloads)?;
-        self.claim.replace(runtime, next, len as u64)?;
-        self.dirty_payloads = payloads;
-        for (index, within, take, incoming, keep, needs_path, loaded) in
-            first.into_iter().chain(rest)
-        {
-            if !needs_path {
-                self.dirty_chunks.remove(&index);
+        let metadata = self.commit_bound(runtime, paths)?;
+        self.claim.replace(
+            runtime,
+            next_bytes
+                .checked_add(metadata)
+                .ok_or(PoolRuntimeError::Bounds)?,
+            len as u64,
+        )?;
+        for (index, fresh, changes, edited) in plan {
+            if !edited {
+                self.dirty_ranges.remove(&index);
                 continue;
             }
-            let slot = self.dirty_chunks.entry(index).or_insert(loaded);
-            if !keep {
-                *slot = None;
-                continue;
-            }
-            let bytes = slot.get_or_insert_with(|| vec![0; VOLUME_CHUNK_SIZE]);
-            let dest = &mut bytes[within..within + take];
-            if let Some(src) = incoming {
-                dest.copy_from_slice(src);
-            } else {
-                dest.fill(0);
+            let leaf = self.dirty_ranges.entry(index).or_insert(fresh);
+            for (block, keep, bytes) in changes {
+                if keep {
+                    leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));
+                } else {
+                    leaf.edits.remove(&block);
+                }
             }
         }
+        self.range_append_bytes = next_bytes;
         Ok(())
     }
 
     /// Bound the current (one path per edited ordinal) publisher, without a
     /// scan of the existing volume or the accumulated dirty set. A level can
     /// never contain more children than are addressable by this geometry.
-    fn commit_bound(&self, runtime: &PoolRuntime, paths: u64, payloads: u64) -> Result<u64> {
+    fn commit_bound(&self, runtime: &PoolRuntime, paths: u64) -> Result<u64> {
         let replicated = runtime
             .root
             .replicated_volume
@@ -2605,7 +2603,6 @@ impl PoolVolume {
                 .ok_or(PoolRuntimeError::Bounds)?;
             n = n.div_ceil(256);
         }
-        let chunk_cost = cost(VOLUME_CHUNK_SIZE as u64)?;
         let volume_root = cost((VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN) as u64)?;
         let pool_root = cost(runtime.canonical_root_len)?;
         let receipt = if replicated {
@@ -2615,14 +2612,13 @@ impl PoolVolume {
         };
         per_path
             .checked_mul(paths)
-            .and_then(|p| p.checked_add(payloads.checked_mul(chunk_cost)?))
             .and_then(|p| p.checked_add(volume_root))
             .and_then(|p| p.checked_add(pool_root))
             .and_then(|p| p.checked_add(receipt))
             .ok_or(PoolRuntimeError::Bounds)
     }
 
-    /// Commit dirty chunks, immutable map nodes, the volume root, then the
+    /// Commit dirty payloads, immutable map nodes, the volume root, then the
     /// canonical Pool root. A stale handle or a non-export handle competing
     /// with the active export is refused before it writes.
     pub fn flush(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
@@ -2662,7 +2658,7 @@ impl PoolVolume {
         if *current != self.committed_reference {
             return Err(PoolRuntimeError::StaleVolumeHandle(self.dataset_id));
         }
-        if self.dirty_chunks.is_empty() {
+        if self.dirty_ranges.is_empty() {
             if let Some(write) = replicated {
                 // A zero write to a hole still needs an exact durable receipt.
                 self.claim.check_flush(runtime)?;
@@ -2678,60 +2674,20 @@ impl PoolVolume {
             return Ok(());
         }
 
-        let batch_local = replicated.is_none()
-            && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
-            && !runtime.pool.raw_member_next_records().is_empty();
-        if batch_local {
-            // Refuse an unresolved publication or pending catalog edit
-            // before spending any append space on the next immutable map.
-            runtime.ensure_publishable()?;
-            if runtime.pending_metadata.is_some() {
-                return Err(PoolRuntimeError::CorruptRoot(
-                    "pending metadata must publish before a dataset root",
-                ));
-            }
+        // An unknown publication outcome must fence dependency appends too.
+        runtime.ensure_publishable()?;
+        if runtime.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "pending metadata must publish before volume flush",
+            ));
         }
         self.claim.check_flush(runtime)?;
 
         let next_volume_generation = next_generation(self.root.generation)?;
-        let map_root = if batch_local {
-            self.prepare_local_volume_map(runtime, next_volume_generation)?
-        } else {
-            let mut map_root = self.root.map_root;
-            for (&chunk_index, staged) in &self.dirty_chunks {
-                let chunk_reference = match staged {
-                    Some(bytes) => {
-                        let digest = *blake3::hash(bytes).as_bytes();
-                        let reference = ImmutableObjectRef {
-                            object_key: volume_chunk_key(
-                                self.dataset_id,
-                                chunk_index,
-                                next_volume_generation,
-                                digest,
-                            ),
-                            digest,
-                        };
-                        runtime
-                            .pool_mut()
-                            .put(DeviceIoClass::Data, reference.object_key, bytes)?;
-                        Some(reference)
-                    }
-                    None => None,
-                };
-                map_root = update_volume_map(
-                    runtime.pool_mut(),
-                    self.dataset_id,
-                    map_root,
-                    VOLUME_MAP_ROOT_LEVEL,
-                    chunk_index,
-                    chunk_reference,
-                )?;
-            }
-            runtime.pool_mut().sync_all()?;
-
-            map_root
-        };
-
+        let batch = replicated.is_none()
+            && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && !runtime.root.member_next_records.is_empty();
+        let map_root = self.prepare_volume_write(runtime, next_volume_generation, batch)?;
         let next_root = VolumeRoot {
             geometry: self.root.geometry,
             generation: next_volume_generation,
@@ -2759,57 +2715,111 @@ impl PoolVolume {
         };
         self.root = next_root;
         self.committed_reference = reference;
-        self.dirty_chunks.clear();
+        self.dirty_ranges.clear();
+        self.range_append_bytes = 0;
         self.claim.clear();
-        self.dirty_payloads = 0;
         Ok(())
     }
 
-    fn prepare_local_volume_map(
+    fn prepare_volume_write(
         &self,
         runtime: &mut PoolRuntime,
         generation: u64,
+        batch: bool,
     ) -> Result<Option<ImmutableObjectRef>> {
-        let mut entries = Vec::with_capacity(self.dirty_chunks.len());
-        let mut edits = Vec::with_capacity(self.dirty_chunks.len());
-        for (&index, staged) in &self.dirty_chunks {
-            let replacement = staged.as_ref().map(|bytes| {
-                let digest = *blake3::hash(bytes).as_bytes();
+        use volume_ranges::{BLOCK, Span};
+        let mut edits = Vec::with_capacity(self.dirty_ranges.len());
+        let mut objects = Vec::new();
+        for (&index, dirty) in &self.dirty_ranges {
+            let mut payload = Vec::new();
+            for block in dirty.edits.values().flatten() {
+                payload.extend_from_slice(block);
+            }
+            let object_blocks = (payload.len() / BLOCK) as u16;
+            let reference = (!payload.is_empty()).then(|| {
+                let digest = *blake3::hash(&payload).as_bytes();
                 let object_key = volume_chunk_key(self.dataset_id, index, generation, digest);
-                entries.push((object_key, bytes.as_slice()));
+                objects.push((object_key, payload));
                 ImmutableObjectRef { object_key, digest }
             });
-            edits.push((index, replacement));
+            let mut spans = dirty.base.clone();
+            let mut offset = 0;
+            let mut runs = dirty.edits.iter().peekable();
+            while let Some((&start, first)) = runs.next() {
+                let present = first.is_some();
+                let mut end = start + 1;
+                while runs
+                    .next_if(|entry| *entry.0 == end && entry.1.is_some() == present)
+                    .is_some()
+                {
+                    end += 1;
+                }
+                let replacement = if present {
+                    let count = end - start;
+                    let span = Span {
+                        start,
+                        count,
+                        offset,
+                        object_blocks,
+                        reference: reference.expect("nonzero writes have payload"),
+                    };
+                    offset += count;
+                    Some(span)
+                } else {
+                    None
+                };
+                volume_ranges::replace(&mut spans, start, end, replacement);
+            }
+            let leaf = prepare_volume_leaf(self.dataset_id, &spans, &mut objects);
+            edits.push((index, leaf));
         }
-        let mut changed_nodes = Vec::new();
         let root = prepare_volume_map(
             &runtime.pool,
             self.dataset_id,
             self.root.map_root,
             VOLUME_MAP_ROOT_LEVEL,
             &edits,
-            &mut changed_nodes,
+            &mut objects,
         )?;
-        entries.extend(
-            changed_nodes
-                .iter()
-                .map(|(key, bytes)| (*key, bytes.as_slice())),
-        );
-        // The Pool persists and checks every exact dependency before the
-        // caller can publish a semantic or canonical root. Keep ordinary
-        // append admission here; bulk payload does not spend the root reserve.
-        runtime
-            .pool
-            .pool_store_mut()
-            .put_prepublication_data_batch(&entries)?;
+        append_volume_dependencies(&mut runtime.pool, &objects, batch)?;
         Ok(root)
     }
 
-    fn visible_chunk(&self, runtime: &PoolRuntime, chunk_index: u64) -> Result<Option<Vec<u8>>> {
-        if let Some(staged) = self.dirty_chunks.get(&chunk_index) {
-            return Ok(staged.clone());
+    fn read_chunk_range(
+        &self,
+        runtime: &PoolRuntime,
+        chunk_index: u64,
+        within: usize,
+        output: &mut [u8],
+    ) -> Result<()> {
+        use volume_ranges::BLOCK;
+        if let Some(dirty) = self.dirty_ranges.get(&chunk_index) {
+            let mut spans = dirty.base.clone();
+            let start = (within / BLOCK) as u16;
+            let end = start + (output.len() / BLOCK) as u16;
+            for (&block, data) in dirty.edits.range(start..end) {
+                volume_ranges::replace(&mut spans, block, block + 1, None);
+                let at = usize::from(block - start) * BLOCK;
+                if let Some(bytes) = data {
+                    output[at..at + BLOCK].copy_from_slice(bytes);
+                }
+            }
+            return read_volume_spans(runtime.pool(), &spans, within, output);
         }
-        load_volume_chunk(runtime.pool(), self.dataset_id, &self.root, chunk_index)
+        if let Some(leaf) = lookup_volume_map(
+            runtime.pool(),
+            self.dataset_id,
+            self.root.map_root,
+            chunk_index,
+        )? {
+            read_volume_spans(
+                runtime.pool(),
+                &volume_leaf_spans(runtime.pool(), leaf)?,
+                within,
+                output,
+            )?;
+        }
+        Ok(())
     }
 
     fn check_range(&self, start_block: u64, block_count: u64) -> Result<()> {
@@ -2984,22 +2994,94 @@ fn load_immutable_ref(pool: &Pool, reference: ImmutableObjectRef) -> Result<Vec<
     Ok(bytes)
 }
 
-fn load_volume_chunk(
-    pool: &Pool,
+fn volume_leaf_spans(pool: &Pool, leaf: ImmutableObjectRef) -> Result<Vec<volume_ranges::Span>> {
+    volume_ranges::decode(&load_immutable_ref(pool, leaf)?)
+}
+
+fn prepare_volume_leaf(
     id: DatasetId,
-    root: &VolumeRoot,
-    chunk_index: u64,
-) -> Result<Option<Vec<u8>>> {
-    let Some(reference) = lookup_volume_map(pool, id, root.map_root, chunk_index)? else {
-        return Ok(None);
-    };
-    let bytes = load_immutable_ref(pool, reference)?;
-    if bytes.len() != VOLUME_CHUNK_SIZE {
+    spans: &[volume_ranges::Span],
+    objects: &mut Vec<(ObjectKey, Vec<u8>)>,
+) -> Option<ImmutableObjectRef> {
+    if spans.is_empty() {
+        return None;
+    }
+    let bytes = volume_ranges::encode(spans);
+    let digest = *blake3::hash(&bytes).as_bytes();
+    let object_key = ObjectKey::from_name(
+        [
+            b"tidefs:volume-spans:v1\0".as_slice(),
+            id.as_bytes(),
+            &digest,
+        ]
+        .concat(),
+    );
+    objects.push((object_key, bytes));
+    Some(ImmutableObjectRef { object_key, digest })
+}
+
+fn append_volume_dependencies(
+    pool: &mut Pool,
+    objects: &[(ObjectKey, Vec<u8>)],
+    batch: bool,
+) -> Result<()> {
+    // Strict batching is qualified on the ordinary single-copy raw path.
+    // Other placement policies use the same graph with their existing puts.
+    if batch {
+        pool.put_prepublication_data_batch(objects)?;
+    } else {
+        for (key, bytes) in objects {
+            pool.put(DeviceIoClass::Data, *key, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn load_volume_span(pool: &Pool, span: volume_ranges::Span) -> Result<Vec<u8>> {
+    let bytes = load_immutable_ref(pool, span.reference)?;
+    if bytes.len() != usize::from(span.object_blocks) * volume_ranges::BLOCK {
         return Err(PoolRuntimeError::InvalidVolume(
-            "volume chunk has the wrong length",
+            "volume span payload has the wrong length",
         ));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+// Read only overlapping immutable allocations. A retained slice still
+// authenticates the whole allocation it names; holes leave zeroed output.
+fn read_volume_spans(
+    pool: &Pool,
+    spans: &[volume_ranges::Span],
+    within: usize,
+    output: &mut [u8],
+) -> Result<()> {
+    let end = within + output.len();
+    let block = volume_ranges::BLOCK;
+    let mut last = None;
+    for &span in spans {
+        let origin = usize::from(span.start) * block;
+        let start = within.max(origin);
+        let stop = end.min(usize::from(span.end()) * block);
+        if start >= stop {
+            continue;
+        }
+        if last
+            .as_ref()
+            .is_none_or(|(reference, _)| *reference != span.reference)
+        {
+            last = Some((span.reference, load_volume_span(pool, span)?));
+        }
+        let (_, payload) = last.as_ref().expect("overlapping span has a payload");
+        if payload.len() != usize::from(span.object_blocks) * block {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "inconsistent span payload length",
+            ));
+        }
+        let source = usize::from(span.offset) * block + start - origin;
+        output[start - within..stop - within]
+            .copy_from_slice(&payload[source..source + stop - start]);
+    }
+    Ok(())
 }
 
 fn collect_volume_root_object_keys(
@@ -3034,15 +3116,20 @@ fn visit_volume_map_object_keys(
         reference,
         expected_level,
     )?;
-    for child in node.children.values().copied() {
+    for &child in node.children.values() {
         if expected_level == 0 {
-            let bytes = load_immutable_ref(pool, child)?;
-            if bytes.len() != VOLUME_CHUNK_SIZE {
-                return Err(PoolRuntimeError::InvalidVolume(
-                    "volume chunk has the wrong length",
-                ));
-            }
             visit(child.object_key);
+            let mut verified = BTreeSet::new();
+            for span in volume_leaf_spans(pool, child)? {
+                if verified.insert((
+                    span.reference.object_key,
+                    span.reference.digest,
+                    span.object_blocks,
+                )) {
+                    load_volume_span(pool, span)?;
+                    visit(span.reference.object_key);
+                }
+            }
         } else {
             visit_volume_map_object_keys(pool, child, expected_level - 1, visit)?;
         }
@@ -3150,32 +3237,6 @@ fn lookup_volume_map(
     }
 }
 
-fn update_volume_map(
-    pool: &mut Pool,
-    id: DatasetId,
-    current: Option<ImmutableObjectRef>,
-    level: u8,
-    chunk_index: u64,
-    replacement: Option<ImmutableObjectRef>,
-) -> Result<Option<ImmutableObjectRef>> {
-    let mut changed_nodes = Vec::new();
-    let next = prepare_volume_map(
-        pool,
-        id,
-        current,
-        level,
-        &[(chunk_index, replacement)],
-        &mut changed_nodes,
-    )?;
-    for (key, bytes) in changed_nodes {
-        pool.put(DeviceIoClass::Data, key, &bytes)?;
-    }
-    Ok(next)
-}
-
-// Edits are sorted by chunk index, unique, and share this node's prefix.
-// A child with no edit retains its authenticated reference; a child whose
-// last binding was removed disappears without staging an empty node.
 fn prepare_volume_map(
     pool: &Pool,
     id: DatasetId,
@@ -3604,6 +3665,7 @@ fn encode_volume_root(root: &VolumeRoot) -> Vec<u8> {
     bytes.extend_from_slice(&root.resize_generation.to_le_bytes());
     bytes.extend_from_slice(&root.snapshot_generation.to_le_bytes());
     bytes.push(VOLUME_MAP_ROOT_LEVEL);
+    bytes.extend_from_slice(&volume_ranges::BLOCKS.to_le_bytes());
     bytes.push(u8::from(root.map_root.is_some()));
     if let Some(reference) = root.map_root {
         bytes.extend_from_slice(reference.object_key.as_bytes());
@@ -3617,7 +3679,7 @@ fn encode_volume_root(root: &VolumeRoot) -> Vec<u8> {
 }
 
 fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
-    if bytes.len() != VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN || &bytes[..8] != VOLUME_ROOT_MAGIC {
+    if bytes.len() != VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN {
         return Err(PoolRuntimeError::InvalidVolume("bad volume-root header"));
     }
     if blake3::hash(&bytes[..VOLUME_ROOT_PAYLOAD_LEN]).as_bytes()
@@ -3628,10 +3690,9 @@ fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
         ));
     }
     let mut offset = 8;
-    if take_u16(bytes, &mut offset)? != VOLUME_ROOT_VERSION {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "unsupported volume-root version",
-        ));
+    let version = take_u16(bytes, &mut offset)?;
+    if &bytes[..8] != VOLUME_ROOT_MAGIC || version != VOLUME_ROOT_VERSION {
+        return Err(PoolRuntimeError::InvalidVolume("bad volume-root format"));
     }
     let generation = take_u64(bytes, &mut offset)?;
     let geometry = VolumeGeometry {
@@ -3648,6 +3709,11 @@ fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
     if take_u8(bytes, &mut offset)? != VOLUME_MAP_ROOT_LEVEL {
         return Err(PoolRuntimeError::InvalidVolume(
             "volume map has unsupported depth",
+        ));
+    }
+    if take_u16(bytes, &mut offset)? != volume_ranges::BLOCKS {
+        return Err(PoolRuntimeError::InvalidVolume(
+            "bad volume-map leaf geometry",
         ));
     }
     let has_map = take_u8(bytes, &mut offset)?;
@@ -3782,7 +3848,8 @@ fn decode_volume_map_node(bytes: &[u8]) -> Result<VolumeMapNode> {
         ));
     }
     let mut offset = 8;
-    if take_u16(bytes, &mut offset)? != VOLUME_MAP_VERSION {
+    let version = take_u16(bytes, &mut offset)?;
+    if version != VOLUME_MAP_VERSION {
         return Err(PoolRuntimeError::InvalidVolume(
             "unsupported volume-map node version",
         ));
@@ -3914,7 +3981,9 @@ mod tests {
             .values()
             .next()
             .unwrap();
-        assert!(after - before <= 27, "{} appended records", after - before);
+        // Two payloads, two sparse descriptors, eight common radix nodes,
+        // and the usual semantic/canonical publication (including receipts).
+        assert!(after - before <= 31, "{} appended records", after - before);
         let owner = reopen(owner);
         let live = owner.open_volume("vol").unwrap();
         let (_, receipt, snapshot) = owner.open_volume_snapshot("vol@old").unwrap();
@@ -3931,11 +4000,97 @@ mod tests {
                 live.read_blocks(&owner, block, 1).unwrap(),
                 [live_byte; 4096]
             );
-            let chunk = load_volume_chunk(&owner.pool, live.dataset_id, &held, block / second)
-                .unwrap()
-                .unwrap();
-            assert_eq!(&chunk[..4096], &[held_byte; 4096]);
+            let leaf =
+                lookup_volume_map(&owner.pool, live.dataset_id, held.map_root, block / second)
+                    .unwrap()
+                    .unwrap();
+            let spans = volume_leaf_spans(&owner.pool, leaf).unwrap();
+            let mut bytes = vec![0; 4096];
+            read_volume_spans(&owner.pool, &spans, 0, &mut bytes).unwrap();
+            assert_eq!(bytes, [held_byte; 4096]);
         }
+    }
+
+    #[test]
+    fn volume_root_refuses_superseded_development_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 76);
+        let volume = owner.open_volume("vol").unwrap();
+        let mut retired = encode_volume_root(&volume.root);
+        retired.truncate(VOLUME_ROOT_PAYLOAD_LEN);
+        retired.drain(VOLUME_ROOT_PAYLOAD_LEN - 67..VOLUME_ROOT_PAYLOAD_LEN - 65);
+        retired.extend_from_slice(blake3::hash(&retired).as_bytes());
+        assert!(matches!(
+            decode_volume_root(&retired),
+            Err(PoolRuntimeError::InvalidVolume("bad volume-root header"))
+        ));
+    }
+
+    #[test]
+    fn range_overwrite_retains_shared_allocations_without_copying_clean_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 75);
+        let mut first = owner.open_volume("vol").unwrap();
+        first
+            .write_blocks(&owner, 0, &vec![0x71; VOLUME_CHUNK_SIZE])
+            .unwrap();
+        first.flush(&mut owner).unwrap();
+        let leaf = lookup_volume_map(&owner.pool, id, first.root.map_root, 0)
+            .unwrap()
+            .unwrap();
+        let old_key = volume_leaf_spans(&owner.pool, leaf).unwrap()[0]
+            .reference
+            .object_key;
+        owner.create_volume_snapshot("vol@before").unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        let before = owner.pool.pool_stats().used_bytes;
+        volume.write_blocks(&owner, 7, &[0x27; 4096]).unwrap();
+        volume.zero_blocks(&owner, 8, 1).unwrap();
+        assert_eq!(
+            volume.read_blocks(&owner, 6, 4).unwrap(),
+            [
+                vec![0x71; 4096],
+                vec![0x27; 4096],
+                vec![0; 4096],
+                vec![0x71; 4096]
+            ]
+            .concat()
+        );
+        volume.flush(&mut owner).unwrap();
+        let spent = owner.pool.pool_stats().used_bytes - before;
+        assert!(spent < 64 * 1024, "small overwrite spent {spent} bytes");
+        drop(volume);
+        let mut owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(
+            volume.read_blocks(&owner, 6, 4).unwrap(),
+            [
+                vec![0x71; 4096],
+                vec![0x27; 4096],
+                vec![0; 4096],
+                vec![0x71; 4096]
+            ]
+            .concat()
+        );
+        let mut live_keys = Vec::new();
+        collect_volume_root_object_keys(&owner.pool, &volume.root, &mut live_keys).unwrap();
+        assert!(live_keys.contains(&old_key));
+        owner.create_volume_clone("clone", "vol@before").unwrap();
+        let clone = owner.open_volume("clone").unwrap();
+        assert_eq!(
+            clone.read_blocks(&owner, 6, 4).unwrap(),
+            vec![0x71; 4 * 4096]
+        );
+        owner.resize_volume("vol", 8 * 4096).unwrap();
+        owner.resize_volume("vol", 16 * 4096).unwrap();
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(
+            volume.read_blocks(&owner, 6, 4).unwrap(),
+            [vec![0x71; 4096], vec![0x27; 4096], vec![0; 8192]].concat()
+        );
     }
 
     #[cfg(feature = "root-sync-fault")]
@@ -4020,13 +4175,17 @@ mod tests {
         let mut a = pool.open_volume_export("alpha").unwrap();
         let mut b = pool.open_volume_export("beta").unwrap();
         let before = pool.physical_capacity().unwrap();
-        let one = a.commit_bound(&pool, 1, 1).unwrap();
-        assert!(one > chunk);
+        let block = [1; 4096];
+        a.write_blocks(&pool, 0, &block).unwrap();
+        let one = pool.pending_payload.total();
+        assert!((4096..chunk).contains(&one));
+        a.zero_blocks(&pool, 0, 1).unwrap();
+        assert_eq!(pool.pending_payload.total(), 0);
         pool.pool_mut().set_low_watermark_bytes(free - 2 * one);
         a.write_blocks(&pool, 0, &[1; 4096]).unwrap();
         a.write_blocks(&pool, 0, &[2; 4096]).unwrap();
         let blocks = chunk / 4096;
-        b.write_blocks(&pool, 0, &[3; 4096]).unwrap();
+        b.write_blocks(&pool, blocks - 1, &[3; 4096]).unwrap();
         assert_eq!(pool.pending_payload.total(), 2 * one);
         let held = pool.physical_capacity().unwrap();
         assert_eq!(before.available_bytes - held.available_bytes, 2 * one);
@@ -4038,7 +4197,10 @@ mod tests {
             b.write_blocks(&pool, blocks - 1, &[4; 8192]),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
         ));
-        assert_eq!(b.read_blocks(&pool, blocks - 1, 2).unwrap(), vec![0; 8192]);
+        assert_eq!(
+            b.read_blocks(&pool, blocks - 1, 2).unwrap(),
+            [vec![3; 4096], vec![0; 4096]].concat()
+        );
         assert!(matches!(
             pool.ensure_physical_capacity(4096),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
@@ -4053,7 +4215,7 @@ mod tests {
         drop(a);
         assert_eq!(
             pool.pending_payload.total(),
-            b.commit_bound(&pool, 2, 2).unwrap()
+            b.commit_bound(&pool, 2).unwrap() + b.range_append_bytes
         );
         let other_dir = tempfile::tempdir().unwrap();
         let other = runtime(other_dir.path());
@@ -4070,7 +4232,7 @@ mod tests {
         assert_eq!(pool.pending_payload.total(), 0);
         let pool = reopen(pool);
         let b = pool.open_volume("beta").unwrap();
-        assert_eq!(b.read_blocks(&pool, 0, 1).unwrap(), vec![3; 4096]);
+        assert_eq!(b.read_blocks(&pool, 0, 1).unwrap(), vec![0; 4096]);
         assert_eq!(b.read_blocks(&pool, blocks - 1, 2).unwrap(), vec![4; 8192]);
     }
 

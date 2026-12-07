@@ -34,6 +34,22 @@ is relevant for background work. TideFS should not copy a second database, a new
 scheduler from either project. Its own recovery set and acknowledgement rules
 must be explicit.
 
+## Named volume map
+
+The volume Runtime owns logical block mapping. A radix slot covers 1 MiB;
+its leaf names ordered 4 KiB spans, with holes implicit. The leaf records an
+exact immutable allocation reference and its offset for each span. A flush
+packs only changed nonzero blocks within a slot into one new allocation.
+A discard or shrink trims references; it never copies the retained prefix.
+Reads authenticate the whole allocation for any span they touch, and
+retirement follows every surviving span through live and retained roots.
+
+There is one current leaf encoding, one root publication, and no migration
+reader for old development volumes. Recreate disposable development Pools
+with volumes after updating. Placement, receipt durability, and physical
+reuse still belong to the Pool. `VolumeRanges.v` proves the logical slice
+and hole rules; carrier tests, not that model, qualify I/O and recovery.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,

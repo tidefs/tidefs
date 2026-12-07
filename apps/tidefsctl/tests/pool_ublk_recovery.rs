@@ -438,7 +438,7 @@ fn full_pool_preserves_last_flushed_ublk_overwrite_after_owner_loss() {
         "run on a clean isolated guest, not a live system"
     );
     let scratch = tempfile::tempdir().unwrap();
-    let member = Member::with_capacity(scratch.path(), 1, 64 * 1024 * 1024);
+    let member = Member::with_capacity(scratch.path(), 1, 8 * 1024 * 1024);
     let mut owner = Owner::attach(&member, scratch.path().join("before-full.log"));
     let disk = owner.serving();
     let fd = disk.open();
@@ -451,7 +451,7 @@ fn full_pool_preserves_last_flushed_ublk_overwrite_after_owner_loss() {
 
     let mut last_flushed = None;
     let mut first_refusal = None;
-    for ordinal in 1_u64..=96 {
+    for ordinal in 1_u64..=1024 {
         // Every lap has a distinct page, while the logical working set stays fixed.
         let mut next = Page([0; 4096]);
         let mut state = ordinal;
