@@ -427,15 +427,31 @@ installed build reread the full 32 MiB pattern from both attachments after
 reopen, repeated the corruption check, and exported cleanly. Reads still
 walk the radix map and load and verify the whole chunk.
 
-**Taken — Pool cache delivery:** measure whether smaller independently
-verified payload units reduce the cold and warm cost of ordinary named
-volume reads without trading away write throughput or space. Use fresh
-disposable Pools per candidate geometry; do not make a build interpret
-another geometry as the same format. Compare 4 KiB random reads, sequential
-reads and synced overwrites on the same carrier. Count member bytes and
-receipt/map work; verify exact reopen, holes, clone isolation, and corruption
-in the addressed unit. This does not claim packed/native geometry changes,
-cache admission, or a production format migration.
+An installed ordinary named ublk experiment at `ab66b7381` compared the
+then-current 1 MiB allocation unit with a QA-only 64 KiB format. Each build
+used its own 64 MiB volume and clone, seeded with the same 8 MiB and tested
+in three alternating pairs. Median warm random 4 KiB throughput was 71.3
+vs. 164.5 IOPS for one reader and 94.5 vs. 723.2 aggregate IOPS for the
+volume and clone. The slower reader's p95 was 81.3 vs. 5.1 ms in the shared
+run. For six 4 KiB overwrites with an fsync after each, member writes were
+6,557,696 vs. 684,032 bytes at the median. Both builds reopened with the
+expected original, overwritten and hole bytes, refused damage in an
+addressed record, then read the exact bytes after restoration.
+
+A separate kernel trace of eight exact 4 KiB reads counted 288 member
+preads on both builds, requesting 8,450,912 vs. 648,992 bytes. The smaller
+unit did not remove the radix or receipt walk; one map record grew as it
+indexed more children. Timed reads issued no guest member block I/O. The
+comparison was noisy, does not measure cold media or OpenZFS parity, and
+the experimental format did not land.
+
+**Taken — Pool cache delivery:** on the landed sparse volume map, compare
+bounded immutable payloads within the existing leaf geometry. New writes
+should not make a later sector read authenticate a whole large allocation;
+keep old references readable without changing the root or leaf format.
+Check per-object append reservations, untouched spans, exact snapshot and
+clone recovery, addressed corruption, and the large sequential write cost.
+This does not claim packed/native geometry, cache admission, or migration.
 
 ### M3: FUSE-to-native VFS on the same canonical member
 
