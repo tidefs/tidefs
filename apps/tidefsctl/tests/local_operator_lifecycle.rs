@@ -829,7 +829,7 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_owner_process_label_names_the_pool() {
     let work = tempfile::tempdir().unwrap();
-    let mut automatic = Pool::new(work.path(), "process-title-long");
+    let automatic = Pool::new(work.path(), "process-title-long");
     let created = json(automatic.create().arg("--mountpoint").arg(&automatic.mount));
     let pid = created["owner_pid"].as_u64().unwrap();
     let args = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
