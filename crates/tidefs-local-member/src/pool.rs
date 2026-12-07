@@ -56,6 +56,8 @@ pub use namespace::{
 };
 use namespace::{Filesystem, OpenFiles};
 
+// Catalog, lifecycle and allocator each occupy one frame on initial publication.
+const GENESIS_FRAMES: u64 = 3;
 const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
@@ -916,7 +918,7 @@ impl LocalPool {
         layout: super::Layout,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<Self, Error> {
-        if layout.size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
+        if layout.size < 2 * LABEL_AREA_BYTES + GENESIS_FRAMES * BLOCK {
             return Err(Error::NoSpace);
         }
         let mut p = Self {
@@ -935,6 +937,20 @@ impl LocalPool {
     pub fn format(&self) -> crate::MemberFormat {
         self.member.reader().format()
     }
+    /// Confirm the formatter's first publication, not just a recoverable root.
+    /// A single surviving descriptor can be inspected but cannot confirm creation.
+    pub fn genesis_stamp(&self) -> Result<RootStamp, Error> {
+        self.member.require_writer()?;
+        let view = self
+            .member
+            .checked_pool_view(crate::root::RetainedRoots::held_tip)?;
+        if include!("genesis_stamp.inc") {
+            Ok(view.stamp())
+        } else {
+            Err(Error::ReadbackMismatch)
+        }
+    }
+
     /// Borrow the current verified view without acquiring a competing shared lock.
     pub fn view(&self) -> Result<PoolView<'_>, Error> {
         self.member.require_writer()?;
@@ -1209,7 +1225,11 @@ impl LocalPool {
         } = edit;
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&catalog)?;
-        self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
+        self.reserve(if self.member.head.is_none() {
+            GENESIS_FRAMES
+        } else {
+            2
+        })?;
         let catalog_ref = self
             .member
             .persist_frame(PoolTree::Catalog.key(pool, g), &cat)?;

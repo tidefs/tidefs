@@ -2718,7 +2718,7 @@ fn create_canonical_member(
         None => create(path, id, size),
     }
     .map_err(|e| e.to_string())?;
-    let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
+    let stamp = owner.genesis_stamp().map_err(|e| e.to_string())?;
     if json {
         println!(
             "{}",

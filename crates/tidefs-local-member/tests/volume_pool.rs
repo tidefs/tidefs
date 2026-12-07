@@ -14,6 +14,30 @@ fn size(slots: u64) -> u64 {
 }
 
 #[test]
+fn a_surviving_genesis_copy_is_inspectable_but_cannot_confirm_creation() {
+    let t = tempfile::tempdir().unwrap();
+    let bytes = size(3);
+    for base in [0, bytes - LABEL_AREA_BYTES] {
+        let path = t.path().join(base.to_string());
+        let pool = LocalPool::create_new(&path, ID, bytes).unwrap();
+        let stamp = pool.genesis_stamp().unwrap();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let slot = base + 2 * BLOCK;
+        file.write_all_at(&[0; FRAME_BYTES], slot).unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(pool.view().unwrap().stamp(), stamp);
+        assert!(matches!(pool.genesis_stamp(), Err(Error::AmbiguousRoots)));
+        let mut after = [1; FRAME_BYTES];
+        file.read_exact_at(&mut after, slot).unwrap();
+        assert_eq!(after, [0; FRAME_BYTES]);
+    }
+}
+
+#[test]
 fn sparse_volume_and_cross_frame_overwrite_survive_file_close_and_reopen() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
