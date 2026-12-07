@@ -409,6 +409,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sparse_mixed_checkpoint_leaves_untouched_index_pages_in_place() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [5; 16],
+            member: [6; 16],
+        };
+        let vol = DatasetId([7; 16]);
+        let mut pool = LocalPool::create_replayable(&path, id, 4 << 20).unwrap();
+        pool.create_volume(vol, 16 << 20).unwrap();
+        // One small resident extent per page. The wide write is far from the
+        // pending intent, and a bounding interval would spend more than the
+        // complete redo batch just on unchanged leaves and directory pages.
+        for i in 1..=57 {
+            pool.write_volume(vol, i << 17, &[0x59; 4096]).unwrap();
+        }
+        drop(pool);
+        let mut v = crate::AttachedVolume::open(&path, id, vol, 0).unwrap();
+        let base = v.flush().unwrap();
+        let pending = [0x62; 4096];
+        let wide = [0x73; 8192];
+        let tail = 15 << 20;
+        v.complete_block_write(0, &pending).unwrap();
+        v.complete_block_write(tail, &wide).unwrap();
+        let committed = v.flush().unwrap();
+        assert_eq!(committed.generation.get(), base.generation.get() + 1);
+        assert_eq!(v.read(0, 4096).unwrap(), pending);
+        assert_eq!(v.read(tail, 8192).unwrap(), wide);
+        drop(v);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let rel = relative(committed.generation);
+        let mut header = [0; FRAME_BYTES];
+        reader.file.read_exact_at(&mut header, rel).unwrap();
+        assert!((1..=16).contains(&rows(&header).len()));
+        let view = reader.recover_pool(committed.generation.get()).unwrap();
+        assert_eq!(view.stamp(), committed);
+        assert_eq!(view.read_volume(vol, 0, 4096).unwrap(), pending);
+        assert_eq!(view.read_volume(vol, tail, 8192).unwrap(), wide);
+        for i in 1..=57 {
+            assert_eq!(view.read_volume(vol, i << 17, 4096).unwrap(), [0x59; 4096]);
+        }
+    }
+
+    #[test]
     fn interrupted_batch_never_replaces_the_prior_root_with_partial_data() {
         let t = tempfile::tempdir().unwrap();
         let source = t.path().join("member");
