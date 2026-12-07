@@ -30,3 +30,26 @@ Theorem receipt_authority_pays_without_a_payload free receipts remaining :
 Proof. intro H. pose proof (admitted_member_batch_fits free receipts [] remaining H).
   simpl in *. lia.
 Qed.
+
+(* One (member, physical key) slot. After strict preflight for a fresh
+   subject, every slot outside the new receipt is absent. Publication can
+   change only selected slots. A delete of an absent slot also appends a raw
+   record, so running a sweep on fresh subjects is not a free operation. *)
+Definition slot_after_put (selected old : bool) := selected || old.
+Definition slot_after_sweep (selected old : bool) :=
+  if selected then slot_after_put selected old else false.
+Theorem fresh_put_needs_no_sweep (selected : bool) :
+  slot_after_put selected false = slot_after_sweep selected false.
+Proof. now destruct selected. Qed.
+Theorem replacement_may_require_sweep :
+  slot_after_put false true <> slot_after_sweep false true.
+Proof. discriminate. Qed.
+Theorem absent_cleanup_can_break_admission free receipt payload tombstone :
+  free = receipt + payload -> 0 < tombstone ->
+  spend free [receipt; payload] = Some 0 /\
+  spend free [receipt; payload; tombstone] = None.
+Proof. intros -> H. cbn.
+  assert (E: (receipt <=? receipt + payload) = true) by (apply Nat.leb_le; lia).
+  rewrite E. replace (receipt + payload - receipt) with payload by lia.
+  rewrite Nat.leb_refl, Nat.sub_diag. destruct tombstone; [lia|auto].
+Qed.
