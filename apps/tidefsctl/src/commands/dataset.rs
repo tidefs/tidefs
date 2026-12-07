@@ -83,7 +83,7 @@ pub enum FilesystemCommand {
     Get(DatasetGetArgs),
     /// Set a typed filesystem property value with validation
     Set(DatasetSetArgs),
-    /// List all registry properties for a filesystem with effective values and sources
+    /// List effective filesystem properties and read-only measurements
     ListProps(DatasetListPropsArgs),
 }
 
@@ -110,7 +110,7 @@ pub enum VolumeCommand {
     Get(DatasetGetArgs),
     /// Set a typed volume property value with validation
     Set(DatasetSetArgs),
-    /// List all registry properties for a volume with effective values and sources
+    /// List effective volume properties and read-only measurements
     ListProps(DatasetListPropsArgs),
 }
 
@@ -2220,7 +2220,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
 fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("list-props");
     let target = parse_target_or_exit(&args.target, command, false, object_type);
-    let fs = open_filesystem_with_live_args(
+    let mut fs = open_filesystem_with_live_args(
         &target.pool,
         args.devices.as_deref(),
         "list-props",
@@ -2247,81 +2247,9 @@ fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
         },
     );
 
-    let path = target.dataset.as_str();
-    let props = match fs.dataset_catalog().get_properties(path) {
-        Ok(props) => props,
-        Err(e) => {
-            eprintln!(
-                "tidefsctl {command}: cannot read properties for '{}': {e}",
-                &target.dataset
-            );
-            process::exit(1);
-        }
-    };
-
-    let registry = tidefs_dataset_properties::build_registry();
-
-    // Filter by family if requested.
-    let defs: Vec<_> = if let Some(ref family_str) = args.family {
-        let family = match family_str.to_lowercase().as_str() {
-            "compression" => tidefs_dataset_properties::PropertyFamily::Compression,
-            "encryption" => tidefs_dataset_properties::PropertyFamily::Encryption,
-            "space" => tidefs_dataset_properties::PropertyFamily::Space,
-            "layout" => tidefs_dataset_properties::PropertyFamily::Layout,
-            "integrity" => tidefs_dataset_properties::PropertyFamily::Integrity,
-            "access" => tidefs_dataset_properties::PropertyFamily::Access,
-            "performance" | "perf" => tidefs_dataset_properties::PropertyFamily::Performance,
-            "snapshot" => tidefs_dataset_properties::PropertyFamily::Snapshot,
-            other => {
-                eprintln!("tidefsctl {command}: unknown family '{}'", other);
-                eprintln!("  valid families: compression, encryption, space, layout, integrity, access, performance, snapshot");
-                process::exit(1);
-            }
-        };
-        tidefs_dataset_properties::filter_registry_by_family(&registry, family)
-    } else {
-        registry.iter().collect()
-    };
-
-    if defs.is_empty() {
-        println!("(no properties registered)");
-        return;
-    }
-
-    // Print header.
-    println!(
-        "{:<35} {:<20} {:<12} {}",
-        "PROPERTY", "VALUE", "TYPE", "SOURCE"
-    );
-    println!("{:-<35} {:-<20} {:-<12} {:-<20}", "", "", "", "");
-
-    for def in &defs {
-        let local_entry = props.get(&def.name);
-        let (value, source) = match local_entry {
-            Some(entry) => (entry.value.clone(), entry.source.clone()),
-            None => (
-                def.default_value.clone(),
-                tidefs_dataset_properties::PropertySource::Default,
-            ),
-        };
-
-        let source_str = match &source {
-            tidefs_dataset_properties::PropertySource::Local => "local",
-            tidefs_dataset_properties::PropertySource::Inherited { parent_dataset_id } => {
-                // Format as string inline.
-                &*format!("inherited from {}", parent_dataset_id).leak()
-            }
-            tidefs_dataset_properties::PropertySource::Default => "default",
-        };
-
-        println!(
-            "{:<35} {:<20} {:<12} {}",
-            def.name.as_str(),
-            crate::output::property(&value),
-            def.value_type.label(),
-            source_str,
-        );
-    }
+    let rows = fs.operator_dataset_properties(&target.dataset, "all", false)
+        .unwrap_or_else(|error| exit_dataset_error(command, error, false));
+    crate::output::print_property_report(rows.list(command, args.family.as_deref(), crate::output::units()), false);
 }
 fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("destroy");

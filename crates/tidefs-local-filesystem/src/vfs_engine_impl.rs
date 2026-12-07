@@ -2832,26 +2832,11 @@ impl VfsLocalFileSystem {
             Err(err) => return live_admin_error(2, err),
         };
         let family = live_admin_optional_arg(args, "family");
-        let path = name;
-        let fs = self.fs.borrow();
-        let props = match fs.dataset_catalog().get_properties(path) {
-            Ok(props) => props,
-            Err(err) => {
-                return live_admin_error(
-                    1,
-                    format!(
-                        "{object_label} list-props: cannot read properties for '{name}': {err}"
-                    ),
-                )
-            }
-        };
-        live_property_table(
-            &format!("{object_label} list-props"),
-            &props,
-            &tidefs_dataset_properties::build_registry(),
-            family,
-            units,
-        )
+        let mut fs = self.fs.borrow_mut();
+        match fs.operator_dataset_properties(name, "all", true) {
+            Ok(rows) => rows.list(&format!("{object_label} list-props"), family, units),
+            Err(error) => live_admin_error(1, format!("{object_label} list-props: cannot read properties for '{name}': {error}")),
+        }
     }
 
     fn live_snapshot_create(
@@ -3628,15 +3613,8 @@ impl SharedPoolDatasetOwner {
     }
 
     fn live_pool_list_props(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
-        let family = live_admin_optional_arg(args, "family");
-        let fs = self.borrow();
-        live_property_table(
-            "pool list-props",
-            fs.pool_properties(),
-            &tidefs_dataset_properties::build_pool_registry(),
-            family,
-            units,
-        )
+        self.borrow().operator_pool_properties("all", true)
+            .list("pool list-props", live_admin_optional_arg(args, "family"), units)
     }
 
     fn live_pool_scrub(&self, pool: &str, wants_json: bool) -> LivePoolAdminResponse {
@@ -6706,20 +6684,6 @@ fn volume_reclaim_line(outcome: &tidefs_pool_runtime::VolumeReclaimOutcome) -> S
     line
 }
 
-fn property_family_from_str(value: &str) -> Option<tidefs_dataset_properties::PropertyFamily> {
-    match value.to_lowercase().as_str() {
-        "compression" => Some(tidefs_dataset_properties::PropertyFamily::Compression),
-        "encryption" => Some(tidefs_dataset_properties::PropertyFamily::Encryption),
-        "space" => Some(tidefs_dataset_properties::PropertyFamily::Space),
-        "layout" => Some(tidefs_dataset_properties::PropertyFamily::Layout),
-        "integrity" => Some(tidefs_dataset_properties::PropertyFamily::Integrity),
-        "access" => Some(tidefs_dataset_properties::PropertyFamily::Access),
-        "performance" | "perf" => Some(tidefs_dataset_properties::PropertyFamily::Performance),
-        "snapshot" => Some(tidefs_dataset_properties::PropertyFamily::Snapshot),
-        _ => None,
-    }
-}
-
 fn live_property_text(value: &tidefs_dataset_properties::PropertyValue, units: ByteUnits) -> String {
     match value {
         tidefs_dataset_properties::PropertyValue::Size(value) => units.display(*value).to_string(),
@@ -6727,60 +6691,6 @@ fn live_property_text(value: &tidefs_dataset_properties::PropertyValue, units: B
     }
 }
 
-fn live_property_table(
-    operation: &str,
-    props: &tidefs_dataset_properties::PropertySet,
-    registry: &[tidefs_dataset_properties::PropertyDefinitionV1],
-    family: Option<&str>,
-    units: ByteUnits,
-) -> LivePoolAdminResponse {
-    let defs: Vec<_> = if let Some(family_str) = family {
-        let Some(family) = property_family_from_str(family_str) else {
-            return live_admin_error(
-                1,
-                format!(
-                    "{operation}: unknown family '{family_str}' (valid: compression, encryption, space, layout, integrity, access, performance, snapshot)"
-                ),
-            );
-        };
-        tidefs_dataset_properties::filter_registry_by_family(registry, family)
-    } else {
-        registry.iter().collect()
-    };
-
-    if defs.is_empty() {
-        return live_admin_ok_text("(no properties registered)");
-    }
-
-    let mut out = format!(
-        "{:<35} {:<20} {:<12} {}\n{:-<35} {:-<20} {:-<12} {:-<20}",
-        "PROPERTY", "VALUE", "TYPE", "SOURCE", "", "", "", ""
-    );
-    for def in &defs {
-        let local_entry = props.get(&def.name);
-        let (value, source) = match local_entry {
-            Some(entry) => (entry.value.clone(), entry.source.clone()),
-            None => (
-                def.default_value.clone(),
-                tidefs_dataset_properties::PropertySource::Default,
-            ),
-        };
-        let source_str = match &source {
-            tidefs_dataset_properties::PropertySource::Local => "local",
-            tidefs_dataset_properties::PropertySource::Inherited { .. } => "inherited",
-            tidefs_dataset_properties::PropertySource::Default => "default",
-        };
-        let _ = write!(
-            out,
-            "\n{:<35} {:<20} {:<12} {}",
-            def.name.as_str(),
-            live_property_text(&value, units),
-            def.value_type.label(),
-            source_str,
-        );
-    }
-    live_admin_ok_text(out)
-}
 
 impl VfsLocalFileSystem {
     fn flush_copy_file_range_batch(

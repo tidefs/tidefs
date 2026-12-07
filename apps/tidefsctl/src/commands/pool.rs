@@ -485,7 +485,7 @@ pub enum PoolCommand {
         devices: Option<Vec<PathBuf>>,
     },
 
-    /// List all registry properties for the pool with effective values and sources
+    /// List effective pool properties and read-only measurements
     ListProps {
         /// Pool name (imported-pool identity; routed through the live owner)
         pool: String,
@@ -2271,65 +2271,9 @@ fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Optio
         )]),
     );
 
-    let registry = tidefs_dataset_properties::build_pool_registry();
-
-    let defs: Vec<_> = if let Some(family_str) = family {
-        let family = match family_str.to_lowercase().as_str() {
-            "compression" => tidefs_dataset_properties::PropertyFamily::Compression,
-            "encryption" => tidefs_dataset_properties::PropertyFamily::Encryption,
-            "space" => tidefs_dataset_properties::PropertyFamily::Space,
-            "layout" => tidefs_dataset_properties::PropertyFamily::Layout,
-            "integrity" => tidefs_dataset_properties::PropertyFamily::Integrity,
-            "access" => tidefs_dataset_properties::PropertyFamily::Access,
-            "performance" | "perf" => tidefs_dataset_properties::PropertyFamily::Performance,
-            "snapshot" => tidefs_dataset_properties::PropertyFamily::Snapshot,
-            other => {
-                eprintln!("tidefsctl pool list-props: unknown family '{}'", other);
-                eprintln!("  valid families: compression, encryption, space, layout, integrity, access, performance, snapshot");
-                process::exit(1);
-            }
-        };
-        tidefs_dataset_properties::filter_registry_by_family(&registry, family)
-    } else {
-        registry.iter().collect()
-    };
-
-    if defs.is_empty() {
-        println!("(no properties registered)");
-        return;
-    }
-
-    let props = fs.pool_properties();
-    println!(
-        "{:<35} {:<20} {:<12} {}",
-        "PROPERTY", "VALUE", "TYPE", "SOURCE"
-    );
-    println!("{:-<35} {:-<20} {:-<12} {:-<20}", "", "", "", "");
-
-    for def in &defs {
-        let local_entry = props.get(&def.name);
-        let (value, source) = match local_entry {
-            Some(entry) => (entry.value.clone(), entry.source.clone()),
-            None => (
-                def.default_value.clone(),
-                tidefs_dataset_properties::PropertySource::Default,
-            ),
-        };
-
-        let source_str = match &source {
-            tidefs_dataset_properties::PropertySource::Local => "local",
-            tidefs_dataset_properties::PropertySource::Inherited { .. } => "inherited",
-            tidefs_dataset_properties::PropertySource::Default => "default",
-        };
-
-        println!(
-            "{:<35} {:<20} {:<12} {}",
-            def.name.as_str(),
-            crate::output::property(&value),
-            def.value_type.label(),
-            source_str,
-        );
-    }
+    crate::output::print_property_report(fs.operator_pool_properties("all", false).list(
+        "pool list-props", family, crate::output::units(),
+    ), false);
 }
 #[cfg(test)]
 mod tests {

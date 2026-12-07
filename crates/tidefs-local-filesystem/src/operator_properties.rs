@@ -94,25 +94,34 @@ impl PropertyRows {
         }
     }
 
+    pub fn list(mut self, operation: &str, family: Option<&str>, units: ByteUnits) -> LivePoolAdminResponse {
+        if let Some(family) = family {
+            let family = family.to_ascii_lowercase();
+            let prefix = match family.as_str() {
+                "performance" | "perf" => "perf",
+                "access" | "compression" | "encryption" | "integrity" | "io" | "identity" |
+                "layout" | "members" | "objects" | "snapshot" | "space" | "state" | "sync" => family.as_str(),
+                _ => return LivePoolAdminResponse::error(1, format!("{operation}: unknown family '{family}'")),
+            };
+            self.0.retain(|row| row.name.split_once('.').is_some_and(|(family, _)| family == prefix));
+        }
+        if self.0.is_empty() {
+            return LivePoolAdminResponse::ok_text("(no properties registered)");
+        }
+        LivePoolAdminResponse::ok_text(render_property_table(self.0, units))
+    }
+
     pub fn render(self, pool: &str, object: &str, kind: &str, selector: &str, json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let mut rows = self.0;
         if selector == "all" {
-            rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             if json {
+                rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
                 return LivePoolAdminResponse::ok_machine_json(json!({
                     "ok": true, "operation": "get", "pool": pool, "name": object, "type": kind,
                     "items": rows.iter().map(PropertyRow::json).collect::<Vec<_>>(),
                 }).to_string());
             }
-            let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(8).max(8);
-            let displays: Vec<_> = rows.iter().map(|row| row.display(units)).collect();
-            let value_width = displays.iter().map(|value| value.chars().count()).max().unwrap_or(5).max(5);
-            let mut out = format!("{:<width$}  {:<value_width$}  {:<7}  SOURCE", "PROPERTY", "VALUE", "ACCESS");
-            for (row, value) in rows.iter().zip(displays) {
-                let access = if row.readonly { "ro" } else { "rw" };
-                let _ = write!(out, "\n{:<width$}  {value:<value_width$}  {access:<7}  {}", row.name, row.source);
-            }
-            LivePoolAdminResponse::ok_text(out)
+            LivePoolAdminResponse::ok_text(render_property_table(rows, units))
         } else if let Some(row) = rows.pop() {
             if json {
                 let mut value = row.json();
@@ -131,6 +140,21 @@ impl PropertyRows {
         }
     }
 }
+
+fn render_property_table(mut rows: Vec<PropertyRow>, units: ByteUnits) -> String {
+    rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(8).max(8);
+    let displays: Vec<_> = rows.iter().map(|row| row.display(units)).collect();
+    let value_width = displays.iter().map(|value| value.chars().count()).max().unwrap_or(5).max(5);
+    let mut out = format!("{:<width$}  {:<value_width$}  {:<6}  {:<6}  SOURCE", "PROPERTY", "VALUE", "TYPE", "ACCESS");
+    for (row, value) in rows.iter().zip(displays) {
+        let access = if row.readonly { "ro" } else { "rw" };
+        let ty = row.ty.label();
+        let _ = write!(out, "\n{:<width$}  {value:<value_width$}  {ty:<6}  {access:<6}  {}", row.name, row.source);
+    }
+    out
+}
+
 
 impl PoolDatasetOwner {
     pub fn operator_dataset_properties(&mut self, path: &str, selector: &str, live: bool) -> Result<PropertyRows, String> {
