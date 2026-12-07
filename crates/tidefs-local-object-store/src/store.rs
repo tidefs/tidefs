@@ -202,7 +202,7 @@ use crate::constants::{
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// Tracks free-segment count with a low-watermark signal for downstream
 /// services (write throttling, statfs, cleaner scheduling).
@@ -848,6 +848,55 @@ fn init_txg_coordinator(root: &Path) -> tidefs_commit_group::CommitGroupCoordina
 }
 
 /// Returns `true` if the key is internal metadata rather than user data.
+// One shared primitive lane per process. Unrelated Rayon users cannot
+// delay its work. A busy lane does not queue a second borrowed readback.
+struct ChecksumReadbackWorkers {
+    admission: Mutex<()>,
+    pool: rayon::ThreadPool,
+}
+
+static CHECKSUM_READBACK_WORKERS: LazyLock<Option<ChecksumReadbackWorkers>> = LazyLock::new(|| {
+    let threads = std::thread::available_parallelism().ok()?.get().min(4);
+    if threads < 2 {
+        return None;
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|id| format!("tidefs-csum-{id}"))
+        .build()
+        .ok()?;
+    Some(ChecksumReadbackWorkers {
+        admission: Mutex::new(()),
+        pool,
+    })
+});
+
+fn verify_readback_records<T: Sync>(
+    records: &[T],
+    verify_record: impl Fn(&T) -> Result<()> + Sync,
+    workers: Option<&ChecksumReadbackWorkers>,
+) -> Result<()> {
+    if let Some(workers) = workers {
+        if let Ok(_admitted) = workers.admission.try_lock() {
+            return workers.pool.install(|| {
+                // Bound result allocation and preserve the first failure in
+                // physical order, regardless of worker completion order.
+                for wave in records.chunks(32) {
+                    let results: Vec<_> = wave.par_iter().map(&verify_record).collect();
+                    for result in results {
+                        result?;
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    for record in records {
+        verify_record(record)?;
+    }
+    Ok(())
+}
+
 fn committed_root_key() -> ObjectKey {
     static COMMITTED_ROOT_KEY: OnceLock<ObjectKey> = OnceLock::new();
     *COMMITTED_ROOT_KEY
@@ -6726,21 +6775,14 @@ impl LocalObjectStore {
                     reason: "prepublication payload verification size overflows usize",
                 })
         })?;
-        if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
+        let workers = if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
             && payload_bytes >= PARALLEL_READBACK_MIN_PAYLOAD_BYTES
         {
-            let results = pending_records
-                .par_iter()
-                .map(verify_record)
-                .collect::<Vec<_>>();
-            for result in results {
-                result?;
-            }
+            CHECKSUM_READBACK_WORKERS.as_ref()
         } else {
-            for pending in &pending_records {
-                verify_record(pending)?;
-            }
-        }
+            None
+        };
+        verify_readback_records(&pending_records, verify_record, workers)?;
 
         Ok(pending_records
             .into_iter()
@@ -13478,6 +13520,59 @@ mod block_device_open_tests {
             Some(append_payload.to_vec())
         );
         assert_eq!(reopened.get(stale_key).expect("get stale tail"), None);
+    }
+
+    #[test]
+    fn dedicated_checksum_lane_preserves_first_record_failure() {
+        let workers = ChecksumReadbackWorkers {
+            admission: Mutex::new(()),
+            pool: rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|_| "tidefs-csum-test".to_owned())
+                .build()
+                .unwrap(),
+        };
+        let records: Vec<_> = (0..72).collect();
+        let verify = |&offset: &u64| {
+            if [37, 55].contains(&offset) {
+                return Err(StoreError::ChecksumMismatch {
+                    segment_id: 0,
+                    offset,
+                    expected: checksum64(b"right"),
+                    actual: checksum64(b"wrong"),
+                });
+            }
+            Ok(())
+        };
+        let refusal = verify_readback_records(&records, verify, Some(&workers));
+        assert!(matches!(
+            refusal,
+            Err(StoreError::ChecksumMismatch { offset: 37, .. })
+        ));
+        verify_readback_records(
+            &records[..37],
+            |_| {
+                assert_eq!(std::thread::current().name(), Some("tidefs-csum-test"));
+                Ok(())
+            },
+            Some(&workers),
+        )
+        .unwrap();
+
+        let _busy = workers.admission.lock().unwrap();
+        let caller = std::thread::current().id();
+        let refusal = verify_readback_records(
+            &records,
+            |record| {
+                assert_eq!(std::thread::current().id(), caller);
+                verify(record)
+            },
+            Some(&workers),
+        );
+        assert!(matches!(
+            refusal,
+            Err(StoreError::ChecksumMismatch { offset: 37, .. })
+        ));
     }
 
     #[test]
