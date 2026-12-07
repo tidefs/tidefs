@@ -350,11 +350,10 @@ The [Pool writeback and reuse design](design/pool-writeback-and-reuse.md) orders
 
 **Taken — live-packs delivery agent:** close the durable 4 KiB write gap on
 ordinary named `tidefsctl block attach` (Linux ublk). This covers the named
-volume flush and immutable map staging in `tidefs-pool-runtime`, standalone
-named ublk recovery after host reboot, and the paired OpenZFS run. Keep the
-existing durability
-contract and verify exact recovery. This does not claim FUSE-only work, cluster
-quorum recovery, the native kernel path, or S3 integration.
+volume flush and the shared Pool checkpoint it publishes, cold recovery
+through ordinary import, and the paired OpenZFS run. Keep the existing
+durability contract. This does not claim FUSE-only work, raw span allocation,
+cluster quorum recovery, the native kernel path, or S3 integration.
 
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
@@ -381,9 +380,18 @@ Fresh `pool mount` followed by named `block attach` through that owner recovered
 the expected live page, an unrelated guard, and exact snapshot bytes. A new
 durable write also succeeded. A direct standalone attach after reboot refused
 an `ACTIVE` label without a reachable owner before any bytes could be read.
-Preserve the same-boot exact disk check and recover standalone custody through
-the normal Pool import exclusion. These cuts did not interrupt publication
-inside `fdatasync` or exercise space reuse.
+Those cuts did not interrupt publication inside `fdatasync` or exercise reuse.
+Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
+separate from Pool recovery; normal import must decide persistent custody and
+select a verifiable commit before either carrier serves I/O.
+
+The next write-path check is the cut between replacement of the Pool root
+payload and publication of its placement receipt. Cold recovery must find the
+previous complete commit or the new complete commit, never an empty catalog
+because a known root could not be read. Use one Pool checkpoint to bind the
+dataset roots to exact placements and the member allocation boundary. Verify
+this boundary before combining syncs or giving any predecessor space back to
+the allocator.
 
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
 append limit. Reserve the per-member space needed to finish filesystem
