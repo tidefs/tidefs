@@ -223,7 +223,7 @@ three voter kernels restarted. Offline inspection recovered ext4 on copies
 of all three disks and verified the committed journal and all 1,024 write
 operands, including that block. A second run reproduced the read failure:
 the leader could not confirm a majority and both followers deferred to it.
-The read check opens fresh authenticated voter connections within the
+The old read check opened fresh authenticated voter connections within the
 heartbeat deadline. A separate candidate reused connections and split log
 traffic from control traffic. It still returned `EIO` on a healthy run.
 After restart, a trace of that candidate showed both control lanes refusing
@@ -242,8 +242,18 @@ the leader and before the next write. All three verified write/flush and
 handoff, then refused a cold read from a lone voter. A separate disk-backed
 run stopped all three voters, reopened the same disks, refused a fresh
 queue with one voter and verified the committed block after restoring the
-majority. Neither check substitutes for the installed 64 MiB all-voter
-restart workload above.
+majority.
+
+An optimized canonical candidate (`666b5c29`) reused the original failing
+build's writer, journal, and 64 MiB workload, and switched to the bounded
+transport from `ace68697`. It retained the distinction between an RPC
+deadline and an unreachable peer (`407d3023` on `master`). A writer verified
+all 1,024 blocks before returning. After killing all three voter kernels
+without shutdown, a successor on a fresh kernel verified all 1,024 blocks
+over Linux ublk from the same ext4-backed members. No read failed in that
+run. This validates the transport changes together on the old canonical
+candidate; it does not isolate a single fix or qualify the installed build.
+Repeat on the integrated canonical carrier.
 
 On Linux `7.0.0-44-generic`, installed release candidate `84553b40` and an
 OpenZFS three-way mirror each verified all 1,024 blocks in three alternating
@@ -552,7 +562,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |
 | #2728 | Switch clustered block attach to quorum and remove Pool-lease export |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
-| #2735 | **Taken — session nine:** isolate the 1,024-block writer `EIO` with the shipped fresh-majority transport on the archived canonical candidate, then verify the same read path on the integrated carrier. Own transport/readcheck failure diagnosis, not canonical Pool provisioning, voter journal format, or installed writer attachment. |
+| #2735 | **Taken — session nine:** archived canonical candidate passed the 1,024-block readback before and after the all-voter kernel restart with bounded fresh-majority transport and typed RPC deadlines. Verify on the integrated carrier. Own transport/readcheck failure diagnosis, not canonical Pool provisioning, voter journal format, or installed writer attachment. |
 | #2737 | Numeric `block detach` refuses a quorum-managed ublk slot. Linux tests verify exact I/O after refusal, clean handoff, and successful numeric detach after the same slot is reused for an ordinary device. |
 | #2743 | Resolve unknown outcomes after voter response loss before a client retries a write. |
 | #2750 | `df35b30f`/`eb060ae1` stopped rewriting the committed voter prefix; bounded checkpoint, replay and physical reuse still need sustained overwrite coverage. |
