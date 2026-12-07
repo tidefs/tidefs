@@ -1042,7 +1042,13 @@ impl LocalPool {
         }
         Ok(view)
     }
-    fn begin_edit(&mut self) -> Result<PoolEdit, Error> {
+    // Validate the same rotation, retained graph and writer before staging
+    // either a catalog edit or a lifecycle edit. Logical refusals from the
+    // selection are values; only failure to verify the held root fences it.
+    fn inspect_edit<T>(
+        &mut self,
+        select: impl FnOnce(PoolView<'_>) -> T,
+    ) -> Result<(T, NonZeroU64, Option<Retained>), Error> {
         let mut retained = Retained::default();
         let scheduled = self.pressure.is_some();
         let generation = self.revision()?;
@@ -1053,13 +1059,17 @@ impl LocalPool {
             if !crate::root::may_rotate(view.stamp().generation, &view.pairs) {
                 return Err(Error::AmbiguousRoots);
             }
-            Ok(PoolEdit {
-                retained: scheduled.then_some(retained),
-                generation,
-                catalog: view.catalog,
-            })
+            Ok((select(view), generation, scheduled.then_some(retained)))
         });
         result.inspect_err(|_| self.member.fence())
+    }
+    fn begin_edit(&mut self) -> Result<PoolEdit, Error> {
+        let (catalog, generation, retained) = self.inspect_edit(|view| view.catalog)?;
+        Ok(PoolEdit {
+            catalog,
+            generation,
+            retained,
+        })
     }
     /// Recheck the acknowledged pool after this host sync, including the
     /// caller's specific dataset or open file. Never publish or repair here.

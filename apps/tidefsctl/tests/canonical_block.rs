@@ -1514,6 +1514,35 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
             thread::sleep(Duration::from_millis(5))
         }
     };
+    let capture = |token: &str, g: u64| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args([
+                "block",
+                "snapshot",
+                &"ab".repeat(16),
+                "--instance",
+                token,
+                "--expected-generation",
+                &g.to_string(),
+                "--json",
+                "--socket",
+            ])
+            .arg(&socket)
+            .output()
+            .unwrap()
+    };
+    let refusal_is = |r: std::process::Output, msg: &str| {
+        assert!(
+            !r.status.success(),
+            "unexpected capture success: {}",
+            String::from_utf8_lossy(&r.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&r.stderr).contains(msg),
+            "{}",
+            String::from_utf8_lossy(&r.stderr)
+        )
+    };
     let before = fs::read(&path).unwrap();
     fs::write(&socket, b"occupied").unwrap();
     let refusal = start().output().unwrap();
@@ -1550,6 +1579,7 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
         .unwrap();
     let mut seen = Page([0; 4096]);
     let mut recovered = 0;
+    let mut captured = None;
     for value in 1..=64u8 {
         let page = Page([value; 4096]);
         let mut refused = false;
@@ -1571,7 +1601,46 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
                             Some(libc::ENOSPC)
                         );
                         assert_eq!(report("status", None)["dispatches"], 0);
+                        let st = report("cancel", Some(instance));
+                        let g = st["generation"].as_u64().unwrap();
+                        let full = fs::read(&path).unwrap();
+                        refusal_is(
+                            capture(old["instance"].as_str().unwrap(), g),
+                            "stale attachment",
+                        );
+                        refusal_is(capture(instance, g - 1), "stale generation");
+                        refusal_is(capture(instance, g), "not enough space");
+                        let pending = report("status", None);
+                        assert_eq!(pending["state"], "pending");
+                        assert_eq!(pending["generation"], g);
+                        assert_eq!(full, fs::read(&path).unwrap());
                         assert_eq!(report("resume", Some(instance))["paused"], false);
+                        // The scanner must not replay capture; explicitly retry the exact cut.
+                        let until = Instant::now() + Duration::from_secs(8);
+                        loop {
+                            let st = report("status", None);
+                            assert_eq!(st["generation"], g);
+                            if st["available_frames"].as_u64().unwrap() >= 2 {
+                                break;
+                            }
+                            assert!(Instant::now() < until);
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        let receipt = capture(instance, g);
+                        assert!(
+                            receipt.status.success(),
+                            "{}",
+                            String::from_utf8_lossy(&receipt.stderr)
+                        );
+                        let receipt: serde_json::Value =
+                            serde_json::from_slice(&receipt.stdout).unwrap();
+                        assert_eq!(receipt["captured_generation"], g);
+                        assert_eq!(receipt["published_generation"], g + 1);
+                        assert_eq!(receipt["snapshot_id"], "ab".repeat(16));
+                        assert_eq!(receipt["root_digest"].as_str().unwrap().len(), 64);
+                        refusal_is(capture(instance, g + 1), "already exists");
+                        let last = if value == 1 { 0xc7 } else { value - 1 };
+                        captured = Some((g, last));
                         held = false;
                     }
                     refused = true;
@@ -1603,8 +1672,8 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
     let v = r.recover_pool(tip.generation.get()).unwrap();
     assert_eq!(
         v.stamp().generation.get(),
-        tip.generation.get() + 2 + 64,
-        "two takeovers, no extra publication for reclaim or failed requests"
+        tip.generation.get() + 2 + 64 + 1,
+        "two takeovers, one live capture, no extra publication for reclaim or failed requests"
     );
     assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [64; 4096]);
     assert_eq!(
@@ -1615,6 +1684,20 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
         v.read_volume_snapshot(VOL, snap, 4096, 4096).unwrap(),
         [0x5a; 4096]
     );
+    let (g, last) = captured.unwrap();
+    let live_snap = [0xab; 16];
+    assert!(v
+        .volume_snapshots()
+        .any(|(id, snap, captured, _)| id == VOL && snap == live_snap && captured.get() == g));
+    assert_eq!(
+        v.read_volume_snapshot(VOL, live_snap, 0, 4096).unwrap(),
+        [last; 4096]
+    );
+    assert_eq!(
+        v.read_volume_snapshot(VOL, live_snap, 4096, 4096).unwrap(),
+        [0x5a; 4096]
+    );
+    eprintln!("live capture at full member: prior generation {g}, page byte {last}, two-frame transaction after explicit reclaim retry; same writer served through generation {}",v.stamp().generation);
     eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page and captured snapshot bytes intact");
 }
 

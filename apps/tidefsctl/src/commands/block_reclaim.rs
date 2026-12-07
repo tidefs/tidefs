@@ -100,7 +100,14 @@ fn peer(s: &UnixStream) -> io::Result<()> {
 }
 // Absolute deadline, including an explicit EOF: extra bytes or a partial
 // request do not apply an action. No owner lock is held for socket I/O.
-fn record<const N: usize>(mut s: &UnixStream) -> io::Result<[u8; N]> {
+fn record<const N: usize>(s: &UnixStream) -> io::Result<[u8; N]> {
+    let (b, n) = bounded::<N>(s)?;
+    if n != N {
+        return Err(bad("short control record"));
+    }
+    Ok(b)
+}
+fn bounded<const N: usize>(mut s: &UnixStream) -> io::Result<([u8; N], usize)> {
     let end = Instant::now() + TIMEOUT;
     let mut buf = [0; N];
     let mut used = 0;
@@ -117,8 +124,7 @@ fn record<const N: usize>(mut s: &UnixStream) -> io::Result<[u8; N]> {
             &mut buf[used..]
         };
         match s.read(out) {
-            Ok(0) if used == N => return Ok(buf),
-            Ok(0) => return Err(bad("short reclaim control record")),
+            Ok(0) => return Ok((buf, used)),
             Ok(_) if used == N => return Err(bad("long reclaim control record")),
             Ok(n) => used += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -253,7 +259,14 @@ fn serve_one(
     control: &NodeJobControl,
 ) -> io::Result<()> {
     peer(s)?;
-    let q = record::<REQUEST>(s)?;
+    let (request, n) = bounded::<{ capture::REQUEST_SIZE }>(s)?;
+    if n == capture::REQUEST_SIZE && &request[..8] == capture::MAGIC {
+        return capture::serve(s, &request, token, control);
+    }
+    if n != REQUEST {
+        return Err(bad("unknown control record"));
+    }
+    let q = &request[..REQUEST];
     let mut b = [0; REPLY];
     b[..8].copy_from_slice(MAGIC);
     b[12..16].copy_from_slice(&std::process::id().to_le_bytes());
@@ -349,3 +362,6 @@ pub(super) fn client(args: Args) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[path = "block_live_snapshot.rs"]
+pub(super) mod capture;

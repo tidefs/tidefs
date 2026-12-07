@@ -573,6 +573,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::LiveOwner,
         summary: "observe or control reclaim on an exact live canonical block attachment",
     },
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
+        path: "block snapshot",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "capture a volume snapshot on an exact live canonical block attachment",
+    },
     #[cfg(feature = "block-volume")]
     CommandSurface {
         path: "block detach",

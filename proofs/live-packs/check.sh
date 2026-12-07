@@ -28,3 +28,5 @@ check instance_guard apps/tidefsctl/src/commands/job_instance.in
 check snapshot_capture crates/tidefs-local-member/src/snapshot_capture.in
 check existing_capture crates/tidefs-local-member/src/existing_capture.in
 check new_capture crates/tidefs-local-member/src/new_capture.in
+check capture_instance apps/tidefsctl/src/commands/capture_instance.in
+check capture_generation crates/tidefs-local-member/src/capture_generation.in
