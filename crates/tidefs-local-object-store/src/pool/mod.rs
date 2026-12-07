@@ -7659,6 +7659,17 @@ impl Pool {
         Ok(())
     }
 
+    fn placement_receipt_record_bytes(&self) -> Result<u64> {
+        let policy = self.properties.redundancy_policy;
+        let width = policy.total_targets()? as u64;
+        let len = PlacementReceipt::wire_size(
+            width,
+            width,
+            policy.layout()?.policy.encoded_len() as u64,
+        );
+        Ok(LocalObjectStore::checked_record_total_len_u64(len))
+    }
+
     /// Reserve every batch receipt on every raw authority member before
     /// assigning payloads. These counters are private to the placement plan;
     /// the first operation that can change media comes after planning.
@@ -7669,11 +7680,8 @@ impl Pool {
         count: usize,
         publishing_root: bool,
     ) -> Result<BTreeMap<usize, u64>> {
-        let width = self.properties.redundancy_policy.total_targets()? as u64;
-        let policy = self.properties.redundancy_policy.layout()?.policy;
-        let len = PlacementReceipt::wire_size(width, width, policy.encoded_len() as u64);
         let count = u64::try_from(count).map_err(|_| StoreError::NoSpace)?;
-        let receipts = LocalObjectStore::checked_record_total_len_u64(len)
+        let receipts = self.placement_receipt_record_bytes()?
             .checked_mul(count)
             .ok_or(StoreError::NoSpace)?;
         let extends_generation_bound = self
@@ -11967,35 +11975,68 @@ impl Pool {
 
     /// Upper bound on logical data bytes still placeable on append-only raw
     /// members, after withholding the same reserve as exact batch admission.
-    /// A cheap observation for ingress and statfs; exact placement, receipts,
-    /// uncommitted claims and later metadata may reduce it further.
+    /// A cheap observation for ingress and statfs. If a member cannot carry
+    /// even one new receipt, there is no credit regardless of sibling space.
+    /// Larger receipt batches, placement and filesystem metadata can further
+    /// reduce the exact amount that fits.
     /// Compatibility stores have no raw append-tail authority.
     pub fn raw_data_append_credit(&self) -> Result<Option<u64>> {
         let required = self.properties.redundancy_policy.total_targets()?;
+        let receipt = self.placement_receipt_record_bytes()?;
+        let extends_generation_bound = self.next_placement_receipt_generation
+            > self.reserved_placement_receipt_generation_through;
+        let mut all_can_publish_receipt = true;
         let mut count = 0;
         let mut sum = 0_u64;
         let mut min = u64::MAX;
         for &idx in self.class_map.get(IoClass::Data) {
-            if matches!(
-                self.devices[idx].status().state,
-                DeviceState::Faulted | DeviceState::Offline | DeviceState::Removed
-            ) || self
+            if self
                 .allocation_fenced_device_guid
                 .is_some_and(|guid| self.device_guids.get(idx) == Some(&guid))
             {
                 continue;
             }
-            let Some((capacity, remaining)) =
-                self.devices[idx].store().pool_member_append_capacity()
-            else {
-                return Ok(None);
+            let device = &self.devices[idx];
+            let eligible = !matches!(
+                device.status().state,
+                DeviceState::Faulted | DeviceState::Offline | DeviceState::Removed
+            );
+            let Some((capacity, remaining)) = device.store().pool_member_append_capacity() else {
+                if eligible {
+                    return Ok(None);
+                }
+                continue;
             };
-            let credit = data_append_credit(capacity, remaining);
+            let marker = if extends_generation_bound {
+                device.store().receipt_generation_append_cost(
+                    RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+                )
+            } else {
+                0
+            };
+            let above_reserve = data_append_credit(capacity, remaining.saturating_sub(marker));
+            // The batch copies receipts to each unfenced authority, not
+            // just to healthy members eligible to receive payload.
+            all_can_publish_receipt &= receipt <= above_reserve;
+            if !eligible {
+                continue;
+            }
+            let payload_credit = above_reserve.saturating_sub(receipt);
             count += 1;
-            sum = sum.saturating_add(credit);
-            min = min.min(credit);
+            sum = sum.saturating_add(payload_credit);
+            min = min.min(payload_credit);
         }
-        if count < required {
+        if count < required || !all_can_publish_receipt {
+            return Ok(Some(0));
+        }
+        if extends_generation_bound && self.devices.iter().any(|device| {
+            let store = device.store();
+            store.pool_member_append_capacity().is_some_and(|(_, remaining)| {
+                remaining < store.receipt_generation_append_cost(
+                    RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+                )
+            })
+        }) {
             return Ok(Some(0));
         }
         let logical_targets = match self.properties.redundancy_policy {
@@ -12043,7 +12084,6 @@ impl Pool {
     /// Per-member placement remains authoritative when writing the records.
     pub fn data_object_append_cost(&self, len: u64) -> Result<u64> {
         let policy = self.redundancy_policy();
-        let layout = policy.layout()?;
         let width = u64::from(policy.target_width());
         let logical_targets = match policy {
             PoolRedundancyPolicy::Replicated { .. } => 1,
@@ -12053,8 +12093,7 @@ impl Pool {
         let data = LocalObjectStore::checked_record_total_len_u64(part)
             .checked_mul(width)
             .ok_or(StoreError::NoSpace)?;
-        let receipt = PlacementReceipt::wire_size(width, width, layout.policy.encoded_len() as u64);
-        let receipts = LocalObjectStore::checked_record_total_len_u64(receipt)
+        let receipts = self.placement_receipt_record_bytes()?
             .checked_mul(self.class_map.get(IoClass::Data).len() as u64)
             .ok_or(StoreError::NoSpace)?;
         data.checked_add(receipts)
@@ -24359,6 +24398,54 @@ mod tests {
             Some(&b"acknowledged"[..])
         );
         assert!(reopened.get(IoClass::Data, batch[0].0).unwrap().is_none());
+    }
+
+    #[test]
+    fn raw_data_credit_requires_room_for_a_receipt_on_each_member() {
+        let root = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(root.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let guard = ObjectKey::from_name(b"capacity-guard");
+        pool.put_prepublication_data_batch(&[(guard, b"guard".to_vec())])
+            .unwrap();
+        let (capacity, free) = pool.devices[0]
+            .store()
+            .pool_member_append_capacity()
+            .unwrap();
+        let framing = LocalObjectStore::checked_record_total_len_u64(0);
+        let pad = (data_append_credit(capacity, free) - framing) as usize;
+        pool.devices[0]
+            .put_pool_internal(
+                ObjectKey::from_name(b"uneven-capacity-padding"),
+                &vec![0x6a; pad],
+            )
+            .unwrap();
+        pool.sync_all().unwrap();
+        let (capacity, free) = pool.devices[1]
+            .store()
+            .pool_member_append_capacity()
+            .unwrap();
+        assert!(data_append_credit(capacity, free) > 1024 * 1024);
+        let before = pool.raw_member_next_records();
+        let next = [(ObjectKey::from_name(b"new-object"), vec![3; 4096])];
+        assert!(matches!(
+            pool.put_prepublication_data_batch(&next),
+            Err(StoreError::NoSpace)
+        ));
+        assert_eq!(pool.raw_data_append_credit().unwrap(), Some(0));
+        assert_eq!(pool.raw_member_next_records(), before);
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            reopened.get(IoClass::Data, guard).unwrap().as_deref(),
+            Some(&b"guard"[..])
+        );
+        assert_eq!(reopened.raw_data_append_credit().unwrap(), Some(0));
     }
 
     #[test]
