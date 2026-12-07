@@ -1776,6 +1776,9 @@ authority unchanged; no new format, journal, replication, or write path.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused directory-listing cache from
+`tidefs-cache-core`. Keep directory iteration and cache budget categories.
+
 Removed the unused scrub repair scheduler and its direct durability-layout
 dependency. Existing repair admission and execution are unchanged.
 
