@@ -1613,8 +1613,13 @@ ownership in this run.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused `SegmentCleaner` planning wrapper.
-Keep the cleaner service, driver, and liveness queue format.
+Removed the unused `SegmentCleaner` planning wrapper. The cleaner service,
+driver, and liveness queue format are unchanged.
+
+- TODO: Investigate the existing `segment_store_free_segment` test failure on
+  Linux. Its directory-backed fixture reports 65,536 free segments after the
+  free operation instead of 65,537. The same assertion failed before and
+  after removal of the unused wrapper.
 
 Removed the unused segment cleaner ledger codec. The cleanup queue, its
 recovery, and receipt-bound reclaim are unchanged.

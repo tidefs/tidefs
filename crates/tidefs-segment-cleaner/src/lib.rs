@@ -42,9 +42,6 @@ use tidefs_types_incremental_job_core::{
     Checkpoint, CursorState, JobError, JobId, JobKind, JobProgress, StepResult, WorkBudget,
 };
 
-mod cleaner;
-pub use cleaner::{CleaningCandidate, SegmentCleaner};
-
 mod physical_reclaim;
 pub use physical_reclaim::{
     drain_receipt_bound_physical_reclaim, PhysicalReclaimAuthority, PhysicalReclaimConfig,
