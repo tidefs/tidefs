@@ -225,6 +225,12 @@ and `volume list` provide the corresponding typed views. Use `pool scan
 --devices` for offline device discovery rather than expecting exported pools in
 live inventory.
 
+Live userspace `pool status` reports identity and topology even when a capacity
+measurement fails. Text marks the failed measurement unavailable; JSON gives
+it a `null` value and reports the reason under `carrier_statfs_error` or
+`physical_capacity_error`. A successful status query does not certify data
+integrity; use scrub to check it.
+
 Human-readable byte sizes use binary units by default (`KiB`, `MiB`, `GiB`).
 Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
 for exact byte counts. You can put `--units` before or after a subcommand;

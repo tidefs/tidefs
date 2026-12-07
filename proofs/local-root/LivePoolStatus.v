@@ -1,0 +1,47 @@
+(* Mounted status reports only independent observations made by the owner.
+   Failure to obtain trusted identity/topology is not a partial status report.
+   A successful status query is not a certificate of data integrity. *)
+From Coq Require Import String.
+
+Inductive Observation (A : Type) :=
+| Measured (value : A)
+| Unavailable (reason : string)
+| NotApplicable.
+Arguments Measured {A} _.
+Arguments Unavailable {A} _.
+Arguments NotApplicable {A}.
+
+Section Status.
+  Context {Authority Physical Carrier : Type}.
+
+  Definition report (authority : option Authority) (physical : Observation Physical)
+      (carrier : Observation Carrier) :=
+    match authority with
+    | Some identity_and_topology => Some (identity_and_topology, physical, carrier)
+    | None => None
+    end.
+
+  Theorem unavailable_carrier_keeps_authority_and_physical : forall owner physical reason,
+      report (Some owner) physical (Unavailable reason) =
+      Some (owner, physical, Unavailable reason).
+  Proof. reflexivity. Qed.
+
+  Theorem unavailable_physical_keeps_authority_and_carrier : forall owner carrier reason,
+      report (Some owner) (Unavailable reason) carrier =
+      Some (owner, Unavailable reason, carrier).
+  Proof. reflexivity. Qed.
+
+  Theorem failed_observation_cannot_report_a_measurement : forall owner physical reason value paired,
+      report (Some owner) physical (Unavailable reason) <>
+      Some (owner, paired, Measured value).
+  Proof. intros owner physical reason value paired H; discriminate H. Qed.
+
+  Theorem absent_authority_never_yields_a_report : forall physical carrier,
+      report None physical carrier = None.
+  Proof. reflexivity. Qed.
+End Status.
+
+Print Assumptions unavailable_carrier_keeps_authority_and_physical.
+Print Assumptions unavailable_physical_keeps_authority_and_carrier.
+Print Assumptions failed_observation_cannot_report_a_measurement.
+Print Assumptions absent_authority_never_yields_a_report.

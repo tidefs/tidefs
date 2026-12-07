@@ -2351,90 +2351,59 @@ fn pool_status(
         umask: 0,
         groups: vec![0],
     };
-    let (carrier_statfs, physical_capacity) = match admin {
+    let (topology, carrier_statfs, capacity) = match admin {
         LiveOwnerAdmin::Fuse {
             engine, pool_owner, ..
         } => {
             let statfs = match engine.lock() {
-                Ok(engine) => match engine.statfs(&ctx) {
-                    Ok(statfs) => statfs,
-                    Err(errno) => {
-                        return LivePoolAdminResponse::error(
-                            1,
-                            format!("live owner statfs failed with {errno:?}"),
-                        )
-                    }
-                },
+                Ok(engine) => engine
+                    .statfs(&ctx)
+                    .map_err(|errno| format!("live owner statfs failed with {errno:?}")),
                 Err(_) => {
                     return LivePoolAdminResponse::error(1, "live owner engine lock poisoned")
                 }
             };
-            let capacity = match pool_owner.borrow().pool_runtime().physical_capacity() {
-                Ok(capacity) => capacity,
-                Err(error) => {
-                    return LivePoolAdminResponse::error(
-                        1,
-                        format!("live Pool physical capacity failed: {error}"),
-                    )
-                }
-            };
+            let owner = pool_owner.borrow();
             (
+                owner.pool_topology_status(),
                 Some(statfs),
-                PoolStatusPhysicalCapacity {
-                    total_bytes: capacity.total_bytes,
-                    used_bytes: capacity.used_bytes,
-                    available_bytes: capacity.available_bytes,
-                    object_count: capacity.object_count,
-                },
+                owner.pool_runtime().physical_capacity(),
             )
         }
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { runtime } => match runtime.lock() {
-            Ok(runtime) => match runtime.physical_capacity() {
-                Ok(capacity) => (
-                    None,
-                    PoolStatusPhysicalCapacity {
-                        total_bytes: capacity.total_bytes,
-                        used_bytes: capacity.used_bytes,
-                        available_bytes: capacity.available_bytes,
-                        object_count: capacity.object_count,
-                    },
-                ),
-                Err(errno) => {
-                    return LivePoolAdminResponse::error(
-                        1,
-                        format!("live Pool physical capacity failed: {errno}"),
-                    )
-                }
-            },
+            Ok(runtime) => (
+                runtime.pool().topology_status(),
+                None,
+                runtime.physical_capacity(),
+            ),
             Err(_) => return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned"),
         },
     };
-
-    let topology = match admin {
-        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.borrow().pool_topology_status(),
-        #[cfg(feature = "block-volume")]
-        LiveOwnerAdmin::StandaloneBlock { runtime } => match runtime.lock() {
-            Ok(runtime) => runtime.pool().topology_status(),
-            Err(_) => return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned"),
-        },
-    };
+    // Topology and allocator accounting are separate observations. Keep both
+    // (and the carrier's own statfs result) even when one measurement fails.
+    let physical_capacity = capacity
+        .map(|capacity| PoolStatusPhysicalCapacity {
+            total_bytes: capacity.total_bytes,
+            used_bytes: capacity.used_bytes,
+            available_bytes: capacity.available_bytes,
+            object_count: capacity.object_count,
+        })
+        .map_err(|error| error.to_string());
+    let carrier_statfs = carrier_statfs
+        .as_ref()
+        .map(|result| result.as_ref().map_err(String::as_str));
+    let physical_capacity = physical_capacity.as_ref().map_err(String::as_str);
     if request.output.wants_json() {
         LivePoolAdminResponse::ok_machine_json(
-            pool_status_json(
-                manifest,
-                carrier_statfs.as_ref(),
-                &physical_capacity,
-                &topology,
-            )
-            .to_string(),
+            pool_status_json(manifest, carrier_statfs, physical_capacity, &topology).to_string(),
         )
     } else {
         LivePoolAdminResponse::ok_text(pool_status_text(
             manifest,
             request.byte_units,
-            carrier_statfs.as_ref(),
-            &physical_capacity,
+            carrier_statfs,
+            physical_capacity,
             &topology,
         ))
     }
@@ -2448,10 +2417,12 @@ struct PoolStatusPhysicalCapacity {
     object_count: u64,
 }
 
+type PoolStatusStatFs<'a> = Option<Result<&'a tidefs_types_vfs_core::StatFs, &'a str>>;
+
 fn pool_status_json(
     manifest: &LiveOwnerManifest,
-    carrier_statfs: Option<&tidefs_types_vfs_core::StatFs>,
-    physical_capacity: &PoolStatusPhysicalCapacity,
+    carrier_statfs: PoolStatusStatFs<'_>,
+    physical_capacity: Result<&PoolStatusPhysicalCapacity, &str>,
     topology: &PoolTopologyStatus,
 ) -> serde_json::Value {
     let members: Vec<_> = topology
@@ -2459,7 +2430,7 @@ fn pool_status_json(
         .iter()
         .map(pool_member_status_json)
         .collect();
-    let carrier_statfs = carrier_statfs.map(|statfs| {
+    let statfs_json = carrier_statfs.and_then(Result::ok).map(|statfs| {
         json!({
             "block_size": statfs.block_size,
             "fragment_size": statfs.fragment_size,
@@ -2488,13 +2459,15 @@ fn pool_status_json(
         "members_present": topology.present_members,
         "members_missing": topology.missing_members,
         "members": members,
-        "physical_capacity": {
-            "total_bytes": physical_capacity.total_bytes,
-            "used_bytes": physical_capacity.used_bytes,
-            "available_bytes": physical_capacity.available_bytes,
-            "object_count": physical_capacity.object_count,
-        },
-        "carrier_statfs": carrier_statfs,
+        "physical_capacity": physical_capacity.ok().map(|capacity| json!({
+            "total_bytes": capacity.total_bytes,
+            "used_bytes": capacity.used_bytes,
+            "available_bytes": capacity.available_bytes,
+            "object_count": capacity.object_count,
+        })),
+        "physical_capacity_error": physical_capacity.err(),
+        "carrier_statfs": statfs_json,
+        "carrier_statfs_error": carrier_statfs.and_then(Result::err),
     })
 }
 
@@ -2511,12 +2484,12 @@ fn pool_member_status_json(member: &PoolMemberStatus) -> serde_json::Value {
 fn pool_status_text(
     manifest: &LiveOwnerManifest,
     units: ByteUnits,
-    carrier_statfs: Option<&tidefs_types_vfs_core::StatFs>,
-    physical_capacity: &PoolStatusPhysicalCapacity,
+    carrier_statfs: PoolStatusStatFs<'_>,
+    physical_capacity: Result<&PoolStatusPhysicalCapacity, &str>,
     topology: &PoolTopologyStatus,
 ) -> String {
     let mut text = format!(
-        "pool: {}\n  pool uuid:   {}\n  state:       Active\n  health:      {}\n  access:      {}\n  owner:       {} (pid {})\n  owner metadata dir: {}\n  mountpoint:  {}\n  members:     expected={} present={} missing={}\n  physical bytes: total={} used={} available={} objects={}",
+        "pool: {}\n  pool uuid:   {}\n  state:       Active\n  health:      {}\n  access:      {}\n  owner:       {} (pid {})\n  owner metadata dir: {}\n  mountpoint:  {}\n  members:     expected={} present={} missing={}",
             manifest.pool_name,
             manifest.pool_uuid,
             pool_health_label(topology.health),
@@ -2532,20 +2505,28 @@ fn pool_status_text(
             topology.expected_members,
             topology.present_members,
             topology.missing_members,
-            units.display(physical_capacity.total_bytes),
-            units.display(physical_capacity.used_bytes),
-            units.display(physical_capacity.available_bytes),
-            physical_capacity.object_count,
         );
-    if let Some(statfs) = carrier_statfs {
-        text.push_str(&format!(
+    match physical_capacity {
+        Ok(capacity) => text.push_str(&format!(
+            "\n  physical bytes: total={} used={} available={} objects={}",
+            units.display(capacity.total_bytes),
+            units.display(capacity.used_bytes),
+            units.display(capacity.available_bytes),
+            capacity.object_count,
+        )),
+        Err(error) => text.push_str(&format!("\n  physical bytes: unavailable ({error})")),
+    }
+    match carrier_statfs {
+        Some(Ok(statfs)) => text.push_str(&format!(
             "\n  carrier statfs blocks: total={} free={} avail={}\n  carrier statfs files: total={} free={}",
             statfs.total_blocks,
             statfs.free_blocks,
             statfs.avail_blocks,
             statfs.files,
             statfs.files_free,
-        ));
+        )),
+        Some(Err(error)) => text.push_str(&format!("\n  carrier statfs: unavailable ({error})")),
+        None => {}
     }
     for member in &topology.members {
         text.push_str(&format!(
@@ -3204,7 +3185,13 @@ mod tests {
             object_count: 42,
         };
 
-        let text = pool_status_text(&manifest(), ByteUnits::Raw, Some(&statfs), &physical_capacity, &topology);
+        let text = pool_status_text(
+            &manifest(),
+            ByteUnits::Raw,
+            Some(Ok(&statfs)),
+            Ok(&physical_capacity),
+            &topology,
+        );
 
         assert!(text.contains("health:      Degraded"));
         assert!(text.contains("access:      ReadOnly"));
@@ -3229,7 +3216,12 @@ mod tests {
         assert_eq!(present_json["presence"], "Present");
         assert_eq!(present_json["operational_state"], "Online");
 
-        let value = pool_status_json(&manifest(), Some(&statfs), &physical_capacity, &topology);
+        let value = pool_status_json(
+            &manifest(),
+            Some(Ok(&statfs)),
+            Ok(&physical_capacity),
+            &topology,
+        );
         assert_eq!(value["physical_capacity"]["total_bytes"], 16 * 1024 * 1024);
         assert_eq!(value["physical_capacity"]["used_bytes"], 4 * 1024 * 1024);
         assert_eq!(
@@ -3240,9 +3232,15 @@ mod tests {
         assert_eq!(value["carrier_statfs"]["total_blocks"], 1024);
         assert!(value.get("statfs").is_none());
 
-        let block_value = pool_status_json(&manifest(), None, &physical_capacity, &topology);
+        let block_value = pool_status_json(&manifest(), None, Ok(&physical_capacity), &topology);
         assert_eq!(block_value["carrier_statfs"], serde_json::Value::Null);
-        let block_text = pool_status_text(&manifest(), ByteUnits::Raw, None, &physical_capacity, &topology);
+        let block_text = pool_status_text(
+            &manifest(),
+            ByteUnits::Raw,
+            None,
+            Ok(&physical_capacity),
+            &topology,
+        );
         assert!(!block_text.contains("carrier statfs"));
     }
 
