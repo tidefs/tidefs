@@ -98,6 +98,7 @@ for role, dev in [('test', TEST), ('scratch', SCRATCH)]:
     ok, log = simulate([dev]); assert ok
     assert [op for op, _ in log] == ['vacant', 'wipefs', 'dd', 'tidefsctl']
     assert log[1][1][-1] == dev and 'of='+dev in log[2][1] and dev in log[3][1]
+    assert f'count={SIZE}' in log[2][1] and 'iflag=count_bytes' in log[2][1]
 for logical in [512, 4096]:
     for limit in [4096, 12*MIB]:
         for args in [['--', f'--size-bytes={limit}', SCRATCH], ['--size-bytes', str(limit), SCRATCH]]:
@@ -106,7 +107,7 @@ for logical in [512, 4096]:
             create = log[1][1]; name = create[2]; mapped = '/dev/mapper/' + name
             assert create[-1] == f'0 {limit//512} linear {SCRATCH} 0'
             assert log[2][1][-1] == mapped and 'of='+mapped in log[3][1] and mapped in log[4][1]
-            assert f'count={min(limit,8*MIB)}' in log[3][1] and log[-1][1][-1] == name
+            assert f'count={limit}' in log[3][1] and log[-1][1][-1] == name
 sequence = ['vacant', 'create', 'wipefs', 'dd', 'tidefsctl', 'blockdev', 'remove']
 ok, log = simulate(['--size-bytes=4096', SCRATCH], fault='changed-size')
 assert not ok and [op for op, _ in log] == ['vacant', 'create', 'remove']
