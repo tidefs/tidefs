@@ -212,6 +212,7 @@ fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
         let generation = owner.generation();
         let report = owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
         assert!(report.raw_checkpoint_bytes > 0);
+        assert!(report.raw_omitted_reclaim_rows > 0);
         assert!(report.retired_segments.is_empty());
         assert_eq!(owner.generation(), generation);
         drop(owner);
@@ -234,8 +235,8 @@ fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
         assert_eq!(fs::read(&files[0].0).unwrap(), files[0].1);
         pool.export();
         eprintln!(
-            "recovered all 12 acknowledged MiB without the older descriptor ({} checkpoint bytes)",
-            report.raw_checkpoint_bytes
+            "recovered all 12 acknowledged MiB without the older descriptor ({} checkpoint bytes, {} obsolete reclaim records omitted)",
+            report.raw_checkpoint_bytes, report.raw_omitted_reclaim_rows
         );
     }
     fs::remove_dir_all(work).unwrap();

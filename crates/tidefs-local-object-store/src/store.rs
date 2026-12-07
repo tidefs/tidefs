@@ -12528,6 +12528,55 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_omits_only_unheld_reclaim_row_versions() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(raw_span::TARGET);
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let mut owner = open().unwrap();
+        let mut entry =
+            DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), id.pool_guid, 1, true, 1);
+        let key = dead_object_reclaim_entry_state_key(entry.object_id);
+        owner
+            .put_dead_object_reclaim_entry_state_local(entry)
+            .unwrap();
+        let pinned = owner.location_of(key).unwrap();
+        entry.death_commit_group = 2;
+        owner
+            .put_dead_object_reclaim_entry_state_local(entry)
+            .unwrap();
+        let superseded = owner.location_of(key).unwrap();
+        entry.death_commit_group = 3;
+        owner
+            .put_dead_object_reclaim_entry_state_local(entry)
+            .unwrap();
+        let live = owner.location_of(key).unwrap();
+        owner.sync_data().unwrap();
+        let floor = owner.next_sequence;
+        let result = owner.compact_retaining(&[], &[pinned]).unwrap();
+        assert_eq!(result.raw_omitted_reclaim_rows, 1);
+        assert_eq!(owner.version_locations_of(key), vec![pinned, live]);
+        assert_eq!(owner.location_of(key), Some(live));
+        assert_eq!(owner.next_sequence, floor);
+        drop(owner);
+        let disk = OpenOptions::new().write(true).open(&image).unwrap();
+        disk.write_all_at(&[0; 8], superseded.record_offset)
+            .unwrap();
+        disk.sync_all().unwrap();
+        let owner = open().unwrap();
+        assert_eq!(owner.version_locations_of(key), vec![pinned, live]);
+        assert_eq!(
+            owner.dead_object_reclaim_queue.entry(&entry.object_id),
+            Some(entry)
+        );
+        assert!(!owner.get_at_location(pinned).unwrap().is_empty());
+        assert_eq!(owner.next_sequence, floor);
+    }
+
+    #[test]
     fn raw_member_never_clears_a_key_on_a_torn_delete_header() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
