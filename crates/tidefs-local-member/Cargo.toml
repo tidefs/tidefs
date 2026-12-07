@@ -12,6 +12,7 @@ authors.workspace = true
 description = "File-backed local member I/O for TideFS immutable frames"
 
 [dependencies]
+sha2.workspace = true
 tidefs-background-scheduler.workspace = true
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }

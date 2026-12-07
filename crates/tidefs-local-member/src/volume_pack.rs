@@ -36,10 +36,29 @@ pub struct PackBatch {
     destination: Arc<PackDirectory>,
     target: PackTarget,
 }
+#[derive(Clone)]
 pub struct PackReceipt {
     cut: Arc<Cut>,
     start: usize,
     places: Vec<PackedFrame>,
+}
+impl PackReceipt {
+    pub(crate) fn frames(&self) -> usize {
+        self.places.len()
+    }
+    pub(crate) fn installed_on(&self, v: &AttachedVolume) -> Result<bool, Error> {
+        Ok(v.packed
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(&self.cut, &p.cut))
+            && self.cut.root == v.pack_current_root()?)
+    }
+    pub(crate) fn mirror(
+        &self,
+        dir: &PackDirectory,
+        remote: &crate::S3Mirror,
+    ) -> Result<u64, Error> {
+        dir.mirror(remote, &self.places)
+    }
 }
 impl PackBatch {
     pub(crate) fn len(&self) -> usize {

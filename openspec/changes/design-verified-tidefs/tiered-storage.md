@@ -85,3 +85,27 @@ open-file identity and ordinary local filesystem sync semantics. After process
 loss, leftover files are not adopted or deleted. These auxiliary objects are
 write-once by TideFS, not kernel-enforced seals. This path does not implement
 cold eviction, durable pack roots, member-space reuse, or cluster authority.
+
+### Optional S3 mirror on that writer
+
+Add `--s3-mirror https://HOST/BUCKET/PREFIX --s3-region REGION --s3-netrc /absolute/private/netrc`
+when attaching with `--pack-copy-dir` and `--pack-bytes`. The bucket must already
+exist. The worker uses `/usr/bin/curl` with Signature Version 4; the credential
+file must belong to the attaching user, grant no permissions to group or others,
+and remain under operator custody. Supply the access key and secret as the netrc
+login and password for `HOST`. Supply neither secret on the command line. Only
+`127.0.0.1` may use plain HTTP. Local-only attaches do not run curl.
+
+The worker sends a create-only PUT and checks the **entire** object with a new
+GET, outside the volume lock. A lost PUT reply, a matching length, an ETag, or
+a successful HTTP status alone does not count. `--pack-follow` retries failed
+copies of the current installed map, at most one object per dispatch with backoff.
+A changed root discards the old retry queue; an already issued PUT can leave a
+remote object but cannot publish a placement. Retry state is not persisted.
+`MirrorCheck.v` and `MirrorRetry.v` emit the readback and retry guards used here.
+
+Detach reports cumulative verified transfer bytes, failures and retries, not
+current remote occupancy. The gateway may disappear without affecting foreground
+reads, writes or flushes. The mirror cannot restore a pool, satisfy a flush,
+serve a cold read, delete an object or release a member slot. Remote storage can
+grow with churn; this is **not** a bounded-space remote tier.

@@ -1367,36 +1367,10 @@ fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
     };
     let mut old = wait_replacement(&[]);
     let mut got = Pages([0; 12288]);
-    {
-        // A complete name is not an installed map. At most one open of this
-        // inode can still be the packer's own post-create readback. Observe
-        // repeated reads on the actual device reaching that pack before the
-        // first rewrite. Later, the installed map pins both old names until
-        // the successor is installed, so their removal witnesses the turnover.
-        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
-        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
-        inotify::add_watch(&fd, &old[0], WatchFlags::OPEN).unwrap();
-        let mut buf = [std::mem::MaybeUninit::uninit(); 512];
-        let mut events = inotify::Reader::new(&fd, &mut buf);
-        let deadline = Instant::now() + Duration::from_secs(8);
-        let mut opens = 0;
-        while opens < 2 {
-            direct.read_exact_at(&mut got.0, 0).unwrap();
-            assert_eq!(got.0, data.0);
-            match events.next() {
-                Ok(e) => {
-                    assert!(e.events().contains(inotify::ReadFlags::OPEN));
-                    opens += 1;
-                }
-                Err(rustix::io::Errno::WOULDBLOCK) => thread::sleep(Duration::from_millis(5)),
-                Err(e) => panic!("initial pack observation: {e}"),
-            }
-            assert!(
-                Instant::now() < deadline,
-                "no verified device read reached initial pack"
-            );
-        }
-    }
+    wait_for_pack_read(&old[0], || {
+        direct.read_exact_at(&mut got.0, 0).unwrap();
+        assert_eq!(got.0, data.0);
+    });
     for value in 1..=6 {
         data.0.fill(value);
         direct.write_all_at(&data.0, 0).unwrap();
@@ -1434,7 +1408,12 @@ fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
             .unwrap()
     };
     assert!(
-        count("reads=") >= 24 && count("fallbacks=") >= 4 && count("retired=") >= 12,
+        count("reads=") >= 24
+            && count("fallbacks=") >= 4
+            && count("retired=") >= 12
+            && count("remote_verified_bytes=") == 0
+            && count("remote_failures=") == 0
+            && count("remote_retries=") == 0,
         "{counts}"
     );
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
@@ -1447,3 +1426,34 @@ fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
         data.0
     );
 }
+
+fn wait_for_pack_read(path: &Path, mut read: impl FnMut()) {
+    // A complete name is not an installed map. At most one open of this
+    // inode can still be the packer's own post-create readback. Observe
+    // repeated reads on the actual device reaching that pack.
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&fd, path, WatchFlags::OPEN).unwrap();
+    let mut buf = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(&fd, &mut buf);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut opens = 0;
+    while opens < 2 {
+        read();
+        match events.next() {
+            Ok(e) => {
+                assert!(e.events().contains(inotify::ReadFlags::OPEN));
+                opens += 1;
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => thread::sleep(Duration::from_millis(5)),
+            Err(e) => panic!("initial pack observation: {e}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no verified device read reached initial pack"
+        );
+    }
+}
+
+#[path = "canonical_block/s3_mirror.rs"]
+mod s3_mirror;

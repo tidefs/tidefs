@@ -5,7 +5,7 @@ use crate::{AttachedVolume, Error, BLOCK};
 use std::{
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tidefs_background_scheduler::{
     BackgroundScheduler, BackgroundService, ServiceBudget, ServiceError, ServicePriority,
@@ -17,10 +17,17 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Weak,
 };
+#[path = "mirror_retry.rs"]
+mod mirror_retry;
+use mirror_retry::Repairs;
 #[derive(Default, Debug, Clone)]
 pub struct PackProgress {
     pub verified_frames: u64,
     pub sealed_packs: u64,
+    pub remote_verified_bytes: u64,
+    pub remote_failures: u64,
+    pub remote_retries: u64,
+    pub remote_last_error: Option<String>,
     pub retired_packs: u64,
     pub retired_bytes: u64,
     pub refused_retirements: u64,
@@ -69,11 +76,23 @@ impl Drop for PackWorker {
 struct CopyService {
     owner: Weak<Mutex<AttachedVolume>>,
     store: Arc<PackDirectory>,
+    mirror: Option<Arc<crate::S3Mirror>>,
+    repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
     target: PackTarget,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
+}
+// Logical frame transfer allowance, not a bound on TCP/TLS overhead. The
+// mirror rereads its local header and object, uploads the file and downloads
+// it once. Reserve for the full attempted operation even on early failure.
+fn transfer_budget(mirror: bool) -> (u64, u64) {
+    if mirror {
+        (7, 7)
+    } else {
+        (3, 2)
+    }
 }
 impl CopyService {
     fn step(&mut self, limit: usize) -> Result<TickReport, Error> {
@@ -109,8 +128,10 @@ impl CopyService {
                 }
                 let current = o.pack_current_root()?;
                 if o.packed_root() == Some(current) {
-                    return Ok(r);
+                    drop(o);
+                    return self.retry_one(&shared, limit);
                 }
+                self.repairs.clear();
                 self.plan = Some(o.plan_pack_copy(self.store.clone())?);
             }
         }
@@ -125,7 +146,11 @@ impl CopyService {
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = b.seal()?;
+            let remote = self.mirror.as_ref().map(|m| receipt.mirror(&self.store, m));
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+            if let Some(res) = &remote {
+                mirror_retry::observed(&mut p, res, false);
+            }
             p.sealed_packs += 1;
             p.verified_frames += count;
             drop(p);
@@ -133,10 +158,15 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
+            let retry = (self.follow && matches!(remote, Some(Err(_)))).then(|| receipt.clone());
             plan.accept(&o, receipt)?;
+            if let Some(receipt) = retry {
+                self.repairs.enqueue(receipt);
+            }
             r.processed = count;
             r.items_consumed = count;
-            r.bytes_consumed = (3 * count + 2) * BLOCK;
+            let (per, overhead) = transfer_budget(self.mirror.is_some());
+            r.bytes_consumed = (per * count + overhead) * BLOCK;
             r.has_more = true;
         } else {
             let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
@@ -169,7 +199,8 @@ impl BackgroundService for CopyService {
     fn tick(&mut self, b: &ServiceBudget) -> Result<TickReport, ServiceError> {
         let mut n = self.target.frames() as u64;
         if b.max_bytes != 0 {
-            n = n.min((b.max_bytes / BLOCK).saturating_sub(2) / 3)
+            let (per, overhead) = transfer_budget(self.mirror.is_some());
+            n = n.min((b.max_bytes / BLOCK).saturating_sub(overhead) / per)
         }
         if b.max_items != 0 {
             n = n.min(b.max_items)
@@ -177,6 +208,7 @@ impl BackgroundService for CopyService {
         let tick = self.step(n as usize);
         if self.follow && matches!(tick, Err(Error::StalePackCopy)) {
             self.plan = None;
+            self.repairs.clear();
             if let Ok(mut p) = self.progress.lock() {
                 p.stale_passes += 1;
             }
@@ -210,6 +242,16 @@ impl PackWorker {
         target: PackTarget,
         follow: bool,
     ) -> Result<Self, Error> {
+        Self::start_mirrored(owner, store, target, follow, None)
+    }
+    pub fn start_mirrored(
+        owner: &Arc<Mutex<AttachedVolume>>,
+        store: Arc<PackDirectory>,
+        target: PackTarget,
+        follow: bool,
+        mirror: Option<Arc<crate::S3Mirror>>,
+    ) -> Result<Self, Error> {
+        let (per, overhead) = transfer_budget(mirror.is_some());
         let plan = owner
             .lock()
             .map_err(|_| Error::WriterFenced)?
@@ -220,6 +262,8 @@ impl PackWorker {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
             store,
+            mirror,
+            repairs: Repairs::default(),
             follow,
             target,
             stop: stop.clone(),
@@ -232,7 +276,7 @@ impl PackWorker {
             .spawn(move || {
                 let mut scheduler = BackgroundScheduler::new(ServiceBudget {
                     max_items: frames,
-                    max_bytes: (3 * frames + 2) * BLOCK,
+                    max_bytes: (per * frames + overhead) * BLOCK,
                     max_ms: 0,
                 });
                 scheduler.register(Box::new(svc));

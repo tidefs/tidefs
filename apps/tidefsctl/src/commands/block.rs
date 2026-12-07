@@ -60,6 +60,15 @@ pub struct CanonicalAttachOptions {
     /// Refresh the copy after writes and retire superseded packs while this device is attached.
     #[arg(long, requires = "pack_copy_dir")]
     pack_follow: bool,
+    /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
+    #[arg(long, requires_all = ["pack_copy_dir", "s3_region", "s3_netrc"])]
+    s3_mirror: Option<String>,
+    /// SigV4 region of the mirror endpoint.
+    #[arg(long, requires = "s3_mirror")]
+    s3_region: Option<String>,
+    /// Absolute path of the private, operator-owned curl netrc.
+    #[arg(long, requires = "s3_mirror")]
+    s3_netrc: Option<PathBuf>,
     /// Reject a recovered root older than this generation.
     #[arg(long, requires = "canonical_member")]
     minimum_generation: Option<u64>,
@@ -347,6 +356,16 @@ fn attach_canonical(
     use daemon::storage_backend::CanonicalVolumeBackend;
     use tidefs_block_volume_adapter_daemon as daemon;
     // Refuse an invalid destination or target before taking over the member.
+    let mirror = canonical
+        .s3_mirror
+        .as_deref()
+        .zip(canonical.s3_region.as_deref())
+        .zip(canonical.s3_netrc.as_deref())
+        .map(|((base, region), cred)| {
+            tidefs_local_member::S3Mirror::new(base, region, cred).map(Arc::new)
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let pack = canonical
         .pack_copy_dir
         .as_ref()
@@ -384,7 +403,7 @@ fn attach_canonical(
     // The copy thread must inherit the sigwait mask. Otherwise process-wide
     // SIGTERM may kill the server instead of draining the live export.
     let worker = match pack
-        .map(|(dir, target)| backend.start_pack_service(dir, target, canonical.pack_follow))
+        .map(|(dir, target)| backend.start_pack_service(dir, target, canonical.pack_follow, mirror))
         .transpose()
     {
         Ok(worker) => worker,
@@ -406,7 +425,7 @@ fn attach_canonical(
     if let Some(worker) = worker {
         let stats = worker.finish().map_err(|e| e.to_string()).and_then(|report| {
             backend.pack_read_counts().map(|(reads, fallbacks)| {
-                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} error={:?}", report.retired_packs, report.error);
+                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} remote_verified_bytes={} remote_failures={} remote_retries={} remote_last_error={:?} error={:?}", report.retired_packs, report.remote_verified_bytes, report.remote_failures, report.remote_retries, report.remote_last_error, report.error);
             }).map_err(|e|e.to_string())
         });
         if let Err(e) = stats {
