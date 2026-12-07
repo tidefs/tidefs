@@ -580,6 +580,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::LiveOwner,
         summary: "capture a volume snapshot on an exact live canonical block attachment",
     },
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
+        path: "block pack-move",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "inspect or queue a verified replica move directly on a native pack-backed disk",
+    },
     #[cfg(feature = "block-volume")]
     CommandSurface {
         path: "block detach",
