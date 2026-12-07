@@ -206,6 +206,13 @@ rollback` with the same arguments publishes the captured map as a new root;
 it does not rewind the generation. Both commands accept `--minimum-generation`
 and `--expected-root-digest` and refuse a member held by another writer.
 
+Both commands need two append frames (8,192 bytes) after takeover. They cannot
+use reclaimed slots from a previous writer. To inspect the available append
+space without modifying the member, run `tidefsctl pool status POOL
+--canonical-member MEMBER --devices PATH --check-append-space --json` and read
+`append_recovery.post_takeover_append_bytes`. `null` means there is not enough
+space to finish takeover itself.
+
 A subsequent block export can clean without detaching. The retained-root walk
 includes snapshot maps and all their payloads, including pages that have long
 since disappeared from the live volume. Only an identical verified placement
