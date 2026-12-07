@@ -89,8 +89,7 @@ impl CachedPage {
 /// Tracks which pages are dirty (modified in cache but not yet written back).
 ///
 /// The reclaim path consults this tracker before eviction to avoid dropping
-/// pages that are waiting for writeback. The WritebackDaemon removes entries
-/// after successful flush.
+/// pages that are waiting for writeback.
 #[derive(Clone, Debug, Default)]
 pub struct DirtyPageTracker {
     dirty_pages: BTreeSet<PageKey>,

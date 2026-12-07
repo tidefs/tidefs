@@ -353,7 +353,6 @@ mod types;
 pub mod vfs_engine_impl;
 mod write_buffer;
 mod writeback;
-mod writeback_daemon;
 mod xattr_dispatch;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -2157,7 +2156,6 @@ pub struct FilesystemDatasetEngine {
     dirty_page_tracker: RefCell<DirtyPageTracker>,
     page_reclaim_stats: RefCell<page_cache::reclaim::ReclaimStats>,
     writeback_range_tracker: Arc<Mutex<crate::dirty_page_tracker::DirtyPageTracker>>,
-    writeback_handle: Option<crate::writeback_daemon::WritebackHandle>,
     lock_tracker: RefCell<LockTracker>,
     /// Runtime dataset mount/session identifier for local advisory-lock
     /// scoping. Normal mounted operation receives a committed non-zero value.
@@ -3896,10 +3894,6 @@ impl PoolDatasetOwner {
         Ok(Arc::clone(&self.filesystem.writeback_range_tracker))
     }
 
-    pub fn has_writeback_daemon(&self) -> bool {
-        self.filesystem.writeback_handle.is_some()
-    }
-
     /// Check whether a data write of `byte_count` bytes is admitted by
     /// the pool free-space watermark. Returns `Ok(())` when space is
     /// available, `Err(StoreError::NoSpace)` when the write would breach
@@ -4144,9 +4138,6 @@ impl PoolDatasetOwner {
     pub fn close_mounted(&mut self) -> Result<()> {
         let _released_locks = self.release_all_locks_for_mount();
         self.stop_background_scheduler();
-        if let Some(handle) = self.filesystem.writeback_handle.take() {
-            handle.shutdown();
-        }
 
         let result = if let Some(error) = self.idle_reclaim_error.take() {
             Err(error)
@@ -4187,9 +4178,6 @@ impl PoolDatasetOwner {
             crate::dirty_page_tracker::DirtyPageTracker::new(),
         ));
         self.stop_background_scheduler();
-        if let Some(handle) = self.filesystem.writeback_handle.take() {
-            handle.shutdown();
-        }
     }
 
     /// Create the development default pool from a hidden regular-file device image.
@@ -5313,7 +5301,6 @@ impl PoolDatasetOwner {
                 writeback_range_tracker: Arc::new(Mutex::new(
                     crate::dirty_page_tracker::DirtyPageTracker::new(),
                 )),
-                writeback_handle: None,
                 lock_tracker: RefCell::new(LockTracker::new()),
                 dataset_mount_id,
                 write_buffers: BTreeMap::new(),
@@ -5473,19 +5460,6 @@ impl PoolDatasetOwner {
                 Duration::from_secs(1),
             ));
         }
-
-        // Writeback daemon is intentionally not started during production mount/open (#5940).
-        // Dirty ranges in the writeback_range_tracker are cleared only through the
-        // authoritative filesystem data path: flush_write_buffer -> extent allocation ->
-        // content layout persistence -> root commit. The removed StoreFlushTarget wrote
-        // to sidecar tidefs:writeback:* objects that bypassed content layout, extents,
-        // capacity accounting, intent log, and root publication — making writeback look
-        // successful while the real filesystem state was never made durable.
-        //
-        // Foreground writeback is driven by the write-buffer byte threshold
-        // (WriteBuffer::should_flush triggers flush_write_buffer during write_file)
-        // and explicit fsync/fdatasync calls through the intent-log durability path.
-        // StoreFlushTarget is retained behind #[cfg(test)] only.
 
         // Mount-time repair is intentionally not run during open (#6317).
         // Create/import/mount/remount recovery is committed-root selection
@@ -17477,9 +17451,6 @@ impl Drop for PoolDatasetOwner {
         // Stop background services first so they release shared locks
         // (orphan_index, reclaim_queue, etc.) before do_commit needs them.
         self.stop_background_scheduler();
-        if let Some(handle) = self.writeback_handle.take() {
-            handle.shutdown();
-        }
 
         if !self.recovery_policy.allows_any_mutation() {
             return;

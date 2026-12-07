@@ -2,14 +2,13 @@
 //! Writeback and dirty-page persistence validation suite.
 //!
 //! Exercises the writeback path end-to-end through the public
-//! [`tidefs_local_filesystem::LocalFileSystem`] API: write dirties
-//! pages in the tracker, the writeback daemon flushes them on
-//! shutdown, and the data survives a readback round-trip.
+//! [`tidefs_local_filesystem::LocalFileSystem`] API. The tests check
+//! writeback, explicit sync, close, and byte-for-byte readback after reopen.
 //!
 //! # Tests
 //!
-//! - `single_page_writeback_roundtrip` — write a full page, trigger
-//!   writeback via daemon shutdown, verify object-store contents.
+//! - `single_page_writeback_roundtrip` — write a full page, close the
+//!   filesystem, and read the page from a fresh owner.
 //! - `multi_page_ordering` — write multiple sequential pages, verify
 //!   all pages persist in order with no data loss or reordering.
 //! - `fsync_barrier_durability` — write pre-barrier data, fsync,
@@ -17,12 +16,10 @@
 //!   pre-barrier data survived.
 //! - `partial_page_read_modify_write` — write a sub-page range,
 //!   verify the write persists correctly.
-//! - `writeback_daemon_not_started_on_mount` — verify daemon is intentionally not started (#5940)
-//!   after filesystem open (#5940).
 //! - `repeated_remount_persistence` — write, commit, remount, verify
 //!   data survives multiple mount cycles.
 //! - `empty_file_no_writeback_panic` — verify empty writes and
-//!   zero-length files don't trigger daemon errors.
+//!   zero-length files do not fail during writeback.
 //! - `large_data_integrity` — write a multi-page payload, verify
 //!   byte-for-byte equality after remount.
 //! - `truncate_then_write_roundtrip` — truncate a file, write new
@@ -57,18 +54,6 @@ fn open_fs(dir: &std::path::Path) -> LocalFileSystem {
 
 // ── tests ─────────────────────────────────────────────────────────
 
-#[test]
-fn writeback_daemon_not_started_on_mount() {
-    set_test_key();
-    let dir = temp_dir("daemon_not_started");
-    let fs = open_fs(&dir);
-    assert!(
-        !fs.has_writeback_daemon(),
-        "writeback daemon must NOT be started on production mount (#5940)"
-    );
-    drop(fs);
-}
-
 // ── single-page round-trip ────────────────────────────────────────
 
 #[test]
@@ -83,7 +68,7 @@ fn single_page_writeback_roundtrip() {
         fs.create_file("/page", DEFAULT_FILE_PERMISSIONS)
             .expect("create file");
         fs.write_file("/page", 0, &payload).expect("write page");
-        // Drop triggers daemon shutdown + final tick flush.
+        // Close before reopening to verify persistence.
     }
 
     // Reopen and read back.
@@ -432,37 +417,6 @@ fn multiple_files_independent_persistence() {
     }
 }
 
-// ── writeback daemon survives metadata-only operations ────────────
-
-#[test]
-fn daemon_survives_metadata_operations() {
-    set_test_key();
-    let dir = temp_dir("meta_ops");
-
-    {
-        let mut fs = open_fs(&dir);
-        assert!(
-            !fs.has_writeback_daemon(),
-            "daemon must not be started (#5940)"
-        );
-
-        // Create a file with data.
-        fs.create_file("/file", DEFAULT_FILE_PERMISSIONS)
-            .expect("create file");
-        fs.write_file("/file", 0, b"test-data").expect("write");
-
-        // Metadata operations should not crash the daemon.
-        let _stat = fs.stat("/file").expect("stat");
-
-        // Daemon should still be running.
-        assert!(
-            !fs.has_writeback_daemon(),
-            "daemon must not be started (#5940)"
-        );
-    }
-    // Drop triggers daemon shutdown — should not panic.
-}
-
 // ── concurrent write patterns ─────────────────────────────────────
 
 #[test]
@@ -605,54 +559,6 @@ fn page_cache_evict_inode_skips_dirty_pages() {
         let data = fs.read_file("/evict").expect("read file");
         assert_eq!(data, payload, "data should survive evict attempt");
     }
-}
-
-// ── writeback daemon end-to-end gap documentation ─────────────────
-
-/// Documents the current architectural gap: the writeback daemon's
-/// `FsPageDataProvider` opens the pool store independently and
-/// cannot find inodes that exist only in the filesystem's in-memory
-/// state (not yet committed). This means the daemon's async flush
-/// path currently logs errors for inodes that haven't been committed.
-///
-/// The commit path (auto-commit or explicit fsync/commit) provides
-/// the durability guarantee. The writeback daemon is an async
-/// optimization that will be made functional when the provider is
-/// wired to the filesystem's in-memory inode table.
-///
-/// This test verifies that the filesystem survives the daemon's
-/// error path without crashing or corrupting state.
-#[test]
-fn writeback_daemon_survives_uncommitted_inode_read_error() {
-    set_test_key();
-    let dir = temp_dir("daemon_gap");
-
-    let payload: Vec<u8> = b"daemon-gap-test-data".to_vec();
-    {
-        let mut fs = open_fs(&dir);
-        assert!(
-            !fs.has_writeback_daemon(),
-            "daemon must not be started (#5940)"
-        );
-
-        fs.create_file("/gap", DEFAULT_FILE_PERMISSIONS)
-            .expect("create file");
-
-        // Disable auto-commit so the inode stays in memory only.
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.write_file("/gap", 0, &payload).expect("write file");
-
-        // At this point the inode is not committed to the object store.
-        // When the daemon runs its final tick on drop, FsPageDataProvider
-        // will fail to find the inode and log an error. The filesystem
-        // must survive this without panic or corruption.
-    }
-    // Drop triggers daemon shutdown — must not panic.
-
-    // After drop, auto-commit is re-enabled on reopen, and the file
-    // was created but the data may or may not have been committed
-    // before drop. The key assertion: no crash occurred.
 }
 
 /// Verifies that the writeback validation suite tests are independent

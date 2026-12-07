@@ -72,10 +72,6 @@ impl DirtyRange {
         self.dirty_since.elapsed()
     }
 
-    pub fn older_than(&self, threshold: std::time::Duration) -> bool {
-        self.dirty_since.elapsed() >= threshold
-    }
-
     pub fn lifecycle_state(&self) -> DirtyLifecycleState {
         self.lifecycle
     }
