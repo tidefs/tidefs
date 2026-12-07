@@ -16,7 +16,6 @@ pub struct CanonicalVolumeBackend {
     _reclaim: Option<tidefs_local_member::ReclaimWorker>,
     volume: Volume,
     geometry: BlockDeviceGeometry,
-    last: Option<u64>,
 }
 impl CanonicalVolumeBackend {
     pub fn open(
@@ -81,7 +80,6 @@ impl CanonicalVolumeBackend {
             },
             volume,
             _reclaim: None,
-            last: None,
         }
     }
     fn writer(&self) -> Result<MutexGuard<'_, AttachedVolume>, BackendError> {
@@ -205,14 +203,8 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
             completion_class: BlockVolumeCompletionClass::Completed,
         })
     }
-    fn flush(&mut self) -> Result<(), BackendError> {
-        self.last = None;
-        let stamp = self.writer()?.flush().map_err(map)?;
-        self.last = Some(stamp.generation.get());
-        Ok(())
-    }
-    fn last_committed_root(&self) -> Option<u64> {
-        self.last
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
+        include!("canonical_flush.inc")
     }
     fn discard_blocks(
         &mut self,

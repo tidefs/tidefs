@@ -13,7 +13,6 @@ mod diagnostic_args;
 mod backing_access;
 mod backing_write_check;
 mod block_projection;
-mod flush_receipt;
 mod queue_shape;
 mod serve_preflight;
 mod shutdown;

@@ -106,12 +106,19 @@ impl JoinedMember {
     }
     /// Never acknowledge a barrier with a Join still in flight. All canonical
     /// pool mutations are synchronous; there is no background work to drive.
-    pub(crate) fn sync_backing(&self) -> Result<(), Error> {
-        self.require_writer()?;
+    fn sync_backing(&self) -> Result<(), Error> {
         if !self.session.drained() {
             return Err(Error::ReceiptUnavailable);
         }
         Ok(self.reader().file.sync_all()?)
+    }
+    /// One drained Join, one file-wide sync, then the verified held view. The
+    /// target can refuse the view, but cannot supply another root receipt.
+    pub(crate) fn sync_held(
+        &mut self,
+        validate: impl FnOnce(&crate::PoolView<'_>) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        include!("joined_barrier.inc")
     }
     pub(crate) fn publish_root(&mut self, roots: RootSet) -> Result<RootStamp, Error> {
         self.require_writer()?;
@@ -196,5 +203,42 @@ impl JoinedMember {
             return Err(Error::InvalidJoinCompletion);
         }
         Ok(done.binding.placement)
+    }
+}
+
+#[cfg(test)]
+mod barrier_tests {
+    use super::*;
+    use tidefs_canonical_frame::{DatasetId, Kind, ObjectId};
+    #[test]
+    fn submitted_command_cannot_yield_a_flush_stamp() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = crate::MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let raw =
+            FreshMember::create_new(&path, id, 2 * crate::LABEL_AREA_BYTES + 4 * crate::BLOCK)
+                .unwrap();
+        let mut writer = JoinedMember::new(raw).unwrap();
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([3; 16]),
+            version: 1,
+            ordinal: 0,
+            dataset: DatasetId([4; 16]),
+        };
+        let _submitted = writer.session.prepare(key, b"waiting").unwrap().submit();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            writer.sync_held(|_| panic!("target called before Join drained")),
+            Err(Error::ReceiptUnavailable)
+        ));
+        assert!(matches!(
+            writer.sync_held(|_| panic!("fenced target")),
+            Err(Error::WriterFenced)
+        ));
+        assert!(std::fs::read(&path).unwrap() == before);
     }
 }

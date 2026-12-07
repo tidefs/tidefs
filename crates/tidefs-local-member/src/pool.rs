@@ -391,21 +391,6 @@ fn read_data<E: From<Error>>(
     include!("volume_range.inc")
 }
 
-/// A live writer requires both copies of its own tip; recovery may use one.
-fn verify_held_tip(
-    held: RecoveredRoot,
-    observed: RecoveredRoot,
-    pairs: [crate::RootPair; 2],
-) -> Result<(), Error> {
-    let g = held.stamp.generation;
-    let pair = pairs[(g.get() % 2) as usize];
-    let tip = crate::RootCopy::Valid(g);
-    if observed != held || pair.primary != tip || pair.backup != tip {
-        return Err(Error::AmbiguousRoots);
-    }
-    Ok(())
-}
-
 type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
 #[derive(Default)]
 struct Retained {
@@ -553,6 +538,22 @@ impl Walk<'_> {
             datasets.insert(id.0, dataset);
         }
         Ok((datasets, records))
+    }
+}
+impl FreshMember {
+    // Descriptor policy and graph walking must see the same post-sync scan.
+    pub(crate) fn checked_pool_view(
+        &self,
+        check: impl FnOnce(&crate::root::RetainedRoots, RecoveredRoot) -> Result<(), Error>,
+    ) -> Result<PoolView<'_>, Error> {
+        let (stamp, roots) = self.head.ok_or(Error::NoPublishedRoot)?;
+        let scan = self.member.retained_roots(stamp.generation.get())?;
+        check(&scan, RecoveredRoot { stamp, roots })?;
+        let view = self.member.verify_retained(&scan)?;
+        if view.first_free != self.next {
+            return Err(Error::InvalidAllocation);
+        }
+        Ok(view)
     }
 }
 impl MemberReader {
@@ -1103,8 +1104,6 @@ impl LocalPool {
             .and_then(|(s, _)| s.generation.checked_add(1))
             .ok_or(Error::RootGenerationExhausted)
     }
-    /// Reconstruct the graph that this writer is authorized to extend. Ordinary
-    /// read-only recovery can use a surviving root copy; the writer cannot.
     fn recover_held(&self) -> Result<PoolView<'_>, Error> {
         self.recover_held_marked(&mut Retained::default())
     }
@@ -1113,7 +1112,7 @@ impl LocalPool {
         let reader = self.member.reader();
         let scanned = reader.retained_roots(stamp.generation.get())?;
         let (view, _) = reader.walk_marked(&scanned, CatalogUse::Ordinary, retained)?;
-        verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
+        scanned.held_tip(RecoveredRoot { stamp, roots })?;
         if view.first_free != self.member.next {
             return Err(Error::InvalidAllocation);
         }
@@ -1147,20 +1146,6 @@ impl LocalPool {
             generation,
             retained,
         })
-    }
-    /// Recheck the acknowledged pool after this host sync, including the
-    /// caller's specific dataset or open file. Never publish or repair here.
-    fn sync_held(
-        &mut self,
-        check: impl FnOnce(&PoolView<'_>) -> Result<(), Error>,
-    ) -> Result<RootStamp, Error> {
-        let result = (|| {
-            self.member.sync_backing()?;
-            let view = self.recover_held()?;
-            check(&view)?;
-            Ok(view.stamp())
-        })();
-        result.inspect_err(|_| self.member.fence())
     }
     /// Mark every retained descriptor and live file handle under the exclusive
     /// writer. The grant is volatile, bounded, and cannot be replayed after loss.
@@ -1673,11 +1658,7 @@ impl AttachedVolume {
             let held = RecoveredRoot { stamp, roots };
             let reader = self.owner.member.reader();
             let scan = reader.retained_roots(stamp.generation.get())?;
-            verify_held_tip(
-                held,
-                *scan.roots.last().ok_or(Error::NoPublishedRoot)?,
-                scan.pairs,
-            )?;
+            scan.held_tip(held)?;
             let v = mount_selection::volume(&self.owner.catalog, self.id)?;
             verify_read_binding(reader, held, &encode_catalog(&self.owner.catalog)?, v)?;
             read_data(v.capacity, offset, len, |q| {
@@ -1724,10 +1705,12 @@ impl AttachedVolume {
     }
     pub fn flush(&mut self) -> Result<RootStamp, Error> {
         let (id, capacity) = (self.id, self.capacity);
-        self.owner.sync_held(|view| match view.volume_capacity(id) {
-            Some(found) if found == capacity => Ok(()),
-            _ => Err(Error::InvalidVolume),
-        })
+        self.owner
+            .member
+            .sync_held(|view| match view.volume_capacity(id) {
+                Some(found) if found == capacity => Ok(()),
+                _ => Err(Error::InvalidVolume),
+            })
     }
 }
 

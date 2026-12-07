@@ -2,17 +2,36 @@
 From Stdlib Require Import ZArith Bool Lia.
 Require Import RootPublication.
 
-(* The adapter fetches the last committed root ONLY after this particular
-   flush succeeds. Backends without root reporting may successfully return None. *)
-Inductive event (E:Type) := FetchRoot | Refuse (err:E).
-Arguments FetchRoot {_}. Arguments Refuse {_} _.
-Definition next {E} (failure:option E) := match failure with Some e=>Refuse e|None=>FetchRoot end.
-Definition receipt {R E} (attempt : option E) (get : unit -> option R) : (option R + E)%type :=
-  match next attempt with Refuse err=>inr err | FetchRoot=>inl (get tt) end.
-Lemma failed_never_receipts R E (err:E) (get:unit -> option R) : receipt (Some err) get = inr err.
+(* The backend returns one outcome for this request. A canonical backend
+   projects the generation of that stamp; an unversioned backend returns
+   None on success. A failure has no field from which to report a root. *)
+Definition project_with {X S Y G:Type} (map_ok:(S->G)->X->Y) generation outcome :=
+ map_ok generation outcome.
+Definition receipt {S G E:Type} (generation:S->G) (outcome:E+S) : E+option G :=
+ project_with (fun f r=>match r with inl e=>inl e|inr s=>inr (Some (f s)) end) generation outcome.
+Theorem versioned_exact {S G E:Type} (generation:S->G) (outcome:E+S) g :
+ receipt generation outcome=inr (Some g) <-> exists s,outcome=inr s /\ generation s=g.
+Proof. destruct outcome as [e|s];cbn;split.
+ - discriminate.
+ - intros (t&H&_);discriminate.
+ - intros [= H];exists s;auto.
+ - intros (t&[= <-]&->);reflexivity. Qed.
+Theorem refused_exact {S G E:Type} (generation:S->G) (outcome:E+S) e :
+ receipt generation outcome=inl e <-> outcome=inl e.
+Proof. destruct outcome;cbn;intuition congruence. Qed.
+(* The backend first borrows its already-held writer. An error there has no
+   stamp and does not invoke the member flush. No acquisition or promotion. *)
+Definition with_writer {A W O:Type} (bind:A->(W->O)->O) (access:A) (next:W->O) := bind access next.
+Definition authorized {W S G E:Type} (access:E+W) (flush:W->E+S) (generation:S->G) : E+option G :=
+ with_writer (fun a k=>match a with inl e=>inl e|inr w=>k w end) access (fun w=>receipt generation (flush w)).
+Theorem no_writer {W S G E:Type} (denied:E) (flush:W->E+S) (generation:S->G) :
+ authorized (inl denied) flush generation=inl denied.
 Proof. reflexivity. Qed.
-Lemma success_uses_current R E (get:unit -> option R) : @receipt R E None get = inl (get tt).
-Proof. reflexivity. Qed.
+Theorem authorized_exact {W S G E:Type} (access:E+W) (flush:W->E+S) (generation:S->G) g :
+ authorized access flush generation=inr (Some g) <-> exists w s, access=inr w /\ flush w=inr s /\ generation s=g.
+Proof. destruct access as [e|w];cbn [authorized with_writer].
+ - split;[discriminate|intros (?&?&H&_);discriminate].
+ - rewrite versioned_exact;split;[intros (s&F&Gv);exists w,s;auto|intros (x&s&[= <-]&F&Gv);exists s;auto]. Qed.
 
 (* Descendants include arbitrary later crash cuts (not only successful
    writes), and repairs. This is a generation floor, not byte persistence. *)
@@ -30,7 +49,7 @@ Proof. intros L R;induction L as [|d f x g t H IH Ready|d f x g k dest o H IH S 
    destruct (durable_pair _ _ G) as [->|[w [Bound Mirrored]]];[lia|]. pose proof (mirror_le_highest _ _ Mirrored);lia.
  - destruct (IH R);split;[eapply Stabilize;eassumption|assumption]. Qed.
 Theorem flushed_floor d f x h selected (reply:option nat) : reachable d f ->
- @receipt nat unit None (fun _=>Some f)=inl reply -> later d f x h ->
+ @receipt nat nat unit (fun g=>g) (inr f)=inr reply -> later d f x h ->
  select x=Some selected -> reply=Some f /\ f<=selected.
 Proof. intros R E L S;inversion E;subst;destruct (later_preserves _ _ _ _ L R) as [X F];
  pose proof (no_acknowledged_rollback _ _ _ X S);split;[reflexivity|lia]. Qed.

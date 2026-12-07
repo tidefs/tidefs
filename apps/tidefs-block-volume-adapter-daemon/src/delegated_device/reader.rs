@@ -97,7 +97,7 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
     fn discard_blocks(&mut self, _: usize, _: usize, _: usize) -> Result<(), BackendError> {
         Err(ro())
     }
-    fn flush(&mut self) -> Result<(), BackendError> {
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
         Err(ro())
     }
     fn final_flush(&mut self) -> Result<(), BackendError> {

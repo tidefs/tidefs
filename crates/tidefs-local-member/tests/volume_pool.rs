@@ -405,3 +405,74 @@ fn shrink_protects_zero_mappings_until_discard_releases_them() {
         vec![0; BLOCK as usize]
     );
 }
+
+#[test]
+fn attached_barriers_require_the_predecessor_mirror_without_repairing_it() {
+    use tidefs_local_member::{AttachedNamespace, AttachedVolume};
+    let t = tempfile::tempdir().unwrap();
+    for (i, (filesystem, backup)) in [(false, false), (false, true), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let path = t.path().join(i.to_string());
+        let bytes = size(48);
+        let mut p = LocalPool::create_new(&path, ID, bytes).unwrap();
+        if filesystem {
+            p.create_filesystem(VOL).unwrap();
+        } else {
+            p.create_volume(VOL, BLOCK).unwrap();
+        }
+        drop(p);
+        let mut barrier: Box<dyn FnMut() -> Result<tidefs_local_member::RootStamp, Error>> =
+            if filesystem {
+                let mut ns = AttachedNamespace::writable(&path, ID, VOL, 0).unwrap();
+                Box::new(move || ns.barrier(None))
+            } else {
+                let mut vol = AttachedVolume::open(&path, ID, VOL, 0).unwrap();
+                Box::new(move || vol.flush())
+            };
+        let held = barrier().unwrap();
+        let prior = held.generation.get() - 1;
+        let at = (1 + prior % 2) * BLOCK + if backup { bytes - LABEL_AREA_BYTES } else { 0 };
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut original = [0; FRAME_BYTES];
+        f.read_exact_at(&mut original, at).unwrap();
+        f.write_all_at(&[0; FRAME_BYTES], at).unwrap();
+        f.sync_all().unwrap();
+        let damaged = std::fs::read(&path).unwrap();
+        // A copy of these exact bytes is recoverable without the writer lock:
+        // ordinary recovery requires one witness, not a fully mirrored chain.
+        let copy = t.path().join(format!("offline-{i}"));
+        std::fs::write(&copy, &damaged).unwrap();
+        assert_eq!(
+            MemberReader::open(&copy, ID)
+                .unwrap()
+                .recover_pool(held.generation.get())
+                .unwrap()
+                .stamp(),
+            held
+        );
+        let reply = barrier();
+        assert!(
+            matches!(reply, Err(Error::AmbiguousRoots)),
+            "filesystem={filesystem}, backup={backup}: {reply:?}"
+        );
+        assert!(std::fs::read(&path).unwrap() == damaged);
+        f.write_all_at(&original, at).unwrap();
+        f.sync_all().unwrap();
+        assert!(matches!(barrier(), Err(Error::WriterFenced)));
+        drop(barrier);
+        assert_eq!(
+            MemberReader::open(&path, ID)
+                .unwrap()
+                .recover_pool(held.generation.get())
+                .unwrap()
+                .stamp(),
+            held
+        );
+    }
+}

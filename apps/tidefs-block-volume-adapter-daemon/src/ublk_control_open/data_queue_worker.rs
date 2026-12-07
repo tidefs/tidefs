@@ -787,8 +787,7 @@ impl DataQueueWorker {
         backend: &mut dyn BlockVolumeStorageBackend,
         kind: BarrierType,
     ) -> Result<(), DataQueueWorkerError> {
-        use crate::flush_receipt::flush_with_root;
-        match flush_with_root(backend) {
+        match backend.flush() {
             Ok(root) => {
                 self.barrier_audit
                     .record_with_root(kind, BarrierResult::Completed, root);
@@ -1146,12 +1145,8 @@ mod tests {
             Err(crate::storage_backend::BackendError::Io(self.raw_error()))
         }
 
-        fn flush(&mut self) -> Result<(), crate::storage_backend::BackendError> {
+        fn flush(&mut self) -> Result<Option<u64>, crate::storage_backend::BackendError> {
             Err(crate::storage_backend::BackendError::Io(self.raw_error()))
-        }
-
-        fn last_committed_root(&self) -> Option<u64> {
-            panic!("a failed flush must not query a previous root")
         }
 
         fn discard_blocks(
