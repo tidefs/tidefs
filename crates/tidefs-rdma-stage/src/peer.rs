@@ -245,13 +245,26 @@ pub struct PreparedSend<'a> {
     pin: IdleUse<'a>,
     sealed: [u8; FRAME_BYTES],
 }
+/// The local provider boundary, not a receipt for the remote receive.
+#[derive(Debug)]
+pub enum SendError {
+    /// Recall closed the local gate before entering the provider.
+    NotPosted(io::Error),
+    /// No exact completion proved the SEND retired. Retain the grant.
+    Uncertain(io::Error),
+}
 impl<'a> PreparedSend<'a> {
     /// Consume this setup exactly once. Recall is checked again inside the
     /// bounded provider post; no new work is admitted by the old negotiation.
-    pub fn post(mut self) -> io::Result<PeerFlight<'a>> {
+    pub fn post(mut self) -> Result<PeerFlight<'a>, SendError> {
         self.lane
             .post(self.pin.0.take().unwrap(), Some(&self.sealed))
-            .map_err(fail)?;
+            .map_err(|error| match error {
+                // Lane returns Read only when the gate refused the provider
+                // and the attempt's local pin was finished (or refused).
+                Error::Read(_) => SendError::NotPosted(fail(error)),
+                _ => SendError::Uncertain(fail(error)),
+            })?;
         Ok(PeerFlight {
             lane: self.lane,
             open: None,
@@ -373,7 +386,9 @@ impl<'a, P: Idle> Setup<'a, P> {
         }
         let mut s = id.server(socket, &self.remote)?;
         let call = s.read()?;
-        self.prepare_on(s, call, frame)?.post()
+        self.prepare_on(s, call, frame)?.post().map_err(|e| match e {
+            SendError::NotPosted(e) | SendError::Uncertain(e) => e,
+        })
     }
     fn prepare_on(
         mut self,

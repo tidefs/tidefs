@@ -3,7 +3,7 @@
 use super::Client;
 use std::io;
 use tidefs_delegation_rpc::{authority::pairing::Lookup, GrantOffer, Holder, Scope, VolumeCache};
-use tidefs_rdma_stage::peer::{DemandPeer, Identity, IncomingDemand, PeerFlight, Role};
+use tidefs_rdma_stage::peer::{DemandPeer, Identity, IncomingDemand, PeerFlight, Role, SendError};
 use tokio::runtime::Handle;
 
 /// The owner installs the read grant and its verified map, provisions the sink
@@ -32,14 +32,19 @@ pub struct PostedFrame<'a> {
 pub enum FrameSourceError {
     NoPair { voter: u64 },
     Lookup(io::Error),
-    Transfer(io::Error),
+    /// The source did not enter the provider's SEND. Its peer must still
+    /// drain any receive it posted independently.
+    NotPosted(io::Error),
+    /// The provider returned an error during SEND. Preserve the source grant.
+    Uncertain(io::Error),
 }
 impl std::fmt::Display for FrameSourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPair { voter } => write!(f, "voter {voter} found no current read pair"),
             Self::Lookup(e) => write!(f, "read pair not established: {e}"),
-            Self::Transfer(e) => write!(f, "frame transfer: {e}"),
+            Self::NotPosted(e) => write!(f, "frame refused before SEND: {e}"),
+            Self::Uncertain(e) => write!(f, "frame SEND not confirmed: {e}"),
         }
     }
 }
@@ -47,7 +52,7 @@ impl std::error::Error for FrameSourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::NoPair { .. } => None,
-            Self::Lookup(e) | Self::Transfer(e) => Some(e),
+            Self::Lookup(e) | Self::NotPosted(e) | Self::Uncertain(e) => Some(e),
         }
     }
 }
@@ -95,9 +100,12 @@ impl<'a> FrameSource<'a> {
                 loaded = true;
                 Ok(())
             })
-            .map_err(FrameSourceError::Transfer)?;
+            .map_err(FrameSourceError::NotPosted)?;
         Ok(PostedFrame {
-            flight: send.post().map_err(FrameSourceError::Transfer)?,
+            flight: send.post().map_err(|e| match e {
+                SendError::NotPosted(e) => FrameSourceError::NotPosted(e),
+                SendError::Uncertain(e) => FrameSourceError::Uncertain(e),
+            })?,
             ordinal,
             voter,
             loaded_from_voter: loaded,
