@@ -411,7 +411,7 @@ struct Walk<'a> {
     retained: &'a mut Retained,
 }
 impl Walk<'_> {
-    fn live(&mut self, p: FramePlacement) -> Result<(), Error> {
+    fn live(&mut self, p: FramePlacement) -> Result<bool, Error> {
         if p.offset >= self.frontier
             || !self.reader.layout.accepts(&p)
             || (p.offset < self.previous_frontier
@@ -422,15 +422,12 @@ impl Walk<'_> {
         {
             return Err(Error::InvalidAllocation);
         }
-        if self
-            .retained
-            .places
-            .insert(p.offset, p)
-            .is_some_and(|prior| prior != p)
-        {
+        let prior = self.retained.places.insert(p.offset, p);
+        if prior.is_some_and(|prior| prior != p) {
             return Err(Error::InvalidAllocation);
         }
-        self.logical(p)
+        self.logical(p)?;
+        Ok(include!("read_shared_frame.inc"))
     }
     fn logical(&mut self, p: FramePlacement) -> Result<(), Error> {
         let k = p.frame.key;
@@ -604,6 +601,9 @@ impl MemberReader {
         usage: CatalogUse,
         retained: &mut Retained,
     ) -> Result<(PoolView<'_>, Retirements), Error> {
+        // A retained mark is output only. Never reuse an earlier walk's
+        // frame verifications, even when both descriptors have the same tip.
+        *retained = Retained::default();
         let mut retired = Retirements::new();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
