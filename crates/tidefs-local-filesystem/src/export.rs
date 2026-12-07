@@ -429,6 +429,44 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_extract_preserves_operator_hold_across_success_failure_and_reopen() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let open = || LocalFileSystem::open_with_options(root.path(), StoreOptions::test_fast());
+        let mut fs = open().expect("open filesystem");
+        fs.create_file("/payload", 0o644).expect("create file");
+        fs.write_file("/payload", 0, &[1; 8192])
+            .expect("write retained bytes");
+        fs.create_snapshot("retain").expect("create snapshot");
+        let held = fs.hold_snapshot("retain").expect("hold snapshot");
+        fs.write_file("/payload", 0, &[2; 8192])
+            .expect("overwrite live bytes");
+        fs.sync_all().expect("persist live bytes and hold");
+
+        assert_eq!(
+            fs.extract_snapshot_file_from_open_pool("retain", "/payload")
+                .expect("read retained bytes"),
+            [1; 8192],
+        );
+        assert_eq!(fs.hold_info("retain").expect("hold remains"), held);
+        assert!(matches!(
+            fs.extract_snapshot_file_from_open_pool("retain", "/absent"),
+            Err(FileSystemError::NotFound { .. })
+        ));
+        assert_eq!(fs.hold_info("retain").expect("hold remains"), held);
+        assert_eq!(fs.read_file("/payload").expect("live bytes"), [2; 8192]);
+        drop(fs);
+
+        let mut fs = open().expect("reopen filesystem");
+        assert_eq!(fs.hold_info("retain").expect("hold survived reopen"), held);
+        assert_eq!(
+            fs.release_snapshot("retain")
+                .expect("explicit release")
+                .hold_count,
+            0,
+        );
+    }
+
+    #[test]
     fn snapshot_extract_preserves_live_deferred_commit_counter() {
         let root = tempfile::tempdir().expect("tempdir");
         let mut fs = LocalFileSystem::open_with_options(root.path(), StoreOptions::test_fast())
