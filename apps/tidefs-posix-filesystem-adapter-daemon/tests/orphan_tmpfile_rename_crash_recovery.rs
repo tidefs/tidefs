@@ -687,21 +687,55 @@ fn rename_chain_crash_recovery() {
 
 // ── test 12: orphan insert -> crash -> replay -> reclaim full pipeline ───
 
-/// Crash with a synced anonymous file open. Check namespace visibility and
-/// a new write in the same directory after remount, not allocator accounting.
+/// Crash with a synced anonymous file open. It must remain unnamed and stop
+/// consuming an inode, while a separately committed file remains readable.
 #[test]
 fn tmpfile_full_pipeline_orphan_reclaim() {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::MetadataExt;
+
     let mut harness = MountHarness::new_or_fail("tmpfile_full_pipeline_orphan_reclaim");
 
     harness.mkdir("pipeline_dir").expect("mkdir pipeline_dir");
+    harness
+        .create_file("keep.txt", b"committed\n")
+        .expect("create named file");
+    harness.fsync_file("keep.txt").expect("sync named file");
+    fs::File::open(harness.mount_path())
+        .and_then(|root| root.sync_all())
+        .expect("sync root directory");
     let dir_path = harness.mount_path().join("pipeline_dir");
+    let inode_usage = |h: &MountHarness| {
+        let stat = h.statfs().expect("mounted inode accounting");
+        (
+            stat.f_files,
+            stat.f_files
+                .checked_sub(stat.f_ffree)
+                .expect("free inodes exceed total"),
+        )
+    };
+    let (total, baseline) = inode_usage(&harness);
 
-    // Phase 1: Create O_TMPFILE orphan.
     let fd = open_tmpfile(&dir_path).expect("O_TMPFILE openat");
-    write_fd(fd, b"pipeline tmpfile data\n").expect("write tmpfile");
-    fsync_fd(fd).expect("fsync tmpfile");
-    // Phase 2: Crash (SIGKILL daemon).
+    // SAFETY: open_tmpfile just returned a live descriptor owned by this test.
+    let mut file = unsafe { fs::File::from_raw_fd(fd) };
+    file.write_all(b"pipeline tmpfile data\n")
+        .expect("write tmpfile");
+    file.sync_all().expect("fsync tmpfile");
+    assert_eq!(file.metadata().expect("stat tmpfile").nlink(), 0);
+    assert_eq!(inode_usage(&harness), (total, baseline + 1));
+
     harness.crash_and_remount().expect("crash_and_remount");
+    assert_eq!(
+        inode_usage(&harness),
+        (total, baseline),
+        "orphan still charged"
+    );
+    assert_eq!(
+        harness.read_file("keep.txt").expect("read named file"),
+        b"committed\n"
+    );
 
     // Phase 3: No directory entry appeared for the anonymous file.
     let entries = harness
@@ -717,5 +751,5 @@ fn tmpfile_full_pipeline_orphan_reclaim() {
         .create_file("pipeline_dir/post_reclaim.txt", b"reclaimed successfully\n")
         .expect("create after full pipeline reclaim");
 
-    close_fd(fd);
+    drop(file);
 }
