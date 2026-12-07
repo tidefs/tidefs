@@ -1254,7 +1254,7 @@ impl LocalObjectStore {
         let mut cursor = active.start;
         for (i, range) in sealed
             .into_iter()
-            .chain([active.start..device_end])
+            .chain([active.start..active.end.min(device_end)])
             .enumerate()
         {
             cursor = range.start;
@@ -1265,7 +1265,11 @@ impl LocalObjectStore {
                 let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
                 };
-                if pool_bound && (record.sequence != next_sequence || record.sequence == u64::MAX) {
+                if pool_bound
+                    && (record.sequence != next_sequence
+                        || record.sequence == u64::MAX
+                        || record.raw_window_epoch != active.epoch())
+                {
                     break;
                 }
                 let record_range = checked_record_range(record, 0, cursor)?;
@@ -3486,12 +3490,15 @@ impl LocalObjectStore {
     /// A forgotten, superseded or tombstoned record does not enlarge it.
     pub(crate) fn pool_member_append_capacity(&self) -> Option<(u64, u64)> {
         self.requires_append_only_raw_member().then(|| {
-            let end = self.capacity_bytes();
+            let end = self
+                .raw_span
+                .map_or(self.capacity_bytes(), |active| active.end);
             let remaining = end
                 .saturating_sub(self.current_offset)
                 .saturating_sub(RECORD_HEADER_LEN_U64);
             (
-                end.saturating_sub(Self::block_device_data_start()),
+                self.capacity_bytes()
+                    .saturating_sub(Self::block_device_data_start()),
                 remaining,
             )
         })
@@ -8125,7 +8132,7 @@ impl LocalObjectStore {
         {
             return Ok((0, 0));
         }
-        if active.checkpoint_start == Some(self.current_offset) {
+        if active.has_empty_checkpoint(self.current_offset) {
             return Ok((0, 0));
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
@@ -8159,8 +8166,23 @@ impl LocalObjectStore {
         else {
             return Ok((0, 0));
         };
+        let held = self
+            .history
+            .values()
+            .flatten()
+            .map(|record| {
+                let end = record
+                    .record_offset
+                    .checked_add(Self::checked_record_total_len_u64(record.payload_len))
+                    .filter(|&end| end <= self.capacity_bytes())
+                    .ok_or(StoreError::InvalidOptions {
+                        reason: "held raw record leaves member geometry",
+                    })?;
+                Ok(record.record_offset..end)
+            })
+            .collect::<Result<_>>()?;
         let Some(transition) =
-            active.prepare(self.current_offset, self.capacity_bytes(), payload)?
+            active.prepare_checkpoint(self.current_offset, self.capacity_bytes(), payload, held)?
         else {
             return Ok((0, 0));
         };
@@ -8173,6 +8195,7 @@ impl LocalObjectStore {
         self.current_file
             .sync_data()
             .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
+        self.verify_block_device_tail_terminator(self.current_offset)?;
         let (selected, sealed, previous) = raw_span::Active::recover(
             &self.current_file,
             &self.root,
@@ -8226,7 +8249,7 @@ impl LocalObjectStore {
         self.repair_raw_span_selector()?;
         let transition = self
             .raw_span
-            .map(|active| active.prepare(self.current_offset, self.capacity_bytes(), Vec::new()))
+            .map(|active| active.prepare_seal(self.current_offset))
             .transpose()?
             .flatten();
         self.sync_with_raw_transition(path, data_only, operation, transition)
@@ -8556,6 +8579,7 @@ impl LocalObjectStore {
         let payload_len = payload_len_u64(payload.len(), self.options.max_object_bytes())?;
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: self.raw_span.map_or(0, raw_span::Active::epoch),
             kind,
             sequence,
             key,
@@ -9331,7 +9355,8 @@ impl LocalObjectStore {
             .current_file
             .seek(SeekFrom::End(0))
             .map_err(|source| io_error("block_device_seek_end", &self.root, source))?;
-        Ok(capacity.saturating_sub(POOL_LABEL_SIZE as u64))
+        let end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
+        Ok(self.raw_span.map_or(end, |active| end.min(active.end)))
     }
 
     /// Rotate the current segment if time or write-count thresholds
@@ -9849,6 +9874,7 @@ impl StoreOpenMode {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecordHeader {
     pub(crate) format_version: u16,
+    pub(crate) raw_window_epoch: u64,
     pub(crate) kind: RecordKind,
     pub(crate) sequence: u64,
     pub(crate) key: ObjectKey,
@@ -10249,7 +10275,7 @@ pub(crate) fn encode_header(dst: &mut [u8; RECORD_HEADER_LEN], record: RecordHea
         ),
     );
     dst[56..88].copy_from_slice(&record.key.as_bytes32());
-    write_u64(&mut dst[88..96], 0);
+    write_u64(&mut dst[88..96], record.raw_window_epoch);
     let header_checksum = checksum_header(dst);
     write_u64(&mut dst[40..48], header_checksum.get());
 }
@@ -10292,7 +10318,8 @@ pub(crate) fn decode_header(
         });
     }
     let compression_algorithm = src[14];
-    if src[15] != 0 || read_u64(&src[88..96]) != 0 {
+    let raw_window_epoch = read_u64(&src[88..96]);
+    if src[15] != 0 || (version != RECORD_FORMAT_VERSION && raw_window_epoch != 0) {
         return Err(StoreError::CorruptHeader {
             segment_id,
             offset,
@@ -10324,6 +10351,7 @@ pub(crate) fn decode_header(
     }
     Ok(RecordHeader {
         format_version: version,
+        raw_window_epoch,
         kind,
         sequence,
         key,
@@ -10615,6 +10643,7 @@ fn footer_marker(record: RecordHeader) -> u64 {
     checksum64_with_seed(&record.key.as_bytes32(), FOOTER_CHECKSUM_SEED)
         ^ u64::from(record.format_version).rotate_left(5)
         ^ u64::from(record.kind.as_u16()).rotate_left(13)
+        ^ record.raw_window_epoch.rotate_left(7)
         ^ record.sequence.rotate_left(17)
         ^ record.payload_len.rotate_left(31)
         ^ record.payload_checksum.get().rotate_left(47)
@@ -12004,6 +12033,7 @@ mod block_device_open_tests {
     ) -> u64 {
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: 0,
             kind,
             sequence: 0,
             key,
@@ -13117,6 +13147,7 @@ mod block_device_open_tests {
             .expect("stale successor offset");
         let stale_record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: 0,
             kind: RecordKind::Put,
             sequence: store.next_sequence + 100,
             key: stale_key,
