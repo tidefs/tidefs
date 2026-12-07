@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Observe an exact mounted cold read while a different file's fsync is held."""
+import argparse
+import hashlib
+import mmap
+import os
+import secrets
+from select import select
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+PAYLOAD = hashlib.shake_256(b"unrelated committed bytes").digest(1 << 20)
+UPDATE = hashlib.shake_256(b"different file").digest(1 << 20)
+
+
+def actor(kind, path):
+    if kind == "read":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        with mmap.mmap(-1, len(PAYLOAD)) as buf:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            assert os.preadv(fd, [buf], 0) == len(PAYLOAD)
+            assert buf[:] == PAYLOAD
+            print("verified", flush=True)
+        os.close(fd)
+    else:
+        with open(path, "r+b", buffering=0) as f:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            assert f.write(UPDATE) == len(UPDATE)
+            os.fsync(f.fileno())
+
+
+def scenario(cli, work, mode, require_overlap):
+    clean_env = dict(os.environ)
+    clean_env.pop("LD_PRELOAD", None)
+    env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
+    row = Path(tempfile.mkdtemp(prefix="local-read-progress-", dir=work))
+    mnt = row / "mnt"
+    mnt.mkdir()
+    name = "qaprog" + secrets.token_hex(4)
+    member = row / "member"
+    with member.open("xb") as f:
+        f.truncate(256 << 20)
+    arm, ready, release = (row / key for key in ("arm", "ready", "release"))
+    os.mkfifo(release, 0o600)
+    interposer = row / "stall.so"
+    sp.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+            "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
+           check=True, timeout=30, env=clean_env)
+    owner = writer = reader = None
+
+    def ctl(*args):
+        return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
+
+    def ok(*args):
+        result = ctl(*args)
+        assert result.returncode == 0, (args, result.stderr, result.stdout)
+
+    def mount(phase, child_env):
+        with (row / f"{phase}.log").open("xb") as log:
+            process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
+                               stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, env=child_env)
+        return process
+
+    def wait_ready(process):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and process.poll() is None:
+            if os.path.ismount(mnt) and ctl("pool", "status", name).returncode == 0:
+                return
+            time.sleep(.025)
+        raise AssertionError(f"owner did not mount: {row}")
+
+    def start(kind, path):
+        return sp.Popen([sys.executable, __file__, "actor", kind, path], env=clean_env,
+                        stdin=sp.PIPE, stdout=sp.PIPE)
+
+    read_dir = mnt if mode == "same" else mnt / "child"
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
+        owner = mount("initial", env)
+        wait_ready(owner)
+        if mode == "child":
+            ok("dataset", "create", "filesystem", name + "/child")
+            assert os.path.ismount(read_dir)
+        for path, data in ((read_dir / "readable", PAYLOAD), (mnt / "writer", b"old")):
+            with path.open("xb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        for directory in set((read_dir, mnt)):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            os.fsync(fd)
+            os.close(fd)
+        ok("pool", "export", name)
+        assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+        child_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=str(member),
+                         TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
+                         TIDEFS_TEST_STALL_RELEASE=str(release))
+        owner = mount("cold", child_env)
+        wait_ready(owner)
+        # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
+        writer, reader = start("write", mnt / "writer"), start("read", read_dir / "readable")
+        for process in (writer, reader):
+            assert select([process.stdout], [], [], 5)[0]
+            assert process.stdout.readline() == b"open\n"
+        arm.touch(exist_ok=False)
+        writer.stdin.write(b"g")
+        writer.stdin.flush()
+        deadline = time.monotonic() + 8
+        while not ready.exists() and time.monotonic() < deadline and writer.poll() is None:
+            time.sleep(.01)
+        assert ready.exists() and writer.poll() is None, "no held member barrier"
+        reader.stdin.write(b"g")
+        reader.stdin.flush()
+        completed = bool(select([reader.stdout], [], [], 1.5)[0])
+        if completed:
+            assert reader.stdout.readline() == b"verified\n"
+        assert writer.poll() is None, "write was acknowledged before release"
+        os.write(gate, b"g")
+        assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
+        if not completed:
+            assert reader.stdout.readline() == b"verified\n"
+        assert (mnt / "writer").read_bytes() == UPDATE
+        ok("pool", "export", name)
+        assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+        print(f"{mode}: {'read completed during stall' if completed else 'read blocked until release'}")
+        if require_overlap:
+            assert completed, "independent cold read did not complete before member release"
+    finally:
+        os.close(gate)
+        for process in (reader, writer, owner):
+            if process and process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+        for point in (read_dir, mnt) if mode == "child" else (mnt,):
+            if os.path.ismount(point):
+                sp.run(["umount", point], check=True, timeout=10)
+        mnt.rmdir()
+        for path in row.iterdir():
+            path.unlink()
+        row.rmdir()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "actor":
+        actor(sys.argv[2], sys.argv[3])
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("cli", type=Path)
+        parser.add_argument("scratch", type=Path, help="existing disposable scratch directory")
+        parser.add_argument("mode", choices=("same", "child"))
+        parser.add_argument("--require-overlap", action="store_true")
+        args = parser.parse_args()
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.require_overlap)

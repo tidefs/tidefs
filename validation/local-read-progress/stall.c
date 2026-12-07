@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* A test-only gate before the real member sync. Do not stop the process:
+ * requests on other FUSE sessions and the owner workers stay runnable. */
+static void stall_member(int fd) {
+    static atomic_flag taken = ATOMIC_FLAG_INIT;
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *ready = getenv("TIDEFS_TEST_STALL_READY");
+    const char *release = getenv("TIDEFS_TEST_STALL_RELEASE");
+    if (!member || !arm || !ready || !release || access(arm, F_OK)) return;
+
+    char link[64], actual[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, actual, sizeof actual - 1);
+    if (n < 0) return;
+    actual[n] = '\0';
+    if (strcmp(member, actual) || atomic_flag_test_and_set(&taken)) return;
+
+    int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (gate < 0 || marker < 0 || close(marker)) _exit(191);
+    struct pollfd wait = {.fd = gate, .events = POLLIN};
+    int result;
+    do { result = poll(&wait, 1, 15000); } while (result < 0 && errno == EINTR);
+    char byte;
+    if (result != 1 || read(gate, &byte, 1) != 1 || byte != 'g' || close(gate)) _exit(192);
+}
+
+int fsync(int fd) {
+    int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!real) _exit(193);
+    stall_member(fd);
+    return real(fd);
+}
+
+int fdatasync(int fd) {
+    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    if (!real) _exit(194);
+    stall_member(fd);
+    return real(fd);
+}

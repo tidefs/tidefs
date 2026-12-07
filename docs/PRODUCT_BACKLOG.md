@@ -169,6 +169,12 @@ Use dedicated bounded read execution and preserve owner, receipt, cache and
 file lifetime checks. This is not a change to dirty mmap, underlying payload
 hashing, mirror recovery or physical reclaim policy.
 
+The [held member barrier regression](../validation/local-read-progress/README.md)
+reproduced the wait on release build `08b2f32f9`: an unrelated cold direct
+read waited both on the same FUSE session and on a child session on the
+same Pool. Both readers returned exact bytes after the writer's barrier was
+released. Independent read progress is not implemented yet.
+
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE
 `generic/001` copy chain on `b21d30ab` was interrupted by a 360 s timeout;
