@@ -11722,20 +11722,17 @@ fn block_device_dataset_catalog_create_persists_across_reopen() {
             RecoveryPolicy::default(),
         )
         .expect("open block-device fs");
-        fs.dataset_catalog_mut()
-            .expect("access dataset catalog")
-            .create(
+        let dataset_root = fs
+            .create_filesystem_dataset(
                 "demo",
                 dataset_id,
-                DatasetType::Filesystem,
-                1,
                 vec![],
                 DatasetFlags::default_create(),
                 SyncGuarantee::default(),
             )
-            .expect("create dataset");
-        fs.persist_dataset_catalog()
-            .expect("persist dataset catalog");
+            .expect("create named filesystem with its root");
+        assert_eq!(dataset_root.dataset_id, dataset_id);
+        assert_eq!(dataset_root.kind, DatasetRootKind::Filesystem);
     }
 
     {
