@@ -1659,7 +1659,7 @@ mod tests {
 // ═══════════════════════════════════════════════════════════════════════════
 //
 // The cargo library intentionally exports no `module_registration` module.
-// Kbuild includes this library from `../tidefs_block_kmod.rs`, which owns the
+// Kbuild includes this library from `../tidefs_block_main.rs`, which owns the
 // single `kernel::module!` registration path under CONFIG_RUST. The retired
 // Cargo-feature registration path used stale Rust-for-Linux block APIs and
 // must not be re-enabled under CONFIG_RUST.

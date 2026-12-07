@@ -9,7 +9,7 @@
 //!
 //! # Kernel binding (Linux 7.0)
 //!
-//! When built by Linux 7.0 Kbuild, `../tidefs_block_kmod.rs` includes this
+//! When built by Linux 7.0 Kbuild, `../tidefs_block_main.rs` includes this
 //! library under `CONFIG_RUST` and registers the device with real
 //! `kernel::block::mq::Operations` plus a kernel gendisk. The user-space build
 //! always provides the typed model path for testing.
@@ -35,7 +35,7 @@
 //! ```text
 //! Linux block layer
 //!   ↓ submit_bio
-//! Linux blk-mq gendisk         (Kbuild entrypoint: tidefs_block_kmod.rs)
+//! Linux blk-mq gendisk         (Kbuild entrypoint: tidefs_block_main.rs)
 //!   ↓
 //! TidefsBlockDevice            (this module, always available)
 //!   ↓

@@ -1,0 +1,103 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C
+[ "$$" = 1 ] || exit 2
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "M3B:exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tidefs-m3b-test ]
+$bb mount -t ext4 /dev/vda /work
+$bb insmod /ublk.ko
+mode=flat
+for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
+case "$mode" in
+    flat) space=8388608; capacity=131072; sectors=256 ;;
+    indexed) space=33554432; capacity=2097152; sectors=4096 ;;
+    *) exit 3 ;;
+esac
+pool=07070707070707070707070707070707
+member=08080808080808080808080808080808
+dataset=04040404040404040404040404040404
+v=/work/volume.member
+run_block() {
+    exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
+        --queue-depth 8 --devices "$v" > /block-carrier.log 2>&1
+}
+check_volume() {
+    if [ "$mode" = indexed ]; then indexed "$1" "$2"
+    else consumer "$1" "$2" "/sys/class/block/${2##*/}/stat"; fi
+}
+expect_refusal() {
+    expected=$1; shift
+    if $bb insmod /block.ko "$@" >/refusal 2>&1; then exit 19; fi
+    $bb cat /refusal
+    $bb grep -Fq "$expected" /refusal
+    [ ! -e /sys/class/block/tidefs ]
+}
+wait_for() {
+    i=0
+    until "$@"; do
+        i=$((i+1)); [ "$i" -lt 600 ] || { echo "M3B:timed-out $*"; if [ -f /block-carrier.log ]; then $bb cat /block-carrier.log; fi; exit 1; }
+        $bb sleep 0.05
+    done
+}
+fuse_exists() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
+# The node and capacity appear before Linux accepts opens during START_DEV.
+# Gate on the adapter's definitive ready signal, then make one real consumer open.
+block_exists() {
+    $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /block-carrier.log &&
+        [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = "$sectors" ]
+}
+umask 077
+tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v"
+tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
+old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
+run_block & srv=$!
+wait_for block_exists
+check_volume write /dev/ublkb0
+check_volume verify /dev/ublkb0
+kill -TERM "$srv"
+wait "$srv"
+[ ! -e /sys/class/block/ublkb0 ]
+echo M3B:ublk-flushed-verified-detached
+root=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
+[ "${#root}" -eq 64 ]
+echo "M3B:expected-root=$root"
+spec="${pool}/${member}/${dataset}/${root}"
+old_spec="${pool}/${member}/${dataset}/${old}"
+[ "${#old}" -eq 64 ] && [ "$old" != "$root" ]
+exec 9<"$v"
+expect_refusal "Stale file handle" canonical_member_fd=9 "canonical_spec=$old_spec"
+echo M3B:stale-digest-refused
+exec 8<>"$v"
+expect_refusal "Text file busy" canonical_member_fd=9 "canonical_spec=$spec"
+exec 8>&-
+echo M3B:active-writer-refused
+$bb insmod /block.ko canonical_member_fd=9 "canonical_spec=$spec"
+exec 9<&-
+[ "$($bb cat /sys/class/block/tidefs/size)" = "$sectors" ]
+[ "$($bb cat /sys/class/block/tidefs/ro)" = 1 ]
+[ "$($bb cat /sys/class/block/tidefs/queue/logical_block_size)" = 4096 ]
+check_volume verify /dev/tidefs
+$bb ln "$v" /work/alias.member
+if (exec 8<>/work/alias.member); then exit 21; fi
+denywrite
+check_volume verify /dev/tidefs
+echo M3B:native-read-exact-bytes-and-holes
+$bb rmmod tidefs_block_kmod
+[ ! -e /sys/class/block/tidefs ]
+exec 8<>"$v"
+exec 8>&-
+echo M3B:released-native-inode-pin
+if [ "$mode" = indexed ]; then
+    damage "$v"
+    exec 9<"$v"
+    expect_refusal 'Input/output error' canonical_member_fd=9 "canonical_spec=$spec"
+    exec 9<&-
+    echo M3B:reachable-indexed-data-corruption-refused
+fi
+$bb umount /work

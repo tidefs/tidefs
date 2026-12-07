@@ -603,8 +603,21 @@ a 2 MiB sparse volume, flushed, detached, then read all patterns and their
 neighboring holes correctly through a fresh attachment. This exercises the
 indexed map rather than only a single leaf. Serial SHA-256:
 `b64c381c7ea0150e4c0da2266f8ff8f341e0e26639ae8850fa0d36186e8bca1f`.
-The native module does not consume that decoder yet, and M3 still requires
-native writes and subsequent ublk reopen on the same canonical volume.
+The native block module now uses that decoder and the shared retained-root
+verifier to expose the named volume, not the member. It attaches only a
+pinned, read-only append-only member with no snapshots and at most 8,192
+retained placements. It does not activate a writer or recover a different
+profile. `validation/ublk-to-native/run.py` exercises flat and indexed maps on
+Linux `7.0.0-44-generic`: exact writes and holes after ublk flush and detach,
+stale digest and live-writer refusal, hard-link writer exclusion until unload,
+no successful block writes, and EIO on reachable indexed-data damage. The
+module built from the evaluated Nix source closure using matching Ubuntu
+headers. Serial SHA-256: flat
+`9046019778a96af8d0491374a51fe5f5529d3144935673418a26db5d9597a645`, indexed
+`b3b14f60eae58d45ca88b9d810e308f6a1b8f475bc12370bfb87bc23aa2bc882`.
+The FUSE-to-native regression also passed. This is development evidence, not
+an exact Nix release build or a performance result. M3 still requires writes
+and flush through the native controller, then ublk reopen of the same volume.
 
 ### Clustered block: durable recovery and write cost
 

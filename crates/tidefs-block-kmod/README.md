@@ -9,7 +9,7 @@ and the generated claim registry for those boundaries.
 
 ## Source Map
 
-- `tidefs_block_kmod.rs` is the Linux Kbuild entrypoint. It registers the
+- `tidefs_block_main.rs` is the Linux Kbuild entrypoint. It registers the
   block device and wires Linux request callbacks to the Rust dispatch path.
 - `src/device.rs` models the block-device lifecycle and the cargo-side
   request path used by tests.
@@ -62,3 +62,25 @@ The narrow read-only pack backend and its module parameters are described in
 [the tiered-storage design](../../openspec/changes/design-verified-tidefs/tiered-storage.md#native-read-only-export-of-a-dense-volume-pack).
 `tests/pack_image_fixture.rs` builds its input with the userspace volume packer;
 `tests/pack_image_guest.sh` consumes that input in a disposable Linux VM.
+
+## Reopen a closed canonical volume read-only
+
+After the userspace writer flushes and detaches, obtain the expected root
+from trusted pool status, and pass an open member FD when loading the module:
+
+```sh
+exec 9<"$member_file"
+insmod /path/to/tidefs_block_kmod.ko canonical_member_fd=9 \
+    "canonical_spec=$pool_id/$member_id/$volume_id/$expected_root_digest"
+exec 9<&-
+```
+
+Run this in a privileged shell. The IDs are 32 lowercase hex digits each;
+the root digest is 64. Use the original local regular member, not a loop
+alias. A valid attachment exposes `/dev/tidefs` with 4 KiB logical sectors.
+The module denies writes and keeps the lower inode fenced against normal
+Linux writers until unload. It pins the admitted pages; this bounded path
+supports only the append-only, snapshot-free profile and does not support
+native writes or clustered membership. It never falls back to raw export if
+canonical attachment fails. See `validation/ublk-to-native/run.py` for the
+Linux regression.

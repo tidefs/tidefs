@@ -26,6 +26,13 @@ kernel.stdenv.mkDerivation {
       || rel == "kmod"
       || lib.hasPrefix "kmod/" rel
       || rel == "crates"
+      # The canonical block export uses the shared graph and format decoder.
+      || rel == "crates/tidefs-canonical-frame"
+      || lib.hasPrefix "crates/tidefs-canonical-frame/" rel
+      # The existing live pack driver includes its shared ioctl wire source.
+      || rel == "crates/tidefs-linux-fsverity"
+      || rel == "crates/tidefs-linux-fsverity/src"
+      || rel == "crates/tidefs-linux-fsverity/src/pack_move_wire.rs"
       || rel == "crates/tidefs-block-kmod"
       || lib.hasPrefix "crates/tidefs-block-kmod/" rel;
   };

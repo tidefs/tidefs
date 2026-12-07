@@ -22,12 +22,13 @@ mod namespace_wire;
 mod root_history;
 #[path = "../tidefs-canonical-frame/src/root_wire.rs"]
 mod root_wire;
+#[path = "../tidefs-canonical-frame/src/volume_wire.rs"]
+mod volume_wire;
 #[path = "../tidefs-canonical-frame/src/wire.rs"]
 mod wire;
 
 use fs_graph::{GraphError, Request, Workspace, MAX_MARKS};
 use leaf_wire::{Edge, Tree};
-use member_label::MemberIdentity;
 use wire::{DatasetId, FrameRef, FRAME_BYTES};
 type Sector = [u8; FRAME_BYTES];
 
@@ -42,39 +43,6 @@ unsafe extern "C" {
         size: u32,
         digest: *const u8,
     ) -> c_int;
-}
-
-fn parse_hex<const N: usize>(digits: &[u8]) -> Option<[u8; N]> {
-    if digits.len() != 2 * N {
-        return None;
-    }
-    let mut out = [0; N];
-    let hex = |b| match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    };
-    for (x, p) in out.iter_mut().zip(digits.chunks_exact(2)) {
-        *x = (hex(p[0])? << 4) | hex(p[1])?;
-    }
-    Some(out)
-}
-
-fn request(arg: &[u8]) -> Option<Request> {
-    let mut fields = arg.split(|&b| b == b'/');
-    let pool = parse_hex(fields.next()?)?;
-    let member = parse_hex(fields.next()?)?;
-    let dataset = DatasetId(parse_hex(fields.next()?)?);
-    let root_digest = parse_hex(fields.next()?)?;
-    if fields.next().is_some() {
-        return None;
-    }
-    Some(Request {
-        identity: MemberIdentity { pool, member },
-        dataset,
-        root_digest,
-    })
 }
 
 fn hash(buf: &[u8]) -> [u8; 32] {
@@ -168,7 +136,7 @@ unsafe extern "C" fn tidefs_canon_import(
     len: usize,
     dataset: *mut u8,
 ) -> c_int {
-    let Some(req) = request(unsafe { core::slice::from_raw_parts(arg, len) }) else {
+    let Some(req) = fs_graph::request(unsafe { core::slice::from_raw_parts(arg, len) }) else {
         return code::EINVAL.to_errno();
     };
     match import(ctx, capacity, req) {

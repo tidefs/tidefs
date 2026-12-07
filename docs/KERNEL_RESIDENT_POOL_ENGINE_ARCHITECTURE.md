@@ -13,7 +13,7 @@ Current authority and implementation inputs:
 
 - `docs/KERNEL_RESIDENCY_AUTHORITY.md`
 - `docs/KERNEL_MODULE_DEVELOPMENT_WORKFLOW_P7-05.md`
-- `crates/tidefs-block-kmod/tidefs_block_kmod.rs`
+- `crates/tidefs-block-kmod/tidefs_block_main.rs`
 - `crates/tidefs-block-kmod/src/device.rs`
 - `crates/tidefs-block-kmod/src/dispatch.rs`
 - `crates/tidefs-block-kmod/src/pool_core_backend.rs`

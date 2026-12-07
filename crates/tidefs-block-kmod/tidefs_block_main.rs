@@ -114,6 +114,7 @@ module! {
     description: "TideFS block-volume kernel driver (blk-mq)",
     license: "GPL",
     params: {
+        canonical_member_fd: i32 { default: -1, description: "Read-only FD of the original canonical member file" , },
         pack_fd: i32 { default: -1, description: "Load a sealed ext4 pack from this caller FD and enable live replica moves", },
         pack_sectors: u64 { default: 0, description: "Exact logical volume capacity for a read-only dense pack", },
         pack_id0: u64 { default: 0, description: "Pack digest bits 255..192, big endian", },
@@ -129,15 +130,19 @@ mod pack_image;
 mod pack_pages;
 #[path = "src/pack_move.rs"]
 mod pack_move;
+#[path = "src/canonical_volume.rs"]
+mod canonical_volume;
 enum Image {
     Memory(pack_image::PackImage),
     Live(pack_move::Live),
+    Canonical(canonical_volume::Canonical),
 }
 impl Image {
     fn read(&self, sector: u64, out: &mut [u8]) -> Result {
         match self {
             Self::Memory(image) => image.read(sector, out),
             Self::Live(image) => image.read(sector, out),
+            Self::Canonical(image) => image.read(sector, out),
         }
     }
 }
@@ -385,6 +390,29 @@ impl kernel::Module for TidefsBlockModule {
         ];
         let sectors = *module_parameters::pack_sectors.value();
         let fd = *module_parameters::pack_fd.value();
+        let member_fd = *module_parameters::canonical_member_fd.value();
+        let spec = canonical_volume::spec();
+        if member_fd != -1 || !spec.is_empty() {
+            if member_fd < 0 || spec.is_empty() || fd != -1 || sectors != 0 || words != [0; 4] || cluster_active {
+                return Err(code::EINVAL);
+            }
+            let image = canonical_volume::Canonical::load(member_fd as u32, spec)?;
+            let capacity = image.sectors();
+            let mut limits = BlockQueueLimits::fixed_capacity(capacity);
+            limits.logical_block_size = 4096;
+            limits.physical_block_size = 4096;
+            limits.writable = false;
+            limits.flush_supported = false;
+            limits.discard_supported = false;
+            limits.max_hw_sectors = 128;
+            let data = KBox::pin_init(pin_init!(BlockQueueData {
+                image: Some(Image::Canonical(image)),
+                device <- new_mutex!(None, "tidefs_block::canonical"),
+            }), GFP_KERNEL)?;
+            let disk = TidefsDisk::register(DEVICE_NAME, &limits, tagset, data)?;
+            pr_info!("registered pinned read-only canonical volume: {} sectors\n", capacity);
+            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: disk });
+        }
         if fd != -1 || sectors != 0 || words != [0; 4] {
             let mut id = [0; 32];
             for (dst, w) in id.chunks_exact_mut(8).zip(words) {

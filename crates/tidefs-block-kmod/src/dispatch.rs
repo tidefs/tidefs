@@ -914,7 +914,7 @@ impl<B: BlockBackend> DispatchEngine<B> {
     /// with the actual byte count.
     ///
     /// Cargo-only: under CONFIG_RUST, real bio segment iteration is handled
-    /// by `copy_request_payload` in `tidefs_block_kmod.rs`.
+    /// by `copy_request_payload` in `tidefs_block_main.rs`.
     #[cfg(not(CONFIG_RUST))]
     fn dispatch_read_segmented(
         &mut self,
@@ -1017,7 +1017,7 @@ impl<B: BlockBackend> DispatchEngine<B> {
     /// is reported as IoError.
     ///
     /// Cargo-only: under CONFIG_RUST, real bio segment iteration is handled
-    /// by `copy_request_payload` in `tidefs_block_kmod.rs`.
+    /// by `copy_request_payload` in `tidefs_block_main.rs`.
     #[cfg(not(CONFIG_RUST))]
     fn dispatch_write_segmented(&mut self, bio: &BlockBio, expected_len: usize) -> DispatchResult {
         // Gather segment data into a flat buffer

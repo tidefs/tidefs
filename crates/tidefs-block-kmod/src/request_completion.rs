@@ -43,7 +43,7 @@
 //!
 //! Cargo builds use a typed model that records the completion outcome for test
 //! verification. The Kbuild entrypoint translates completed requests to
-//! `blk_mq_end_request` in `../tidefs_block_kmod.rs`.
+//! `blk_mq_end_request` in `../tidefs_block_main.rs`.
 
 use crate::dispatch::DispatchResult;
 use crate::queue_rq::{BlkMqStatus, QueueRqOutcome};

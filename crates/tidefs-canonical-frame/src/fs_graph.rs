@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Read-only admission for append-only members whose entire retained catalog
-//! contains only filesystem datasets and no snapshots. Never use as a
+//! Read-only admission for append-only members without snapshots. Never use as a
 //! substitute for recovery of other profiles. The caller must stabilize the
 //! backing inode through admission and for the lifetime of the resulting view.
 use super::{
@@ -9,7 +8,8 @@ use super::{
     namespace_wire::{self, Links},
     root_history::{self, RetainedPair, Slot},
     root_wire::{self, Decoded, Descriptor, PoolTree, ROLES},
-    wire::{self, DatasetId, FrameRef, FRAME_BYTES, MAX_PAYLOAD},
+    volume_wire::{self, Node, CHUNK, MAX_LEVEL, RADIX},
+    wire::{self, DatasetId, FrameRef, Kind, FRAME_BYTES, MAX_PAYLOAD},
 };
 use core::num::NonZeroU64;
 
@@ -39,6 +39,39 @@ pub struct Request {
     pub root_digest: [u8; 32],
 }
 
+fn parse_hex<const N: usize>(digits: &[u8]) -> Option<[u8; N]> {
+    if digits.len() != 2 * N {
+        return None;
+    }
+    let mut out = [0; N];
+    let hex = |b| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    for (x, p) in out.iter_mut().zip(digits.chunks_exact(2)) {
+        *x = (hex(p[0])? << 4) | hex(p[1])?;
+    }
+    Some(out)
+}
+
+pub fn request(arg: &[u8]) -> Option<Request> {
+    let mut fields = arg.split(|&b| b == b'/');
+    let pool = parse_hex(fields.next()?)?;
+    let member = parse_hex(fields.next()?)?;
+    let dataset = DatasetId(parse_hex(fields.next()?)?);
+    let root_digest = parse_hex(fields.next()?)?;
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(Request {
+        identity: MemberIdentity { pool, member },
+        dataset,
+        root_digest,
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Record {
     descriptor: Descriptor,
@@ -57,6 +90,29 @@ pub struct Namespace {
     pub names: Edge,
     pub inodes: Edge,
 }
+
+/// A named live volume bound to verified catalog bytes and map root.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Volume {
+    id: DatasetId,
+    capacity: u64,
+    catalog: Edge,
+    manifest: Edge,
+}
+
+impl Volume {
+    pub fn capacity(self) -> u64 {
+        self.capacity
+    }
+}
+
+#[derive(Clone, Copy)]
+enum View {
+    Filesystem(Namespace),
+    Volume(Volume),
+}
+
+pub const VOLUME_SECTORS: usize = MAX_LEVEL as usize + 2;
 
 pub struct Workspace<'a> {
     pub sectors: &'a mut [Sector; 3],
@@ -137,9 +193,39 @@ pub fn inspect(
     capacity: u64,
     req: Request,
     work: Workspace<'_>,
-    mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Namespace, GraphError> {
+    match inspect_member(capacity, req, work, None, read, hash)? {
+        View::Filesystem(fs) => Ok(fs),
+        View::Volume(_) => Err(GraphError::MissingFilesystem),
+    }
+}
+
+/// The volume variant validates all reachable datasets, not simply the
+/// requested one. Supply bounded heap scratch for the deepest indexed map.
+pub fn inspect_volume(
+    capacity: u64,
+    req: Request,
+    work: Workspace<'_>,
+    map_sectors: &mut [Sector; VOLUME_SECTORS],
+    read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: impl Fn(&[u8]) -> [u8; 32],
+) -> Result<Volume, GraphError> {
+    match inspect_member(capacity, req, work, Some(map_sectors), read, hash)? {
+        View::Volume(v) => Ok(v),
+        View::Filesystem(_) => Err(GraphError::MissingFilesystem),
+    }
+}
+
+fn inspect_member(
+    capacity: u64,
+    req: Request,
+    work: Workspace<'_>,
+    mut volume_sectors: Option<&mut [Sector; VOLUME_SECTORS]>,
+    mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: impl Fn(&[u8]) -> [u8; 32],
+) -> Result<View, GraphError> {
     if !member_label::valid_capacity(capacity) {
         return Err(GraphError::Identity);
     }
@@ -257,24 +343,47 @@ pub fn inspect(
             }
             catalog_ids[n] = Some(ds);
             n += 1;
-            if leaf_wire::u64_at(row, 0) != 1 || leaf_wire::u64_at(row, 24) != 0 {
-                return Err(GraphError::UnsupportedProfile);
-            }
-            let edge = row_err(leaf_wire::decode_ref(
-                &row[32..],
-                catalog.frame.key.version,
-                |v| namespace_wire::meta_key(ds, Tree::FsRoot, v),
-                |_, _| false,
-            ))?;
-            let ns = inspect_fs(
-                Filesystem { id: ds, edge },
-                [b, c],
-                &mut read,
-                &hash,
-                &mut mark,
-            )?;
+            let stamp = catalog.frame.key.version;
+            let volume_capacity = leaf_wire::u64_at(row, 24);
+            let view = match leaf_wire::u64_at(row, 0) {
+                1 if volume_capacity == 0 => {
+                    let edge = row_err(leaf_wire::decode_ref(
+                        &row[32..],
+                        stamp,
+                        |v| namespace_wire::meta_key(ds, Tree::FsRoot, v),
+                        |_, _| false,
+                    ))?;
+                    View::Filesystem(inspect_fs(
+                        Filesystem { id: ds, edge },
+                        [b, c],
+                        &mut read,
+                        &hash,
+                        &mut mark,
+                    )?)
+                }
+                2 if volume_capacity != 0 && volume_capacity % BLOCK == 0 => {
+                    let scratch = volume_sectors
+                        .as_deref_mut()
+                        .ok_or(GraphError::UnsupportedProfile)?;
+                    let manifest = row_err(leaf_wire::decode_ref(
+                        &row[32..],
+                        stamp,
+                        |v| volume_wire::key(ds, Kind::Metadata, 0, v),
+                        |_, _| false,
+                    ))?;
+                    let volume = Volume {
+                        id: ds,
+                        capacity: volume_capacity,
+                        catalog,
+                        manifest,
+                    };
+                    inspect_map(volume, scratch, &mut read, &hash, &mut mark)?;
+                    View::Volume(volume)
+                }
+                _ => return Err(GraphError::InvalidGraph),
+            };
             if req.dataset == ds {
-                selected = Some(ns);
+                selected = Some(view);
             }
         }
         if previous_catalog
@@ -365,4 +474,208 @@ fn inspect_fs(
     }
     links.finish().map_err(|_| GraphError::InvalidGraph)?;
     Ok(Namespace { names, inodes })
+}
+
+fn data_edge(volume: Volume, parent: Edge, row: &[u8]) -> Result<Edge, GraphError> {
+    let ordinal = leaf_wire::u64_at(row, 0);
+    let edge = row_err(leaf_wire::decode_ref(
+        &row[8..],
+        parent.frame.key.version,
+        |v| volume_wire::key(volume.id, Kind::Data, ordinal, v),
+        |_, _| false,
+    ))?;
+    if volume_wire::chunk_len(volume.capacity, ordinal) != Some(edge.frame.payload_len as usize) {
+        return Err(GraphError::InvalidGraph);
+    }
+    Ok(edge)
+}
+
+fn top(bytes: &[u8]) -> Result<Option<Node>, GraphError> {
+    if bytes.get(10..12) != Some(&(Tree::VolumeIndex as u16).to_le_bytes()) {
+        return Ok(None);
+    }
+    let head = row_err(Tree::VolumeIndex.rows(bytes))?
+        .next()
+        .ok_or(GraphError::InvalidGraph)?;
+    let child = Node::from_wire(leaf_wire::u64_at(head, 0)).ok_or(GraphError::InvalidGraph)?;
+    Ok(Some(Node {
+        level: child.level + 1,
+        base: 0,
+    }))
+}
+
+fn inspect_map(
+    volume: Volume,
+    mut scratch: &mut [Sector],
+    read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+    mark: &mut impl FnMut(Edge) -> Result<(), GraphError>,
+) -> Result<(), GraphError> {
+    mark(volume.manifest)?;
+    let (parent, rest) = scratch.split_first_mut().ok_or(GraphError::Workspace)?;
+    scratch = rest;
+    let bytes = read_payload(&volume.manifest, parent, read, hash)?;
+    let top = top(bytes)?;
+    let mut walk = MapWalk {
+        volume,
+        read,
+        hash,
+        mark,
+        seen: 0,
+        last_ordinal: None,
+    };
+    walk.page(volume.manifest, top, bytes, scratch)?;
+    if let Some(top) = top {
+        let last = walk.last_ordinal.ok_or(GraphError::InvalidGraph)?;
+        if walk.seen <= Tree::Volume.limit() || Node::for_tip(last).level != top.level {
+            return Err(GraphError::InvalidGraph);
+        }
+    }
+    Ok(())
+}
+
+struct MapWalk<'a, R, H, M> {
+    volume: Volume,
+    read: &'a mut R,
+    hash: &'a H,
+    mark: &'a mut M,
+    seen: usize,
+    last_ordinal: Option<u64>,
+}
+
+impl<R, H, M> MapWalk<'_, R, H, M>
+where
+    R: FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    H: Fn(&[u8]) -> [u8; 32],
+    M: FnMut(Edge) -> Result<(), GraphError>,
+{
+    fn page(
+        &mut self,
+        bound: Edge,
+        node: Option<Node>,
+        bytes: &[u8],
+        scratch: &mut [Sector],
+    ) -> Result<(), GraphError> {
+        let (sector, tail) = scratch.split_first_mut().ok_or(GraphError::Workspace)?;
+        if let Some(node) = node.filter(|n| n.level > 0) {
+            let rows = row_err(Tree::VolumeIndex.rows(bytes))?;
+            if !(1..=RADIX).contains(&rows.len()) {
+                return Err(GraphError::InvalidGraph);
+            }
+            let mut last_child = None;
+            for row in rows {
+                let child = node
+                    .child(leaf_wire::u64_at(row, 0), last_child)
+                    .ok_or(GraphError::InvalidGraph)?;
+                last_child = Some(child.base);
+                let edge = row_err(leaf_wire::decode_ref(
+                    &row[8..],
+                    bound.frame.key.version,
+                    |r| child.page_key(self.volume.id, r),
+                    |_, _| false,
+                ))?;
+                (self.mark)(edge)?;
+                let payload = read_payload(&edge, sector, self.read, self.hash)?;
+                self.page(edge, Some(child), payload, tail)?;
+            }
+        } else {
+            let rows = row_err(Tree::Volume.rows(bytes))?;
+            if node.is_some() && rows.len() == 0 {
+                return Err(GraphError::InvalidGraph);
+            }
+            for row in rows {
+                let ordinal = leaf_wire::u64_at(row, 0);
+                if node.is_some_and(|n| !n.contains(ordinal))
+                    || self.last_ordinal.is_some_and(|last| last >= ordinal)
+                {
+                    return Err(GraphError::InvalidGraph);
+                }
+                let edge = data_edge(self.volume, bound, row)?;
+                (self.mark)(edge)?;
+                read_payload(&edge, sector, self.read, self.hash)?;
+                self.seen += 1;
+                self.last_ordinal = Some(ordinal);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read from pinned custody. Revalidate the retained catalog witness and
+/// each traversed map and data frame, including the path proving a hole.
+/// The caller must not publish the staging buffer on failure.
+pub fn read_volume(
+    volume: Volume,
+    offset: u64,
+    out: &mut [u8],
+    sector: &mut Sector,
+    mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: impl Fn(&[u8]) -> [u8; 32],
+) -> Result<(), GraphError> {
+    if offset
+        .checked_add(out.len() as u64)
+        .is_none_or(|end| end > volume.capacity)
+    {
+        return Err(GraphError::InvalidGraph);
+    }
+    read_payload(&volume.catalog, sector, &mut read, &hash)?;
+    let mut done = 0;
+    while done < out.len() {
+        let pos = offset + done as u64;
+        let ordinal = pos / CHUNK;
+        let within = (pos % CHUNK) as usize;
+        let n = (out.len() - done)
+            .min(volume_wire::chunk_len(volume.capacity, ordinal).unwrap() - within);
+        let dest = &mut out[done..done + n];
+        let mut edge = volume.manifest;
+        let mut payload = read_payload(&edge, sector, &mut read, &hash)?;
+        let mut node = top(payload)?;
+        loop {
+            if let Some(parent) = node.filter(|n| n.level != 0) {
+                let mut next = None;
+                for row in row_err(Tree::VolumeIndex.rows(payload))? {
+                    let child = parent
+                        .child(leaf_wire::u64_at(row, 0), None)
+                        .ok_or(GraphError::InvalidGraph)?;
+                    if child.contains(ordinal) {
+                        next = Some((
+                            row_err(leaf_wire::decode_ref(
+                                &row[8..],
+                                edge.frame.key.version,
+                                |v| child.page_key(volume.id, v),
+                                |_, _| false,
+                            ))?,
+                            child,
+                        ));
+                        break;
+                    }
+                }
+                if let Some((child_edge, child)) = next {
+                    edge = child_edge;
+                    node = Some(child);
+                    payload = read_payload(&edge, sector, &mut read, &hash)?;
+                } else {
+                    dest.fill(0);
+                    break;
+                }
+            } else {
+                let mut found = None;
+                for row in row_err(Tree::Volume.rows(payload))? {
+                    if leaf_wire::u64_at(row, 0) == ordinal {
+                        found = Some(data_edge(volume, edge, row)?);
+                        break;
+                    }
+                }
+                if let Some(data) = found {
+                    let bytes = read_payload(&data, sector, &mut read, &hash)?;
+                    dest.copy_from_slice(&bytes[within..within + n]);
+                } else {
+                    dest.fill(0);
+                }
+                break;
+            }
+        }
+        done += n;
+    }
+    Ok(())
 }

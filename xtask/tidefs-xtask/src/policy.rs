@@ -359,7 +359,7 @@ const FUSER_GPLV2_EXAMPLE_FILES: &[&str] = &[
 ];
 
 const KERNEL_GPL2_SPDX_FILES: &[&str] = &[
-    "crates/tidefs-block-kmod/tidefs_block_kmod.rs",
+    "crates/tidefs-block-kmod/tidefs_block_main.rs",
     "crates/tidefs-kmod-posix-vfs/src/kernel_intent_writer.rs",
     "crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_main.rs",
     "crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c",
@@ -367,7 +367,7 @@ const KERNEL_GPL2_SPDX_FILES: &[&str] = &[
 ];
 
 const KERNEL_MODULE_LICENSE_FILES: &[&str] = &[
-    "crates/tidefs-block-kmod/tidefs_block_kmod.rs",
+    "crates/tidefs-block-kmod/tidefs_block_main.rs",
     "crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_main.rs",
     "kmod/smoke_module/rust_tidefs_smoke.rs",
 ];
@@ -384,7 +384,7 @@ const REQUIRED_PROVENANCE_DOC_ENTRIES: &[(&str, &str)] = &[
     ),
     ("crates/tidefs-fuser/examples/poll.rs", "GPLv2"),
     ("crates/tidefs-fuser/examples/poll_client.rs", "GPLv2"),
-    ("crates/tidefs-block-kmod/tidefs_block_kmod.rs", "GPL-2.0"),
+    ("crates/tidefs-block-kmod/tidefs_block_main.rs", "GPL-2.0"),
     (
         "crates/tidefs-kmod-posix-vfs/src/kernel_intent_writer.rs",
         "GPL-2.0",

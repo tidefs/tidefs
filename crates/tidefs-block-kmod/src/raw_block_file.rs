@@ -32,7 +32,7 @@
 //!
 //! Kbuild path uses raw kernel pointers and unsafe C FFI. All unsafe
 //! blocks are documented with `// SAFETY:` justifications. The device
-//! mutex in `tidefs_block_kmod.rs` serializes all I/O.
+//! mutex in `tidefs_block_main.rs` serializes all I/O.
 
 #[cfg(not(CONFIG_RUST))]
 extern crate std;

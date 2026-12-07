@@ -55,7 +55,7 @@ than the workspace package license string.
 
 | Path | File-local marker | Provenance |
 | --- | --- | --- |
-| `crates/tidefs-block-kmod/tidefs_block_kmod.rs` | `GPL-2.0` / `GPL` | TideFS block-volume Rust-for-Linux module entry point. |
+| `crates/tidefs-block-kmod/tidefs_block_main.rs` | `GPL-2.0` / `GPL` | TideFS block-volume Rust-for-Linux module entry point. |
 | `crates/tidefs-kmod-posix-vfs/src/kernel_intent_writer.rs` | `GPL-2.0` | TideFS Kbuild-only POSIX VFS intent-log writer. |
 | `crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_main.rs` | `GPL-2.0` / `GPL` | TideFS POSIX VFS Rust-for-Linux module entry point. |
 | `crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c` | `GPL-2.0` | TideFS POSIX VFS C registration shim. |
