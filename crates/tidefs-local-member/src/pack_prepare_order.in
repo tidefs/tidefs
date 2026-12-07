@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+[Part::Body, Part::Header, Part::Sync, Part::Link]

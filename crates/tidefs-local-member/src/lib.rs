@@ -9,6 +9,8 @@
 mod authority_pack;
 mod command;
 mod completion;
+#[cfg(target_os = "linux")]
+mod pack_prepare;
 pub use command::JoinCommand;
 pub use completion::{CompletionRecord, JoinCompletion, JoinStatus};
 mod import;

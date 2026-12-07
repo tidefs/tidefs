@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+export PATH=/bin
+mount -t proc proc /proc && mount -t sysfs sys /sys && mount -t devtmpfs dev /dev || exit 1
+exec </dev/console >/dev/console 2>&1
+set -eu
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t ext4 /dev/vda /member
+mount -t ext4 /dev/vdb /tier
+insmod /ublk_drv.ko
+export TIDEFS_TEST_ISOLATED_UBLK=1
+for word in $(cat /proc/cmdline); do case "$word" in
+    point=*) export TIDEFS_TEST_PACK_POWER=${word#point=};;
+    digest=*) export TIDEFS_TEST_POWER_DIGEST=${word#digest=};;
+esac; done
+: "${TIDEFS_TEST_PACK_POWER:?}"
+if /suite --exact authority_move::power::two_disk_power --ignored --nocapture --test-threads=1; then echo TEST-OK; fi
+poweroff -f

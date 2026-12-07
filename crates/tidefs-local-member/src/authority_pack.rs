@@ -126,24 +126,31 @@ impl AuthorityPack {
             return Err(Error::UnsupportedBacking);
             #[cfg(target_os = "linux")]
             {
-                let mut h = [0; FRAME_BYTES];
-                h[..8].copy_from_slice(b"TIDEPK01");
-                h[8..16].copy_from_slice(&1u64.to_le_bytes());
-                h[16..32].copy_from_slice(&self.id.pool);
-                h[32..48].copy_from_slice(&self.id.member);
-                h[48..80].copy_from_slice(&r.digest);
-                let w = self.named(OFlags::RDWR | OFlags::CREATE | OFlags::EXCL)?;
-                w.write_all_at(bytes, BLOCK)?;
-                w.write_all_at(&h, 0)?;
-                w.sync_all()?;
-                let ro = self.named(OFlags::RDONLY)?;
-                if !same_inode(&w, &ro)? {
+                let (ro, created) = crate::pack_prepare::stage(&self.dir, self.id, r, bytes)?;
+                let mut e = Self::inspect(ro, self.id)?;
+                // Recheck the stage name against the sealed, held inode. The
+                // directory must stay under exclusive operator custody.
+                let named: File = openat(
+                    &self.dir,
+                    crate::pack_prepare::STAGE,
+                    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .map_err(io::Error::from)?
+                .into();
+                if !same_inode(&e.inode, &named)? {
                     return Err(Error::InvalidPack);
                 }
-                drop(w);
-                tidefs_linux_fsverity::enable(&ro)?;
-                let mut e = Self::inspect(ro, self.id)?;
-                e.may_retire = recycle;
+                rustix::fs::renameat_with(
+                    &self.dir,
+                    crate::pack_prepare::STAGE,
+                    &self.dir,
+                    NAME,
+                    rustix::fs::RenameFlags::NOREPLACE,
+                )
+                .map_err(io::Error::from)?;
+                // Do not infer deletion authority from recovery of a stage.
+                e.may_retire = recycle && created;
                 *slot = Some(e);
             }
         }
