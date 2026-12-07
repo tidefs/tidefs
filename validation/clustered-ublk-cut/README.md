@@ -76,3 +76,11 @@ Control uses mutually authenticated TLS. Cold payloads require a working
 verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
 qualification. An eight-block run is a smoke test, not a package or performance
 acceptance result.
+
+With `--rxe-root`, add `--rxe-cut` to drop only peer RoCEv2 datagrams once
+the sink is live, just before an uncached read. The fixture still allows
+Raft and TLS control traffic. It requires a bounded refusal with no payload,
+a committed sink return after the device and socket are gone, and an explicit
+busy decision for a distinct enrolled writer while the source retains its
+unsettled SEND. It does not interpret a provider error as completion or
+qualify recovery from the retained grant.

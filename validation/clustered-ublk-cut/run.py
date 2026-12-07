@@ -163,6 +163,18 @@ def end(proc, abrupt=False):
         require(status == -signal.SIGKILL, 'did not cut the live VM')
 
 
+def roce_packet(frame):
+    if len(frame) >= 62 and frame[12:14] == b'\x86\xdd' and frame[20] == 17:
+        udp = 54  # The private RXE link uses no IPv6 extension headers.
+    elif len(frame) >= 42 and frame[12:14] == b'\x08\x00' and frame[23] == 17:
+        udp = 14 + (frame[14] & 15) * 4
+        if udp < 34 or len(frame) < udp + 8 or int.from_bytes(frame[20:22], 'big') & 0x1fff:
+            return False
+    else:
+        return False
+    return frame[udp+2:udp+4] == b'\x12\xb7'
+
+
 class Lab:
     def __init__(self, opts, tmp, stack):
         self.opts, self.tmp, self.stack = opts, tmp, stack
@@ -170,6 +182,8 @@ class Lab:
         self.vm, self.wire, self.logs, self.lines, self.partial = {}, {}, {}, {}, {}
         self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, 7)}
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
+        self.cut_rxe = False
+        self.dropped_rxe = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
     def spawn(self, slot, mode, source=0):
@@ -191,7 +205,7 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if mode == 'source' else sp.DEVNULL,
+            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if mode in ('source', 'read-cut') else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
             self.stack.callback(p.stdin.close)
@@ -231,20 +245,19 @@ class Lab:
                         continue
                     if len(frame) < 14:
                         continue
+                    roce = roce_packet(frame)
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
+                            continue
+                        if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
+                            self.dropped_rxe[slot, dest] += 1
                             continue
                         try:
                             wire.send(frame)
                         except (BlockingIOError, ConnectionRefusedError):
                             continue
-                        if len(frame) >= 42 and frame[12:14] == b'\x08\x00' and frame[23] == 17:
-                            start = 14 + (frame[14] & 15)*4
-                            if frame[start+2:start+4] == b'\x12\xb7':
-                                self.roce[slot, dest] += 1
-                        if len(frame) >= 62 and frame[12:14] == b'\x86\xdd' and frame[20] == 17:
-                            if frame[56:58] == b'\x12\xb7':
-                                self.roce[slot, dest] += 1
+                        if roce:
+                            self.roce[slot, dest] += 1
                         if len(frame) >= 38 and frame[12:14] == b'\x08\x00' and frame[23] == 6:
                             start = 14 + (frame[14] & 15)*4
                             ports = [int.from_bytes(frame[start+i:start+i+2], 'big') for i in (0, 2)]
@@ -307,20 +320,42 @@ def run(opts, tmp):
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
-        lab.spawn(6, 'read', source if opts.rxe_root else 0)
-        lab.wait('successor', lambda: 6 not in lab.vm, 900, holder=6)
-        require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, 'CUT-HOLDER-DONE read'),
-                'no usable successor evidence')
-        if opts.rxe_root:
-            require(lab.roce[source, 6] > 0 and lab.roce[6, source] > 0, 'no bidirectional cross-kernel RoCEv2')
-            print('Observed cross-kernel RoCEv2 packets:', dict(lab.roce), flush=True)
-            with lab.vm[source].stdin as commands:
-                commands.write(b'STOP-SOURCE\n')
-            lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holder=source)
-            require(lab.has(source, 'cluster frame source: grant returned at committed index') and
-                    lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
+        lab.spawn(6, 'read-cut' if opts.rxe_cut else 'read', source if opts.rxe_root else 0)
+        if opts.rxe_cut:
+            lab.wait('cold read armed', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
+            before = lab.roce.copy()
+            lab.cut_rxe = True
+            commands = lab.vm[6].stdin
+            commands.write(b'READ-COLD\n')
+            commands.flush()
+            lab.wait('cold read refusal and sink return', lambda: lab.has(6, 'CUT-SINK-DONE'), 30)
+            require(lab.has(6, 'CUT-COLD-REFUSED') and lab.roce == before and
+                    lab.dropped_rxe[source, 6] > 0, 'did not refuse a posted SEND across the cut')
+            lab.wait('source reports unsettled SEND', lambda: lab.has(source, 'grant retained'), 15)
+            require(not lab.has(source, 'grant returned at committed index'), 'source returned an unsettled SEND')
+            with commands:
+                commands.write(b'TRY-WRITER\n')
+            lab.wait('competing writer refusal', lambda: 6 not in lab.vm, 30, holder=6)
+            require(lab.has(6, 'CUT-WRITER-BUSY') and
+                    not lab.has(source, 'grant returned at committed index'), 'unsettled source must exclude writer')
+        else:
+            lab.wait('successor', lambda: 6 not in lab.vm, 900, holder=6)
+            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, 'CUT-HOLDER-DONE read'),
+                    'no usable successor evidence')
+            if opts.rxe_root:
+                require(lab.roce[source, 6] > 0 and lab.roce[6, source] > 0, 'no bidirectional cross-kernel RoCEv2')
+                print('Observed cross-kernel RoCEv2 packets:', dict(lab.roce), flush=True)
+                with lab.vm[source].stdin as commands:
+                    commands.write(b'STOP-SOURCE\n')
+                lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holder=source)
+                require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+                        lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
         require(len(lab.boot_ids) == 9, f'expected nine independent Linux boots: {lab.boot_ids}')
-        print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
+        if opts.rxe_cut:
+            print('PASS: cold read refused, no RoCEv2 payload forwarded during cut, source retained, competing writer refused',
+                  dict(lab.dropped_rxe), flush=True)
+        else:
+            print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
 
 
 def main():
@@ -331,8 +366,10 @@ def main():
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
+    parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    require(not opts.rxe_cut or opts.rxe_root, '--rxe-cut requires --rxe-root')
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for all six journals, three fully populated members, and staging.

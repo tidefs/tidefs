@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read)
+write|probe|read|read-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -99,6 +99,28 @@ write|probe|read)
         sleep 0.1
     done
     [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ] || fail 'wrong Linux disk size'
+    if [ "$mode" = read-cut ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        echo 'CUT-FAULT-ARM'
+        IFS= read -r action </dev/ttyS0 || fail 'missing cold read command'
+        [ "$action" = READ-COLD ] || fail 'invalid cold read command'
+        consumer refuse "$socket" "$count" || { cat /holder.log; fail 'cold read did not refuse'; }
+        wait "$pid" || { cat /holder.log; fail 'unclean reader drain'; }
+        cat /holder.log
+        grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale reader endpoint or disk'
+        echo 'CUT-SINK-DONE'
+        IFS= read -r action </dev/ttyS0 || fail 'missing competing writer command'
+        [ "$action" = TRY-WRITER ] || fail 'invalid competing writer command'
+        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/compete.log 2>&1; then
+            fail 'competing writer obtained the volume'
+        fi
+        cat /compete.log
+        grep -Fxq 'tidefsctl block attach: writer grant busy; no device attached' /compete.log || fail 'not an explicit busy decision'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'busy writer gained device or socket'
+        echo 'CUT-WRITER-BUSY'
+        poweroff -f
+    fi
     if [ "$mode" = write ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi

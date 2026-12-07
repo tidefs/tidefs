@@ -1303,11 +1303,13 @@ return. The runner was staged on sparse tmpfs with its space preflight adjusted
 for eight blocks. This was not a release package, the 1,024-block gate, a
 writer-initiated recall, or RNIC hardware qualification.
 
-**Taken — session nine (within #2719):** cut the cold canonical RDMA peer link
-in the integrated CLI runner. Keep quorum traffic alive and distinguish a
-bounded refusal with no delivered bytes from device teardown, matched CQ drain
-and a committed return. This does not claim successor writer admission,
-voter persistence changes, or physical RNIC coverage.
+The integrated `--rxe-cut` smoke dropped 80 source-to-sink RoCEv2 datagrams
+while leaving quorum and peer control live. An uncached ublk read refused
+without bytes; the sink retired its device and socket and committed return.
+The source retained its grant after an unexpected provider completion. An
+enrolled writer then received explicit busy and gained neither a device nor
+a socket. Same CLI SHA-256 as the healthy eight-block smoke. This does not
+recover the retained grant or qualify physical RNIC DMA.
 
 ### Unreleased cutover and removal of unused paths
 
