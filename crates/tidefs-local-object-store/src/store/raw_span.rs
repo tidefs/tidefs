@@ -136,14 +136,23 @@ impl Active {
         limit: u64,
     ) -> Result<(Self, Vec<Range<u64>>)> {
         let mut copies = [None; 2];
+        let mut read_error = None;
         for (i, offset) in [SELECTOR, SELECTOR + ALIGN].into_iter().enumerate() {
             let mut bytes = [0; SELECTOR_LEN];
-            file.read_exact_at(&mut bytes, offset)
-                .map_err(|source| io_error("read raw span selector", path, source))?;
-            copies[i] = Selector::decode(&bytes, id);
+            match file.read_exact_at(&mut bytes, offset) {
+                Ok(()) => copies[i] = Selector::decode(&bytes, id),
+                Err(source) => {
+                    read_error.get_or_insert(source);
+                }
+            }
         }
         let (selection, predecessor) = match copies {
-            [None, None] => return Err(invalid("no valid raw span selector")),
+            [None, None] => {
+                return Err(match read_error {
+                    Some(source) => io_error("read raw span selector", path, source),
+                    None => invalid("no valid raw span selector"),
+                });
+            }
             [Some(a), None] | [None, Some(a)] => (a, None),
             [Some(a), Some(b)] if a == b => (a, None),
             [Some(a), Some(b)] => {
