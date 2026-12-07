@@ -89,9 +89,9 @@ Each row names a concrete concern to check against current `master` before doing
 | #2739 | Resolve committed extent-map ownership once per inode during mount recovery |
 | #2744 | Restore the adapter regression gate and verify mounted writeback data behavior. Reported 36 adapter failures and a hang in a 950-test lane. Separate fixture lock lifetime from product errors; verify explicit writeback through mounted FUSE. |
 | #2746 | Avoid rebuilding page lifecycle indexes on automatic cache capacity eviction |
-| #2755 | Use a single exact barrier for immutable semantic roots before canonical publication |
+| #2755 | Receipt-verified immutable root batch landed in `170a6804`/`ac12689d`; the final Pool-wide prepublication sync stays. On `37750462`, ordinary mounted recovery passed with both writeback settings, and named ublk recovered two same-size pools without crossing their disk identities. |
 | #2759 | Use a real two-member local pool; distinguish allocator exhaustion from I/O failure and reconcile statvfs with physical admission. |
-| #2760 | After dirty shrink, sparse regrowth must return zeros through buffered write, copy and setattr paths, before and after reopen. |
+| #2760 | Buffered shrink followed by sparse extension landed in `1ade72f4`/`37750462`. Ordinary FUSE with writeback cache off and on passed exact readback after file and directory fsync, owner kill, and clean export/reopen. This is not a result for every copy/resize combination. |
 | #2762 | Avoid linear inode ARC scans and recency memmove on mounted reads |
 | #2767 | Limit FUSE release dirty-page ownership queries to the requested inode |
 
@@ -115,6 +115,8 @@ Each row names a concrete concern to check against current `master` before doing
 | #2777 | Use receipt-backed roots to protect mounted reclaim on multiple members |
 
 ### Local block volume and shared transaction owner
+
+An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
 | --- | --- |
@@ -167,8 +169,6 @@ These are source pointers, not accepted or merged changes. Keep the existing bra
 | #2651 | local-fs: restore commit-group rollback state | `0f7aeca5d5c8a917c359036b2d4adca0e1b56c5e` |
 | #2653 | live-owner: keep pool status truthful after admin online | `7fa5afb482096dec08fc838f4da566655b45416e` |
 | #2655 | WIP rebuild: ignore detached predecessor fallback | `0de58ad35cfebe8e7b3e2f8a4ce2f074dfde1f00` |
-| #2763 | Keep truncated bytes out of buffered file extensions | `e2654f8e67a5d1722f9a83c4ff5caf9362a86f94` |
-| #2765 | Batch immutable semantic-root writes before canonical publication | `5eb9ad171ff0388fe52f823f9d6a26c46f3085b2` |
 | #2781 | Remove allocator-only statfs projection | `2b99379ed41ec16821f4c4e81c959830f3d73e69` |
 | #2782 | Delete the unstarted local filesystem writeback worker | `01a2d3726e09aec1784e8f06ce51ea1122d2528f` |
 | #2783 | Remove retired Forgejo command aliases from xtask | `8fff79425cc3a0ef516548526f2047058840c486` |
