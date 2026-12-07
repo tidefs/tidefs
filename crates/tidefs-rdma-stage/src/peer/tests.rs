@@ -89,6 +89,7 @@ fn frame_context_matches_v1_in_both_directions() {
 #[derive(Default)]
 struct State {
     received: bool,
+    fail_send: bool,
     cut_ready: Option<TcpStream>,
     flush_requested: bool,
     deliver_flush: bool,
@@ -130,6 +131,9 @@ impl Port for Script {
             }
         }
         b.posts += 1;
+        if src.is_some() && b.fail_send {
+            return Err(io::Error::other("provider posted SEND, then reported an error"));
+        }
         Ok(())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -167,17 +171,21 @@ impl Port for Script {
 }
 #[test]
 fn one_frame_tls_binds_both_readers_route_and_session() {
-    exercise(false, false)
+    exercise(false, None)
 }
 #[cfg(feature = "verbs")]
 #[test]
 #[ignore = "requires active Ethernet verbs device; does not fall back to a script"]
 fn native_authenticated_queues_deliver_one_frame() {
-    exercise(true, false)
+    exercise(true, None)
 }
 #[test]
 fn prepared_send_cannot_post_after_source_observes_recall() {
-    exercise(false, true)
+    exercise(false, Some(false))
+}
+#[test]
+fn uncertain_send_keeps_source_pinned() {
+    exercise(false, Some(true))
 }
 fn readers(
     dir: &std::path::Path,
@@ -361,7 +369,7 @@ fn full_endpoint_budget_does_not_mask_frame_refusals() {
     assert!(source.recall(&recall).unwrap().is_some());
 }
 
-fn exercise(native: bool, close_prepared: bool) {
+fn exercise(native: bool, post_fault: Option<bool>) {
     let f = Fixture::new();
     let recovered = f.reader.recover_pool(0).unwrap();
     let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
@@ -376,7 +384,7 @@ fn exercise(native: bool, close_prepared: bool) {
         config: nz(1),
         correlation: nz(9),
     };
-    if close_prepared {
+    if let Some(fail_send) = post_fault {
         let bus = Arc::new(Mutex::new(State::default()));
         let idle = |role| Script {
             role,
@@ -415,17 +423,25 @@ fn exercise(native: bool, close_prepared: bool) {
                     grant: ao.serial,
                     ..recall
                 };
-                assert!(a.recall(&close).unwrap().is_none());
-                assert!(prepared.post().is_err());
-                assert!(a.recall(&close).unwrap().is_some());
+                if fail_send {
+                    bus.lock().unwrap().fail_send = true;
+                    assert!(matches!(prepared.post(), Err(SendError::Uncertain(_))));
+                    assert!(a.recall(&close).unwrap().is_none());
+                } else {
+                    assert!(a.recall(&close).unwrap().is_none());
+                    assert!(matches!(prepared.post(), Err(SendError::NotPosted(_))));
+                    assert!(a.recall(&close).unwrap().is_some());
+                }
             });
             let mut rx = r.sink(&bid, sock, "localhost".try_into().unwrap()).unwrap();
             tx.join().unwrap();
-            assert_eq!(
-                bus.lock().unwrap().posts,
-                1,
-                "only the receive reached the provider"
-            );
+            assert_eq!(bus.lock().unwrap().posts, 1 + u8::from(fail_send));
+            if fail_send {
+                // The provider touched its staging and still gave an error.
+                // The source can neither repost nor report a drained grant.
+                assert!(bus.lock().unwrap().sealed.is_some());
+                return;
+            }
             let mut dst = [0x55; 32];
             assert_eq!(rx.poll(&mut dst).unwrap(), Progress::Pending);
             assert_eq!(dst, [0x55; 32]);

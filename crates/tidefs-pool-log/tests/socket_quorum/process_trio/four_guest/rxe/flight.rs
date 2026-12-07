@@ -76,8 +76,11 @@ async fn source() {
                 RecallPoll::Draining
             ));
             assert!(
-                send.post().is_err(),
-                "recalled source posted its prepared SEND"
+                matches!(
+                    send.post(),
+                    Err(tidefs_rdma_stage::peer::SendError::NotPosted(_))
+                ),
+                "recalled source did not prove refusal before its prepared SEND"
             );
             b'F'
         }
