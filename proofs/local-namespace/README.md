@@ -257,7 +257,11 @@ kernel, the Rust compiler, or the backing device's durability guarantees.
 Pool creation returns a writer only after verifying both copies of the initial
 root and reading the catalog, allocator, and lifecycle frames from the locked
 file. `GenesisReceipt` requires an empty catalog and an append cursor just
-past those three frames. The CLI reports the stamp from that check without
+past those three frames. `GenesisImage` reads the four label sectors and the
+retained graph from one stable post-publication image. A format receipt
+requires both odd-parity sectors to contain the exact genesis record;
+recovery must find an empty catalog and the initial allocator frontier there.
+The CLI reports the stamp from that check without
 reopening the path or reading the graph a second time. Failure leaves the
 member image in place; one surviving descriptor can still be useful offline.
 

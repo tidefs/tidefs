@@ -809,7 +809,8 @@ mod tests {
             "catalog",
             "allocator",
             "lifecycle",
-            "single copy",
+            "missing primary",
+            "missing backup",
             "wrong receipt",
         ] {
             let path = t.path().join(fault);
@@ -819,7 +820,10 @@ mod tests {
                 let mut stamp = w.publish_root(roots)?;
                 visible = Some(stamp);
                 match fault {
-                    "single copy" => w
+                    "missing primary" => {
+                        w.reader().file.write_all_at(&[0; FRAME_BYTES], 2 * BLOCK)?
+                    }
+                    "missing backup" => w
                         .reader()
                         .file
                         .write_all_at(&[0; FRAME_BYTES], size - LABEL_AREA_BYTES + 2 * BLOCK)?,
@@ -841,7 +845,9 @@ mod tests {
             })
             .map(|(_, stamp)| stamp);
             let refused = match fault {
-                "single copy" => matches!(result, Err(Error::AmbiguousRoots)),
+                "missing primary" | "missing backup" => {
+                    matches!(result, Err(Error::AmbiguousRoots))
+                }
                 "wrong receipt" => matches!(result, Err(Error::ReadbackMismatch)),
                 _ => matches!(result, Err(Error::Frame(FrameError::DigestMismatch))),
             };
@@ -851,7 +857,10 @@ mod tests {
             let records = r.retained_roots(0).unwrap();
             assert_eq!(records.records.len(), 1);
             assert_eq!(records.records[0].root.stamp, visible.unwrap());
-            if fault == "single copy" || fault == "wrong receipt" {
+            if matches!(
+                fault,
+                "missing primary" | "missing backup" | "wrong receipt"
+            ) {
                 assert_eq!(r.recover_pool(0).unwrap().stamp(), visible.unwrap());
             } else {
                 assert!(matches!(
