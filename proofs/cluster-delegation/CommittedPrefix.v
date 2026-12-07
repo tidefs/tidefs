@@ -34,3 +34,15 @@ Theorem replay_preserves_earlier_decisions s ops : well s ->
  fold_left apply_command (firstn (count s) (entries (fold_left persist ops s))) empty =
  fold_left apply_command (firstn (count s) (entries s)) empty.
 Proof. intros W; rewrite durable_prefix; auto. Qed.
+
+(* The boundary names the published records, not all physically present
+   bytes. Append prepares bytes outside the boundary; reclaim comes only
+   after the shorter boundary is durable. A restart ignores extra bytes. *)
+Definition recover (media : list command) (published : nat) := firstn published media.
+Theorem unannounced_append_is_invisible s suffix :
+ recover (entries s ++ suffix) (length (entries s)) = entries s.
+Proof. unfold recover. rewrite firstn_app, firstn_all, Nat.sub_diag. simpl. apply app_nil_r. Qed.
+Theorem announced_truncate_preserves_committed s keep :
+ count s <= keep -> count s <= length (entries s) ->
+ firstn (count s) (recover (entries s) keep) = firstn (count s) (entries s).
+Proof. intros H _. unfold recover. rewrite firstn_firstn, Nat.min_l by exact H. reflexivity. Qed.

@@ -99,13 +99,15 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     );
     assert!(!q.pending());
     assert_eq!(q.flush().unwrap(), first.index);
-    readback(&q, id, 1, &b).await;
-    // No replica can have the second operand yet: the first route is dead.
-    // Missing receipts must neither settle it nor prevent the still-open
-    // queue from submitting its saved operand at the surviving leader.
-    let (writer, second) = q.write_routed(dead, 2, &[0xe9; BLOCK]).await.unwrap();
-    assert_eq!(writer, id);
-    assert_eq!(q.read_routed(dead, 2, &mut dst).await.unwrap(), id);
+    assert_ne!(q.read_routed(id, 1, &mut dst).await.unwrap(), dead);
+    assert_eq!(dst, b);
+    // The returned route may be a follower holding the exact committed
+    // receipt. Only the subsequent linearizable read identifies a live
+    // service for the new root; the original acquire slot is not authority.
+    let (receipt, second) = q.write_routed(dead, 2, &[0xe9; BLOCK]).await.unwrap();
+    assert_ne!(receipt, dead);
+    let id = observe_slot(async || q.read_routed(receipt, 2, &mut dst).await).await;
+    assert_ne!(id, dead);
     assert_eq!(dst, [0xe9; BLOCK]);
     assert!(second.index > first.index);
     assert_eq!(q.flush().unwrap(), second.index);
