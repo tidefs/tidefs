@@ -2,6 +2,20 @@
 From Stdlib Require Import List PeanoNat Bool.
 Require Import Holder.
 Import ListNotations.
+(* Before posting, failure to open the provider needs no CQ observation.
+   Recall during this setup still waits for the frame pin. Dropping the idle
+   setup discharges only its fresh use, even if other reads share the grant. *)
+Theorem recalled_idle_setup_failure g floor id others : 0<g -> ~In id others ->
+ let closing := recall (Holder floor (Some (Slot (Grant g Read) id (id::others)))) g in
+ can_return closing g=false /\
+ can_return (end_use closing g id) g=match others with []=>true | _=>false end.
+Proof. intros Positive Fresh. cbv zeta. assert (Floor:g<=Nat.max g floor) by apply Nat.le_max_l.
+ apply Nat.leb_le in Floor. apply Nat.ltb_lt in Positive.
+ unfold recall, can_return, end_use; cbn [settle resident pins stopped ticket serial high].
+ rewrite Nat.eqb_refl. cbn [remove]. destruct (Nat.eq_dec id id); [|contradiction].
+ rewrite notin_remove by exact Fresh. destruct others; cbn [settle resident pins stopped ticket serial];
+ rewrite Floor; cbn [resident stopped ticket serial]; rewrite ?Positive, ?Floor, ?Nat.ltb_irrefl; auto. Qed.
+
 (* One dedicated QP/CQ and one already posted WR. Only the trusted provider
    can report a CQ event. No reconnect, MR reuse or timeout drains this slot.
    Fresh work IDs and exclusive CQ ownership are assumptions of attribution.

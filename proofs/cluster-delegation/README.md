@@ -99,7 +99,10 @@ row is gone, redelivering the captured offer cannot admit a use. The release
 step assumes authenticated drain evidence for the matching owner/serial; the
 return protocol implements that premise rather than proving it cryptographically.
 
-`StageDrain.v` follows one pending WR on a dedicated QP and CQ. A normal
+`StageDrain.v` distinguishes idle setup from a posted work request.
+`recalled_idle_setup_failure` shows that recall waits for the setup pin; if
+allocation fails before a post, dropping that pin permits local return only
+if there are no other uses. Once a WR is posted on a dedicated QP and CQ, a normal
 receive needs a matching success. In discard mode, a flush report can retire
 the local pin only after an explicit flush request for a receive and an exact
 QP and work-ID match. An empty CQ or the request alone cannot discharge it.

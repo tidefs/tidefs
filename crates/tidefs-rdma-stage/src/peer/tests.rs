@@ -179,11 +179,13 @@ fn native_authenticated_queues_deliver_one_frame() {
 fn prepared_send_cannot_post_after_source_observes_recall() {
     exercise(false, true)
 }
-fn exercise(native: bool, close_prepared: bool) {
-    let f = Fixture::new();
-    let recovered = f.reader.recover_pool(0).unwrap();
-    let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+fn readers(
+    dir: &std::path::Path,
+    map: &VolumeProjection<'_>,
+) -> (
+    Reservations,
+    [(Holder, Identity, tidefs_delegation_rpc::GrantOffer); 3],
+) {
     let ca_key = KeyPair::generate().unwrap();
     let mut cp = CertificateParams::default();
     cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -208,7 +210,7 @@ fn exercise(native: bool, close_prepared: bool) {
             incarnation: nz(1),
         };
         let h = Holder::start(
-            dir.path(),
+            dir,
             scope,
             roots.clone(),
             vec![cert.clone()],
@@ -236,9 +238,126 @@ fn exercise(native: bool, close_prepared: bool) {
         h.offer(o).unwrap();
         (h, id, o)
     };
-    let (a, aid, ao) = participant(1);
-    let (b, bid, bo) = participant(2);
-    let (_, foreign, _) = participant(3);
+    let readers = [1, 2, 3].map(&mut participant);
+    (rows, readers)
+}
+
+#[test]
+fn frame_admission_precedes_provider_open() {
+    let f = Fixture::new();
+    let recovered = f.reader.recover_pool(0).unwrap();
+    let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, [(source, _, a), (sink, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
+    let pair = rows.read_pair(a, b).unwrap();
+    let gids = [route(2).gid, route(1).gid];
+    let never = || -> io::Result<Script> { panic!("provider opened for refused setup") };
+    for (h, configured, ordinal) in [
+        (&foreign, gids, 0),
+        (&sink, gids, 1),
+        (&sink, [gids[0], [0xff; 16]], 0),
+    ] {
+        assert!(Setup::new(never, h, &pair, Role::Sink, configured, &map, ordinal).is_err());
+    }
+    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    assert!(Setup::with_frame(
+        never,
+        &source,
+        &pair,
+        Role::Source,
+        [gids[1], gids[0]],
+        |grant| FrameUse::begin_inline(&source, grant, &cache, 0)
+    )
+    .is_err());
+    let recall = |o: tidefs_delegation_rpc::GrantOffer| Recall {
+        scope: o.scope,
+        grant: o.serial,
+        term: nz(1),
+        config: nz(1),
+        correlation: nz(9),
+    };
+    assert!(
+        source.recall(&recall(a)).unwrap().is_some(),
+        "absent map stranded a source pin"
+    );
+    // Recall races setup after the frame is admitted. No provider work has
+    // been posted, so a failed allocation must release this use without a CQE.
+    let fail_open = || -> io::Result<Script> {
+        assert!(
+            sink.recall(&recall(b)).unwrap().is_none(),
+            "opening without the frame pinned"
+        );
+        Err(io::ErrorKind::WouldBlock.into())
+    };
+    assert_eq!(
+        Setup::new(fail_open, &sink, &pair, Role::Sink, gids, &map, 0)
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(
+        sink.recall(&recall(b)).unwrap().is_some(),
+        "failed idle setup stranded the pin"
+    );
+    assert!(Setup::new(never, &sink, &pair, Role::Sink, gids, &map, 0).is_err());
+}
+
+#[cfg(feature = "verbs")]
+#[test]
+#[ignore = "requires an isolated verbs provider; run without competing endpoint tests"]
+fn full_endpoint_budget_does_not_mask_frame_refusals() {
+    let f = Fixture::new();
+    let recovered = f.reader.recover_pool(0).unwrap();
+    let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, [(source, _, a), (sink, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
+    let pair = rows.read_pair(a, b).unwrap();
+    let mut ports: Vec<_> = (0..16)
+        .map(|_| crate::native::Native::for_peer().unwrap())
+        .collect();
+    let gids = [ports[0].route().gid; 2];
+    let open = |h, ord| Endpoint::open(h, &pair, Role::Source, gids, &map, ord);
+    assert_eq!(
+        open(&source, 0).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        open(&foreign, 0).err().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(open(&source, 1).err().unwrap().kind(), io::ErrorKind::Other);
+    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    assert_eq!(
+        Endpoint::open_inline(&sink, &pair, Role::Sink, gids, &cache, 0)
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::Other
+    );
+    // Free exactly one slot. The same valid request can now allocate, and its
+    // idle endpoint alone holds the pin until drop (no work was posted).
+    drop(ports.pop().unwrap());
+    let ep = open(&source, 0).unwrap();
+    let recall = Recall {
+        scope: a.scope,
+        grant: a.serial,
+        term: nz(1),
+        config: nz(1),
+        correlation: nz(9),
+    };
+    assert!(source.recall(&recall).unwrap().is_none());
+    assert_eq!(open(&source, 0).err().unwrap().kind(), io::ErrorKind::Other);
+    drop(ep);
+    assert!(source.recall(&recall).unwrap().is_some());
+}
+
+fn exercise(native: bool, close_prepared: bool) {
+    let f = Fixture::new();
+    let recovered = f.reader.recover_pool(0).unwrap();
+    let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rows, [(a, aid, ao), (b, bid, bo), (_, foreign, _)]) = readers(dir.path(), &map);
     let pair = rows.read_pair(ao, bo).unwrap();
     assert!(rows.read_pair(ao, ao).is_none());
     let recall = Recall {
