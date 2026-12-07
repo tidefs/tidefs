@@ -109,6 +109,16 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Taken — session eight:** make mounted orphan-producing namespace operations
+progress when this filesystem’s own dirty writes fill its admission permits.
+The 32,768-file Linux 7.0 archive slice failed twice: tar reached its delayed
+symlink pass, then two mode-zero orphan-producing unlinks returned `EIO` at
+2,048/2,048 permits. A 16,384-file slice recovered all 17,314 paths after
+owner kill and clean reopen, but extraction plus explicit fsync took 102.32 s
+versus 2.90 s on comparable OpenZFS storage. Keep the 600-second full-unpack
+gate. Reuse the deferred group’s existing publication boundary; do not raise
+caps, split an explicit transaction, or change shared Pool admission.
+
 The mounted filesystem now validates the successor manifest and changed
 metadata against the exact bytes supplied to the Pool batch. The Pool still
 syncs and reads those bytes back before root publication; cold recovery still
