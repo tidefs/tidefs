@@ -63,6 +63,33 @@ Proof.
   now rewrite after_refused, andb_false_r.
 Qed.
 
+(* One scan, with identical wire values either decoded or compared exactly.
+   A cached result comes from a successful full validation in that same
+   scan. Different bytes always take the original decoder. *)
+Section IdenticalReceiptCopies.
+  Context {wire receipt : Type}.
+  Variable wire_eq : forall a b : wire, {a = b} + {a <> b}.
+  Variable validate : wire -> option receipt.
+
+  Definition validate_copy first known bytes :=
+    if wire_eq bytes first then Some known else validate bytes.
+
+  Theorem exact_wire_reuse_preserves_validation first known bytes :
+    validate first = Some known -> validate_copy first known bytes = validate bytes.
+  Proof.
+    intro Valid. unfold validate_copy. destruct (wire_eq bytes first);
+      [now subst|reflexivity].
+  Qed.
+
+  Theorem exact_wire_reuse_preserves_all_copy_results first known copies :
+    validate first = Some known ->
+    map (validate_copy first known) copies = map validate copies.
+  Proof.
+    intro Valid. induction copies as [|bytes rest IH]; [reflexivity|].
+    simpl. now rewrite (exact_wire_reuse_preserves_validation first known bytes Valid), IH.
+  Qed.
+End IdenticalReceiptCopies.
+
 (* The same proof applies to a whole roster if each shortcut names its own
    exact sole slot. An observed copy on one member never clears another. *)
 Theorem full_roster_preserves_both_target_checks before after single wanted slots payload :

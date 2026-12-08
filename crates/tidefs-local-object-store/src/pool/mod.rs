@@ -6229,26 +6229,33 @@ impl Pool {
         let receipt_key = placement_receipt_object_key(key);
         let mut receipts: BTreeMap<(u64, u64), PlacementReceipt> = BTreeMap::new();
         let mut exact_targets = 0_u64;
+        let reuse_validation = reuse_target_reads
+            && indices == [0, 1, 2]
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1);
+        let mut verified_wire = None;
 
         for &idx in indices {
             let device = &self.devices[idx];
-            let single;
-            let copies;
-            let raw_receipts = if reuse_target_reads
+            let sole_slot = reuse_target_reads
                 && idx < u64::BITS as usize
-                && device.has_single_raw_receipt_slot()
-            {
-                single = device.get(receipt_key)?;
+                && device.has_single_raw_receipt_slot();
+            let (single, copies) = if sole_slot {
+                let single = device.get(receipt_key)?;
                 if single.is_some() {
                     exact_targets |= 1_u64 << idx;
                 }
-                single.as_slice()
+                (single, Vec::new())
             } else {
-                copies = device.placement_receipt_candidates_for_key(receipt_key)?;
-                copies.as_slice()
+                (None, device.placement_receipt_candidates_for_key(receipt_key)?)
             };
-            for raw in raw_receipts {
-                let receipt = PlacementReceipt::decode(raw).ok_or(StoreError::InvalidOptions {
+            for raw in single.into_iter().chain(copies) {
+                // This member was read and verified by the store. Only exact
+                // equality to this phase's fully checked wire bytes can skip
+                // parsing; different bytes follow the original error order.
+                if sole_slot && verified_wire.as_ref() == Some(&raw) {
+                    continue;
+                }
+                let receipt = PlacementReceipt::decode(&raw).ok_or(StoreError::InvalidOptions {
                     reason: "strict read found a corrupt or unverifiable placement receipt",
                 })?;
                 if receipt.object_key != key
@@ -6282,6 +6289,9 @@ impl Pool {
                     }
                 } else {
                     receipts.insert(version, receipt);
+                }
+                if reuse_validation && sole_slot && verified_wire.is_none() {
+                    verified_wire = Some(raw);
                 }
             }
         }
@@ -19047,6 +19057,19 @@ mod tests {
             pool.get_with_current_receipt(IoClass::Data, key),
             Err(StoreError::InvalidOptions {
                 reason: "strict read found a corrupt or unverifiable placement receipt"
+            })
+        ));
+
+        // A valid but different copy must follow the original validator.
+        let mut conflicting = receipt.clone();
+        conflicting.payload_digest[0] ^= 1;
+        pool.devices[1]
+            .put_pool_internal(receipt_key, &conflicting.encode().unwrap())
+            .unwrap();
+        assert!(matches!(
+            pool.get_with_current_receipt(IoClass::Data, key),
+            Err(StoreError::InvalidOptions {
+                reason: "conflicting placement receipts share epoch and generation"
             })
         ));
 
