@@ -82,6 +82,7 @@ MODELS = {
     "generic/074": "SparseRace.v",
     "generic/075": "ExtentAccounting.v",
     "generic/076": "MemberRead.v",
+    "generic/077": "MetadataRecovery.v",
     "generic/078": "Rename.v",
     "generic/079": "InodeFlags.v",
     "generic/080": "MappedTime.v",

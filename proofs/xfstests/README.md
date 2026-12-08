@@ -54,7 +54,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **72 rows to partial models** and leaves **1,818 unmapped**.
+The TSV maps **73 rows to partial models** and leaves **1,817 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1649,3 +1649,32 @@ To check the operations independently, run `capture_mapped_time.py` with
 after the mapped read and again immediately after unmapping, without
 another sync to generate timestamp work. Writeback and ext4 passed the
 positive check; strict passed the unchanged refusal check.
+
+
+## ACL inheritance and zero truncate: generic/077
+
+The pinned row copies a tree twice into a sized scratch filesystem with a
+named-user default ACL. It does not check the copy exit codes. The generic
+sized-format helper does not create that scratch filesystem on TideFS FUSE;
+the checks below are companions, not a pass of the pinned row. Native K7
+was not run.
+
+`MetadataRecovery.v` checks the inherited access ACL for the fixture's
+requested file and directory modes. Only the directory also inherits the
+default ACL. A successful zero truncate changes EOF but preserves the
+observed inode, mode, ACL and user xattr, including after a durable reopen.
+The model does not cover privilege-bit stripping, allocator progress or a
+crash during sync.
+
+The companion reached `ENOSPC` on 256 MiB scratch media, then checked
+`truncate(0)`, `O_TRUNC`, and `O_TRUNC` on an already empty file. On both
+FUSE profiles, the old truncate path removed xattrs. The corrected path
+preserved them through file and directory syncs and a fresh mount after
+killing the owner. The ext4 reference passed after a clean remount.
+
+A separate two-pass copy exposed a remaining space-reuse failure. On both
+FUSE profiles the first pass populated 61 complete 4 MiB files, and the
+second pass truncated all destination files but could not write any of
+those bytes back (`ENOSPC`). The ACL fix does not address this. Ext4
+preserved all 54 full files through the same two-pass companion despite
+returning `ENOSPC` on each pass.
