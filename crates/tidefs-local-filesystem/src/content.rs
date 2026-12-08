@@ -2051,32 +2051,30 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
             Some(chunk_ref) => chunk_ref.is_hole(),
             None => true,
         };
-        let patch_bytes_all_zero = chunk_patches.iter().try_fold(true, |all_zero, patch| {
-            Ok::<bool, FileSystemError>(
-                all_zero
-                    && overlay_chunk_writes_only_zeros(
-                        chunk_index,
-                        chunk_len as u32,
-                        patch.offset,
-                        patch.bytes,
-                    )?,
-            )
-        })?;
-        if old_chunk_is_sparse_zero && patch_bytes_all_zero {
-            continue;
-        }
-
-        let mut chunk_bytes = vec![0_u8; chunk_len];
-        copy_old_content_into_chunk(
-            store,
-            old_layout,
-            old_record.size,
-            chunk_index,
-            &mut chunk_bytes,
-        )?;
-        for patch in chunk_patches {
-            overlay_chunk_bytes(chunk_index, patch.offset, patch.bytes, &mut chunk_bytes)?;
-        }
+        let chunk_start = content_chunk_start(chunk_index)?;
+        let replacement = chunk_patches.last().and_then(|patch| {
+            let start = usize::try_from(chunk_start.checked_sub(patch.offset)?).ok()?;
+            patch.bytes.get(start..start.checked_add(chunk_len)?)
+        });
+        let chunk_bytes = if let Some(replacement) = replacement {
+            // In write order this patch is last and supplies every byte.
+            // Earlier overlays and the authenticated old layout's payload
+            // cannot contribute to this chunk. Do not fetch or copy them.
+            std::borrow::Cow::Borrowed(replacement)
+        } else {
+            let mut chunk_bytes = vec![0_u8; chunk_len];
+            copy_old_content_into_chunk(
+                store,
+                old_layout,
+                old_record.size,
+                chunk_index,
+                &mut chunk_bytes,
+            )?;
+            for patch in chunk_patches {
+                overlay_chunk_bytes(chunk_index, patch.offset, patch.bytes, &mut chunk_bytes)?;
+            }
+            std::borrow::Cow::Owned(chunk_bytes)
+        };
         if old_chunk_is_sparse_zero && chunk_bytes.iter().all(|byte| *byte == 0) {
             continue;
         }
