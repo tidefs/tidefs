@@ -1012,6 +1012,7 @@ impl MemberReadPlan {
             inode_id,
             offset,
             len,
+            host_request,
             |keys| reader.pool.prepare_member_reads(keys),
         )
     }
@@ -1038,6 +1039,7 @@ impl MemberReadPlan {
             inode_id,
             offset,
             len,
+            false,
             |keys| reader.prepare(keys),
         )
     }
@@ -1048,6 +1050,7 @@ impl MemberReadPlan {
         inode_id: InodeId,
         offset: u64,
         len: usize,
+        host_request: bool,
         prepare: impl FnOnce(&[(ObjectKey, u64, u64)]) -> tidefs_local_object_store::Result<Option<tidefs_local_object_store::pool::PreparedMemberReads>>,
     ) -> Result<Option<Self>> {
         let ContentLayout::Chunked(mut manifest) = layout else {
