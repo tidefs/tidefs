@@ -5278,6 +5278,17 @@ verified selection, clean refusal, and uncertainty. Session five owns the
 fresh claim under the selected root and the actual publication bound;
 session three owns workspace geometry, row accounting and selector cuts.
 
+A single 4 MiB truncate on the full `960d26d` carrier is a small integration
+case for both FUSE profiles. After truncate and directory sync, the first
+128 KiB write needs 132,642 bytes of append credit and no other payload
+claim is outstanding. The one-window projection offered 7,467,008 bytes
+against a 7,759,569-byte current tail, so it did not select and seven
+attempts over 12 seconds had zero Data credit. Four truncates yielded a
+16,891,904-byte successor and the first retry after selection wrote and
+synced all 128 KiB in both profiles. Accumulating releases hides the
+single-file failure: ordinary copy truncates and writes one file at a time.
+Check the one-file path before the six-pass copy and cold-reopen gates.
+
 On `tidefs-dev-6c44`, the numeric-demand and alternating-bank candidate
 `8e80b1f7` passed both two-copy file-backed profiles and the model-independent
 selector prefix test. On a 256 MiB Linux loop member the third fill still
