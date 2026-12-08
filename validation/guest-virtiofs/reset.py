@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Sync through virtiofs, reset the guest, and hand the canonical dataset back."""
+import argparse
+import array
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import socket
+import subprocess as sp
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+helpers = runpy.run_path(str(HERE.parent / 'guest-block/reset.py'))
+child, until, lines, qmp_reset = (helpers[k] for k in ('child', 'until', 'lines', 'qmp_reset'))
+POOL, MEMBER, DATASET = '11' * 16, '12' * 16, '13' * 16
+RAM = 192 << 20
+SIZE = 811
+EXPECTED = hashlib.sha256(bytes((i * 29 + 17) % 256 for i in range(SIZE))).hexdigest()
+
+
+def sha(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def install(tree, dest, src):
+    path = tree / dest
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, path)
+    path.chmod(0o755)
+
+
+def archive(tree, out):
+    listing = ['./' + str(p.relative_to(tree)) for p in sorted(tree.rglob('*'))]
+    with out.open('xb') as f:
+        sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
+               input=('\0'.join(listing) + '\0').encode(), stdout=f, check=True)
+    sp.run(['gzip', '-1', out], check=True)
+    return out.with_suffix('.cpio.gz')
+
+
+def stage(tree, busybox, init):
+    for name in ('dev', 'mnt', 'sys', 'proc'):
+        (tree / name).mkdir(parents=True)
+    install(tree, 'init', HERE / init)
+    install(tree, 'bin/busybox', busybox)
+    (tree / 'bin/sh').symlink_to('busybox')
+
+
+def markers(console, expected):
+    seen = [line for line in lines(console) if line.startswith('m4:')]
+    if seen != expected:
+        raise RuntimeError(f'{console}: expected {expected}, observed {seen}')
+
+
+def boot_guest(opts, work, member, initrd, tip, edit):
+    name = 'reset' if edit else 'reopen'
+    path, qmp = (work / f'{name}.{tag}' for tag in ('sock', 'qmp'))
+    console, log = (opts.out / f'{name}.{tag}' for tag in ('console', 'worker'))
+    ram = os.memfd_create('tidefs-virtiofs-reset', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        os.ftruncate(ram, RAM)
+        fcntl.fcntl(ram, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)
+        mode = 'edit' if edit else 'ro'
+        cfg = ['--allow-ops', 'create,write'] if edit else ['--expected-root-digest']
+        cmd = ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram',
+               '-cpu', 'cortex-a57', '-m', '192M', '-smp', '1', '-nodefaults', '-nic', 'none',
+               '-nographic', '-monitor', 'none', '-serial', 'stdio',
+               '-object', f'memory-backend-file,id=ram,share=on,size={RAM},mem-path=/proc/{os.getpid()}/fd/{ram}',
+               '-kernel', opts.guest_kernel, '-initrd', initrd,
+               '-append', 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4',
+               '-qmp', f'unix:{qmp},server=on,wait=off', '-chardev', f'socket,id=fs,path={path}',
+               '-device', f'vhost-user-fs-pci,chardev=fs,queue-size=16,tag=tidefs-{mode}']
+        with socket.socket(socket.AF_UNIX) as listen:
+            listen.bind(str(path))
+            listen.listen(1)
+            listen.settimeout(8)
+            with child(cmd, console, stdin=sp.PIPE) as vm:
+                tx, rx = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                with tx, rx, listen.accept()[0] as peer:
+                    tx.sendmsg([b'TFS1'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                          array.array('i', [peer.fileno(), ram]))])
+                    worker = [opts.worker, member, POOL, MEMBER, DATASET, str(tip['generation']),
+                              str(vm.pid), '0', '0', str(0x40000000), str(RAM), '0', '8',
+                              *cfg, tip['root_digest']]
+                    with child(worker, log, stdin=rx) as wt:
+                        # Only QEMU and the worker keep the connected stream.
+                        peer.close()
+                        tx.close()
+                        rx.close()
+                        online = 'm4:linux-online'
+                        ack = 'm4:file-and-directory-synced'
+                        until(lambda: online in lines(console), vm, wt)
+                        vm.stdin.write(b'write\n' if edit else b'read\n')
+                        vm.stdin.flush()
+                        if edit:
+                            until(lambda: ack in lines(console), vm, wt)
+                            with qmp_reset(qmp, opts.out / 'qmp.log', None):
+                                until(lambda: lines(console).count(online) == 2, vm)
+                            markers(console, [online, ack, online])
+                        else:
+                            if vm.wait(timeout=25) != 0:
+                                raise RuntimeError(f'fresh guest failed: {console}')
+                            markers(console, [online, f'm4:guest-sha256={EXPECTED}', 'm4:init-exit=0'])
+                        if wt.wait(timeout=8) != 0 or not re.fullmatch(
+                                r'TIDEFS-BASES [0-9]+ [0-9]+\n', log.read_text()):
+                            raise RuntimeError(f'worker did not return final cursors: {log}')
+                        if edit and vm.poll() is not None:
+                            raise RuntimeError('reset guest exited before fenced detach')
+    finally:
+        os.close(ram)
+
+
+def handback(opts, work, member, initial, tip):
+    tree = work / 'host'
+    stage(tree, opts.host_busybox, 'fuse-handback-init')
+    (tree / 'work').mkdir()
+    install(tree, 'bin/tidefsctl', opts.cli)
+    runtime = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
+    for lib in runtime(opts.cli):
+        install(tree, lib.relative_to('/'), lib)
+    (tree / 'expected').write_text(' '.join((sha(member), EXPECTED, str(tip['generation']),
+                                           initial['root_digest'], tip['root_digest'])) + '\n')
+    files = work / 'member-fs'
+    files.mkdir()
+    shutil.copyfile(member, files / 'member')
+    disk = work / 'ext4.raw'
+    with disk.open('xb') as f:
+        f.truncate(32 << 20)
+    sp.run(['mkfs.ext4', '-q', '-F', '-d', files, disk], check=True)
+    console = opts.out / 'fuse.console'
+    cmd = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-m', '768',
+           '-nodefaults', '-no-user-config', '-display', 'none', '-monitor', 'none', '-nic', 'none',
+           '-serial', 'stdio', '-kernel', opts.host_kernel,
+           '-initrd', archive(tree, work / 'host.cpio'),
+           '-append', 'console=ttyS0 rdinit=/init panic=-1 loglevel=3',
+           '-drive', f'if=none,id=member,format=raw,file={disk},readonly=on',
+           '-device', 'virtio-blk-pci,drive=member,serial=tfs-vf-handback']
+    with child(cmd, console) as vm:
+        if vm.wait(timeout=30) != 0:
+            raise RuntimeError(f'FUSE VM failed: {console}')
+    markers(console, ['m4:fuse-stale-refused', f'm4:fuse-sha256={EXPECTED}',
+                      'm4:fuse-detached', 'm4:fuse-exit=0'])
+
+
+def run(opts, work):
+    tree = work / 'guest'
+    stage(tree, opts.guest_busybox, 'reset-init')
+    if opts.guest_virtiofs:
+        install(tree, 'virtiofs.ko', opts.guest_virtiofs)
+    sp.run([os.environ.get('GUEST_CC', 'aarch64-linux-gnu-gcc'), '-std=c11', '-O2', '-static',
+            '-Wall', '-Wextra', '-Werror', HERE / 'reset.c', '-o', tree / 'bin/probe'], check=True)
+    initrd = archive(tree, work / 'guest.cpio')
+    member = opts.out / 'member'
+    common = ['--canonical-member', MEMBER, '--devices', member]
+    sp.run([opts.cli, 'pool', 'create', POOL, *common, '--file-devices', '--member-bytes', '8388608'], check=True, timeout=15)
+    sp.run([opts.cli, 'filesystem', 'create', f'{POOL}/{DATASET}', *common], check=True, timeout=15)
+
+    def status(name):
+        info = sp.check_output([opts.cli, 'pool', 'status', POOL, *common, '--json'], timeout=8)
+        (opts.out / f'{name}.json').write_bytes(info)
+        return json.loads(info)
+
+    initial = status('initial')
+    boot_guest(opts, work, member, initrd, initial, edit=True)
+    tip = status('recovered')
+    # File sync and session shutdown may publish metadata roots. The externally
+    # visible contract pins the recovered tip and checks names and bytes, not
+    # the number of internal publications after takeover, create, and write.
+    if (tip['generation'] < initial['generation'] + 3 or not tip['root_copies_match']
+            or [(d['dataset_id'], d['filesystem_names'], d['filesystem_logical_bytes'])
+                for d in tip['datasets']] != [(DATASET, 1, SIZE)]):
+        raise RuntimeError('unexpected recovered namespace or root history')
+    before = sha(member)
+    boot_guest(opts, work, member, initrd, tip, edit=False)
+    handback(opts, work, member, initial, tip)
+    if sha(member) != before or status('final') != tip:
+        raise RuntimeError('read-only attachments changed the recovered member')
+    inputs = [opts.cli, opts.worker, opts.guest_kernel, opts.guest_busybox,
+              opts.host_kernel, opts.host_busybox]
+    if opts.guest_virtiofs:
+        inputs.append(opts.guest_virtiofs)
+    with (opts.out / 'sha256.txt').open('x') as out:
+        for path in [*inputs, *sorted(opts.out.iterdir())]:
+            if path != opts.out / 'sha256.txt':
+                print(f'{sha(path)}  {path}', file=out)
+    print('virtiofs sync, reset/worker stop, fresh guest read and pinned FUSE reopen passed')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    file = lambda s: Path(s).resolve()
+    for arg in ('cli', 'worker', 'guest_kernel', 'guest_busybox', 'host_kernel', 'host_busybox', 'out'):
+        p.add_argument(arg, type=file)
+    p.add_argument('--guest-virtiofs', type=file, metavar='MODULE', help='matching uncompressed virtiofs module')
+    p.add_argument('--scratch', type=file, default=Path('/dev/shm'), help='work directory parent (not backing media)')
+    opts = p.parse_args()
+    opts.out.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix='tfs-vf.', dir=opts.scratch) as work:
+        run(opts, Path(work))
+
+
+if __name__ == '__main__':
+    main()

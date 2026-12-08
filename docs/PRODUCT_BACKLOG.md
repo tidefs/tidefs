@@ -739,18 +739,20 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
-### M4: package and reset the canonical virtiofs worker
+### M4: virtiofs reset and host FUSE reopen
 
-**Taken — release integration agent:** include the canonical Linux worker
-in the default release package, then check a guest sync/reset and host
-FUSE reopen of the same dataset. This does not claim clustered virtiofs or
-cover the guest block owner.
+The default Nix derivation now builds and installs the canonical virtiofs
+worker (`6ea21238a`). The [reset runner](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
+used a focused build of that worker and the installed `5670024d0` CLI. An
+ARM64 Linux guest synced a new 811-byte file and its parent. After QMP
+reset, the old worker returned both queue positions and exited while
+QEMU was still alive. A fresh worker and guest recovered the exact file.
+Host FUSE refused the old digest, then read the same bytes at the pinned
+recovered root without changing the member. A wrong data oracle failed.
 
-The previous default Nix output contained `tidefsctl` but no virtiofs
-worker. The default derivation now builds the worker with `canonical-lookup`
-and requires it in `bin` at install. Nix evaluation and the focused worker
-build with the repository toolchain passed. The full pinned build and the
-guest reset/FUSE reopen still need to run; no mounted release claim yet.
+The reset QEMU cannot restart virtiofs on its stopped connection; the
+runner uses a fresh QEMU and worker. It does not inject a late completion,
+check clustered backing, or substitute for the full pinned package run.
 
 ### M4: recover one canonical volume across guest reset
 

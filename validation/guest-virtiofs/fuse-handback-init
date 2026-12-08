@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "m4:fuse-exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tfs-vf-handback ]
+$bb mount -t ext4 -o ro,noload /dev/vda /work
+read -r diskhash expected gen old tip < /expected
+f=/work/member
+before=$($bb sha256sum "$f")
+[ "${before%% *}" = "$diskhash" ]
+set -- pool mount 11111111111111111111111111111111 /mnt --canonical-member 12121212121212121212121212121212 --filesystem 13131313131313131313131313131313 --read-only --minimum-generation "$gen" --devices "$f"
+if tidefsctl "$@" --expected-root-digest "$old" >/bad 2>&1; then echo 'm4:fuse-stale-accepted'; exit 3; fi
+$bb cat /bad
+$bb grep -Fq 'RootDigestMismatch' /bad
+if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 4; fi
+echo 'm4:fuse-stale-refused'
+tidefsctl "$@" --expected-root-digest "$tip" >/fuse 2>&1 & fs=$!
+for n in $($bb seq 1 200); do
+    if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then break; fi
+    if ! kill -0 "$fs"; then $bb cat /fuse; exit 5; fi
+    $bb sleep 0.05
+done
+$bb cat /fuse
+$bb grep ' /mnt .* - fuse' /proc/self/mountinfo
+[ "$($bb ls -1 /mnt)" = fresh ]
+[ "$($bb stat -c %s /mnt/fresh)" = 811 ]
+result=$($bb sha256sum /mnt/fresh)
+echo "m4:fuse-sha256=${result%% *}"
+[ "${result%% *}" = "$expected" ]
+$bb umount /mnt
+wait "$fs"
+[ "$($bb sha256sum "$f")" = "$before" ]
+$bb umount /work
+echo 'm4:fuse-detached'

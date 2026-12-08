@@ -214,3 +214,29 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 While the guest holds the writer lock, a host `tidefsctl pool mount --canonical-edit` must fail with `MemberBusy`. The guest then creates `fresh`, writes 811 bytes, syncs the file and parent directory, closes its descriptors, and unmounts. Using the released generation as its floor, both read-only and edit mounts first try the pre-guest digest: each must get `RootDigestMismatch` and leave the member byte-for-byte unchanged. A read-only mount with the released digest must read the same inode and bytes, reject a write-open, and exclude a competing host editor. After it unmounts without changing the member, the host editor must still be able to take over using that same digest. The host updates that inode, syncs it, renames it to `from-host`, syncs the parent, and unmounts. A fresh reader checks the name, inode, all bytes, and both neighboring files on the same member. This is a sequential handoff, not concurrent write sharing.
+
+## Guest reset and host FUSE reopen
+
+Use an x86-64 Linux host with KVM and QEMU for x86-64 and ARM64. Supply an
+ARM64 guest kernel and static BusyBox as above, plus an x86-64 kernel with
+FUSE, ext4 and virtio-block built in and an x86-64 static BusyBox. The runner
+also needs Python 3.11 or later, `cpio`, `gzip`, `mkfs.ext4`, `readelf`, and an
+ARM64 cross-compiler with static libc. Keep the output directory on an
+admitted filesystem such as ext4; the default scratch directory is `/dev/shm`.
+
+```sh
+python3 validation/guest-virtiofs/reset.py \
+  "$package/bin/tidefsctl" "$package/bin/tidefs-virtiofs-worker" \
+  "$arm64_kernel" "$arm64_busybox" "$host_kernel" "$host_busybox" \
+  "$new_output_dir" --guest-virtiofs "$arm64_virtiofs_module"
+```
+
+Omit `--guest-virtiofs` if the ARM64 kernel has built-in virtiofs. The guest
+creates a file and syncs it and its parent directory before the runner
+resets QEMU. The reset case requires both the QMP acknowledgment and Linux
+reboot, and the old worker must exit with final queue positions while QEMU
+is still alive. QEMU 8.2.2 cannot restart virtiofs on the stopped connection;
+the runner starts a fresh worker and QEMU, not a reconnect. The new guest
+and a separate Linux host FUSE mount must both return the expected bytes.
+FUSE must also refuse the pre-reset root digest and leave the member
+unchanged when it unmounts. No post-stop callback is injected by this test.
