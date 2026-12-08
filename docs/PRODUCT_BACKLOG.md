@@ -482,6 +482,11 @@ guarded flush. The file and volume reopened byte-for-byte. The general
 fallback and failures still withdraw views; placement, receipt selection,
 and standalone ublk are unchanged.
 
+**Taken — clean directory sync and cold FUSE reads (snajpagent):** keep
+admitted views after a mounted directory `fsync` that finds no pending
+work. Preserve the existing fences and withdraw before the dirty path.
+Check an exact cold child read during a later unrelated member sync.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
