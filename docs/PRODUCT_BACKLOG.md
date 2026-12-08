@@ -739,6 +739,12 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### M4: hold a virtiofs completion across guest reset
+
+**Taken — release integration agent:** use a real mounted virtiofs guest to
+hold one canonical write while QEMU requests queue stop. Verify drain and
+that the following attachment cannot observe an old completion.
+
 ### M4: virtiofs reset and host FUSE reopen
 
 The default Nix derivation now builds and installs the canonical virtiofs
