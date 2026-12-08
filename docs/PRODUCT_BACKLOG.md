@@ -5256,6 +5256,13 @@ fresh-majority check, not why the voter confirmations failed, and not the
 cause of the earlier source-side EOF. Console archive SHA-256
 `68abe556553ff952dd8ece7387a3fdd19ff831f77f294a38fa42a5610e9075c0`.
 
+**Taken — session nine (within #2719):** keep the canonical ublk reader
+attached when the next fragment's voter pair lookup is interrupted after
+a definite receive completion. Refuse the whole block and require fresh
+authorization on the next read. Cover the cut between the two fragments
+on the installed RXE carrier. Keep uncertain posts and drain behavior
+unchanged; no source or cache policy changes.
+
 `4d332f46b` landed the shared voter recheck. The clean default Nix install
 at test pin `5cb39a769` (same recheck patch before rebase; CLI SHA-256
 `9a095c147ac79cf301a306f74d694fcd556765e7f4160f4081d7ad7e4d526364`)
