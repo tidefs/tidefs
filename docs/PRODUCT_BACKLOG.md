@@ -2264,11 +2264,20 @@ end-to-end clean checkpoint that actually folds the last window.
 
 ### M3/M7: attribute native replayable backing flushes
 
-**Taken — release integration agent:** account for backing requests on
-`/dev/tidefs` during the same 48 synchronized indexed overwrites, separating
-the intent pair, window seal and standalone barriers. Scope: native
-replayable block and `validation/ublk-to-native`; no changes to other
-writers or to the required lower error reporting.
+Landed the `native-replay-trace` fixture in `144ea15ad`. On the
+same 48 synchronized indexed overwrites, ftrace recorded 48 intent-pair
+barriers, one window seal, 48 block flushes during the writes, and the final
+block `fdatasync`. The 98 ext4 sync calls produced 123 backing flushes,
+matching diskstats: 72 in intent intervals (24 journal commits), two in the
+seal interval (one commit), and one per block flush with no journal commit.
+The append-only control also reconciled (241 backing flushes). Both arms
+verified all sectors and holes. This uses the tested development binaries
+on Linux 7.0.0-44 KVM, archive `834f21808`; traced time is not throughput.
+
+The standalone barrier is not redundant by contract: it must still surface
+lower errors. Check whether intent intervals can avoid journal transactions
+without removing a barrier or changing selection. Keep the final window's
+real clean checkpoint distinct from a lower filesystem sync.
 
 ### M5: integrate clustered vhost-user-blk on master
 
