@@ -1371,11 +1371,19 @@ pub fn issue_del_dev(
         return Ok(outcome);
     }
     let spec = build_del_dev_spec(input)?;
+    submit_del_dev(fd, input, spec.request_raw)
+}
+
+fn submit_del_dev(
+    fd: BorrowedFd<'_>,
+    input: UblkControlDelDevInput,
+    request_raw: u32,
+) -> Result<UblkControlDelDevOutcome, UblkControlDelDevError> {
     let mut ring = IoUring::<squeue::Entry128, cqueue::Entry>::builder()
         .build(UBLK_CONTROL_DEL_DEV_RING_ENTRIES)
         .map_err(map_del_dev_io_uring_setup_error)?;
     let command = build_del_dev_ctrl_cmd(input)?;
-    let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), spec.request_raw)
+    let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), request_raw)
         .cmd(encode_del_dev_cmd80(command))
         .build()
         .user_data(UBLK_CONTROL_DEL_DEV_USER_DATA);
