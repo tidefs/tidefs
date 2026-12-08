@@ -1766,6 +1766,38 @@ fn unlink_last_link_after_fallocate_releases_reserved_space() {
 }
 
 #[test]
+fn sparse_reservation_counter_tracks_split_across_commit_and_reopen() {
+    let root = temp_root("sparse-reservation-counter-split");
+    let path = "/file";
+    {
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
+        fs.create_file(path, 0o600).expect("create file");
+        fs.fallocate_file(path, 0, 3).expect("reserve first three bytes");
+        for offset in [4, 6, 8, 10, 12] {
+            fs.write_file(path, offset, &[0x41]).expect("write separated byte");
+        }
+        fs.fsync_all().expect("commit six initial extents");
+        assert_eq!(fs.space_counters().reserved_bytes, 3);
+        fs.write_file(path, 1, &[0x42]).expect("convert reservation middle");
+        fs.fsync_all().expect("commit split reservation");
+        assert_eq!(fs.space_counters().logical_used_bytes, 6);
+        assert_eq!(fs.space_counters().reserved_bytes, 2);
+    }
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("reopen fs");
+    assert_eq!(fs.space_counters().reserved_bytes, 2);
+    let expected = vec![0, 0x42, 0, 0, 0x41, 0, 0x41, 0, 0x41, 0, 0x41, 0, 0x41];
+    assert_eq!(fs.read_file(path).expect("replayed bytes"), expected);
+    fs.punch_hole(path, 0, 3).expect("release the split reservation");
+    fs.fsync_all().expect("commit exact release without counter underflow");
+    assert_eq!(fs.space_counters().reserved_bytes, 0);
+    assert_eq!(fs.space_counters().logical_used_bytes, 5);
+    let mut expected = expected;
+    expected[1] = 0;
+    assert_eq!(fs.read_file(path).expect("surviving bytes"), expected);
+    cleanup(&root);
+}
+
+#[test]
 fn overwrites_do_not_grow_committed_logical_space() {
     let root = temp_root("overwrite-committed-logical-space");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");

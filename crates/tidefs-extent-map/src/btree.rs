@@ -27,6 +27,25 @@ use tidefs_types_extent_map_core::{
 const MAX_LEAF: usize = EXTENT_MAP_LEAF_ENTRIES_ESTIMATE; // 45
 const MAX_INTERNAL: usize = EXTENT_MAP_LEAF_ENTRIES_ESTIMATE; // 45
 
+pub(crate) fn edit_intersecting_tree(
+    tree: &mut BPlusTree<u64, ExtentMapEntryV2, MAX_LEAF, MAX_INTERNAL>,
+    start: u64,
+    end: u64,
+    mut edit: impl FnMut(&mut ExtentMapEntryV2),
+) {
+    if let Some((&key, entry)) = tree.floor_entry(&start) {
+        if key < start && start < entry.end_offset() {
+            tree.update(&key, &mut edit);
+        }
+    }
+    // Collect only the affected keys; updating their values does not change
+    // the range or require rebuilding the tree.
+    let keys: Vec<_> = tree.range_scan(start..end).map(|(&key, _)| key).collect();
+    for key in keys {
+        tree.update(&key, &mut edit);
+    }
+}
+
 /// V2 B-tree extent map engine, backed by [`tidefs_btree::BPlusTree`].
 #[derive(Clone, Debug)]
 pub struct BTreeExtentMap {
@@ -55,6 +74,15 @@ impl BTreeExtentMap {
 
     pub(crate) fn ordered_entries(&self) -> impl Iterator<Item = &ExtentMapEntryV2> {
         self.tree.range_scan(..).map(|(_, entry)| entry)
+    }
+
+    pub(crate) fn edit_intersecting(
+        &mut self,
+        start: u64,
+        end: u64,
+        edit: impl FnMut(&mut ExtentMapEntryV2),
+    ) {
+        edit_intersecting_tree(&mut self.tree, start, end, edit);
     }
 
     fn push_clipped_overlap(

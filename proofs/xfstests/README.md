@@ -53,7 +53,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **65 rows to observation models** and leaves **1,825 unmapped**.
+The TSV maps **66 rows to partial models** and leaves **1,824 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1485,3 +1485,32 @@ block write/read control confirmed that the mapper acknowledged but dropped
 writes before running the fault scenario. The custom mapper was not the
 pinned runner's scratch carrier. Full pinned-row verdicts, real power-loss
 qualification, and native K7 remain open.
+
+
+## Sparse extent accounting under mixed I/O: generic/075
+
+`ExtentAccounting.v` models holes, unwritten reservations, pending data,
+and materialized data. An admitted range edit changes the counters by
+exactly the difference in charges; a refused edit changes neither the
+extent view nor the counters. Finalizing accepted data changes no charge.
+The model also shows how charging for a silently dropped split can cause
+a later release to underflow the reservation counter. It does not model
+physical allocation, the kernel page cache, or all `fsx` operations.
+
+The pinned `fsx` helper reproduced `msync` returning `EIO` on writeback
+FUSE at `tidefs@c1c2cca`; the same saved operations passed on ext4. The
+live allocator silently hit its six-entry inline limit, so an accepted
+write could consume a reservation in the counters but leave it unwritten
+in the extent map. The allocator now uses the same polymorphic extent
+map as commit and reopen. A middle overwrite can promote an inline map
+even when only one new entry is requested and two fragments survive.
+
+On the fixed implementation, the saved replay and fixed-seed 1,000- and
+10,000-operation writeback runs passed. The writeback runs used `-X` to
+compare the entire byte image after every operation. Strict FUSE passed
+both counts with `-R -W`; those runs omit mapped I/O and check the helper's
+reads and EOF rather than using `-X`. A separate mounted split-and-punch
+companion on both profiles verified exact bytes, EOF, and inode identity
+after each of two owner kills and reopens. The mounted companions do not
+qualify the full pinned row, including its optional preallocation runs,
+native K7, or real power-loss recovery.

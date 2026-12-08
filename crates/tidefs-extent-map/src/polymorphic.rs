@@ -116,6 +116,40 @@ impl PolymorphicExtentMap {
         }
     }
 
+    pub(crate) fn for_each_entry(&self, mut visit: impl FnMut(&ExtentMapEntryV2)) {
+        match self.active {
+            ExtentMapRepr::Inline => self.inline.entries.iter().for_each(visit),
+            ExtentMapRepr::BTree => self.btree.ordered_entries().for_each(visit),
+            ExtentMapRepr::MultiLevel => self.multi_level.ordered_entries().for_each(&mut visit),
+        }
+    }
+
+    // Only lifecycle metadata may change. In particular the range, key and
+    // allocated-byte charge of each entry must remain stable.
+    pub(crate) fn edit_intersecting(
+        &mut self,
+        offset: u64,
+        length: u64,
+        mut edit: impl FnMut(&mut ExtentMapEntryV2),
+    ) -> Result<(), ExtentMapError> {
+        let end = offset.checked_add(length).ok_or(ExtentMapError::InvalidRange)?;
+        if length == 0 {
+            return Ok(());
+        }
+        match self.active {
+            ExtentMapRepr::Inline => {
+                for entry in &mut self.inline.entries {
+                    if entry.intersects(offset, length) {
+                        edit(entry);
+                    }
+                }
+            }
+            ExtentMapRepr::BTree => self.btree.edit_intersecting(offset, end, edit),
+            ExtentMapRepr::MultiLevel => self.multi_level.edit_intersecting(offset, end, edit),
+        }
+        Ok(())
+    }
+
     /// Collect all entries from the active representation.
     fn collect_entries(&self) -> Vec<ExtentMapEntryV2> {
         match self.active {
@@ -496,9 +530,16 @@ impl ExtentMapOps for PolymorphicExtentMap {
         }
 
         match self.active {
-            ExtentMapRepr::Inline => {
-                self.inline.insert_extent(entries)?;
-            }
+            ExtentMapRepr::Inline => match self.inline.insert_extent(entries) {
+                // Replacing a subrange can leave a fragment on each side.
+                // The inline insertion is atomic even when that split exceeds
+                // the conservative pre-check above.
+                Err(ExtentMapError::MapFull) => {
+                    self.maybe_promote_before_insert(entries)?;
+                    self.btree.insert_extent(entries)?;
+                }
+                result => result?,
+            },
             ExtentMapRepr::BTree => {
                 self.btree.insert_extent(entries)?;
             }

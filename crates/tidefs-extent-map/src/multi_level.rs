@@ -66,6 +66,15 @@ impl MultiLevelBTreeExtentMap {
         self.tree.range_scan(..).map(|(_, entry)| entry)
     }
 
+    pub(crate) fn edit_intersecting(
+        &mut self,
+        start: u64,
+        end: u64,
+        edit: impl FnMut(&mut ExtentMapEntryV2),
+    ) {
+        crate::btree::edit_intersecting_tree(&mut self.tree, start, end, edit);
+    }
+
     fn push_clipped_overlap(
         result: &mut Vec<ExtentMapEntryV2>,
         entry: &ExtentMapEntryV2,

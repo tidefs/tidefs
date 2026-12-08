@@ -42,6 +42,7 @@ cp "$src/XattrRestore.v" "$src/check_xattr_restore.ml" "$work/"
 cp "$src/ShiftRoundtrip.v" "$src/check_shift_roundtrip.ml" "$work/"
 cp "$src/NestedReplay.v" "$src/check_nested_replay.ml" "$work/"
 cp "$src/MountControl.v" "$src/check_mount_control.ml" "$src/AppendReserve.v" "$src/check_append_reserve.ml" "$src/XattrDirsync.v" "$src/check_xattr_dirsync.ml" "$work/"
+cp "$src/ExtentAccounting.v" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -78,7 +79,8 @@ rocq c -q NestedReplay.v
 rocq c -q MountControl.v
 rocq c -q AppendReserve.v
 rocq c -q XattrDirsync.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q ExtentAccounting.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 ocamlopt -o check-mmap-image mmap_image.mli mmap_image.ml check_mmap_image.ml

@@ -4,7 +4,7 @@
 //! `ExtentAllocator` manages physical extent allocation for the local
 //! filesystem write path. Each `allocate_extent` call picks a physical
 //! range, records the logical-to-physical mapping in a per-inode
-//! [`InlineExtentMap`], and returns an [`ExtentId`].
+//! [`PolymorphicExtentMap`], and returns an [`ExtentId`].
 //!
 //! The block allocator reference is a simplified counter-based model for
 //! Phase 1; it will be replaced by `tidefs_spacemap_allocator` integration
@@ -21,7 +21,7 @@ use tidefs_types_extent_map_core::{
 #[cfg(any(feature = "data-policy", test))]
 use tidefs_shard_group::{ExtentScan, IngestExtent, ReplicaLifecycle};
 
-use crate::{split_into_recordsize_chunks, InlineExtentMap, RecordsizePolicy};
+use crate::{split_into_recordsize_chunks, PolymorphicExtentMap, RecordsizePolicy};
 
 /// Errors returned by the extent allocator.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,7 +61,7 @@ impl From<ExtentMapError> for ExtentAllocError {
 
 /// Phase-1 extent allocator with a simple counter-based block allocator.
 ///
-/// Manages per-inode [`InlineExtentMap`] instances, assigning monotonically
+/// Manages per-inode [`PolymorphicExtentMap`] instances, assigning monotonically
 /// increasing [`LocatorId`] and [`ExtentId`] values to each allocated extent.
 ///
 /// When the spacemap allocator integration lands, the `next_locator` counter
@@ -69,7 +69,7 @@ impl From<ExtentMapError> for ExtentAllocError {
 #[derive(Clone, Debug)]
 pub struct ExtentAllocator {
     /// Per-inode (keyed by inode number) extent maps.
-    maps: BTreeMap<u64, InlineExtentMap>,
+    maps: BTreeMap<u64, PolymorphicExtentMap>,
     /// Monotonically increasing extent id counter.
     next_extent_id: u64,
     /// Monotonically increasing locator id counter (physical address).
@@ -124,7 +124,7 @@ impl ExtentAllocator {
             ));
         }
 
-        let mut map = InlineExtentMap::new();
+        let mut map = PolymorphicExtentMap::new();
         map.insert_extent(entries)?;
 
         let mut next_locator = self.next_locator;
@@ -287,25 +287,15 @@ impl ExtentAllocator {
             .get_mut(&inode)
             .ok_or(ExtentAllocError::ExtentNotFound)?;
 
-        let candidates: Vec<usize> = map
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                e.is_pending_data()
-                    && e.logical_offset < logical_offset + length
-                    && e.end_offset() > logical_offset
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        if candidates.is_empty() {
+        let mut count = 0;
+        map.edit_intersecting(logical_offset, length, |entry| {
+            if entry.is_pending_data() {
+                entry.finalize_data(checksum, birth_commit_group);
+                count += 1;
+            }
+        })?;
+        if count == 0 {
             return Err(ExtentAllocError::ExtentNotFound);
-        }
-
-        let count = candidates.len();
-        for idx in candidates {
-            map.entries[idx].finalize_data(checksum, birth_commit_group);
         }
 
         Ok(count)
@@ -401,13 +391,13 @@ impl ExtentAllocator {
     /// Return total number of extents across all inodes.
     #[must_use]
     pub fn total_extents(&self) -> usize {
-        self.maps.values().map(|m| m.entries.len()).sum()
+        self.maps.values().map(|m| m.entry_count() as usize).sum()
     }
 
     /// Check whether a given inode has any extents.
     #[must_use]
     pub fn has_extents(&self, inode: u64) -> bool {
-        self.maps.get(&inode).is_some_and(|m| !m.entries.is_empty())
+        self.maps.get(&inode).is_some_and(|m| m.entry_count() != 0)
     }
 
     /// Return all extents currently in the INGEST lifecycle state
@@ -421,13 +411,13 @@ impl ExtentAllocator {
     pub fn ingest_candidates(&self) -> Vec<(u64, ExtentMapEntryV2)> {
         let mut candidates = Vec::new();
         for (&inode, map) in self.maps.iter() {
-            for entry in map.entries.iter() {
+            map.for_each_entry(|entry| {
                 if (entry.is_data() || entry.is_pending_data())
                     && entry.lifecycle_state() == ExtentLifecycleState::Ingest
                 {
                     candidates.push((inode, entry.clone()));
                 }
-            }
+            });
         }
         candidates
     }
@@ -444,15 +434,14 @@ impl ExtentAllocator {
             None => return 0,
         };
         let mut count = 0;
-        for entry in map.entries.iter_mut() {
+        let _ = map.edit_intersecting(offset, length, |entry| {
             if (entry.is_data() || entry.is_pending_data())
                 && entry.lifecycle_state() == ExtentLifecycleState::Ingest
-                && entry.intersects(offset, length)
             {
                 entry.set_base_complete();
                 count += 1;
             }
-        }
+        });
         count
     }
 
@@ -462,7 +451,7 @@ impl ExtentAllocator {
     pub fn ingest_summary(&self) -> IngestSummary {
         let mut s = IngestSummary::default();
         for map in self.maps.values() {
-            for entry in map.entries.iter() {
+            map.for_each_entry(|entry| {
                 s.total_extents = s.total_extents.saturating_add(1);
                 s.total_bytes = s.total_bytes.saturating_add(entry.length);
                 match entry.lifecycle_state() {
@@ -478,7 +467,7 @@ impl ExtentAllocator {
                     }
                     ExtentLifecycleState::Freed => {}
                 }
-            }
+            });
         }
         s
     }
@@ -568,6 +557,60 @@ mod tests {
         assert_eq!(entries[0].length, 4096);
         assert_eq!(entries[0].locator_id, LocatorId(1));
         assert!(entries[0].is_pending_data());
+    }
+
+    #[test]
+    fn inline_middle_overwrite_promotes_for_both_surviving_fragments() {
+        let mut allocator = ExtentAllocator::new();
+        allocator.allocate_extent(1, 0, 3, None).unwrap();
+        allocator.finalize_data_extent(1, 0, 3, [1; 32], 1).unwrap();
+        for offset in [4, 6, 8, 10] {
+            allocator.allocate_extent(1, offset, 1, None).unwrap();
+        }
+        assert_eq!(allocator.total_extents(), 5);
+        allocator.allocate_extent(1, 1, 1, None).unwrap();
+        assert_eq!(allocator.finalize_data_extent(1, 1, 1, [2; 32], 2), Ok(1));
+        let entries = allocator.lookup_extents(1, 0, 3);
+        assert_eq!(allocator.total_extents(), 7);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.logical_offset, e.length, e.checksum[0]))
+                .collect::<Vec<_>>(),
+            [(0, 1, 1), (1, 1, 2), (2, 1, 1)]
+        );
+    }
+
+    #[test]
+    fn reservation_split_survives_fragmented_allocation_and_restore() {
+        let mut allocator = ExtentAllocator::new();
+        allocator
+            .allocate_unwritten_extent(1, 0, 3, None, 1)
+            .unwrap();
+        for offset in [4, 6, 8, 10, 12] {
+            allocator.allocate_extent(1, offset, 1, None).unwrap();
+            assert_eq!(
+                allocator.finalize_data_extent(1, offset, 1, [1; 32], 2),
+                Ok(1)
+            );
+        }
+        allocator.allocate_extent(1, 1, 1, None).unwrap();
+        assert_eq!(allocator.finalize_data_extent(1, 1, 1, [2; 32], 3), Ok(1));
+        let entries = allocator.lookup_extents(1, 0, 13);
+        assert_eq!(entries.len(), 8);
+        assert!(entries[0].is_unwritten());
+        assert!(entries[1].is_data());
+        assert_eq!(entries[1].checksum, [2; 32]);
+        assert!(entries[2].is_unwritten());
+        assert_eq!(entries[2].logical_offset, 2);
+        assert_eq!(entries[0].length, 1);
+        assert_eq!(entries[2].length, 1);
+
+        let mut reopened = ExtentAllocator::new();
+        reopened.restore_inode_extents(1, &entries).unwrap();
+        assert_eq!(reopened.lookup_extents(1, 0, 13), entries);
+        reopened.free_extent(1, 0, 3).unwrap();
+        assert_eq!(reopened.lookup_extents(1, 0, 13), entries[3..]);
     }
 
     #[test]
