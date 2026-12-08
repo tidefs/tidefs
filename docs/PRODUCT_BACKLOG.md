@@ -817,6 +817,11 @@ The returned label verifies without a serialize-and-decode round trip.
 The previously failing checksum test and the corruption refusal both pass.
 The on-disk encoding and checksum verification rules are unchanged.
 
+**Taken — adaptive storage, raw Store preflight handles:** retain the same
+opened regular-file member handles across ordinary writable receipt preflight
+and Store activation. Keep both scans and all existing validation. Do not
+change mount label admission, access checks, export, or rebuild.
+
 **One redundant label selection.** Import and administrative label
 updates derive copy offsets and roster entries from the same reading of
 the redundant labels. Partial backup staging still selects the predecessor;
