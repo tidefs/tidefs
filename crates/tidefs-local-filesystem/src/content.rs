@@ -2391,19 +2391,36 @@ pub(crate) struct PreparedNewFile {
 impl PreparedNewFile {
     pub(crate) fn encode(
         record: &InodeRecord,
-        bytes: &[u8],
+        start: u64,
+        mut bytes: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Self> {
         let chunk_size = content_chunk_size() as usize;
         let mut batch = Vec::new();
         let mut descriptors = Vec::new();
-        for (index, chunk) in bytes.chunks(chunk_size).enumerate() {
+        let mut add = |index, chunk: &[u8]| -> Result<()> {
             if let Some((payload, descriptor)) =
-                prepare_complete_sparse_chunk(record, index as u64, chunk, policy)?
+                prepare_complete_sparse_chunk(record, index, chunk, policy)?
             {
                 batch.push(payload);
                 descriptors.push(descriptor);
             }
+            Ok(())
+        };
+        // Omit full leading holes. Only an unaligned first chunk needs
+        // scratch bytes; the remaining input is borrowed.
+        let mut index = start / chunk_size as u64;
+        let prefix = (start % chunk_size as u64) as usize;
+        if prefix != 0 {
+            let count = bytes.len().min(chunk_size - prefix);
+            let mut first = vec![0; prefix + count];
+            first[prefix..].copy_from_slice(&bytes[..count]);
+            add(index, &first)?;
+            index += 1;
+            bytes = &bytes[count..];
+        }
+        for (index, chunk) in (index..).zip(bytes.chunks(chunk_size)) {
+            add(index, chunk)?;
         }
         Ok(Self { batch, descriptors })
     }

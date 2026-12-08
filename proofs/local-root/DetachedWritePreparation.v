@@ -93,3 +93,16 @@ Proof.
   - apply Nat.eqb_refl.
   - apply Nat.eqb_neq. intro E. rewrite <- E in H. exact (Nat.lt_irrefl _ H).
 Qed.
+
+(* A single dirty extent in a new file supplies its covered bytes. The
+   unwritten prefix of an empty predecessor is not copied from the device. *)
+Definition sparse_byte (start : nat) (write : nat -> nat) (offset : nat) :=
+  if offset <? start then 0 else write (offset - start).
+
+Theorem sparse_prefix_is_zero start write offset :
+  offset < start -> sparse_byte start write offset = 0.
+Proof. intro H. apply Nat.ltb_lt in H. unfold sparse_byte. now rewrite H. Qed.
+
+Theorem sparse_payload_uses_captured_bytes start write offset :
+  start <= offset -> sparse_byte start write offset = write (offset - start).
+Proof. intro H. apply Nat.ltb_ge in H. unfold sparse_byte. now rewrite H. Qed.

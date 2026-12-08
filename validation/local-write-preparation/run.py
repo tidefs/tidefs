@@ -14,6 +14,7 @@ import time
 
 
 CHILD = hashlib.shake_256(b"child complete dirty image").digest(384 << 10)
+SPARSE_START = 160 << 10
 ROOT = hashlib.shake_256(b"root must cross its durability boundary").digest(4096)
 NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
 EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").digest(len(CHILD))
@@ -21,12 +22,14 @@ LATER = hashlib.shake_256(b"an attached close arriving after an older waiter").d
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER}
 
 
-def actor(kind, path, child_sync):
+def actor(kind, path, child_sync, sparse):
     flags = os.O_WRONLY
     if kind in NEW_FILES:
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
-    if kind in NEW_FILES:
+    if kind == "child" and sparse:
+        assert os.pwrite(fd, CHILD[SPARSE_START:], SPARSE_START) == len(CHILD) - SPARSE_START
+    elif kind in NEW_FILES:
         assert os.write(fd, NEW_FILES[kind]) == len(NEW_FILES[kind])
     print("ready", flush=True)
     assert sys.stdin.buffer.read(1) == b"g"
@@ -46,7 +49,7 @@ def actor(kind, path, child_sync):
     print("done", flush=True)
 
 
-def scenario(cli, work, mode, child_sync):
+def scenario(cli, work, mode, child_sync, sparse):
     with tempfile.TemporaryDirectory(prefix="tidefs-preparation-", dir=work) as row:
         row = Path(row)
         mnt = row / "mnt"
@@ -91,7 +94,7 @@ def scenario(cli, work, mode, child_sync):
             raise AssertionError((phase, (row / f"{phase}.log").read_text()))
 
         def start(kind, path):
-            return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync],
+            return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync, str(int(sparse))],
                             stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
 
         def expect(process, token, timeout=8):
@@ -229,7 +232,13 @@ def scenario(cli, work, mode, child_sync):
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
-            assert child_path.read_bytes() == CHILD
+            if sparse:
+                with child_path.open("rb", buffering=0) as f:
+                    assert f.read() == bytes(SPARSE_START) + CHILD[SPARSE_START:]
+                    assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 0
+                    assert 128 << 10 <= os.lseek(f.fileno(), 0, os.SEEK_DATA) <= SPARSE_START
+            else:
+                assert child_path.read_bytes() == CHILD
             assert root_path.read_bytes() == (NEW_ROOT if dual else ROOT)
             if extra:
                 assert extra_path.read_bytes() == EXTRA
@@ -252,7 +261,7 @@ def scenario(cli, work, mode, child_sync):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3], sys.argv[4])
+        actor(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1")
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
@@ -260,7 +269,8 @@ if __name__ == "__main__":
         parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap",
                                              "fifo-baseline", "fifo-ordered"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
+        parser.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         args = parser.parse_args()
-        if args.child_sync != "close" and args.mode not in ("plain", "serial", "overlap"):
-            parser.error("--child-sync applies to plain, serial, and overlap")
-        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.child_sync)
+        if (args.child_sync != "close" or args.sparse) and args.mode not in ("plain", "serial", "overlap"):
+            parser.error("--child-sync and --sparse apply to plain, serial, and overlap")
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.child_sync, args.sparse)

@@ -2439,6 +2439,7 @@ impl SharedPoolOwnerGuard<'_> {
 struct NewFileImage {
     base_version: u64,
     record: InodeRecord,
+    start: u64,
     bytes: Arc<Vec<u8>>,
     policy: ContentCompressionPolicy,
 }
@@ -2727,7 +2728,7 @@ impl SharedPoolDatasetOwner {
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
         let mut owner = self.lock_selected();
-        if owner.new_file_image_len(inode).is_none() {
+        if owner.new_file_image_size(inode).is_none() {
             return self.scoped_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
         }
         // Keep one bounded image for the primary and one for any attached
@@ -2749,7 +2750,7 @@ impl SharedPoolDatasetOwner {
             return self.scoped_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
         };
         drop(owner);
-        let prepared = PreparedNewFile::encode(&image.record, &image.bytes, &image.policy);
+        let prepared = PreparedNewFile::encode(&image.record, image.start, &image.bytes, &image.policy);
         self.scoped_file_change(false, |owner| {
             let prepared = if owner.new_file_image_is_current(inode, &image) {
                 Some(prepared?)
@@ -10927,7 +10928,7 @@ impl PoolDatasetOwner {
         !self.filesystem.dedup_enabled && !cfg!(feature = "policy-observation")
     }
 
-    fn new_file_image_len(&self, inode: InodeId) -> Option<usize> {
+    fn new_file_image_size(&self, inode: InodeId) -> Option<u64> {
         if !self.can_prepare_new_file() {
             return None;
         }
@@ -10941,16 +10942,18 @@ impl PoolDatasetOwner {
         {
             return None;
         }
-        let len = record.size as usize;
-        self.filesystem.write_buffers.get(&inode)?.has_complete_image(len).then_some(len)
+        self.filesystem.write_buffers.get(&inode)?.single_extent_ending_at(record.size)?;
+        Some(record.size)
     }
 
     fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
-        let len = self.new_file_image_len(inode)?;
+        let size = self.new_file_image_size(inode)?;
+        let (start, bytes) = self.filesystem.write_buffers.get_mut(&inode)?.pin_single_extent(size)?;
         Some(NewFileImage {
             base_version: self.filesystem.buffered_write_base_records.get(&inode)?.data_version,
             record: self.filesystem.state.inodes.get(&inode)?.clone(),
-            bytes: self.filesystem.write_buffers.get_mut(&inode)?.pin_complete(len)?,
+            start,
+            bytes,
             policy: self.filesystem.content_compression_policy.clone(),
         })
     }
@@ -10965,7 +10968,7 @@ impl PoolDatasetOwner {
                     && record.size == image.record.size
             })
             && self.filesystem.write_buffers.get(&inode)
-                .is_some_and(|buffer| buffer.still_pins(&image.bytes))
+                .is_some_and(|buffer| buffer.still_pins(image.start, &image.bytes))
     }
 
     fn materialize_write_buffer(

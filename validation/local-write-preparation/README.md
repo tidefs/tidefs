@@ -29,6 +29,11 @@ reports the sync reply separately, and the fixture does not let it close
 until that reply is checked. In `overlap`, the root must sync before the
 held child sync can reply, and both files must still match after reopen.
 
+Add `--sparse` to `serial`, `overlap` or `plain` to write the child file at
+offset 160 KiB rather than zero. After reopening, the fixture checks the
+zero prefix, the exact nonzero data and the leading hole via `SEEK_HOLE` and
+`SEEK_DATA`.
+
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
 second encoder holds the owner; on the candidate `pool status` still reports
