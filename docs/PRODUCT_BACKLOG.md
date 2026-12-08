@@ -744,14 +744,25 @@ payloads and receipts for rollback took under 2 ms in every profiled
 20 MiB run. The write and append timings include any flushes within those
 calls. The diagnostic build does not qualify a speedup or a worker change.
 
-**Taken — mounted evacuation receipt-flush eligibility (snajpagent):**
-measure whether an actual survivor receipt append satisfies the existing
-store predicate for covering the explicit strict barrier. Keep the
-barrier and all removal decisions unchanged in this measurement.
+A diagnostic build (`tidefs/tidefs@b902ff679`) checked the existing
+store predicate after each successful receipt append without skipping any
+barriers. In four successful removals with member 0 as the survivor,
+248 of 250 appends met the predicate. The two refusals still needed
+raw-window work. All four runs reopened on the survivor with exact bytes
+and passed Pool and snapshot scrub. This measures eligibility, not a
+speedup or crash recovery after reusing a flush.
 
-Investigate reusing an exact, successful receipt append flush for this
-single-survivor path only if that flush covers all pending authority work
-that the explicit barrier would persist. The final survivor barrier,
+Reversing the same fixture exposed a separate correctness issue. In five
+runs that tried to retire member 0, the owner reported two failed objects
+and refused to detach it. The refusal occurred with the diagnostic probe
+both on and off. The owner reported that the target remained attached and
+allocation-fenced and that it had not committed a reduced topology.
+Identify the failed objects and verify cold recovery before claiming
+removal support in both directions.
+
+Keep the explicit barriers. A candidate may reuse an exact receipt append
+flush only when the store has no pending work for the strict barrier and
+must still qualify failure and cold recovery. The final survivor barrier,
 predecessor recovery, manifest reconciliation, and detach order remain
 required. The absent-object append batch does not authorize replacing
 existing receipts during removal. Named-volume retirement and standalone
