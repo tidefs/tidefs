@@ -1560,6 +1560,27 @@ fn stop_active_block_exports(block_export: &SharedBlockExport) {
     }
 }
 
+/// Hold the existing block admission lock from the idle check through normal
+/// unmount. An attachment has custody from reservation until its drain ends.
+#[cfg(all(feature = "block-volume", target_os = "linux"))]
+fn unmount_with_block_admission_closed(
+    block_export: &SharedBlockExport,
+    unmount: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut state = block_export
+        .state
+        .lock()
+        .map_err(|_| "active block export lock poisoned")?;
+    if let Some((volume, _)) = state.active.first_key_value() {
+        return Err(format!(
+            "block attachment '{volume}' is busy; close its block users and stop the foreground block attach before exporting"
+        ));
+    }
+    unmount()?;
+    state.closing = true;
+    Ok(())
+}
+
 #[cfg(feature = "block-volume")]
 fn reserve_block_export(
     block_export: &SharedBlockExport,
@@ -2996,7 +3017,16 @@ fn pool_export(
         return live_admin_typed_error(err);
     }
 
-    if let Err(error) = export_completion.request_shutdown(shutdown) {
+    let request_shutdown = || export_completion.request_shutdown(shutdown);
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    let result = if export_completion.state.fuse_unmount.is_some() {
+        unmount_with_block_admission_closed(block_export, request_shutdown)
+    } else {
+        request_shutdown()
+    };
+    #[cfg(not(all(feature = "block-volume", target_os = "linux")))]
+    let result = request_shutdown();
+    if let Err(error) = result {
         return LivePoolAdminResponse::error(
             1,
             format!("pool '{}' export refused: {error}", manifest.pool_name),
@@ -3902,6 +3932,29 @@ mod tests {
             volume_mutation_targets(&create).unwrap(),
             vec!["vol", "clone"]
         );
+    }
+
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    #[test]
+    fn mixed_export_refusal_keeps_attachment_and_admission_live() {
+        let exports = Arc::new(BlockExportState::new(None));
+        let owner_shutdown = Arc::new(AtomicBool::new(false));
+        let first = Arc::new(AtomicBool::new(false));
+        let next = Arc::new(AtomicBool::new(false));
+        reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first).unwrap();
+        let refused = unmount_with_block_admission_closed(&exports, || panic!("would unmount"));
+        assert!(refused.unwrap_err().contains("block attachment 'vol' is busy"));
+        assert!(!first.load(Ordering::Acquire));
+
+        clear_block_export(&exports, "vol", &first, Some(Ok(())));
+        assert_eq!(
+            unmount_with_block_admission_closed(&exports, || Err("FUSE busy".into())),
+            Err("FUSE busy".into()),
+        );
+        reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &next).unwrap();
+        clear_block_export(&exports, "vol", &next, Some(Ok(())));
+        unmount_with_block_admission_closed(&exports, || Ok(())).unwrap();
+        assert!(reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first).is_err());
     }
 
     #[cfg(feature = "block-volume")]

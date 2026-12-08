@@ -251,6 +251,14 @@ tidefsctl block attach <pool>/<volume>
   -> detach or process crash -> reopen the same Pool-backed volume root and exact ublk device
 ```
 
+A FUSE-owned Pool refuses normal export while it holds a delegated block
+attachment, including a reservation that has not started serving or a disk
+still draining. The owner checks custody before unmounting any filesystem and
+closes block admission under the same lock as reservation. Close block users
+and stop the foreground attach before retrying. This is separate from the
+single-device stop below: Linux does not offer a single atomic stop over all
+mounted and block carriers.
+
 Normal `tidefsctl pool export` asks the standalone ublk queue to stop its
 own disk with Linux `TRY_STOP_DEV`. The queue continues serving until Linux
 decides. If the disk is open, export returns busy and leaves the owner and
