@@ -4081,6 +4081,78 @@ mod tests {
     }
 
     #[test]
+    fn raw_chunk_publication_checks_the_full_reference_and_current_birth() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut pool = Pool::create(
+            PoolConfig {
+                name: "chunk-publication".into(),
+                root_path: root.path().join("pool"),
+                devices: vec![DeviceConfig {
+                    media_class: Default::default(),
+                    path: member.clone(),
+                    backing: DeviceBacking::RegularFileDev,
+                    class: DeviceClass::Data,
+                    kind: DeviceKind::Block { path: member },
+                    encryption: None,
+                    compression: None,
+                }],
+            },
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let bytes = b"unchanged payload carried into the next filesystem root";
+        let record = test_record(5, 7, bytes.len() as u64);
+        let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
+        let encoded = encode_content_chunk(&record, 0, bytes, &ContentCompressionPolicy::off()).unwrap();
+        let place = |pool: &mut Pool, key, payload: &[u8]| {
+            pool.put_with_receipt(DeviceIoClass::Data, key, payload)
+                .unwrap()
+                .1
+                .generation
+        };
+        let mut reference = ContentChunkRef {
+            chunk_index: 0,
+            data_version: record.data_version,
+            len: bytes.len() as u32,
+            checksum: checksum64(&encoded),
+            placement_receipt_generation: place(&mut pool, key, &encoded),
+        };
+        let mut evidence = PublicationChunkEvidence::default();
+        let verify = |pool: &Pool, evidence: &mut PublicationChunkEvidence, reference: &ContentChunkRef, retained| {
+            evidence.verify(&MountedContentReadAuthority::new(pool), record.inode_id, reference, retained)
+        };
+        verify(&pool, &mut evidence, &reference, false).unwrap();
+        assert_eq!(evidence.verified.len(), 1);
+        verify(&pool, &mut evidence, &reference, true).unwrap();
+        let mut wrong_len = reference.clone();
+        wrong_len.len += 1;
+        assert!(verify(&pool, &mut evidence, &wrong_len, true).is_err());
+
+        let previous = reference.placement_receipt_generation;
+        let replacement = place(&mut pool, key, &encoded);
+        assert!(replacement > previous);
+        assert!(matches!(
+            verify(&pool, &mut evidence, &reference, true),
+            Err(FileSystemError::ReceiptAuthorityStale { expected_generation, observed_generation, .. })
+                if expected_generation == previous && observed_generation == replacement
+        ));
+        reference.placement_receipt_generation = replacement;
+        verify(&pool, &mut evidence, &reference, true).unwrap();
+
+        let canonical = content_dedup_object_key(&crate::encoding::compute_content_fingerprint(bytes));
+        place(&mut pool, canonical, &encoded);
+        let redirect = crate::encoding::encode_dedup_redirect(canonical);
+        reference.checksum = checksum64(&redirect);
+        reference.placement_receipt_generation = place(&mut pool, key, &redirect);
+        verify(&pool, &mut evidence, &reference, true).unwrap();
+        place(&mut pool, canonical, b"wrong current canonical bytes");
+        assert!(verify(&pool, &mut evidence, &reference, true).is_err());
+    }
+
+    #[test]
     fn pool_backed_mutation_read_rejects_superseded_chunk_receipt() {
         let mut pool = temp_pool("mutation-stale-receipt");
         let payload = b"receipt-bound mutation source";
