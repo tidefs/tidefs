@@ -1779,10 +1779,17 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, local redo read verification:** test reuse
-of a decoded redo descriptor between freshly read, byte-identical copies
-in one local named-volume read. Keep both reads and all receipt, map, and
-payload checks. Do not change checkpoint publication or recovery policy.
+The local replayable ublk candidate reused the decoded primary descriptor
+only when a freshly read backup was byte-identical in the same slot and
+the same read. It retained both reads and the existing catalog, map, and
+payload checks. On Linux, both builds returned exact 4 KiB direct reads,
+refused a damaged backup descriptor with EIO, and read exact bytes after
+restoration and reopen. Three alternating 768-read batches per build gave
+median p95 of 5.87 ms before and 4.00 ms with reuse; guest CPU steal ranged
+from 26% to 37%, and baseline p95 varied from 4.00 to 26.40 ms. Keep
+`experiment/local-redo-read` (`a6629076b`) unmerged. This is a corruption
+refusal check and a timing diagnostic, not a measured improvement against
+OpenZFS or evidence of lower member I/O.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
