@@ -113,6 +113,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         root: *args.root.as_bytes(),
         filesystem: true,
         volume_bytes: 0,
+        peer_cache_slots: None,
     };
     let c = Client::new(
         domain,
