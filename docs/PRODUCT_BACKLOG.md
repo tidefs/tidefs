@@ -2967,10 +2967,16 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery, installed peer RAM noisy neighbor:** on
-the experimental fixed-slot reader, measure exact direct reads while a
-second reader is idle or continuously fetching. No transport, authority,
-or product-default changes; measure latency separately from residency.
+The installed fixed-slot prototype completed 1,152 timed direct 4 KiB
+reads across six paired batches (`ca1a2d35c` runner). The admitted reader
+sent no RXE payload in either arm. During loaded batches the bypassed
+reader's route moved 65–76 kB of RXE Ethernet frames per batch. Loaded p50
+was 1–17% higher in every pair; loaded p95 varied from 27% lower to 96%
+higher, with 24–31% host CPU steal. This shows residency isolation under
+that load, not latency isolation. One installed run also passed election
+and handoff. In the other, after timing and the first reader's return,
+the newcomer received the slot but its pre-device source check failed
+with TLS EOF. Its idle grant was returned. The prototype stays unmerged.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
