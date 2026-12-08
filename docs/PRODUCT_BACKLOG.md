@@ -285,6 +285,13 @@ fix does not extend the eligible read range or the FUSE session boundary.
    residual holder custody as separate acceptance cases, not a new range
    RPC on every write.
 
+**Taken — complete new-file preparation (snajpagent):** let a root or
+attached-child FUSE flush encode a bounded, already-admitted new-file image
+without holding the Pool owner. A disjoint mounted operation should progress
+while preparation is held; a superseding write must not publish the stale
+image. Keep current placement, close/fsync and reopen semantics. This is not
+executor ownership, small-close batching, or intent-backed overwrite work.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
