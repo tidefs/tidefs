@@ -140,19 +140,47 @@ Raw scan retains physical history; it must not expose an unselected receipt
 to the logical index or to Pool import, repair, scrub convergence or receipt
 generation validation. Keeping the highest valid candidate is not enough. The
 raw inventory must retain the exact selected birth until another selection is
-durable. Raw member add/replacement and deletion/rollback must use the same
-selector protocol wherever they mutate that key. No FUSE or ublk code reads
+durable. A receipt record links to the previous selected birth on the same
+member, not the previous append. The selector binds that link and the exact
+receipt bytes; the record header checksum and integrity trailer cover the link
+on historical records. Inventory relocation preserves the link and birth.
+Missing-member rebuild follows the retained selection chain and stops at a
+missing or damaged ancestor. It must not infer selection from a sequence bound:
+a fully durable but unselected receipt can lie between two selected births.
+
+An interrupted first mount has no predecessor catalog. Only a complete,
+unchanged raw Data roster whose selectors all prove the never-activated
+bootstrap state may ignore an orphan first root. Explicitly clearing a receipt
+is not bootstrap, and neither is lack of a readable copy. The normal absence
+rule for noncanonical objects remains unchanged.
+
+Raw member add/replacement and deletion/rollback must use the same selector
+protocol wherever they mutate that key. No FUSE or ublk code reads
 the slots directly; no change to receipt encoding for other objects. Ambiguous
 selector publication fences further writes until reopen. Directory-backed
 stores remain outside this raw-member change.
 
-First prove the activation rule and tests for torn first/second selector,
-damaged selected birth, and one-copy damage after acknowledgement. Then
-qualify the real receipt cut before and after acknowledgement, crash plus
-reopen and next write, fresh import after inventory reuse, and matched named
-ublk at the same durability. If the direct path adds a barrier, report it;
-use a single verified prepare for root and receipt only once the checked
-selection rule makes both records unreachable until activation.
+For the complete, unchanged direct raw Data roster, the Pool stages the same
+receipt on every member and seals and checks each target before selecting any
+member. Until the first selection, the previous receipt remains authoritative.
+Mirror copies and erasure shards hidden by a newer append remain readable
+only at the exact length and digest in that receipt. Erasure reconstruction
+cannot replace missing strict evidence. Neither a newer sequence nor an
+unselected receipt can choose a checkpoint.
+
+A split selector state can finish only the uniquely verified direct successor.
+Every selected member must name the same bytes and previous selected receipt;
+each lagging member must hold that prepare linked to its exact current choice.
+The Pool also verifies all successor targets. The Runtime validates the catalog
+and referenced immutable roots before writable import finishes selection. A
+read-only import makes no changes. Once selection was attempted, a failed
+operation fences further writes; it cannot safely restore predecessor bytes.
+This rule does not admit missing members or apply to topology transitions.
+
+The carrier gate covers both sides of selection, absence during first mount,
+and damaged pre- and post-acknowledgement records. For barrier reduction, keep
+root and receipt unreachable until activation; do not infer safety from
+observed timing. Requalify named ublk at the same durability.
 
 ## The write path
 
