@@ -6911,11 +6911,23 @@ impl Pool {
                 Some(receipt.clone())
             }
         };
-        let receipt = if let Some(refused) = preflight_refused {
-            match self.plan_raw_metadata_replacement(key, payload.len(), old_receipt.as_ref(), &authority_indices) {
+        let raw_replacement = durability.is_immediate()
+            && old_receipt.is_some()
+            && key != Self::canonical_root_key()
+            && matches!(class, IoClass::Data | IoClass::Metadata)
+            && self.has_single_raw_checkpoint_inventory()
+            && authority_indices == [0]
+            && self.persisted_label_epoch == Some(self.placement_epoch)
+            && self.pending_deletion_for_subject(class, key).is_none();
+        let receipt = if raw_replacement || preflight_refused.is_some() {
+            match self.plan_raw_receipted_replacement(
+                class, key, payload.len(), old_receipt.as_ref(), &authority_indices,
+            ) {
                 Ok(receipt) => receipt,
                 Err(error) => {
-                    *refused = matches!(error, StoreError::NoSpace);
+                    if let Some(refused) = preflight_refused {
+                        *refused = matches!(error, StoreError::NoSpace);
+                    }
                     return Err(error);
                 }
             }
@@ -9051,13 +9063,16 @@ impl Pool {
         Ok(())
     }
 
-    fn plan_raw_metadata_replacement(
+    fn plan_raw_receipted_replacement(
         &self,
+        class: IoClass,
         key: ObjectKey,
         len: usize,
         old: Option<&PlacementReceipt>,
         authority: &[usize],
     ) -> Result<PlacementReceipt> {
+        // Mutable publication needs the actual append window, not fresh
+        // Data credit. Callers still apply their class and watermark policy.
         let mut credit = self.batch_member_credit(IoClass::Metadata, authority, 1, false)?;
         let store = self.devices[0].store();
         let remaining = credit.get_mut(&0).ok_or(StoreError::InvalidOptions {
@@ -9071,7 +9086,7 @@ impl Pool {
         if let Some(old) = old {
             self.charge_replacement_retirement(old, &mut credit)?;
         }
-        self.plan_pool_wide_placement_with_credit(IoClass::Metadata, key, len, authority, &credit, false)
+        self.plan_pool_wide_placement_with_credit(class, key, len, authority, &credit, false)
     }
 
     /// Put mutable metadata under the normal receipt protocol. On a raw
@@ -27294,6 +27309,44 @@ mod tests {
         let pool = Pool::open(config, properties, &options).unwrap();
         assert_invalid_options_reason_contains(pool.get_with_current_receipt(IoClass::Data, root),
             "receiptless raw payload");
+    }
+
+    #[test]
+    fn raw_ordinary_replacement_receipt_space_refusal_preserves_selected_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "replacement-refusal", 4 << 20);
+        assert_raw_ordinary_replacement_refusal(config);
+    }
+
+    fn assert_raw_ordinary_replacement_refusal(config: PoolConfig) {
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        assert!(pool.has_single_raw_checkpoint_inventory());
+        let key = ObjectKey::from_name(b"ordinary mounted data");
+        pool.put(IoClass::Data, key, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        // Force a new durable receipt-generation reservation if the
+        // replacement gets past planning. A refused write must not burn it.
+        pool.next_placement_receipt_generation =
+            pool.reserved_placement_receipt_generation_through + 1;
+        let prior = pool.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+        let store = pool.devices[0].store();
+        let (_, remaining) = store.pool_member_append_capacity().unwrap();
+        let framing = store.payload_append_cost(0);
+        let predecessor_boundary = store.raw_member_next_record();
+        let predecessor_reserved = pool.reserved_placement_receipt_generation_through;
+        let predecessor_generation = pool.next_placement_receipt_generation;
+        let replacement = vec![0x4a; (remaining - framing) as usize];
+        let result = pool.put(IoClass::Data, key, &replacement);
+        assert!(matches!(result, Err(StoreError::NoSpace)), "{result:?}");
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), predecessor_boundary);
+        assert_eq!(pool.next_placement_receipt_generation, predecessor_generation);
+        assert_eq!(pool.reserved_placement_receipt_generation_through, predecessor_reserved);
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().as_ref(), Some(&prior));
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().as_ref(), Some(&prior));
     }
 
     #[test]
