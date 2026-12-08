@@ -65,17 +65,25 @@ fn acknowledged_block_write() {
             | "replayable-store-error"
             | "replayable-checkpoint"
             | "replayable-wide-checkpoint"
+            | "replayable-checkpoint-error"
     ));
     let store_error = point == "replayable-store-error";
     let native = point == "replayable-native";
     let wide = point == "replayable-wide-checkpoint";
-    let checkpoint = wide || point == "replayable-checkpoint";
+    let seal_error = point == "replayable-checkpoint-error";
+    let checkpoint = wide || seal_error || point == "replayable-checkpoint";
     let preack = matches!(point.as_str(), "replayable-before" | "replayable-partial");
     let member = Path::new("/member/replayable");
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
     let new = [0xa7; 4096];
-    let want = if preack { old } else { new };
+    let want = if preack {
+        old
+    } else if seal_error {
+        [0xef; 4096]
+    } else {
+        new
+    };
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
         if native {
             let before = blake3::hash(&fs::read(member).unwrap());
@@ -84,7 +92,7 @@ fn acknowledged_block_write() {
             println!("\nNATIVE-REFUSED-PENDING {digest}");
         }
         let reader = MemberReader::open(member, ID).unwrap();
-        let expected = if preack {
+        let expected = if preack || seal_error {
             let view = reader.recover_pool(0).unwrap();
             assert_eq!(
                 blake3::Hash::from_bytes(view.stamp().digest)
@@ -92,7 +100,12 @@ fn acknowledged_block_write() {
                     .as_str(),
                 digest
             );
-            assert_eq!(view.read_volume(VOL, 0, old.len()).unwrap(), old);
+            assert_eq!(view.read_volume(VOL, 0, old.len()).unwrap(), want);
+            if seal_error {
+                assert_eq!(view.read_volume(VOL, 4096, old.len()).unwrap(), want);
+                assert_eq!(view.missing_root_copies(), Some(1));
+                println!("\nCOLD-SELECTED-SOLE-REDO {digest}");
+            }
             view.stamp().generation.get()
         } else {
             assert!(matches!(
@@ -109,6 +122,12 @@ fn acknowledged_block_write() {
         let mut output = Page([0; 4096]);
         io.read_exact_at(&mut output.0, 0).unwrap();
         assert_eq!(output.0, want);
+        if seal_error {
+            io.read_exact_at(&mut output.0, 4096).unwrap();
+            assert_eq!(output.0, want);
+            io.read_exact_at(&mut output.0, 8192).unwrap();
+            assert_eq!(output.0, [0; 4096]);
+        }
         if wide || store_error {
             io.read_exact_at(&mut output.0, 4096).unwrap();
             assert_eq!(output.0, [0; 4096]);
@@ -215,9 +234,10 @@ fn acknowledged_block_write() {
     let generation = before.generation.get() + 1; // write must not advance the exact base
     let rel = |g| (3 + 51 * (g % 3)) * 4096;
     let raw = File::open(member).unwrap();
-    let exact = |generation| {
+    let exact = |generation, mirror| {
         let mut sector = [0; 4096];
-        raw.read_exact_at(&mut sector, rel(generation)).unwrap();
+        raw.read_exact_at(&mut sector, mirror + rel(generation))
+            .unwrap();
         assert_eq!(
             u64::from_le_bytes(sector[56..64].try_into().unwrap()),
             generation
@@ -240,7 +260,7 @@ fn acknowledged_block_write() {
                     } else {
                         (156 + 48 * (generation % 2)) * 4096
                     };
-                    let copy = if store_error {
+                    let copy = if store_error || seal_error {
                         0
                     } else {
                         MEMBER_BYTES - LABEL_AREA_BYTES
@@ -250,16 +270,36 @@ fn acknowledged_block_write() {
                 .spawn()
                 .unwrap(),
         ));
-        fs::write("/run/replayable-cut-prior", exact(generation)).unwrap();
+        fs::write("/run/replayable-cut-prior", exact(generation, 0)).unwrap();
         let io = direct(&dev);
-        if wide {
+        if wide || seal_error {
             assert_eq!(io.write_at(&Page(new).0, 0).unwrap(), new.len());
             // The one mixed successor overwrites the acknowledged block and
-            // a hole. Neither change may leak from the incomplete checkpoint.
+            // a hole. An incomplete seal must not expose either change.
             #[repr(align(4096))]
             struct Wide([u8; 8192]);
             let result = io.write_at(&Wide([0xef; 8192]).0, 0);
-            panic!("mixed checkpoint unexpectedly completed before the cut: {result:?}");
+            if !seal_error {
+                panic!("mixed checkpoint unexpectedly completed before the cut: {result:?}");
+            }
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert_eq!(
+                io.write_at(&Page(old).0, 8192).unwrap_err().raw_os_error(),
+                Some(libc::EIO)
+            );
+            let mut primary = [0; 4096];
+            raw.read_exact_at(&mut primary, rel(generation + 1))
+                .unwrap();
+            assert_ne!(
+                u64::from_le_bytes(primary[56..64].try_into().unwrap()),
+                generation + 1
+            );
+            let tip = exact(generation + 1, MEMBER_BYTES - LABEL_AREA_BYTES);
+            println!("LIVE-CHECKPOINT-FENCED");
+            println!("POWER-CUT {point} {tip}");
+            loop {
+                thread::park();
+            }
         }
         if checkpoint {
             for i in 0..24 {
@@ -292,7 +332,7 @@ fn acknowledged_block_write() {
                 .unwrap();
             assert_eq!(&first[..8], b"TIDEVINT");
             println!("LIVE-INTENT-FENCED");
-            println!("POWER-CUT {point} {}", exact(generation));
+            println!("POWER-CUT {point} {}", exact(generation, 0));
             loop {
                 thread::park();
             }
@@ -311,7 +351,7 @@ fn acknowledged_block_write() {
     );
     let counter = flushes(&sys);
     let dev = direct(&dev);
-    let base = exact(generation);
+    let base = exact(generation, 0);
     assert_eq!(dev.write_at(&Page(new).0, 0).unwrap(), new.len());
     dev.sync_all().unwrap();
     assert_eq!(flushes(&sys), counter);
@@ -334,7 +374,7 @@ fn acknowledged_block_write() {
         u64::from_le_bytes(sector[56..64].try_into().unwrap()),
         generation + 1
     );
-    assert_eq!(exact(generation), base);
+    assert_eq!(exact(generation, 0), base);
     println!("POWER-CUT {point} {base}");
     // Do not close the client or server: wait for the runner to kill the VM.
     loop {

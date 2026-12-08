@@ -47,3 +47,28 @@ Redirect "redo-offset" Eval vm_compute in rust_offset.
 
 Definition rust_slots := if Nat.eqb slots 3 then "3" else "model slot count changed without updating the bound".
 Redirect "redo-slots" Eval vm_compute in rust_slots.
+
+(* Stores in this order: complete backup package, primary header, then the
+   lower barrier. Readback tests the complete backup and exact header. The
+   next candidate must not use a failed attempt's custody/receipt. A failed
+   receipt does not imply the candidate is absent from media. *)
+Definition seal_steps backup primary barrier verify_b verify_p : list bool :=
+  [backup; primary; barrier; verify_b; verify_p].
+Definition seal_receipt backup primary barrier verify_b verify_p :=
+  forallb (fun x => x) (seal_steps backup primary barrier verify_b verify_p).
+
+Theorem seal_receipt_exact backup primary barrier verify_b verify_p :
+  seal_receipt backup primary barrier verify_b verify_p = true <->
+  backup = true /\ primary = true /\ barrier = true /\
+  verify_b = true /\ verify_p = true.
+Proof. unfold seal_receipt, seal_steps. cbn. now rewrite !andb_true_iff. Qed.
+
+Theorem cut_after_backup_can_select_without_receipt g :
+  seal_receipt true false false false false = false /\
+  select g false false true true = S g.
+Proof. split; reflexivity. Qed.
+
+Theorem cut_inside_backup_preserves_prior g :
+  seal_receipt false false false false false = false /\
+  select g false false true false = g.
+Proof. split; reflexivity. Qed.

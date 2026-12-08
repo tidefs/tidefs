@@ -45,7 +45,7 @@ impl Seal {
         );
         Encoded {
             bytes,
-            rel: relative(self.stamp().generation),
+            generation: self.stamp().generation,
         }
     }
     pub(super) fn write(&self, reader: &MemberReader) -> Result<(), Error> {
@@ -57,27 +57,41 @@ impl Seal {
 
 pub(crate) struct Encoded {
     bytes: Vec<u8>,
-    rel: u64,
+    generation: NonZeroU64,
 }
 impl Encoded {
     pub(crate) fn write(&self, file: &File, backup: u64) -> io::Result<()> {
-        let offsets = [backup + self.rel, self.rel];
-        let header = &self.bytes[..FRAME_BYTES];
-        file.write_all_at(&self.bytes, offsets[0])?;
-        file.write_all_at(header, offsets[1])?;
+        let mut readback = vec![0; self.bytes.len()];
+        redo_wire::publish(
+            self.generation,
+            backup,
+            &self.bytes,
+            &mut readback,
+            &mut Port(file),
+        )
+        .map_err(|error| match error {
+            redo_wire::SealError::Io(e) => e,
+            redo_wire::SealError::Bounds => io::Error::other("root redo outside reserved slot"),
+            redo_wire::SealError::Readback => io::Error::other("root redo readback mismatch"),
+        })
+    }
+}
+
+struct Port<'a>(&'a File);
+impl redo_wire::SealIo for Port<'_> {
+    type Error = io::Error;
+
+    fn store(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all_at(bytes, offset)
+    }
+    fn stabilize(&mut self) -> io::Result<()> {
         #[cfg(target_os = "linux")]
-        file.sync_data()?;
+        return self.0.sync_data();
         #[cfg(not(target_os = "linux"))]
-        file.sync_all()?;
-        let mut check = vec![0; self.bytes.len()];
-        for (offset, expected) in offsets.into_iter().zip([self.bytes.as_slice(), header]) {
-            let check = &mut check[..expected.len()];
-            file.read_exact_at(check, offset)?;
-            if check != expected {
-                return Err(io::Error::other("root redo readback mismatch"));
-            }
-        }
-        Ok(())
+        self.0.sync_all()
+    }
+    fn read(&mut self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+        self.0.read_exact_at(bytes, offset)
     }
 }
 struct Copy {

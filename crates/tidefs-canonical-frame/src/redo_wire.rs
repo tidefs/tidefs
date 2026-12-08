@@ -57,6 +57,62 @@ pub fn bind(
     sign(header, &hash);
 }
 
+/// I/O against the exclusive member whose arena frames were already staged.
+/// Stores and reads are exact; stabilization covers the arena and both seals.
+pub trait SealIo {
+    type Error;
+
+    fn store(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Self::Error>;
+    fn stabilize(&mut self) -> Result<(), Self::Error>;
+    fn read(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum SealError<E> {
+    Bounds,
+    Io(E),
+    Readback,
+}
+
+/// Publish one already validated, bound checkpoint package. No data move,
+/// allocator grant or root selection is implicit in this receipt. On any
+/// uncertain error the owner must fence and recover, even if a complete
+/// successor later survives on one mirror. Scratch is supplied by the caller.
+pub fn publish<P: SealIo>(
+    generation: NonZeroU64,
+    arena_end: u64,
+    package: &[u8],
+    readback: &mut [u8],
+    port: &mut P,
+) -> Result<(), SealError<P::Error>> {
+    let header = package.get(..FRAME_BYTES).ok_or(SealError::Bounds)?;
+    let n = usize::from(header[START]);
+    if n > MAX_ROWS
+        || package.len() != (n + 1) * FRAME_BYTES
+        || u64_at(&header[56..]) != generation.get()
+        || arena_end <= LABEL_AREA_BYTES
+        || arena_end % FRAME_BYTES as u64 != 0
+        || arena_end.checked_add(LABEL_AREA_BYTES).is_none()
+    {
+        return Err(SealError::Bounds);
+    }
+    let readback = readback.get_mut(..package.len()).ok_or(SealError::Bounds)?;
+    // The full bounded package fits in one slot wholly within the label.
+    let primary = redo_layout::relative(generation);
+    let backup = arena_end + primary;
+    port.store(backup, package).map_err(SealError::Io)?;
+    port.store(primary, header).map_err(SealError::Io)?;
+    port.stabilize().map_err(SealError::Io)?;
+    for (offset, expected) in [(backup, package), (primary, header)] {
+        let observed = &mut readback[..expected.len()];
+        port.read(offset, observed).map_err(SealError::Io)?;
+        if observed != expected {
+            return Err(SealError::Readback);
+        }
+    }
+    Ok(())
+}
+
 /// Check a single header at `relative_offset` on either mirror. `arena_end`
 /// is the start of the already validated backup label area. `body` is
 /// independent sector scratch so callers need not allocate on the stack.

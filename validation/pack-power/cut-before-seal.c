@@ -14,7 +14,9 @@
 static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
 {
     const char *target = getenv("TIDEFS_TEST_CUT_SEAL");
-    if (target && count > 4096 && offset == strtoll(target, NULL, 10)) {
+    const char *point = getenv("TIDEFS_TEST_CUT_POINT");
+    size_t minimum = point && !strcmp(point, "replayable-checkpoint-error") ? 4096 : 4097;
+    if (target && count >= minimum && offset == strtoll(target, NULL, 10)) {
         char proc[64], path[128];
         snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
         ssize_t len = readlink(proc, path, sizeof(path) - 1);
@@ -27,9 +29,17 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
                     _exit(88);
                 close(prior);
                 digest[64] = '\0';
-                const char *point = getenv("TIDEFS_TEST_CUT_POINT");
                 if (!point)
                     _exit(88);
+                if (strcmp(point, "replayable-checkpoint-error") == 0) {
+                    // The full backup package precedes this primary header.
+                    // Make that copy durable, but do not store the header.
+                    if (count != 4096 || fdatasync(fd) != 0)
+                        _exit(88);
+                    dprintf(STDERR_FILENO, "INJECTED-PRIMARY-REDO-EIO\n");
+                    errno = EIO;
+                    return -1;
+                }
                 if (strcmp(point, "replayable-store-error") == 0) {
                     // The primary store comes after the complete backup store.
                     // Persist the backup so cold replay has one exact copy.
