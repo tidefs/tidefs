@@ -2163,13 +2163,26 @@ reports backing-device errors.
 
 ### M3/M7: share replayable checkpoint sealing under held member custody
 
-**Taken — release integration agent:** move the existing replayable
-checkpoint receipt (mirrored redo package, sync, exact readback) behind a
-bounded portable port reusable by native block without a second publisher.
-Exercise the live ublk writer with a real durability cut in checkpoint
-publication, then cold-recover on the same member. Keep native replayable
-writes disabled in this slice. Scope: canonical replayable root redo and
-its Linux fixture; not ordinary named raw authority or reuse policy.
+Landed in `80ad1b411`. The live replayable writer and root-only
+publisher now use one bounded seal receipt: store the whole backup redo
+package, store the exact primary header, stabilize the member, and read
+back both. Kernel callers can supply scratch without an on-stack package.
+The on-disk selector, allocator, and native write refusal are unchanged.
+
+With Linux 7.0.0-44 KVM, a real ublk write returned `EIO` when the primary
+store failed after the full backup was durable. A second write failed
+without trying the primary again. After SIGKILL, cold recovery selected
+the exact successor from its sole complete backup, verified both new
+sectors, preserved the snapshot and untouched hole, and accepted new
+writes. Both incomplete-backup variants still selected the prior root
+and replayed only its pending intents. All seven replayable ublk cuts,
+the native read handoff, the native tight-suffix cut, and both append-only
+smokes passed on archived `aa150f90b`. `RedoSeal` and the local-root
+check passed with Coq 8.20.1 (scratch namespace translation).
+
+Native writeback still needs a custody-bound ordered batch and a real
+checkpoint path using this receipt; no new performance claim follows
+from sharing the publication code.
 
 ### M5: integrate clustered vhost-user-blk on master
 
