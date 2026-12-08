@@ -323,6 +323,10 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
+        while [ "$action" = time-hot ] || [ "$action" = time-miss ]; do
+            consumer "$action" /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact timed direct read'; }
+            IFS= read -r action </dev/ttyS0 || fail 'missing post-timing command'
+        done
         if [ "$action" = PROBE-CACHE ]; then
             consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact last block probe'; }
             echo 'CUT-CACHE-LAST'

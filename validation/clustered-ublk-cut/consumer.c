@@ -79,6 +79,54 @@ static void pattern(uint64_t block) {
         expected[i] = (unsigned char)s;
     }
 }
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) fail("clock", 0);
+    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+static void cpu_times(unsigned long long ticks[8]) {
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f || fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                     &ticks[0], &ticks[1], &ticks[2], &ticks[3], &ticks[4],
+                     &ticks[5], &ticks[6], &ticks[7]) != 8) fail("cpu times", 0);
+    fclose(f);
+}
+static int by_time(const void *a, const void *b) {
+    uint64_t l = *(const uint64_t *)a, r = *(const uint64_t *)b;
+    return (l > r) - (l < r);
+}
+static uint64_t direct_read(int fd, uint64_t block) {
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    pattern(block);
+    uint64_t start = monotonic_ns();
+    if (pread(fd, page, sizeof(page), (off_t)(block * BLOCK)) != BLOCK)
+        fail("direct read", block);
+    uint64_t elapsed = monotonic_ns() - start;
+    if (memcmp(page, expected, BLOCK)) { errno = EILSEQ; fail("direct bytes differ", block); }
+    return elapsed;
+}
+/* Measure one block. The preceding untimed read either warms its two frames
+ * or displaces them; verify the bytes for both reads. */
+static int time_read(const char *disk, uint64_t block, int hot) {
+    enum { SAMPLES = 32 };
+    uint64_t ns[SAMPLES];
+    unsigned long long before[8], after[8], ticks = 0;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux disk", block);
+    cpu_times(before);
+    for (size_t i = 0; i < SAMPLES; ++i) {
+        direct_read(fd, hot ? block : FIRST);
+        ns[i] = direct_read(fd, block);
+    }
+    cpu_times(after);
+    if (close(fd)) fail("close direct Linux disk", block);
+    for (size_t i = 0; i < 8; ++i) ticks += after[i] - before[i];
+    qsort(ns, SAMPLES, sizeof(ns[0]), by_time);
+    printf("CUT-TIMING %s %d %.3f %.3f %.3f\n", hot ? "hot" : "miss", SAMPLES,
+           (ns[SAMPLES/2-1] + ns[SAMPLES/2]) / 2e6, ns[(SAMPLES*95+99)/100-1] / 1e6,
+           ticks ? 100.0 * (after[7] - before[7]) / ticks : 0.0);
+    return 0;
+}
 /* Check the Linux DATA completion itself, not a later flush or socket EOF. */
 static int refuse_direct_write(const char *disk, uint64_t block) {
     _Alignas(BLOCK) unsigned char page[BLOCK];
@@ -251,8 +299,9 @@ int main(int argc, char **argv) {
     int sweep = !strcmp(argv[1], "read-sweep");
     int direct_one = !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
+    int hot = !strcmp(argv[1], "time-hot"), miss = !strcmp(argv[1], "time-miss");
     int minority_write = !strcmp(argv[1], "minority-write");
-    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !direct_one && !direct_sweep &&
+    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !direct_one && !direct_sweep && !hot && !miss &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
@@ -270,6 +319,7 @@ int main(int argc, char **argv) {
         printf("CUT-EXACT %s %lu\n", argv[1], count);
         return 0;
     }
+    if (hot || miss) return count > 1 ? time_read(path, FIRST + count - 1, hot) : 2;
     if (minority_write) return refuse_direct_write(path, FIRST + count);
     if (fault_read) {
         if (request(path, 1, FIRST + count - 1) != EIO) return 1;
