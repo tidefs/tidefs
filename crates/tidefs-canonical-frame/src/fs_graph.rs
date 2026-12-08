@@ -496,7 +496,10 @@ fn traverse(
         }
         let life = root_edge(id, record, 2, PoolTree::Lifecycle);
         let life = read_payload(&life, a, read, hash)?;
-        if life.get(10..12) == Some(&(Tree::VolumeSnapshots as u16).to_le_bytes()) {
+        if [Tree::VolumeSnapshots, Tree::FilesystemBinding]
+            .iter()
+            .any(|role| life.get(10..12) == Some(&(*role as u16).to_le_bytes()))
+        {
             return Err(GraphError::UnsupportedProfile);
         }
         if row_err(Tree::Lifecycle.rows(life))?.next().is_some() {

@@ -35,7 +35,7 @@ pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
     AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,
-    DirectoryEntries, FileHandle, FileRegion, LocalPool, NamedFile, NodeJobAction, NodeJobControl,
+    DirectoryEntries, FileHandle, FileRegion, FilesystemBinding, LocalPool, NamedFile, NodeJobAction, NodeJobControl,
     NodeReclaimState, NodeReclaimStatus, PoolInventory, PoolView, ReadOnlyNamespace,
     ReadOnlyVolume, ReclaimWorker, RenameMode, RetiredKind, Retirement, VolumeChunk,
     VolumeProjection,
@@ -172,6 +172,8 @@ pub enum Error {
         published: RootStamp,
         cause: Box<Error>,
     },
+    FilesystemVoterBound,
+    FilesystemBindingMismatch,
     InvalidNamespace,
     InvalidName,
     NameExists,
@@ -269,6 +271,8 @@ impl fmt::Display for Error {
             Self::InvalidRetirementHistory => f.write_str("inconsistent dataset retirement between retained catalog roots"),
             Self::UnsupportedRetirementRecord { dataset, kind, generation } => write!(f,
                 "{kind} {:032x} has a retirement record at generation {generation}; use pool status to inspect the retained catalog history", u128::from_be_bytes(dataset.0)),
+            Self::FilesystemVoterBound => f.write_str("FilesystemVoterBound: local access is not allowed on an enrolled voter member"),
+            Self::FilesystemBindingMismatch => f.write_str("FilesystemBindingMismatch: the filesystem seed or voter journal does not match the member"),
             Self::ExpectedFilesystem => {
                 f.write_str("requested dataset is a volume, not a filesystem")
             }

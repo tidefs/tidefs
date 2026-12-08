@@ -98,6 +98,20 @@ impl LogStore {
     /// `dir` must not exist; its parent must be durable and privately owned.
     /// Never create in place of a forgotten or failed voter.
     pub fn create_node(dir: &Path, domain: Domain, node: u64) -> io::Result<Self> {
+        Self::create(dir, domain, node, None)
+    }
+    pub(super) fn create_filesystem(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        identity: [u8; 32],
+    ) -> io::Result<Self> {
+        if identity == [0; 32] || domain.volume_bytes != 0 {
+            return Err(invalid());
+        }
+        Self::create(dir, domain, node, Some(identity))
+    }
+    fn create(dir: &Path, domain: Domain, node: u64, filesystem_journal: Option<[u8; 32]>) -> io::Result<Self> {
         if !(1..=3).contains(&node) {
             return Err(invalid());
         }
@@ -117,6 +131,7 @@ impl LogStore {
         let boundary = Boundary {
             domain,
             node,
+            filesystem_journal,
             vote: None,
             committed: None,
             end: 0,
@@ -126,10 +141,22 @@ impl LogStore {
         Ok(Self::opened(dir, owner, entries, boundary, vec![]))
     }
     pub fn reopen_node(dir: &Path, domain: &Domain, node: u64) -> io::Result<Self> {
+        Self::reopen(dir, domain, node, false).map(|(store, _)| store)
+    }
+    pub(super) fn reopen_filesystem(dir: &Path, domain: &Domain, node: u64) -> io::Result<(Self, [u8; 32])> {
+        let (store, identity) = Self::reopen(dir, domain, node, true)?;
+        Ok((store, identity.ok_or_else(invalid)?))
+    }
+    fn reopen(dir: &Path, domain: &Domain, node: u64, filesystem: bool) -> io::Result<(Self, Option<[u8; 32]>)> {
         let owner = OpenOptions::new().write(true).open(dir.join("owner"))?;
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
         let boundary = Boundary::read(dir)?;
-        if !(1..=3).contains(&node) || boundary.node != node || &boundary.domain != domain {
+        if !(1..=3).contains(&node)
+            || boundary.node != node
+            || &boundary.domain != domain
+            || boundary.filesystem_journal.is_some() != filesystem
+            || (filesystem && (domain.volume_bytes != 0 || boundary.filesystem_journal == Some([0; 32])))
+        {
             return Err(invalid());
         }
         let mut entries = OpenOptions::new()
@@ -164,7 +191,8 @@ impl LogStore {
         }) {
             return Err(invalid());
         }
-        Ok(Self::opened(dir, owner, entries, boundary, log))
+        let identity = boundary.filesystem_journal;
+        Ok((Self::opened(dir, owner, entries, boundary, log), identity))
     }
     fn opened(dir: &Path, owner: File, entries: File, boundary: Boundary, log: Vec<Span>) -> Self {
         Self(Arc::new(Mutex::new(Disk {

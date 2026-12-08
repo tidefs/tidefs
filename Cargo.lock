@@ -3413,6 +3413,7 @@ dependencies = [
  "tidefs-canonical-frame",
  "tidefs-dataset-catalog",
  "tidefs-delegation-rpc",
+ "tidefs-local-member",
  "tidefs-local-object-store",
  "tidefs-pool-runtime",
  "tidefs-rdma-stage",

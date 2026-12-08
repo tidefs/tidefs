@@ -38,6 +38,7 @@ pub use retired_inventory::{PoolInventory, RetiredKind, Retirement};
 enum CatalogUse {
     Ordinary,
     VerifyRetirements,
+    VerifyFilesystemBinding,
 }
 #[path = "volume_intent.rs"]
 mod volume_intent;
@@ -50,6 +51,10 @@ use volume_snapshot::Snapshots;
 #[path = "volume_projection.rs"]
 mod volume_projection;
 pub use volume_projection::{VolumeChunk, VolumeProjection};
+
+#[path = "filesystem_binding.rs"]
+mod filesystem_binding;
+pub use filesystem_binding::FilesystemBinding;
 
 #[path = "namespace.rs"]
 mod namespace;
@@ -241,6 +246,7 @@ pub enum DatasetInventory {
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
+    filesystem_binding: Option<FilesystemBinding>,
     snapshots: Snapshots,
     missing_root_copies: Option<u8>,
     pairs: [crate::RootPair; 2],
@@ -654,11 +660,25 @@ impl MemberReader {
                     start,
                 )?;
             }
-            let snapshots = walk.snapshots(root, &catalog, view.as_ref())?;
+            let lifecycle = self.read_frame(&root.roots.lifecycle)?;
+            let filesystem_binding = filesystem_binding::read(&lifecycle)?;
+            let snapshots = if let Some(binding) = filesystem_binding {
+                if !matches!(usage, CatalogUse::VerifyFilesystemBinding) {
+                    return Err(Error::FilesystemVoterBound);
+                }
+                filesystem_binding::verify_root(self, root, &catalog, &records, view.as_ref(), binding)?;
+                Snapshots::new()
+            } else {
+                if view.as_ref().is_some_and(|prior| prior.filesystem_binding.is_some()) {
+                    return Err(Error::FilesystemBindingMismatch);
+                }
+                walk.snapshots(root, &catalog, view.as_ref(), &lifecycle)?
+            };
             retired = records;
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
+                filesystem_binding,
                 snapshots,
                 missing_root_copies: scanned.missing_copies(),
                 pairs: scanned.pairs,

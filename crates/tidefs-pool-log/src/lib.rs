@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
+mod filesystem_enrollment;
+pub use filesystem_enrollment::FilesystemEnrollment;
 mod tls;
 pub mod transport;
 mod volume;

@@ -58,6 +58,9 @@ pub enum ClusterCommand {
     /// Report the verified logical identity of an offline canonical filesystem
     FilesystemSeed(quorum::FilesystemSeedArgs),
 
+    /// Bind or verify one offline canonical filesystem and its exact voter journal
+    FilesystemEnroll(quorum::FilesystemEnrollmentArgs),
+
     /// Provision host-local node credentials and shareable peer identities
     Identity {
         #[command(subcommand)]
@@ -210,6 +213,12 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::FilesystemSeed(args) => {
             if let Err(e) = quorum::report_filesystem_seed(args) {
                 eprintln!("cluster filesystem-seed: {e}");
+                process::exit(1);
+            }
+        }
+        ClusterCommand::FilesystemEnroll(args) => {
+            if let Err(e) = quorum::filesystem_enrollment(args) {
+                eprintln!("cluster filesystem-enroll: {e}");
                 process::exit(1);
             }
         }

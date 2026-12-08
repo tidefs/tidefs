@@ -38,13 +38,13 @@ impl Walk<'_> {
         root: RecoveredRoot,
         catalog: &Catalog,
         prior: Option<&PoolView<'_>>,
+        bytes: &[u8],
     ) -> Result<Snapshots, Error> {
         let leaf = root.roots.lifecycle;
-        let bytes = self.reader.read_frame(&leaf)?;
         let mut table = Snapshots::new();
         // The genesis lifecycle leaf is empty. Nonempty intents are not snapshots.
         if bytes.get(10..12) == Some(&(Tree::VolumeSnapshots as u16).to_le_bytes()) {
-            for row in Tree::VolumeSnapshots.rows(&bytes)? {
+            for row in Tree::VolumeSnapshots.rows(bytes)? {
                 let source = DatasetId(row[0..16].try_into().unwrap());
                 let id = (source.0, row[16..32].try_into().unwrap());
                 let captured = NonZeroU64::new(u64_at(row, 32)).ok_or(Error::InvalidLeaf)?;
@@ -90,7 +90,7 @@ impl Walk<'_> {
             if table.is_empty() {
                 return Err(Error::InvalidLeaf);
             }
-        } else if Tree::Lifecycle.rows(&bytes)?.next().is_some() {
+        } else if Tree::Lifecycle.rows(bytes)?.next().is_some() {
             return Err(Error::InvalidLeaf);
         }
         // A capture is an isolated successor, not a simultaneous catalog edit.

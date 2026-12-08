@@ -92,23 +92,65 @@ pub struct FilesystemSeedArgs {
     devices: PathBuf,
 }
 
-pub(super) fn report_filesystem_seed(args: FilesystemSeedArgs) -> io::Result<()> {
-    use crate::commands::pool::{canonical_hex, canonical_id};
-    use tidefs_local_member::{DatasetId, MemberIdentity, MemberReader};
+impl FilesystemSeedArgs {
+    fn identity(&self) -> io::Result<(tidefs_local_member::MemberIdentity, tidefs_local_member::DatasetId)> {
+        use crate::commands::pool::canonical_id;
+        use tidefs_local_member::{DatasetId, MemberIdentity};
 
-    let invalid = |e| io::Error::new(io::ErrorKind::InvalidInput, e);
-    let pool = canonical_id(&args.target.pool).map_err(invalid)?;
-    let dataset = canonical_id(&args.target.dataset).map_err(invalid)?;
-    let reader = MemberReader::open(
-        &args.devices,
-        MemberIdentity { pool, member: args.canonical_member },
-    ).map_err(io::Error::other)?;
+        let invalid = |e| io::Error::new(io::ErrorKind::InvalidInput, e);
+        let pool = canonical_id(&self.target.pool).map_err(invalid)?;
+        let dataset = canonical_id(&self.target.dataset).map_err(invalid)?;
+        Ok((MemberIdentity { pool, member: self.canonical_member }, DatasetId(dataset)))
+    }
+}
+
+pub(super) fn report_filesystem_seed(args: FilesystemSeedArgs) -> io::Result<()> {
+    use crate::commands::pool::canonical_hex;
+    use tidefs_local_member::MemberReader;
+
+    let (member, dataset) = args.identity()?;
+    let reader = MemberReader::open(&args.devices, member).map_err(io::Error::other)?;
     let view = reader.recover_pool(0).map_err(io::Error::other)?;
-    let root = view.verified_filesystem_seed(DatasetId(dataset)).map_err(io::Error::other)?;
+    let root = view.verified_filesystem_seed(dataset).map_err(io::Error::other)?;
     println!("{}", serde_json::json!({
-        "pool_id": canonical_hex(pool),
-        "dataset_id": canonical_hex(dataset),
+        "pool_id": canonical_hex(member.pool),
+        "dataset_id": canonical_hex(dataset.0),
         "root": blake3::Hash::from_bytes(root).to_hex().as_str(),
+    }));
+    Ok(())
+}
+
+#[derive(clap::Args, Debug)]
+pub struct FilesystemEnrollmentArgs {
+    #[command(flatten)]
+    seed: FilesystemSeedArgs,
+    /// Exact logical root reported by filesystem-seed
+    #[arg(long)]
+    root: blake3::Hash,
+    /// Voter slot, in the fixed roster of three
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3))]
+    slot: u64,
+    /// Private voter journal directory; no existing journal is replaced
+    #[arg(long)]
+    state_dir: PathBuf,
+    /// Create and bind a new journal. By default verify an existing pair only.
+    #[arg(long)]
+    create: bool,
+}
+
+pub(super) fn filesystem_enrollment(args: FilesystemEnrollmentArgs) -> io::Result<()> {
+    use crate::commands::pool::canonical_hex;
+    use tidefs_pool_log::FilesystemEnrollment;
+
+    let (member, dataset) = args.seed.identity()?;
+    check_directory(&args.state_dir, args.create)?;
+    let inspect = if args.create { FilesystemEnrollment::create } else { FilesystemEnrollment::verify };
+    let selected = inspect(
+        &args.seed.devices, member, &args.state_dir, dataset, *args.root.as_bytes(), args.slot,
+    )?;
+    println!("{}", serde_json::json!({
+        "pool_id": canonical_hex(member.pool), "dataset_id": canonical_hex(dataset.0), "slot": args.slot,
+        "generation": selected.generation.get(), "member_root": blake3::Hash::from_bytes(selected.digest).to_hex().as_str(),
     }));
     Ok(())
 }

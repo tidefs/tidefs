@@ -474,6 +474,10 @@ impl PoolView<'_> {
                 "filesystem seed requires a complete append-only Pool with one dataset and no snapshots",
             )));
         }
+        self.filesystem_logical_root(id)
+    }
+
+    pub(super) fn filesystem_logical_root(&self, id: DatasetId) -> Result<[u8; 32], Error> {
         let fs = fs(&self.catalog, id)?;
         let (names, table) = fs.directory(self.reader, id)?;
         let inodes = read_inodes(self.reader, id, table, &names)?;
