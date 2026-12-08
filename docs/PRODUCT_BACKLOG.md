@@ -3451,6 +3451,16 @@ The ordinary CLI lifecycle regression also passed with a separate
 regression with the named retirement series; the live-packs owner retains
 the named selection and scheduling changes.
 
+Session three independently applied the `dc6627b4b` named series on top of
+`43c4b38a0`, including the delivered mounted reclaim changes. The installed
+integration build `5423e9db` (CLI SHA-256
+`47b92a90703a1c36627b3f43ab2d5988356212b9ce3641db33837489ea92a089`)
+passed the 16,384-block/2,048-file lifecycle regression on one 16 MiB member
+with the original descriptors open. After killing the owner, the fresh
+import recovered both live byte sets and both pins, then exported cleanly.
+The regression still waits for the named production series to land; this is
+not a result on `master` or a throughput comparison.
+
 **Taken — live-packs delivery agent, named retirement witness retention:**
 on the shared raw inventory path, keep exact evidence for held old views
 without retaining every intervening publication or admitting an unselected
