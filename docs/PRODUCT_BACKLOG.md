@@ -191,11 +191,24 @@ log SHA-256 respectively:
 `3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
 `539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
-**Taken — session six, standalone ublk startup custody after owner loss.**
-Cut the installed attach process before it publishes a recoverable disk.
-Allow a same-boot retry without treating a missing record, numeric slot,
-or ACTIVE label as authority. Preserve exact recovery for a serving disk,
-exclude competing Pool owners, and verify previously synced data on Linux.
+**Interrupted standalone ublk startup.** The installed `c961f5854`
+refused a named retry if the owner died after claiming the Pool but before
+allocating a slot. The exact installed `8bb65e59ba4fb5b7f15a81ce1d6f9a1755d21347`
+(CLI SHA-256 `1f2b2733bf8dc8ca4e635dbf9b49e6b4b6b04f19386c705bd574e3dc58df56d0`)
+recovered on Linux `7.0.0-44-generic` from owner death both before slot
+allocation and after `START_DEV` but before publication. In both cuts FUSE
+import refused while the dead owner retained Pool custody. The named retry
+returned exact previously synced bytes and exported cleanly. After the
+second cut the replacement had a new disk sequence. The same package passed
+already-serving standalone sibling recovery, cold reopen, and mixed
+FUSE/ublk busy export and reopen.
+
+The [custody model](../proofs/host-device/PoolUblkRecovery.v) separates pending
+allocation from published disk identity. Pending retirement needs the recorded
+boot-local token; published recovery still checks the exact disk incarnation.
+The [installed gate](../validation/power-cut/README.md#interrupted-standalone-ublk-startup)
+kills the foreground process, not the kernel. Startup gate log SHA-256:
+`fa71ff69a4dfcb6b709a230536c9e1a1d5f4a02d96282d2dbbe886ebd387d5f1`.
 
 Standalone named ublk can reopen after export fails with the original
 Linux slot already gone. The installed `adaef719b` returned `EIO` when
