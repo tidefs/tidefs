@@ -44,7 +44,8 @@ static void verify(int fd, int volume, int later) {
 }
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
-    const int seed = !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
+    const int busy = !strcmp(argv[1], "busy-seed");
+    const int seed = busy || !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
     const int interrupt = !strcmp(argv[1], "interrupt");
     const int selected = !strcmp(argv[1], "selected");
     if (!seed && !advance && !interrupt && !selected && strcmp(argv[1], "final")) return 2;
@@ -61,6 +62,7 @@ int main(int argc, char **argv) {
         barrier(volume_first ? v : f); barrier(volume_first ? f : v);
         int dir = open("/mnt", O_RDONLY|O_DIRECTORY); if (dir < 0) fail("open mounted directory");
         barrier(dir); if (close(dir)) fail("close directory");
+        if (busy) goto close_consumers;
         puts("M2:mixed-file-volume-acked"); fflush(stdout);
         for (;;) pause(); /* no close, export, or unmount before the cut */
     }
@@ -84,6 +86,7 @@ int main(int argc, char **argv) {
         put(f,47,14); put(v,47,34); barrier(volume_first ? f : v); barrier(volume_first ? v : f);
         puts("M2:mixed-recovered-and-advanced");
     } else puts("M2:mixed-successor-exact");
+close_consumers:
     if (close(v) || close(f)) fail("close consumer");
     return 0;
 }

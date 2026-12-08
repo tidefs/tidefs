@@ -50,8 +50,8 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
-        if opts.mixed_mirror or opts.ordinary_ublk_prefix:
-            if opts.ordinary_ublk_prefix:
+        if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export:
+            if opts.ordinary_ublk_prefix or opts.mixed_export:
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
@@ -74,7 +74,7 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        source = 'mixed-consumer.c' if opts.mixed_mirror or opts.ordinary_ublk_prefix else 'consumer.c'
+        source = 'mixed-consumer.c' if (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export) else 'consumer.c'
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
@@ -255,6 +255,16 @@ def ordinary_ublk_prefix(opts):
          expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
 
 
+def mixed_export(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'mixed-busy-export:volume-first', disk,
+         expect=('M2:mixed-export-refused-with-carriers-live', 'M2:mixed-clean-export'))
+    boot(opts, 'mixed-final:volume-first', disk,
+         expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+
+
 def ordinary_ublk_fence(opts):
     disk = opts.artifacts / 'singleton.raw'
     with disk.open('xb') as image:
@@ -363,6 +373,8 @@ def main():
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
+    modes.add_argument('--mixed-export', action='store_true',
+                       help='test export with FUSE and a delegated block disk still open')
     modes.add_argument('--ordinary-ublk-fence', action='store_true',
                        help='test named ublk I/O after a sibling publication requires a fresh owner')
     modes.add_argument('--ordinary-fuse', action='store_true',
@@ -397,6 +409,9 @@ def main():
     stage(opts, dst)
     if opts.ordinary_ublk_prefix:
         ordinary_ublk_prefix(opts)
+        return
+    if opts.mixed_export:
+        mixed_export(opts)
         return
     if opts.ordinary_ublk_fence:
         ordinary_ublk_fence(opts)

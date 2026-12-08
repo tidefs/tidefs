@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,7 +36,7 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ]; then
+if [ "$mode" = seed ] || [ "$mode" = busy-export ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
 fi
@@ -67,8 +67,34 @@ i=0
 until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
     kill -0 "$owner"; kill -0 "$client"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
 done
-m2-consumer "$mode" "$order"
+if [ "$mode" = busy-export ]; then
+    m2-consumer busy-seed "$order"
+    exec 9<>/dev/ublkb0
+    before=$($bb cat /sys/block/ublkb0/diskseq)
+    rc=0
+    $bb timeout 3 tidefsctl pool export "$pool" 9>&- > /busy.log 2>&1 || rc=$?
+    $bb cat /busy.log
+    # An error after unmount, a timeout and a killed client are not refusal.
+    if ! $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then
+        echo "M2:mixed-export-removed-fuse rc=$rc"; exit 1
+    fi
+    [ "$rc" = 1 ]; kill -0 "$client"; kill -0 "$owner"
+    [ "$($bb cat /sys/block/ublkb0/diskseq)" = "$before" ]
+    m2-consumer advance "$order"
+    echo M2:mixed-export-refused-with-carriers-live
+    exec 9>&-
+else
+    m2-consumer "$mode" "$order"
+fi
+# Release the foreground attach connection after all block users close.
+# The Pool owner drains its block attachment before leaving FUSE.
+kill -TERM "$client"
+wait "$client" || [ "$?" = 143 ]
+i=0
+while [ -e /dev/ublkb0 ] || [ -e /sys/class/ublk-char/ublkc0 ]; do
+    kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+done
 [ "$mode" != seed ]; tidefsctl pool export "$pool"
-wait "$owner"; wait "$client"
+wait "$owner"
 [ ! -e /dev/ublkb0 ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
 echo 'M2:mixed-clean-export'
