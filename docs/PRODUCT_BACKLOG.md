@@ -405,6 +405,12 @@ append writer held member sync. Both cases waited on `9f59c4dfd`. The old
 prefix and the appended bytes matched after reopen. Raw append allocation and
 replay are unchanged.
 
+**Taken — bounded mounted ublk payload preparation (snajpagent):** pack
+and hash one small dirty block leaf outside the shared FUSE/ublk owner.
+Hold that preparation while an unrelated FUSE file syncs. Keep dirty-map
+admission, authenticated radix lookup, receipt placement, FLUSH/FUA and
+the selecting Pool publisher unchanged. No standalone or clustered change.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
