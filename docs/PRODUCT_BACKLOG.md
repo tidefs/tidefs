@@ -2459,6 +2459,20 @@ Rust refinement or physical power-loss behavior.
 Integrated log SHA-256:
 `38f321865977cbbe0ad30d30578b2992e4f77582bea2b13f5767f8f4d4d68f28`.
 
+**Avoid republishing unchanged mirrored tables.** `a06e1f0e8` retains
+quota and feature-root tables only when the current receipt verifies both
+indexed mirror copies and the bytes match. Changed tables still take the
+existing publication path. `cf6a02eb9` checks unchanged receipt generations,
+changed quota publication, and cold read-only recovery. In two alternating
+pairs of the same five-round loop diagnostic, unchanged-table reuse took
+19.70 and 19.09 seconds versus 21.42 and 21.60 seconds on the control. An
+integrated build took 18.79 seconds, then recovered from a kill between the
+two retirement barriers and completed a synced update. These were owner
+kills, not power cuts. This was not the pinned timed row, and neither the
+1.25x gate nor sustained near-full reuse is established by this change.
+Integrated log SHA-256:
+`31bef9c9e2c0be740cd5ce31d421d8d12e540e273530f0e49c22937dce797a42`.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
