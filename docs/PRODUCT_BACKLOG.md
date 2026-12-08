@@ -268,11 +268,11 @@ withdrawal during planning and verified that handoff still withdraws it.
 The reverse stall order and same-inode replacement checks passed. This
 fix does not extend the eligible read range or the FUSE session boundary.
 
-1. **Independent cold selection first.** Prove that a nonzero-offset cold
-   read on an already-open child mount returns exact bytes while a root
-   writer's member barrier is held. Exclude the existing one-shot parked
-   read. Preserve verified receipt and physical birth through reply, close
-   and reuse. Keep the existing path for other shapes.
+1. **Independent cold selection landed for the first carrier.** On an
+   admitted direct handle on a `noatime` child of a single-raw-member Pool,
+   the request selects its range and verifies its receipts without waiting
+   for an unrelated root writer's member barrier. Same-session dispatch,
+   multiple read views, and transformed or redundant members are still open.
 2. **Dataset/range execution and progress.** Admit independent staged writes
    without the Pool owner held through member I/O. Preserve overlapping
    conflicts, ordered durability and exact reopen. Reserve service for small
@@ -1442,21 +1442,28 @@ widely. This verifies activation and refusal, not a general speedup.
 Foreground admission still waits for the owner, and repair, snapshot scrub,
 and transformed or redundant members are unchanged.
 
-**Taken — mounted independent read selection (snajpagent):** an already-open
-child must return exact cold bytes at a nonzero offset while an unrelated
-root writer is held at the member barrier. Remove the dependency in read
-selection, not by widening the one-shot plan at open. Preserve receipt and
-raw-birth lifetime, same-inode rewrite, and existing behavior on ineligible
-members. This slice does not change executor ownership, dirty mmap, mirror
-recovery, or physical reclaim policy.
+**Mounted independent read selection:** Open retains an admitted inode and
+member source, not a byte range or physical locations. Each eligible direct
+read pins the raw generation, selects its own range, and checks the exact
+placement receipt and payload. The member index lock protects location
+lookups, not member reads. An affected mutation withdraws the view before
+it acts; a held read keeps its physical birth until completion. This replaces
+the offset-zero plan. The first carrier still admits only one such view per
+Pool, with existing paths for other handles and ineligible storage shapes.
 
 The [nonzero-offset FUSE case](../validation/local-read-progress/README.md)
 reproduced the writer-first wait on `da7834c48` with Linux `6.8.0-147-generic`.
 The child returned the exact 1 MiB at offset 1 MiB only after barrier release.
 In the reverse order, the root writer completed during the held member read.
 The same-handle read after a child rewrite returned the replacement range.
-Read selection still takes the Pool owner; this records the failing overlap
-boundary, not a product fix.
+On the changed build, the child returned the same cold 1 MiB **before** the
+held writer was released; the reverse cut also overlapped and a child
+rewrite still returned only replacement bytes. The raw store test checks a
+held birth, checksum refusal, and rejection of the old source after rotation.
+The filesystem test reads two distinct ranges through one view, then checks
+withdrawal at the reclaim handoff. Rocq checked `ParkedReadAuthority` and
+`LeasedRawRead`. This is causal overlap evidence, not a throughput or release
+claim.
 
 The [held member barrier regression](../validation/local-read-progress/README.md)
 reproduced the wait on release build `08b2f32f9`: an unrelated cold direct

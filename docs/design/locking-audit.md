@@ -475,13 +475,14 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Audit complete; implementation and qualification remain open.** The next
-proposed slice is a cold child read at a nonzero offset during an unrelated
-root writer's held member barrier. It must not depend on the plan parked at
-open. Coordinate with the mounted read-progress owner before implementation.
-Use the [backlog](../PRODUCT_BACKLOG.md#locking-and-concurrency-follow-ups) for
-the ordered work and the [recommendation](locking-audit-recommendation.md)
-for the conflict, fencing, formal model, and matched acceptance requirements.
+**Audit complete.** The first implementation slice is an admitted cold child
+read at a nonzero offset during an unrelated root writer's held member
+barrier. It selects the range at read time instead of using a plan parked
+at open. The next local target is independent staged writes with their
+durability and reclaim ordering intact. Use the
+[backlog](../PRODUCT_BACKLOG.md#locking-and-concurrency-follow-ups) for the
+ordered work and the [recommendation](locking-audit-recommendation.md) for
+the conflict, fencing, formal model, and matched acceptance requirements.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |

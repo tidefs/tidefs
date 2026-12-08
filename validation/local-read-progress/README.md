@@ -22,8 +22,8 @@ page nor a blocked `open` or `close` can decide the outcome. The `child`
 case starts the read on a different FUSE session attached to the same Pool.
 
 In the default (write-first) order, `child` prints `read completed during
-stall`. The read uses the range authorized at open; it still reads and
-verifies the payload on the member. `same` prints `read blocked until
+stall`. The open handle authorizes the inode, not a byte range. The read
+selects and verifies its range on the member. `same` prints `read blocked until
 release`: the FUSE session cannot yet dispatch that request.
 
 `--replace-child-before-write` rewrites the child file after opening the
@@ -42,8 +42,8 @@ attached child of a single-raw-member Pool. It does not simulate power loss or
 qualify same-session, same-file, transformed, or degraded I/O.
 
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
-with different bytes at offset zero. The plan prepared at open only covers
-offset zero. Add `--require-overlap` to require this new selection to return
+with different bytes at offset zero. This excludes the old offset-zero plan
+prepared at open. Add `--require-overlap` to require this selection to return
 exact bytes before the held barrier is released. Use `--read-first` to test
 the reverse stall order, or `--replace-child-before-write` to check the exact
 replacement range through the old handle without imposing a timing result.
