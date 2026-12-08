@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![cfg(unix)]
-use std::{fs, os::unix::fs::FileExt, sync::Arc};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, FileExt},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
 use tidefs_canonical_frame::{DatasetId, FRAME_BYTES, MAX_PAYLOAD};
 use tidefs_local_member::{
-    AttachedVolume, Error, LocalPool, MemberIdentity, PackDirectory, PackTarget, PackedVolume,
-    LABEL_AREA_BYTES,
+    AttachedVolume, Error, LocalPool, MemberIdentity, PackDirectory, PackTarget, PackWorker,
+    PackedVolume, LABEL_AREA_BYTES,
 };
 const B: u64 = FRAME_BYTES as u64;
 const ID: MemberIdentity = MemberIdentity {
@@ -12,6 +18,52 @@ const ID: MemberIdentity = MemberIdentity {
     member: [8; 16],
 };
 const V: DatasetId = DatasetId([4; 16]);
+
+#[test]
+fn idle_follow_worker_refreshes_after_a_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("member");
+    let backing = tmp.path().join("packs");
+    fs::DirBuilder::new().mode(0o700).create(&backing).unwrap();
+    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 128 * B).unwrap();
+    pool.create_volume(V, 4 * B).unwrap();
+    pool.write_volume(V, 0, &[0x35; MAX_PAYLOAD]).unwrap();
+    drop(pool);
+    let volume = Arc::new(Mutex::new(AttachedVolume::open(&path, ID, V, 0).unwrap()));
+    let worker = PackWorker::start(
+        &volume,
+        Arc::new(PackDirectory::open(&backing).unwrap()),
+        PackTarget::from_bytes(2 * B).unwrap(),
+        true,
+    )
+    .unwrap();
+
+    let wait_for_cut = |cut| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while volume.lock().unwrap().packed_root() != Some(cut) {
+            assert!(Instant::now() < deadline, "{:?}", worker.progress());
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let before = volume.lock().unwrap().flush().unwrap();
+    wait_for_cut(before);
+    // Let the worker enter its idle poll before publishing a new root.
+    thread::sleep(Duration::from_millis(300));
+    let data = [0x73; MAX_PAYLOAD];
+    let after = {
+        let mut v = volume.lock().unwrap();
+        v.write(0, &data).unwrap();
+        v.flush().unwrap()
+    };
+    assert_ne!(before, after);
+    wait_for_cut(after);
+    assert_eq!(AttachedVolume::read_shared(&volume, 0, data.len()).unwrap(), data);
+    assert!(worker.finish().unwrap().error.is_none());
+    drop(volume);
+    let mut reopened = AttachedVolume::open(&path, ID, V, 0).unwrap();
+    assert_eq!(reopened.read(0, data.len()).unwrap(), data);
+}
+
 fn copy(
     v: &mut AttachedVolume,
     dir: Arc<PackDirectory>,
@@ -31,7 +83,6 @@ fn a_live_volume_coalesces_verified_data_and_an_older_reader_keeps_its_layout() 
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
     let backing = t.path().join("packs");
-    use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(&backing).unwrap();
     let dir = Arc::new(PackDirectory::open(&backing).unwrap());
     use tidefs_local_member::PackRetirement as Retirement;

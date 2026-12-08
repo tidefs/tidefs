@@ -12,6 +12,7 @@ use tidefs_background_scheduler::{
     TickReport,
 };
 const INTERVAL: Duration = Duration::from_millis(25);
+const IDLE_INTERVAL: Duration = Duration::from_millis(250);
 use crate::{PackDirectory, PackTarget, VolumePackPlan};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -49,6 +50,7 @@ impl PackWorker {
         }
         self.stop.store(true, Ordering::Release);
         if let Some(h) = self.thread.take() {
+            h.thread().unpark();
             h.join().map_err(|_| Error::WriterFenced)?;
         }
         self.progress()
@@ -69,6 +71,7 @@ impl Drop for PackWorker {
         if self.pid == std::process::id() {
             self.stop.store(true, Ordering::Release);
             if let Some(h) = self.thread.take() {
+                h.thread().unpark();
                 let _ = h.join();
             }
         }
@@ -188,6 +191,8 @@ impl CopyService {
             if !self.follow {
                 self.stop.store(true, Ordering::Release);
             }
+            // Give queued mirror retries an active tick after installation.
+            r.has_more = self.follow;
         }
         Ok(r)
     }
@@ -287,9 +292,15 @@ impl PackWorker {
                 });
                 scheduler.register(Box::new(svc));
                 while !end.load(Ordering::Acquire) {
-                    scheduler.run_cycle();
+                    let cycle = scheduler.run_cycle();
                     if !end.load(Ordering::Acquire) {
-                        thread::sleep(INTERVAL)
+                        // Only a successful idle tick slows polling. Pending
+                        // retries, retirements and copies keep their pacing.
+                        let interval = match cycle.per_service.first().map(|(_, tick)| tick.has_more) {
+                            Some(false) => IDLE_INTERVAL,
+                            _ => INTERVAL,
+                        };
+                        thread::park_timeout(interval);
                     }
                 }
             })?;
