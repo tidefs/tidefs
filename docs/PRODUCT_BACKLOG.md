@@ -232,13 +232,28 @@ The untraced extract-plus-fsync pair took 22.61 s and
 this establishes less write work, not a repeatable extraction speedup or a
 reduction in syncs. The 600-second full-unpack cutoff remains.
 
-**Taken — session eight: Reuse the mounted metadata preparation index.**
-Within one exclusive filesystem transaction, share the authenticated
-predecessor index between composition and staged validation. Avoid rebuilding
-a complete successor index just to identify the inode and directory records
-written by that transaction. Preserve exact staged readback, duplicate and
-role checks, and divergent clean inode handling. Scope: filesystem metadata
-composition, not Pool checkpoint prepare, fsync fan-in, or reclaim.
+Mounted filesystem publication reuses the authenticated predecessor index
+when checking staged metadata and shares one successor index between
+write-ID discovery and superseded-key detection. This removes two temporary
+sets per transaction without changing which bytes are authenticated, staged,
+made durable, or read back. The proof covers exact entry membership for
+unique keys. Tests reject a matching key with a different role or checksum
+and still reject missing or damaged staged data.
+
+The 16,384-file installed pair took 121.91 s on the baseline and 116.40 s
+on the candidate including explicit file and directory syncs. Both arms
+recovered 17,314 paths, 88,510,127 file bytes, and five symlink targets on
+both passes after immediate owner kill, and again after clean export and
+reopen. This is not a repeatable wall-time gain or an OpenZFS comparison.
+
+**Open — recovery probe disagrees with a successful reopen.** The
+`invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
+fixture retains its committed file and excludes the unselected raw
+candidate on open, but the separate root-slot probe reports
+`ExplicitIntegrityOrMediaError`. The same assertion fails on the unmodified
+`d894885` baseline and the metadata-index candidate. Check the probe's raw
+slot versus canonical typed-root authority before changing the expectation;
+never authorize fallback past a damaged selected Pool checkpoint.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,

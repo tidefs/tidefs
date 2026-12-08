@@ -37,3 +37,30 @@ Proof.
   destruct (Coverage e Present) as [Prior|New]; [now left|right; now apply Readback].
 Qed.
 End Publication.
+
+Section PriorIndex.
+Context {entry key : Type}.
+Variable entry_key : entry -> key.
+Variable key_eq : forall a b : key, {a = b} + {a <> b}.
+
+Definition select (entries : list entry) (k : key) :=
+  find (fun e => if key_eq (entry_key e) k then true else false) entries.
+
+(* Rust's decoded prior index records one position per key, with duplicates
+   refused. Looking up the key and comparing the whole entry must therefore
+   agree with the old membership test over (role, key, checksum). *)
+Theorem lookup_exact_iff_prior_member entries e :
+  NoDup (map entry_key entries) ->
+  (select entries (entry_key e) = Some e <-> In e entries).
+Proof.
+  intro Unique. split.
+  - intro Found. unfold select in Found. now apply find_some in Found as [Member _].
+  - induction entries as [|a rest IH]; simpl; [tauto|].
+    simpl in Unique. inversion Unique as [|? ? NotMember RestUnique]; subst.
+    intros [Equal|Member].
+    + subst. destruct (key_eq (entry_key e) (entry_key e)); congruence.
+    + destruct (key_eq (entry_key a) (entry_key e)) as [Equal|Different].
+      * exfalso. apply NotMember. rewrite Equal. now apply in_map.
+      * now apply IH.
+Qed.
+End PriorIndex.
