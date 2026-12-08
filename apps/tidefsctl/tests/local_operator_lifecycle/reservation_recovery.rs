@@ -238,6 +238,114 @@ fn check_file_reservation_under_pressure(sibling: Option<&str>) {
 
 #[test]
 #[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn synced_pages_can_spend_a_grant_after_a_sibling_is_already_durable() {
+    use std::os::unix::{
+        fs::{FileExt, OpenOptionsExt},
+        process::ExitStatusExt,
+    };
+
+    const MIB: usize = 1 << 20;
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let pattern = |tag: u8, unit: u64, buf: &mut [u8]| {
+        let mut h = blake3::Hasher::new();
+        h.update(&[tag]);
+        h.update(&unit.to_le_bytes());
+        h.finalize_xof().fill(buf);
+    };
+    for sibling_mib in [0_u64, 64] {
+        let work = tempfile::tempdir().unwrap();
+        let mut pool = Pool::new(work.path(), "priorgrowth");
+        File::options()
+            .write(true)
+            .open(&pool.member)
+            .unwrap()
+            .set_len(96 << 20)
+            .unwrap();
+        json(pool.create().arg("--no-mount"));
+        pool.mount_again(&[]);
+        let sibling = pool.mount.join("sibling");
+        let target = pool.mount.join("reserved");
+        let mut block = vec![0; MIB];
+        let f = File::create(&sibling).unwrap();
+        for i in 0..sibling_mib {
+            pattern(0, i, &mut block);
+            f.write_all_at(&block, i * MIB as u64).unwrap();
+            f.sync_all().unwrap();
+        }
+        drop(f);
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        pool.export();
+        pool.mount_again(&[]);
+        let f = File::create(&target).unwrap();
+        rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, BYTES).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        pool.export();
+        pool.mount_again(&[]);
+        let reserved = |name: &str| {
+            json(ctl().args(["fs", "get", name, "space.reserved"]))["value"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(reserved(&pool.name), BYTES);
+        let f = File::options()
+            .write(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(&target)
+            .unwrap();
+        let mut page = Page([0; 4096]);
+        let mut synced = 0;
+        while synced < BYTES {
+            pattern(1, synced, &mut page.0);
+            match f.write_at(&page.0, synced) {
+                Ok(n) => assert_eq!(n, page.0.len()),
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break,
+                Err(e) => panic!("reserved write at {synced}: {e}"),
+            }
+            f.sync_all().unwrap();
+            synced += page.0.len() as u64;
+        }
+        drop(f);
+        let mut owner = pool.child.take().unwrap();
+        owner.kill().unwrap();
+        assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+        super::success(Command::new("umount").arg(&pool.mount).output().unwrap());
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(reserved(&pool.name), BYTES - synced);
+        let f = File::open(&target).unwrap();
+        assert_eq!(f.metadata().unwrap().len(), BYTES);
+        let mut read = [0; 4096];
+        for off in (0..BYTES).step_by(read.len()) {
+            if off < synced {
+                pattern(1, off, &mut page.0);
+            } else {
+                page.0.fill(0);
+            }
+            f.read_exact_at(&mut read, off).unwrap();
+            assert!(read == page.0, "reserved file at {off}");
+        }
+        drop(f);
+        let f = File::open(sibling).unwrap();
+        assert_eq!(f.metadata().unwrap().len(), sibling_mib * MIB as u64);
+        let mut got = vec![0; MIB];
+        for i in 0..sibling_mib {
+            pattern(0, i, &mut block);
+            f.read_exact_at(&mut got, i * MIB as u64).unwrap();
+            assert!(block == got, "sibling MiB {i}");
+        }
+        drop(f);
+        pool.export();
+        assert_eq!(
+            synced, BYTES,
+            "reserved bytes writable with {sibling_mib} MiB already durable"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
 fn competing_reservation_fails_at_fallocate_not_fsync() {
     use rustix::fs::{fallocate, FallocateFlags};
     const PROMISE: u64 = 56 << 20;
