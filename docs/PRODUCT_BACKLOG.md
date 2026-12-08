@@ -367,13 +367,8 @@ was high. These builds do not qualify a default codec lane. The next
 comparison needs per-stage CPU and wait time, rather than a larger batch
 alone. The existing write-preparation and scrub lanes remain enabled.
 
-**Taken — local parity worker limits (snajpagent):** apply committed Pool
-and local mount ceilings to the dedicated parity lane. Grow from admitted
-stripe work and join retired threads before replacement. Do not change
-receipt, shard availability, or repair authority.
-
-The ordinary local erasure Pool uses two dedicated parity workers for
-eligible receipt stripes. Encoding and the reconstruction helper calculate
+The ordinary local erasure Pool defaults to two dedicated parity workers
+for eligible receipt stripes. Encoding and the reconstruction helper calculate
 disjoint byte windows without owning placement or publication. Healthy
 reads and small stripes do not start parity workers. The [3+1 mounted
 fixture](../validation/mounted-parity-workers/README.md) verified durable
@@ -384,6 +379,16 @@ shard; this does not add degraded FUSE recovery or repair. Three
 alternating 8 MiB Linux trials took 3.27 vs. 3.22 s at the median for the
 write and both syncs (`b2a4bfd23` vs. `cd6e8dae6`). The runs varied too
 widely to claim a speedup or OpenZFS parity.
+
+`perf.parity-workers` and `pool mount --node-parity-workers` bound the
+local parity lane. On the mounted 3+2 fixture, the lane grew from two to
+three workers, retired them after a live limit reduction, stayed inline
+on reopen with a saved zero limit, and respected a mount-local cap of two.
+The unit test also verified shrink after eight smaller eligible stripes.
+Three alternating default 3+1 trials (`6a329f05b` vs. `e63c96687`) put
+median write plus both syncs at 3.27 vs. 2.51 s and the median of run read
+medians at 17.55 vs. 17.92 ms. Timings varied; the scope is verified
+worker control, not a speedup or a node-wide or cluster-wide budget.
 
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can

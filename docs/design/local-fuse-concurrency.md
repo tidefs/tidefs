@@ -165,6 +165,22 @@ replacement. It does not change affinity, placement, or durability.
 The node option is local to this mounted owner, not a budget shared
 across several Pools or a replicated worker count.
 
+## Mounted parity controls
+
+`pool set <pool> perf.parity-workers=<0..8>` sets the persistent ceiling
+(default 2). `pool mount <pool> <path> --node-parity-workers <0..8>` can
+lower it for the live owner on that node. The effective cap also cannot
+exceed the process's available CPU count. At a cap of 0 or 1, all parity
+calculation stays inline.
+
+The owner sizes the lane from independent byte windows in an eligible
+stripe. Eight consecutive eligible jobs with a lower target shrink the
+lane. Healthy reads and smaller stripes skip the lane. The owner joins
+retired workers before starting a replacement or acknowledging a lower
+committed cap. Neither limit changes affinity, shard geometry, placement,
+or receipt publication. The node option limits this owner, not the sum
+across several Pools, and is not a cluster-wide reservation.
+
 ## How to measure and qualify it
 
 - Use a disposable Pool and the exact installed build, kernel, members and
