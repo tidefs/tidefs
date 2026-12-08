@@ -81,6 +81,7 @@ MODELS = {
     "generic/073": "XattrDirsync.v",
     "generic/074": "SparseRace.v",
     "generic/075": "ExtentAccounting.v",
+    "generic/076": "MemberRead.v",
     "generic/486": "Xattr.v",
 }
 

@@ -53,7 +53,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **68 rows to partial models** and leaves **1,822 unmapped**.
+The TSV maps **69 rows to partial models** and leaves **1,821 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1556,3 +1556,35 @@ companion on both profiles verified exact bytes, EOF, and inode identity
 after each of two owner kills and reopens. The mounted companions do not
 qualify the full pinned row, including its optional preallocation runs,
 native K7, or real power-loss recovery.
+
+
+## Raw member reads during filesystem stress: generic/076
+
+`MemberRead.v` specifies a sequential read of the entire scratch member
+while a separate mounted file changes. An accepted trace reaches EOF
+at the device capacity, publishes a file generation after successful
+`fsync` while part of the device remains unread, and records a reopen.
+Raw read transitions cannot change which generation the model expects.
+The extracted checker compares the reopened file with the last acknowledged
+generation, including EOF. It does not interpret raw member bytes as a
+stable snapshot or model all filesystem effects of `fsstress`.
+
+The companion reads a disposable 512 MiB block device through EOF while
+two pinned `fsstress` workers each run 2,000 operations at seed `1729`.
+It checks terminal worker indices and process exits independently because
+the pinned parent does not check worker status. A separate 64 KiB file
+is written and synced during the scan and again after the workers finish.
+The companion verifies the reopened file's inode and exact last image.
+Ext4 passed after unmount and remount. Both TideFS FUSE profiles passed
+with a loop-backed device-mapper member, an owner kill, and reopen.
+Worker completion does not mean every stress operation succeeded.
+
+To rerun on a disposable formatted and mounted fixture, invoke
+`capture_member_read.py capture` with the mount, its owned block device,
+the pinned `fsstress` executable, and an unused evidence directory. Reopen
+the mount, then invoke `capture_member_read.py verify` with the same mount
+path, device, and evidence directory, replacing `fsstress` with the
+extracted `check-member-read` binary. The caller must supply the actual
+member used by the FUSE owner. This is not a full pinned-row result: the
+FUSE runner's scratch label is not a local block device. It does not
+qualify native K7 or recovery after power loss.
