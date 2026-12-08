@@ -1377,12 +1377,13 @@ widely. This verifies activation and refusal, not a general speedup.
 Foreground admission still waits for the owner, and repair, snapshot scrub,
 and transformed or redundant members are unchanged.
 
-**Taken — mounted independent read progress (snajpagent):** reproduce an
-unrelated cold read blocked by a held ordinary local FUSE write barrier,
-then take the exact read-selection and reply path out of that dependency.
-Use dedicated bounded read execution and preserve owner, receipt, cache and
-file lifetime checks. This is not a change to dirty mmap, underlying payload
-hashing, mirror recovery or physical reclaim policy.
+**Taken — mounted independent read selection (snajpagent):** an already-open
+child must return exact cold bytes at a nonzero offset while an unrelated
+root writer is held at the member barrier. Remove the dependency in read
+selection, not by widening the one-shot plan at open. Preserve receipt and
+raw-birth lifetime, same-inode rewrite, and existing behavior on ineligible
+members. This slice does not change executor ownership, dirty mmap, mirror
+recovery, or physical reclaim policy.
 
 The [held member barrier regression](../validation/local-read-progress/README.md)
 reproduced the wait on release build `08b2f32f9`: an unrelated cold direct
