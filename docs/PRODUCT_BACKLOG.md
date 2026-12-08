@@ -5737,6 +5737,12 @@ logs have SHA-256 `792f8adfc98fe02c567cf587d8981354796d08c4f56f4b2b8053b12a444b8
 enforces opener exclusion. No media-format or matched-durability performance
 change is claimed.
 
+**Taken — session six, local Pool import owner incarnation:** on ordinary
+FUSE and standalone ublk, recover when a different process has reused the
+recorded PID. Keep live-owner exclusion, independent member-I/O custody,
+and the exact ublk disk recovery requirement. Do not change on-device
+layouts, the standalone disk record, or the import-provider lock protocol.
+
 Same-boot standalone ublk custody landed in `f3d769d86`. A dead PID no
 longer lets an ordinary importer or offline Pool change take a marked
 carrier's lock. Recovery atomically replaces only the observed dead carrier
