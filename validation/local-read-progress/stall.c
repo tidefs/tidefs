@@ -49,7 +49,9 @@ static void stall_member(int fd, int second_gate) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(195);
-    if (getenv("TIDEFS_TEST_STALL_READ") && count >= 128 * 1024) stall_member(fd, 0);
+    const char *minimum = getenv("TIDEFS_TEST_STALL_READ_MIN");
+    size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
+    if (getenv("TIDEFS_TEST_STALL_READ") && count >= min_read) stall_member(fd, 0);
     return real(fd, buf, count, offset);
 }
 

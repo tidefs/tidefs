@@ -55,3 +55,14 @@ Qed.
 Theorem detached_cannot_join_exclusive_or_exceed_two :
   acquire_detached Exclusive = None /\ acquire_detached Two = None.
 Proof. now split. Qed.
+
+(* A volume plan binds the root's expected digest and the complete span
+   length before selecting one address. Dirty, unsupported or unpinned reads
+   still use the owner, even when a cached mapping exists. *)
+Definition admit_volume_span (clean single pinned digest length : bool) :=
+  andb clean (andb single (andb pinned (andb digest length))).
+
+Theorem volume_span_requires_clean_exact_lease clean single pinned digest length :
+  admit_volume_span clean single pinned digest length = true ->
+  clean = true /\ single = true /\ pinned = true /\ digest = true /\ length = true.
+Proof. unfold admit_volume_span; now repeat rewrite Bool.andb_true_iff. Qed.

@@ -24,7 +24,9 @@ use tidefs_dataset_catalog::{
     CatalogError, DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
 };
 use tidefs_dataset_properties::PropertySet;
-use tidefs_local_object_store::pool::{Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy};
+use tidefs_local_object_store::pool::{
+    Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy, PreparedMemberReads,
+};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
     ObjectKey, StoreError, StoreOptions,
@@ -2759,6 +2761,34 @@ pub struct PoolVolume {
     claim: PayloadClaim,
 }
 
+/// One verified volume allocation chosen under the Pool owner. The borrow
+/// retains the export and its logical root, and the plan pins its raw bytes.
+#[must_use]
+pub struct PreparedLocalVolumeRead<'a> {
+    _volume: &'a PoolVolume,
+    plan: PreparedMemberReads,
+    offset: usize,
+    len: usize,
+}
+
+impl PreparedLocalVolumeRead<'_> {
+    pub fn read(self) -> Result<Option<Vec<u8>>> {
+        let Some(mut rows) = self.plan.read(None) else {
+            return Ok(None);
+        };
+        let mut payload = rows.pop().expect("one prepared volume allocation")?;
+        let end = self.offset + self.len;
+        if end > payload.len() {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "prepared volume read exceeds its authenticated allocation",
+            ));
+        }
+        payload.truncate(end);
+        payload.drain(..self.offset);
+        Ok(Some(payload))
+    }
+}
+
 /// Bounded, unpublished work for one dirty leaf. The exclusive volume borrow
 /// prevents edits, resize and re-prepare until the flush consumes or drops it.
 #[must_use]
@@ -2811,17 +2841,7 @@ impl PoolVolume {
         block_count: u64,
     ) -> Result<Vec<u8>> {
         self.claim.check_owner(runtime, self.dataset_id)?;
-        self.check_range(start_block, block_count)?;
-        let block_size = usize::try_from(self.root.geometry.block_size_bytes)
-            .map_err(|_| PoolRuntimeError::Bounds)?;
-        let byte_offset = usize::try_from(start_block)
-            .ok()
-            .and_then(|block| block.checked_mul(block_size))
-            .ok_or(PoolRuntimeError::Bounds)?;
-        let byte_len = usize::try_from(block_count)
-            .ok()
-            .and_then(|count| count.checked_mul(block_size))
-            .ok_or(PoolRuntimeError::Bounds)?;
+        let (byte_offset, byte_len) = self.read_bounds(start_block, block_count)?;
         let mut output = vec![0_u8; byte_len];
         let mut copied = 0usize;
         while copied < byte_len {
@@ -2841,6 +2861,62 @@ impl PoolVolume {
             copied += take;
         }
         Ok(output)
+    }
+
+    /// Select only the payload of a single committed span on a local export.
+    /// Mapping I/O still runs under the owner; other shapes use read_blocks.
+    pub fn prepare_local_export_read(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        let (offset, len) = self.read_bounds(start_block, block_count)?;
+        let within = offset % VOLUME_CHUNK_SIZE;
+        if self.export_pin.is_none()
+            || !self.dirty_ranges.is_empty()
+            || len == 0
+            || len > PAYLOAD_BLOCKS * BLOCK
+            || within + len > VOLUME_CHUNK_SIZE
+        {
+            return Ok(None);
+        }
+        let pool = runtime.pool();
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        let Some(leaf) = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), chunk)? else {
+            return Ok(None);
+        };
+        let spans = volume_leaf_spans(pool, leaf)?;
+        let Some(span) = spans.iter().find(|span| {
+            usize::from(span.start) * BLOCK <= within
+                && within + len <= usize::from(span.end()) * BLOCK
+        }) else {
+            return Ok(None);
+        };
+        let allocation_len = usize::from(span.object_blocks) * BLOCK;
+        if allocation_len > PAYLOAD_BLOCKS * BLOCK {
+            return Ok(None);
+        }
+        let Some(plan) = pool.prepare_member_read_by_digest(
+            span.reference.object_key, span.reference.digest, allocation_len as u64,
+        )? else {
+            return Ok(None);
+        };
+        let offset = usize::from(span.offset) * BLOCK + within - usize::from(span.start) * BLOCK;
+        Ok(Some(PreparedLocalVolumeRead { _volume: self, plan, offset, len }))
+    }
+
+    fn read_bounds(&self, start_block: u64, block_count: u64) -> Result<(usize, usize)> {
+        self.check_range(start_block, block_count)?;
+        let block_size = usize::try_from(self.root.geometry.block_size_bytes)
+            .map_err(|_| PoolRuntimeError::Bounds)?;
+        let bytes = |blocks| {
+            usize::try_from(blocks).ok().and_then(|blocks| blocks.checked_mul(block_size))
+                .ok_or(PoolRuntimeError::Bounds)
+        };
+        Ok((bytes(start_block)?, bytes(block_count)?))
     }
 
     pub fn write_blocks(

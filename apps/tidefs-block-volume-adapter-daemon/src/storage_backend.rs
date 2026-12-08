@@ -810,10 +810,25 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     .map_err(map_pool_runtime_error)?
             }
             PoolVolumeOwner::Mounted(owner) => {
-                let owner = owner.borrow();
-                self.volume
-                    .read_blocks(owner.pool_runtime(), start_block, block_count)
-                    .map_err(map_pool_runtime_error)?
+                let guard = owner.borrow();
+                let plan = self.volume.prepare_local_export_read(
+                    guard.pool_runtime(), start_block, block_count,
+                );
+                if let Ok(Some(plan)) = plan {
+                    drop(guard);
+                    if let Ok(Some(payload)) = plan.read() {
+                        payload
+                    } else {
+                        // Keep the ordinary predecessor and transform fallback.
+                        self.volume
+                            .read_blocks(owner.borrow().pool_runtime(), start_block, block_count)
+                            .map_err(map_pool_runtime_error)?
+                    }
+                } else {
+                    self.volume
+                        .read_blocks(guard.pool_runtime(), start_block, block_count)
+                        .map_err(map_pool_runtime_error)?
+                }
             }
         };
         Ok(BackendReadResult {

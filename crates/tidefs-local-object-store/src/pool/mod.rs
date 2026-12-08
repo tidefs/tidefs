@@ -1978,6 +1978,11 @@ struct PreparedMemberRead {
     receipt: PlacementReceipt,
 }
 
+enum MemberReadBinding {
+    Generation(u64),
+    Digest([u8; 32]),
+}
+
 /// Single-member lookup authority for a stable, disjoint dataset view.
 /// The caller owns logical admission and must withdraw this source before
 /// changing that dataset, topology, or receipt visibility.
@@ -9763,6 +9768,26 @@ impl Pool {
         &self,
         keys: &[(ObjectKey, u64, u64)],
     ) -> Result<Option<PreparedMemberReads>> {
+        self.prepare_bound_member_reads(keys.iter().map(|&(key, generation, len)| {
+            (key, MemberReadBinding::Generation(generation), len)
+        }))
+    }
+
+    /// Select an immutable record whose parent authenticates its digest and
+    /// whole plaintext length rather than its placement generation.
+    pub fn prepare_member_read_by_digest(
+        &self,
+        key: ObjectKey,
+        digest: [u8; 32],
+        len: u64,
+    ) -> Result<Option<PreparedMemberReads>> {
+        self.prepare_bound_member_reads(std::iter::once((key, MemberReadBinding::Digest(digest), len)))
+    }
+
+    fn prepare_bound_member_reads(
+        &self,
+        keys: impl ExactSizeIterator<Item = (ObjectKey, MemberReadBinding, u64)>,
+    ) -> Result<Option<PreparedMemberReads>> {
         let [device @ Device::Single(single)] = self.devices.as_slice() else {
             return Ok(None);
         };
@@ -9783,7 +9808,7 @@ impl Pool {
         };
         let mut budget = 2_u64 * 1024 * 1024;
         let mut plans = Vec::with_capacity(keys.len());
-        for &(key, generation, plain_len) in keys {
+        for (key, binding, plain_len) in keys {
             // This member has only one copy slot. The first strict
             // observation also reads that target's exact receipt copy.
             let (Some(receipt), exact_targets) =
@@ -9791,9 +9816,13 @@ impl Pool {
             else {
                 return Ok(None);
             };
-            if receipt.generation != generation
+            let matches_binding = match binding {
+                MemberReadBinding::Generation(generation) => receipt.generation == generation,
+                MemberReadBinding::Digest(digest) => receipt.payload_digest == digest,
+            };
+            if !matches_binding
                 || receipt.payload_len != plain_len
-                || self.pending_deletion_hides_generation(IoClass::Data, key, Some(generation))
+                || self.pending_deletion_hides_generation(IoClass::Data, key, Some(receipt.generation))
             {
                 return Ok(None);
             }
@@ -28432,6 +28461,27 @@ mod tests {
         drop(pool);
         let pool = Pool::open(config, properties, &options).unwrap();
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((b"old".to_vec(), prior)));
+    }
+
+    #[test]
+    fn prepared_member_read_by_digest_checks_exact_length_and_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"volume allocation");
+        let bytes = vec![0x4a; 4096];
+        let digest = digest32(&bytes);
+        pool.put(IoClass::Data, key, &bytes).unwrap();
+        pool.sync_all().unwrap();
+
+        assert!(pool.prepare_member_read_by_digest(key, [0; 32], 4096).unwrap().is_none());
+        assert!(pool.prepare_member_read_by_digest(key, digest, 4095).unwrap().is_none());
+        let plan = pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().unwrap();
+        assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_none());
+        pool.put(IoClass::Data, ObjectKey::from_name(b"disjoint append"), b"new").unwrap();
+        let mut rows = plan.read(None).unwrap();
+        assert_eq!(rows.pop().unwrap().unwrap(), bytes);
+        assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_some());
     }
 
     #[test]

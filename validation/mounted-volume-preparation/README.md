@@ -41,5 +41,13 @@ must return the exact range before releasing the ublk member sync. The
 larger `cold-fallback` flush must still make the reader wait. All rows check
 the exact file and volume images after a final reopen.
 
-Each block `fsync` checks one small dirty leaf. This does not qualify larger
-maps, standalone or clustered exports, or physical power loss.
+Use `block-read-serial` on the baseline and `block-read-overlap` on the
+candidate with uninstrumented builds. The gate holds the member payload
+read for a direct, nonzero-offset read within one committed allocation.
+FUSE `fsync` must finish before release on the candidate. In `block-read-dirty`,
+the volume must return its pending overwrite and the adjacent committed bytes,
+but the FUSE sync still waits. All three rows verify the two carriers after
+reopen.
+
+This does not qualify larger reads or maps, standalone or clustered exports,
+or physical power loss.

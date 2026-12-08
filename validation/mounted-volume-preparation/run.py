@@ -22,6 +22,8 @@ SECOND_PAYLOAD = b'D' * (8 * BLOCK)
 THIRD_PAYLOAD = b'E' * (8 * BLOCK)
 BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
 LARGE_PAYLOAD = PAYLOAD * 3
+SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
+DIRTY_BLOCK = b'Z' * BLOCK
 FILE = b'F' * BLOCK
 COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
 COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
@@ -38,6 +40,22 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
+    if kind in ('read-volume', 'read-dirty-volume'):
+        dirty = kind == 'read-dirty-volume'
+        fd = os.open(path, os.O_RDWR | os.O_DIRECT)
+        try:
+            if dirty:
+                block_io(fd, 3 * BLOCK, DIRTY_BLOCK, write=True)
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            expected = (DIRTY_BLOCK if dirty else SPAN[BLOCK:2 * BLOCK]) + SPAN[2 * BLOCK:5 * BLOCK]
+            block_io(fd, 3 * BLOCK, expected)
+            print('done', flush=True)
+            if dirty:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        return
     if kind == 'cold':
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         try:
@@ -70,6 +88,8 @@ def scenario(cli, work, mode):
     assert not list(Path('/sys/class/ublk-char').iterdir())
     cold = mode.startswith('cold-')
     fallback = mode == 'cold-fallback'
+    block_read = mode.startswith('block-read-')
+    dirty_read = mode == 'block-read-dirty'
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
         pool = 'qavprep' + secrets.token_hex(4)
@@ -116,11 +136,13 @@ def scenario(cli, work, mode):
             nonlocal owner
             path = row / (phase + '.owner.log')
             mounted_env = env
-            if instrument and cold:
+            if instrument and (cold or block_read):
                 mounted_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=member,
                                    TIDEFS_TEST_STALL_ARM=str(row / 'arm'),
                                    TIDEFS_TEST_STALL_READY=str(row / 'held'),
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
+                if block_read:
+                    mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
             elif instrument:
                 mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
             with path.open('xb') as log:
@@ -189,7 +211,7 @@ def scenario(cli, work, mode):
         try:
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             ok('pool', 'create', '--no-mount', pool, '--devices', member)
-            if cold:
+            if cold or block_read:
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
                        check=True, timeout=30)
@@ -212,6 +234,8 @@ def scenario(cli, work, mode):
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX, write=True)
+                    if block_read:
+                        block_io(fd, 2 * BLOCK, SPAN, write=True)
                     os.fsync(fd)
                 finally:
                     os.close(fd)
@@ -219,7 +243,10 @@ def scenario(cli, work, mode):
                 third = start('third', disks['third'])
             if dual:
                 second = start('sibling', disks['sibling'])
-            block = start('large' if fallback else 'volume', disks['volume'])
+            if block_read:
+                block = start('read-dirty-volume' if dirty_read else 'read-volume', disks['volume'])
+            else:
+                block = start('large' if fallback else 'volume', disks['volume'])
             fuse = start('cold' if cold else 'file', file)
             if mode != 'plain':
                 (row / 'arm').touch(exist_ok=False)
@@ -239,7 +266,7 @@ def scenario(cli, work, mode):
                 go(fuse)
                 overlap = bool(select([fuse.stdout], [], [], 1.5)[0])
                 held = [p for p in (block, second, third) if p is not None]
-                assert not select([p.stdout for p in held], [], [], 0)[0], 'block fsync replied before release'
+                assert not select([p.stdout for p in held], [], [], 0)[0], 'held block request replied before release'
                 operation = 'cold FUSE read' if cold else 'FUSE sync'
                 print(f'{operation} ' + ('overlapped the block hold' if overlap else 'waited'), flush=True)
                 if mode == 'full-serial':
@@ -266,7 +293,10 @@ def scenario(cli, work, mode):
             export()
             mount('reopen')
             for volume, disk in disks.items():
-                payload = LARGE_PAYLOAD if fallback else BLOCK_PAYLOADS[volume]
+                if block_read:
+                    payload = SPAN if not dirty_read else SPAN[:BLOCK] + DIRTY_BLOCK + SPAN[2 * BLOCK:]
+                else:
+                    payload = LARGE_PAYLOAD if fallback else BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
@@ -304,6 +334,7 @@ if __name__ == '__main__':
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'full-serial', 'full-overlap',
-                                             'cold-serial', 'cold-overlap', 'cold-fallback'))
+                                             'cold-serial', 'cold-overlap', 'cold-fallback',
+                                             'block-read-serial', 'block-read-overlap', 'block-read-dirty'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
