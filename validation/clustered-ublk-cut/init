@@ -72,18 +72,20 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
-    if [ "$mode" = probe ]; then
+    if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
+        refusal='timed out'
+        [ "$mode" != probe-busy ] || refusal='writer grant busy; no device attached'
         if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/probe.log 2>&1; then
-            fail 'lone voter granted a writer'
+            fail 'probe unexpectedly granted a writer'
         fi
         cat /probe.log
-        grep -Fxq 'tidefsctl block attach: timed out' /probe.log || fail 'not a quorum refusal'
-        [ ! -S "$socket" ] || fail 'lone voter left a socket'
-        [ ! -e /sys/class/block/ublkb0 ] || fail 'lone voter allocated a disk'
-        echo 'CUT-LONE-REFUSED'
+        grep -Fxq "tidefsctl block attach: $refusal" /probe.log || fail 'unexpected writer refusal'
+        [ ! -S "$socket" ] || fail 'refused voter left a socket'
+        [ ! -e /sys/class/block/ublkb0 ] || fail 'refused voter allocated a disk'
+        if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi
         poweroff -f
     fi
     if [ "$mode" = withdraw ] || [ "$mode" = drain-waiter ]; then
@@ -140,6 +142,20 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
     if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
+    fi
+    if [ "$mode" = write-minority ]; then
+        consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before minority'; }
+        echo 'CUT-MINORITY-WRITE-ARM'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = WRITE-WITHOUT-QUORUM ] || fail 'missing minority write command'
+        consumer minority-write /dev/ublkb0 "$count" || { cat /holder.log; fail 'minority write did not return Linux EIO'; }
+        if wait "$pid"; then cat /holder.log; fail 'faulted writer exited cleanly'; fi
+        cat /holder.log
+        grep -Fq 'unsettled or failed block write' /holder.log || fail 'missing unsettled-write refusal'
+        ! grep -q 'writer grant returned' /holder.log || fail 'faulted writer returned its grant'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'faulted writer left its endpoint or disk'
+        # Report after the kernel error and shutdown have finished logging.
+        echo 'CUT-MINORITY-WRITE-EIO AND RETIRED'
+        poweroff -f
     fi
     if [ "$mode" = read-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'

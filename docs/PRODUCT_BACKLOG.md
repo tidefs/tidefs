@@ -3169,6 +3169,16 @@ refusals, cold receive phases, and ublk user-copy errors. Nine serial
 issuance-cut runs passed; none reproduced either EIO. No default timeout,
 retry or publication rule changed. The previous failure remains open.
 
+On the installed `8b9e0b456` binary, two 800-block issuance-cut runs
+verified the original writer, cold RXE reader and distinct successor. A
+third failed before the scheduled cut: Linux returned read EIO at sector
+22512 (block 2814), and the socket closed without a reply. The private
+switch recorded no forwarding errors and had forwarded 24,592 source
+datagrams and 1,537 reverse RoCEv2 datagrams. This reproduces the cold
+failure, not the successor-writer EIO. The failed disks were retained;
+console archive SHA-256
+`a8d4a3fc545486d59ae825c58f3758ff49ab3a47a30c68fc0b3fb13112fe4f88`.
+
 The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
 passed all ten rows of the clustered ublk matrix in one serial run on
 Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the
@@ -3199,11 +3209,17 @@ committed, not during persistence. The delegation Rocq checks passed;
 console archive SHA-256
 `eff1f2578eb81969c0c3081fd691ab8276cc8e25e85205febc1408ba0981bba8`.
 
-**Taken — session nine:** exercise a direct clustered Linux ublk write after
-quorum is cut, while the original voter is still reachable. Require explicit
-refusal, retired local device and no fabricated grant return; restart the
-voters and require a distinct writer to be refused by the restored majority.
-Scope: `validation/clustered-ublk-cut`, not journal apply or guest block.
+On that same installed CLI, `--minority-write` isolated two live voters
+after a guard write, flush and exact readback. The reachable voter received
+the next write, Linux `pwrite` failed with `EIO`, and the CLI retired its
+device and socket without returning the unsettled grant. After all three
+voter kernels restarted on the same disks, a fresh majority reported busy
+to the distinct writer without creating a device. The separate lost-reply
+leader-cut control still verified both blocks over RXE after the restart
+with two submissions and one receipt lookup. The focused delegation checks
+passed (`QuorumCut.v` and `DeviceDrain.v`); the minority case does not
+inspect a write interrupted within a media append. Console archive SHA-256
+`377f279f399b35b153a79f4d47e9c3cb463d2b353f43b0dcd146ef70096c03f7`.
 
 The same installed CLI missed the matched OpenZFS gate. Both paths used
 Linux `7.0.0-44-generic`, fresh 64 MiB volumes on three ext4-backed member

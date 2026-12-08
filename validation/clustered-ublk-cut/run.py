@@ -234,6 +234,8 @@ class Lab:
         self.receipt_flows = set()
         self.receipt_calls = set()
         self.dropped_writes = 0
+        self.isolated_voters = set()
+        self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
     def spawn(self, slot, mode, source=0):
@@ -256,7 +258,7 @@ class Lab:
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
-                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut')
+                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -314,7 +316,7 @@ class Lab:
             return bool(payload or flags & 5)
         return False
 
-    def cut_write_reply(self, slot, dest, tcp):
+    def observe_write_call(self, slot, dest, tcp):
         src, dst, flags, payload = tcp
         if slot == 4 and dest <= 3 and dst == 19202:
             flow = dest, src
@@ -324,12 +326,15 @@ class Lab:
                 self.receipt_flows.add(flow)
             if flags & 1 and flow in self.write_flows and flow not in self.write_calls:
                 self.write_calls.add(flow)
-                if len(self.write_calls) == 2:
+                if self.opts.write_cut and len(self.write_calls) == 2:
                     # The first block is an acknowledged guard. Deliver the
                     # second request's FIN, but never its authenticated reply.
                     self.write_cut = flow
             if flags & 1 and flow in self.receipt_flows and self.write_cut:
                 self.receipt_calls.add(flow)
+
+    def cut_write_reply(self, slot, dest, tcp):
+        src, dst, flags, payload = tcp
         if dest == 4 and src == 19202 and (slot, dst) == self.write_cut:
             self.dropped_writes += bool(payload)
             return bool(payload or flags & 5)
@@ -355,6 +360,9 @@ class Lab:
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
                             continue
+                        if slot in self.isolated_voters or dest in self.isolated_voters:
+                            self.dropped_isolated[slot, dest] += 1
+                            continue
                         if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
                             self.dropped_rxe[slot, dest] += 1
                             continue
@@ -364,6 +372,8 @@ class Lab:
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
                             continue
+                        if tcp and self.opts.write_cut:
+                            self.observe_write_call(slot, dest, tcp)
                         if tcp and self.opts.write_cut and self.cut_write_reply(slot, dest, tcp):
                             if self.opts.write_leader_cut and tcp[3]:
                                 # Drop the reply before killing its sender. A TCP
@@ -387,6 +397,8 @@ class Lab:
                             self.roce[slot, dest] += 1
                         if tcp:
                             self.traffic[slot, dest] += 1
+                            if self.opts.minority_write:
+                                self.observe_write_call(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
@@ -413,6 +425,40 @@ class Lab:
         return any(text in line for line in self.lines.get(slot, ()))
 
 
+def minority_write(lab, votes, leader, elected):
+    lab.spawn(4, 'write-minority')
+    lab.wait('exact guard on the live writer', lambda: lab.has(4, 'CUT-MINORITY-WRITE-ARM'), 90)
+    require(lab.has(4, 'CUT-EXACT write 1 ') and lab.has(4, 'CUT-EXACT read 1 ') and
+            len(lab.write_calls) == 1 and next(iter(lab.write_calls))[0] == elected,
+            'no acknowledged guard through the elected voter')
+    lab.isolated_voters.update(set(votes) - {elected})
+    traffic, writes = lab.traffic.copy(), lab.write_calls.copy()
+    with lab.vm[4].stdin as commands:
+        commands.write(b'WRITE-WITHOUT-QUORUM\n')
+    lab.wait('minority write and local teardown', lambda: 4 not in lab.vm, 75, holders=(4,))
+    attempted = lab.write_calls - writes
+    require(lab.has(4, 'CUT-MINORITY-WRITE-EIO AND RETIRED'),
+            'missing direct DATA refusal or local teardown')
+    require(all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters) and
+            lab.traffic[elected, 4] > traffic[elected, 4] and
+            [slot for slot, _ in attempted] == [elected],
+            'no single write call through the one reachable voter during the cut')
+    print(f'Voter {elected} remained reachable; blocked frames: {dict(lab.dropped_isolated)}', flush=True)
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+        lab.lines[slot] = []
+    lab.isolated_voters.clear()
+    for slot in votes:
+        lab.spawn(slot, 'reopen')
+    lab.wait('fresh majority after minority write', lambda: leader() and
+             all(lab.has(s, 'holder service on') for s in votes), 120)
+    lab.spawn(5, 'probe-busy')
+    lab.wait('distinct writer refused by majority', lambda: 5 not in lab.vm, 90, holders=(5,))
+    require(lab.has(5, 'CUT-WRITER-BUSY') and len(lab.boot_ids) == lab.opts.guests + 3,
+            'reopened majority did not retain the old writer grant')
+    print('PASS: direct minority write refused; restarted majority retained the old grant', flush=True)
+
+
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -422,6 +468,9 @@ def run(opts, tmp):
             lab.spawn(s, 'create')
         lab.wait('initial quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 90)
         original_leader = leader()
+        if opts.minority_write:
+            minority_write(lab, votes, leader, original_leader)
+            return
         lab.spawn(4, 'write')
         lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holders=(4,))
         require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
@@ -704,6 +753,7 @@ def main():
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
+    parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
@@ -742,10 +792,15 @@ def main():
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),
             '--issue-cut requires healthy RXE and room for one additional test block')
-    opts.guests = 8 if opts.issue_cut else 7 if opts.handoff or opts.withdraw or opts.failed_drain else 6
+    require(not opts.minority_write or (opts.blocks == 1 and not (
+            opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
+            opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain)),
+            '--minority-write requires --blocks 1 and no simultaneous fault or handoff')
+    opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
+                   7 if opts.handoff or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
-    # Account for all six journals, three fully populated members, and staging.
+    # Account for guest state, three fully populated members, and staging.
     estimate = ((opts.guests * 384 + 3 * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)

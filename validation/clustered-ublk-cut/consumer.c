@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +77,22 @@ static void pattern(uint64_t block) {
         expected[i] = (unsigned char)s;
     }
 }
+/* Check the Linux DATA completion itself, not a later flush or socket EOF. */
+static int refuse_direct_write(const char *disk, uint64_t block) {
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    pattern(block);
+    memcpy(page, expected, BLOCK);
+    int fd = open(disk, O_WRONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux disk", block);
+    ssize_t n = pwrite(fd, page, sizeof(page), (off_t)(block * BLOCK));
+    if (n >= 0) {
+        errno = EPROTO;
+        fail("minority write completed", block);
+    }
+    if (errno != EIO) fail("expected Linux EIO", block);
+    if (close(fd)) fail("close direct Linux disk", block);
+    return 0;
+}
 static void check(const char *path, uint64_t block, int write) {
     pattern(block);
     unsigned code = request(path, write ? 2 : 1, block);
@@ -88,12 +105,15 @@ int main(int argc, char **argv) {
     fault_read = require_eio || !strcmp(argv[1], "refuse");
     int one = !strcmp(argv[1], "read-one");
     int sweep = !strcmp(argv[1], "read-sweep");
-    if (!fault_read && !one && !sweep && strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
+    int minority_write = !strcmp(argv[1], "minority-write");
+    if (!fault_read && !one && !sweep && !minority_write &&
+        strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
+    if (minority_write) return refuse_direct_write(path, FIRST + count);
     if (fault_read) {
         if (request(path, 1, FIRST + count - 1) != EIO) return 1;
         printf("CUT-COLD-REFUSED\nCUT-REFUSED-BLOCK %lu\n", count);

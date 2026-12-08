@@ -221,6 +221,16 @@ runner kills the remaining voter kernels and verifies both blocks after
 reopening all three media. This cuts the write's reply, not the persistence
 operation in progress.
 
+Use `--minority-write --blocks 1 --member-mib 192` to isolate two voters
+after the live Linux writer flushes and verifies a guard block. The third
+voter still receives the following write request, but the writer's direct
+4 KiB `pwrite` must return `EIO` without a subsequent flush. The faulted
+writer must retire the local device and socket without returning its grant.
+After all three voter kernels restart with connectivity restored, the new
+majority must refuse a distinct writer as busy without creating a device.
+This verifies the fence; it does not recover the faulted writer or prove
+the outcome of an interrupted media append.
+
 ## Qualify one package across the matrix
 
 On the pinned source revision, build `nix build -L .#packages.x86_64-linux.default`.
@@ -234,6 +244,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Full restart | None (1,024 blocks and 1,536 MiB members) |
 | Elected voter loss | `--blocks 8 --member-mib 192 --leader-cut` |
 | Cold read in minority | `--blocks 8 --member-mib 192 --minority-read` |
+| Direct write in minority | `--blocks 1 --member-mib 192 --minority-write` |
 | Warm read and control-route recovery | `--blocks 8 --member-mib 192 --warm-minority-read --reader-control-cut` |
 | RXE partition and queued withdrawal | `--blocks 8 --member-mib 192 --rxe-cut --withdraw` |
 | Orderly handoff | `--blocks 8 --member-mib 192 --handoff` |
