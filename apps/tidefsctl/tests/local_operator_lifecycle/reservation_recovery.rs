@@ -207,3 +207,67 @@ fn sibling_file_cannot_spend_a_synced_reservation() {
     }
     pool.export();
 }
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn competing_reservation_fails_at_fallocate_not_fsync() {
+    use rustix::fs::{fallocate, FallocateFlags};
+    const PROMISE: u64 = 56 << 20;
+    for child in [None, Some("child")] {
+        let work = tempfile::tempdir().unwrap();
+        let mut pool = Pool::new(work.path(), "promises");
+        File::options()
+            .write(true)
+            .open(&pool.member)
+            .unwrap()
+            .set_len(96 << 20)
+            .unwrap();
+        json(pool.create().arg("--no-mount"));
+        pool.mount_again(&[]);
+        if let Some(name) = child {
+            json(ctl().args(["fs", "mk", &format!("{}/{name}", pool.name), "--no-mount"]));
+        }
+        let first = pool.mount.join("first");
+        let second = pool.mount.join("second");
+        let f = File::create(&first).unwrap();
+        fallocate(&f, FallocateFlags::empty(), 0, PROMISE).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        pool.export();
+        pool.mount_dataset_again(child, &[], &[]);
+        let f = File::create(&second).unwrap();
+        for flags in [FallocateFlags::empty(), FallocateFlags::KEEP_SIZE] {
+            let err =
+                fallocate(&f, flags, 0, PROMISE).expect_err("two 56 MiB reservations cannot fit");
+            assert_eq!(err.raw_os_error(), libc::ENOSPC);
+            let meta = f.metadata().unwrap();
+            assert_eq!((meta.len(), meta.blocks()), (0, 0));
+        }
+        f.sync_all().unwrap();
+        drop(f);
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        pool.export();
+        pool.mount_again(&[]);
+        let f = File::options().write(true).open(&first).unwrap();
+        assert_eq!(f.metadata().unwrap().blocks() * 512, PROMISE);
+        f.set_len(0).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        pool.export();
+        pool.mount_dataset_again(child, &[], &[]);
+        let f = File::options().write(true).open(&second).unwrap();
+        assert_eq!(
+            (f.metadata().unwrap().len(), f.metadata().unwrap().blocks()),
+            (0, 0)
+        );
+        fallocate(&f, FallocateFlags::KEEP_SIZE, 0, PROMISE).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        pool.export();
+        pool.mount_dataset_again(child, &["--read-only"], &[]);
+        let meta = fs::metadata(second).unwrap();
+        assert_eq!((meta.len(), meta.blocks() * 512), (0, PROMISE));
+        pool.export();
+    }
+}
