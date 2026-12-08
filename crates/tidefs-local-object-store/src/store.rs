@@ -14677,6 +14677,9 @@ mod block_device_open_tests {
             || reserved_b.reservation.range.end <= reserved_a.reservation.range.start);
         assert_ne!(reserved_a.birth, reserved_b.birth);
         assert!(pool.reserve_plain_raw_body(b, payload.len() as u64).unwrap().is_none());
+        let beside = ObjectKey::from_name(b"control append while both ranges are held");
+        pool.put(IoClass::Data, beside, b"independent control append").unwrap();
+        pool.sync_all().unwrap();
         let store = pool.raw_primary_store_mut();
         let active = store.raw_span.unwrap();
         for held in [&reserved_a.reservation.range, &reserved_b.reservation.range] {
@@ -14689,8 +14692,6 @@ mod block_device_open_tests {
         // Force a stale checkpoint to target the already held destination for
         // its metadata. Rejection must occur before selector or body I/O.
         let mut stale = store.plan_raw_checkpoint(&[], false, &[], &[]).unwrap().unwrap();
-        assert!(stale.transition.avoids(&reserved_a.reservation.range));
-        assert!(stale.transition.avoids(&installed.reservation.range));
         let inventory = raw_inventory::encode(
             &store.index.read().unwrap(), &store.history,
             &store.retired_raw_births, store.next_sequence,
@@ -14701,6 +14702,13 @@ mod block_device_open_tests {
         ).unwrap().unwrap();
         assert_eq!(store.install_raw_checkpoint(stale, &mut Vec::new()).unwrap(), (0, 0));
         assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
+
+        let plan = store.plan_raw_checkpoint(&[], false, &[], &[]).unwrap().unwrap();
+        assert!(plan.transition.avoids(&reserved_a.reservation.range));
+        assert!(plan.transition.avoids(&installed.reservation.range));
+        assert!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap().0 > 0);
+        let checkpoint_epoch = store.raw_span.unwrap().epoch();
+        assert!(checkpoint_epoch > active.epoch());
         assert_eq!(installed.sync_and_verify().unwrap(), frame);
         drop(reserved_a);
         assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_some());
@@ -14732,7 +14740,7 @@ mod block_device_open_tests {
             |_| key.as_bytes().to_vec()).unwrap();
         assert!(started);
         pool.sync_all().unwrap();
-        assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), member.epoch());
+        assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), checkpoint_epoch);
         // This fixture does not install persistent allocation ownership.
         // No other mutation is allowed after dropping this live reservation.
         drop(installed);
@@ -14742,6 +14750,7 @@ mod block_device_open_tests {
         assert!(after_reopen.birth > frame.sequence);
         drop(after_reopen);
         assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(b"guard".as_slice()));
+        assert_eq!(pool.get(IoClass::Data, beside).unwrap().as_deref(), Some(b"independent control append".as_slice()));
         let selected = pool.get(IoClass::Data, root).unwrap().unwrap();
         let key = ObjectKey::from_bytes32(selected.try_into().unwrap());
         let selected = pool.get(IoClass::Data, key).unwrap().unwrap();
