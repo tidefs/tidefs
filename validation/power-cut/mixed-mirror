@@ -3,7 +3,9 @@
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox
 trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /layout.log /owner.log /client.log; do if [ -e "$f" ]; then $bb tail -40 "$f"; fi; done; fi; $bb poweroff -f' EXIT
-[ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+if [ ! -f /mixed-single-prefix ]; then
+    [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
@@ -13,7 +15,10 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
 set -- /dev/vda /dev/vdb
 redundancy=replicated=2
-if [ -f /mixed-erasure ]; then
+if [ -f /mixed-single-prefix ]; then
+    set -- /dev/vda
+    redundancy=single
+elif [ -f /mixed-erasure ]; then
     [ "$($bb cat /sys/block/vdc/serial)" = tidefs-ec-c ]
     set -- "$@" /dev/vdc
     width=$($bb cat /mixed-erasure)

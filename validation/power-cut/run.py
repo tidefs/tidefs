@@ -50,7 +50,9 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
-        if opts.mixed_mirror:
+        if opts.mixed_mirror or opts.ordinary_ublk_prefix:
+            if opts.ordinary_ublk_prefix:
+                (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
@@ -69,7 +71,7 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        source = 'mixed-consumer.c' if opts.mixed_mirror else 'consumer.c'
+        source = 'mixed-consumer.c' if opts.mixed_mirror or opts.ordinary_ublk_prefix else 'consumer.c'
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
@@ -236,6 +238,20 @@ def ordinary_receipt_damage(opts):
         raise RuntimeError(f'torn receipt recovery contract not met: {results}')
 
 
+def ordinary_ublk_prefix(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'mixed-seed:volume-first', disk, cut_when=('M2:mixed-file-volume-acked',))
+    boot(opts, 'mixed-interrupt:volume-first', disk,
+         cut_when=('M2:mixed-sync-issued', 'M2:ublk-shared-dependencies-durable '),
+         forbid=('M2:mixed-unexpected-ack',))
+    boot(opts, 'mixed-advance:volume-first', disk,
+         expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+    boot(opts, 'mixed-final:volume-first', disk,
+         expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+
+
 def mixed_mirror(opts):
     for order in ('file-first', 'volume-first'):
         names = {None: 'ab', '2+1': 'abc', '3+1': 'abcd'}[opts.mixed_erasure]
@@ -317,6 +333,8 @@ def main():
                        help='prove in-flight operations fail across host owner SIGKILL')
     modes.add_argument('--mixed-mirror', action='store_true',
                        help='cut a two-member ordinary Pool after file and named-volume sync')
+    modes.add_argument('--ordinary-ublk-prefix', action='store_true',
+                       help='cut named singleton ublk after its shared dependency prepare')
     modes.add_argument('--ordinary-fuse', action='store_true',
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
@@ -343,6 +361,9 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.ordinary_ublk_prefix:
+        ordinary_ublk_prefix(opts)
+        return
     if opts.mixed_mirror:
         mixed_mirror(opts)
         return
