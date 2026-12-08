@@ -11,7 +11,7 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
     let d = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(d.path(), [42; 16]);
-    let t = Trio::start_fixture(d.path(), 1, &ca, &c, false, Some(&domain));
+    let t = Trio::start_fixture(d.path(), 1, &ca, &c, false, &domain);
     let holder = |scope, i: usize| {
         Holder::start(
             d.path(),

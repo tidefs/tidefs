@@ -13,6 +13,12 @@ class HolderRestartTest(unittest.TestCase):
         for n in range(1, 6):
             h.record_boot(n, str(n))
         line(4, b'S9-ASK-CUT')
+        h.start_cut({1, 2}, replies.append)
+        self.assertEqual(replies, [])
+        with self.assertRaises(RuntimeError):
+            line(5, b'S9-READER-CUT DRAINED')
+        h.start_cut({1, 2, 3}, replies.append)
+        h.start_cut({1, 2, 3}, replies.append)
         for slot, cmd in ((5, b'S9-READER-CUT SAVED'), (5, b'S9-READER-CUT PINNED'),
                           (4, b'S9-READER-CUT DRAINED'),
                           (4, b'S9-REOPEN-READER')):

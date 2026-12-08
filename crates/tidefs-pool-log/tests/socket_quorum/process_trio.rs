@@ -38,12 +38,6 @@ async fn observe_slot<T>(mut observe: impl AsyncFnMut() -> std::io::Result<T>) -
     .await
     .expect("slot never returned an observation")
 }
-fn domain() -> Domain {
-    Domain::empty_volume([41; 16], [42; 16])
-}
-fn scope() -> Scope {
-    scope_for(&domain())
-}
 fn scope_for(d: &Domain) -> Scope {
     Scope {
         pool: d.pool,
@@ -51,9 +45,6 @@ fn scope_for(d: &Domain) -> Scope {
         holder: [43; 16],
         incarnation: Nz::MIN,
     }
-}
-fn reader_scope() -> Scope {
-    reader_scope_for(&domain())
 }
 fn reader_scope_for(d: &Domain) -> Scope {
     Scope {
@@ -122,7 +113,7 @@ impl Trio {
         ca: &CertificateDer<'static>,
         creds: &[Cred; 11],
         split: bool,
-        canonical: Option<&Domain>,
+        domain: &Domain,
     ) -> Self {
         Self::launch(
             dir,
@@ -132,7 +123,7 @@ impl Trio {
             std::array::from_fn(|i| &creds[6 + i].cert),
             split,
             ["127.0.0.1:0".parse().unwrap(); 3],
-            canonical,
+            domain,
         )
     }
     fn launch(
@@ -143,15 +134,13 @@ impl Trio {
         holders: [&CertificateDer<'static>; 3],
         split: bool,
         data: [SocketAddr; 3],
-        canonical: Option<&Domain>,
+        domain: &Domain,
     ) -> Self {
         let mut workers: [Worker; 3] = std::array::from_fn(|i| {
             let path = dir.join(format!("slot-{}", i + 1));
             if epoch == 1 {
                 fs::create_dir(&path).unwrap();
-                if canonical.is_some() {
-                    canonical::copy_member(&dir.join("seed"), &path.join("member"));
-                }
+                canonical::copy_member(&dir.join("seed"), &path.join("member"));
             }
             Worker(Some(
                 Command::new(std::env::current_exe().unwrap())
@@ -194,7 +183,7 @@ impl Trio {
             }
         });
         let service = std::array::from_fn(|i| peer(bound[i].1, epoch, creds[3 + i].cert.clone()));
-        let binding = serde_json::to_vec(&canonical).unwrap();
+        let binding = serde_json::to_vec(domain).unwrap();
         for (i, w) in workers.iter_mut().enumerate() {
             let stdin = w.0.as_mut().unwrap().stdin.as_mut().unwrap();
             put(stdin, &binding);
@@ -215,7 +204,7 @@ impl Trio {
             workers,
             service,
             recall: split.then(|| bound.map(|(_, _, r)| r.unwrap())),
-            domain: canonical.cloned().unwrap_or_else(domain),
+            domain: domain.clone(),
         }
     }
     fn client(&self, roots: &RootCertStore, me: &Cred) -> Client {
@@ -293,12 +282,11 @@ async fn run_voter(id: usize, epoch: u64) {
     }
     fs::write("ports.tmp", ports).unwrap();
     fs::rename("ports.tmp", format!("ports-{epoch}")).unwrap();
-    let (canonical, services) = {
+    let (d, services) = {
         let mut input = std::io::stdin().lock();
-        let canonical: Option<Domain> = serde_json::from_slice(&get(&mut input)).unwrap();
-        let d = canonical.clone().unwrap_or_else(domain);
+        let d: Domain = serde_json::from_slice(&get(&mut input)).unwrap();
         let services = fixture_services(&d, id, epoch, net_sock.local_addr().unwrap(), &mut input);
-        (canonical, services)
+        (d, services)
     };
     // Parent holds the pipe until death. No test RPC to inspect/manipulate Raft.
     std::thread::spawn(|| {
@@ -312,7 +300,7 @@ async fn run_voter(id: usize, epoch: u64) {
         net_sock,
         data_sock,
         recall_sock,
-        canonical,
+        d,
     )
     .await;
 }
@@ -379,25 +367,18 @@ async fn serve_fixture(
     net_sock: TcpListener,
     data_sock: TcpListener,
     recall_sock: Option<TcpListener>,
-    canonical: Option<Domain>,
+    domain: Domain,
 ) {
-    let path = Path::new("./store");
-    let v = if let Some(d) = canonical {
-        Voter::open_canonical(
-            path,
-            d,
-            id as u64,
-            net.clone(),
-            canonical::owner(Path::new("."), Path::new("member")),
-            "vol".to_owned(),
-            epoch == 1,
-        )
-        .await
-    } else if epoch == 1 {
-        Voter::create(path, domain(), id as u64, net.clone()).await
-    } else {
-        Voter::reopen(path, domain(), id as u64, net.clone()).await
-    }
+    let v = Voter::open_canonical(
+        Path::new("./store"),
+        domain,
+        id as u64,
+        net.clone(),
+        canonical::owner(Path::new("."), Path::new("member")),
+        "vol".to_owned(),
+        epoch == 1,
+    )
+    .await
     .unwrap();
     let a = v.clone();
     let n = tokio::spawn(async move { net.serve(net_sock, a).await });
@@ -422,7 +403,7 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     let temp = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(temp.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(temp.path(), 1, &ca, &c, false, Some(&d));
+    let mut trio = Trio::start_fixture(temp.path(), 1, &ca, &c, false, &d);
     let client = trio.client(&roots, &c[6]);
     let h = Holder::start(
         temp.path(),
@@ -506,7 +487,7 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     trio.workers[new].kill();
     drop(trio);
     // New listeners and service incarnations, same locked stores and credentials.
-    let cold = Trio::start_fixture(temp.path(), 2, &ca, &c, false, Some(&d));
+    let cold = Trio::start_fixture(temp.path(), 2, &ca, &c, false, &d);
     let client = cold.client(&roots, &c[6]);
     let (slot, o) = cold.writer(&client, &h).await;
     assert_eq!(o, offer);
@@ -536,7 +517,7 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -710,7 +691,7 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
         }
     }
     drop(trio);
-    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, &d);
     let wc = cold.client(&roots, &c[6]);
     let rc = cold.client(&roots, &c[7]);
     let id = timeout(Duration::from_secs(15), async {
@@ -776,7 +757,7 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -968,7 +949,7 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         }
     }
     drop(trio);
-    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, &d);
     let wc = cold.client(&roots, &c[6]);
     let bc = cold.client(&roots, &c[8]);
     let id = find_waiter(&wc, &w, next).await;

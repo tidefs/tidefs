@@ -5,7 +5,9 @@ sink. Load `ib_uverbs` and `rdma_rxe` with the matching kernel modules on both
 endpoints. Bring up the interfaces and IPv6 link-local addresses, then run
 `rdma link add rxe0 type rxe netdev eth0` on each side. Verify the port is
 active and read its GID from `/sys/class/infiniband/rxe0/ports/1/gids/0` on
-its trusted console. For the [five-guest component fixture](five-guest-rxe.md),
+its trusted console. Before starting either endpoint, make sure the IPv6
+link-local addresses are usable (`ip -6 addr show dev eth0` must not report
+`tentative` or `dadfailed` for those addresses). For the [five-guest component fixture](five-guest-rxe.md),
 set `TIDEFS_TEST_LOCAL_RC_GID` to each endpoint's GID and
 `TIDEFS_TEST_REMOTE_RC_GID` to the other endpoint's GID.
 

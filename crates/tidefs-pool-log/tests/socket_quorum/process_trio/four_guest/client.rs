@@ -2,6 +2,28 @@
 use super::*;
 use tidefs_delegation_rpc::{CacheReadError, VolumeCache};
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
+const DATA_BLOCK: u64 = 2049;
+const DATA_OFFSET: u64 = DATA_BLOCK * 4096;
+
+// Only the witness RPC carries voter authority. Fixture-known bytes stand in
+// for the RDMA provider; the cache still verifies both fragment identities.
+pub(super) async fn stage_block<'a>(
+    ids: &[u64],
+    c: &Client,
+    cache: &'a VolumeCache,
+    h: &'a Holder,
+    o: GrantOffer,
+    block: u64,
+    data: &[u8; 4096],
+) -> tidefs_delegation_rpc::PreparedRead<'a> {
+    let (_, refs) = live(ids, async |id| c.canonical_block_witness(id, h, o, block).await).await;
+    cache.prepare_witnessed_block::<CacheReadError>(h, o, refs, |reference, dst| {
+        let at = (reference.key.ordinal % 2) as usize * tidefs_canonical_frame::MAX_PAYLOAD;
+        let end = at + dst.len();
+        dst.copy_from_slice(&data[at..end]);
+        Ok(())
+    }).unwrap()
+}
 fn recalled_reader(o: GrantOffer) -> tidefs_delegation_rpc::authority::BlockingGrant {
     assert_eq!(o.mode, Access::Read);
     tidefs_delegation_rpc::authority::BlockingGrant {
@@ -41,7 +63,7 @@ pub(super) fn stop_guest(id: u64) {
 #[ignore = "requires three voter guests and a fourth guest with external VM-stop acknowledgements"]
 async fn takeover() {
     let dir = tempfile::tempdir().unwrap();
-    let ((wc, w), (rc, r)) = holders(dir.path());
+    let (d, [(wc, w), (rc, r)]) = holders(dir.path());
     let all = [1, 2, 3];
     let (_, TryGrant::Granted(o)) = live(&all, async |id| {
         wc.try_acquire(id, &w, Access::Write, Nz::MIN).await
@@ -55,8 +77,8 @@ async fn takeover() {
         .unwrap()
         .read_exact(&mut bytes)
         .unwrap();
-    let mut op = domain()
-        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 4096, &bytes)
+    let mut op = d
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, DATA_OFFSET, &bytes)
         .unwrap();
     let (_, receipt) = live(&all, async |id| wc.write(id, op.request()).await).await;
     let initial = op.resolve(&receipt).unwrap();
@@ -76,10 +98,7 @@ async fn takeover() {
     };
     assert_eq!(o.view.root_digest, initial.root);
     let cache = VolumeCache::default();
-    let (_, read) = live(&all, async |id| {
-        rc.prepare_read(id, &cache, &r, o.serial, 4096, 4096).await
-    })
-    .await;
+    let read = stage_block(&all, &rc, &cache, &r, o, DATA_BLOCK, &bytes).await;
     let (old, QueueResult::Waiting(ticket)) =
         live(&all, async |id| wc.queue_writer(id, &w, inc(2)).await).await
     else {
@@ -122,12 +141,12 @@ async fn takeover() {
         panic!("return did not release ticket")
     };
     assert_eq!(o.view.root_digest, initial.root);
-    wc.read_writer(new, &w, o.serial, initial.root, 4096, &mut dst)
+    wc.read_writer(new, &w, o.serial, initial.root, DATA_OFFSET, &mut dst)
         .await
         .unwrap();
     assert_eq!(dst, bytes);
-    let mut op = domain()
-        .prepare_write(&w, o.serial, Nz::MIN, initial.root, 0, b"after leader loss")
+    let mut op = d
+        .prepare_write(&w, o.serial, Nz::MIN, initial.root, 0, &[0x41; 4096])
         .unwrap();
     let ack = wc.write(new, op.request()).await.unwrap();
     let next = op.resolve(&ack).unwrap();
@@ -138,14 +157,14 @@ async fn takeover() {
     stop_guest(other);
     let mut stale = [0x55; 4096];
     assert!(
-        wc.read_writer(new, &w, o.serial, next.root, 4096, &mut stale)
+        wc.read_writer(new, &w, o.serial, next.root, DATA_OFFSET, &mut stale)
             .await
             .is_err(),
         "sole voter satisfied a fresh read barrier"
     );
     assert_eq!(stale, [0x55; 4096]);
-    let unresolved = domain()
-        .prepare_write(&w, o.serial, inc(2), next.root, 0, b"minority only")
+    let unresolved = d
+        .prepare_write(&w, o.serial, inc(2), next.root, 0, &[0x42; 4096])
         .unwrap();
     assert!(
         wc.write(new, unresolved.request()).await.is_err(),
@@ -157,18 +176,20 @@ async fn takeover() {
     println!("four guests: sole reachable voter {new} refused a fresh read and did not acknowledge a new write");
 }
 
-fn holders(dir: &Path) -> ((Client, Holder), (Client, Holder)) {
-    let mut ids = bindings(1).into_iter();
-    let mut open = |s| {
+fn holders(dir: &Path) -> (Domain, [(Client, Holder); 2]) {
+    let (d, ids) = bindings(1);
+    let mut ids = ids.into_iter();
+    let holders = [scope_for(&d), reader_scope_for(&d)].map(|s| {
         let (c, roots, me) = ids.next().unwrap();
         let h = Holder::start(dir, s, roots, vec![me.cert], me.key).unwrap();
         (c, h)
-    };
-    (open(scope()), open(reader_scope()))
+    });
+    (d, holders)
 }
-fn bindings(epoch: u64) -> [(Client, RootCertStore, Cred); 2] {
+fn bindings(epoch: u64) -> (Domain, [(Client, RootCertStore, Cred); 2]) {
     let (slot, mut f) = bundle();
     assert_eq!(slot, 4);
+    let d = read_domain(&mut f);
     let mut roots = RootCertStore::empty();
     roots.add(get(&mut f).into()).unwrap();
     let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), epoch, get(&mut f).into()));
@@ -178,7 +199,7 @@ fn bindings(epoch: u64) -> [(Client, RootCertStore, Cred); 2] {
             key: PrivatePkcs8KeyDer::from(get(&mut f)).into(),
         };
         let c = Client::new(
-            domain(),
+            d.clone(),
             peers.clone(),
             roots.clone(),
             vec![me.cert.clone()],
@@ -188,7 +209,7 @@ fn bindings(epoch: u64) -> [(Client, RootCertStore, Cred); 2] {
         (c, roots.clone(), me)
     });
     assert_eq!(f.read(&mut [0]).unwrap(), 0);
-    ids
+    (d, ids)
 }
 #[path = "restart.rs"]
 mod restart;

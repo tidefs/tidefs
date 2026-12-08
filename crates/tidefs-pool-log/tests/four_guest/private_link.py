@@ -39,6 +39,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
     client_done = client_passed = False
     pending_link = None
     pending_stop = None
+    pending_power = None
     with ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
         def spawn(i, reopening=False):
@@ -77,12 +78,23 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
             spawn(i, True)
             stopped.remove(i)
 
+        def tell_writer(msg):
+            procs[4].stdin.write(msg + b'\n')
+            procs[4].stdin.flush()
+
         for i in macs:
             spawn(i)
 
         deadline = time.monotonic() + 130
         while True:
             require(time.monotonic() < deadline, 'guest fixture deadline expired')
+            if holder:
+                holder.start_cut(listening, tell_writer)
+            if pending_power and (pending_power[0] != 'OFF' or listening == {1, 2, 3}):
+                action, n = pending_power
+                restart.change(action, n, stop_owned, start_again)
+                tell_writer(f'POWERED {action} {n}'.encode())
+                pending_power = None
             if pending_link and listening == {1, 2, 3}:
                 require(all(p.poll() is None for p in procs.values()), 'link change with a dead guest')
                 action, n = pending_link
@@ -199,9 +211,6 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                     if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
                         listening.add(i)
                     if holder and i in (4, 5):
-                        def tell_writer(msg):
-                            procs[4].stdin.write(msg + b'\n')
-                            procs[4].stdin.flush()
                         holder.console(i, line, listening, stop_owned, start_again, tell_writer)
                         continue
                     if rxe and i in (4, 5):
@@ -231,13 +240,9 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                     if line.startswith(b'four guests:'):
                         print(line.decode(), flush=True)
                     if m := re.fullmatch(rb'S9-POWER (OFF|ONE|REST) ([1-3])', line):
-                        require(restart is not None, 'unexpected power control')
-                        action, n = m[1].decode(), int(m[2])
-                        if action == 'OFF':
-                            require(listening == {1, 2, 3}, 'missing initial voters')
-                        restart.change(action, n, stop_owned, start_again)
-                        procs[4].stdin.write(f'POWERED {action} {n}\n'.encode())
-                        procs[4].stdin.flush()
+                        require(restart is not None and pending_power is None,
+                                'unexpected power control')
+                        pending_power = m[1].decode(), int(m[2])
                     if m := re.fullmatch(rb'S9-LINK (CUT|ROTATE|HEAL) ([1-3])', line):
                         require(partition is not None and pending_link is None, 'unexpected link request')
                         # Two voters can elect before the third has even opened its listener.

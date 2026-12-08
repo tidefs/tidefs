@@ -2,7 +2,7 @@
 //! Reap every voter, then start the old leader alone before forming a majority.
 use super::*;
 fn power(stage: &str, slot: u64) {
-    println!("S9-POWER {stage} {slot}");
+    println!("\nS9-POWER {stage} {slot}");
     std::io::stdout().flush().unwrap();
     let mut ack = String::new();
     std::io::stdin().read_line(&mut ack).unwrap();
@@ -12,7 +12,7 @@ fn power(stage: &str, slot: u64) {
 #[ignore = "three persistent private guest disks; generation-two roster; fourth holder stays live"]
 async fn all_disks() {
     let dir = tempfile::tempdir().unwrap();
-    let ((wc, w), (rc, r)) = holders(dir.path());
+    let (d, [(wc, w), (rc, r)]) = holders(dir.path());
     let all = [1, 2, 3];
     let (_, TryGrant::Granted(g)) = live(&all, async |id| {
         wc.try_acquire(id, &w, Access::Write, Nz::MIN).await
@@ -26,8 +26,8 @@ async fn all_disks() {
         .unwrap()
         .read_exact(&mut bytes)
         .unwrap();
-    let mut op = domain()
-        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, 4096, &bytes)
+    let mut op = d
+        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, DATA_OFFSET, &bytes)
         .unwrap();
     let (_, ack) = live(&all, async |id| wc.write(id, op.request()).await).await;
     let before = op.resolve(&ack).unwrap();
@@ -46,10 +46,7 @@ async fn all_disks() {
     };
     assert_eq!(o.view.root_digest, before.root);
     let cache = VolumeCache::default();
-    let (_, staged) = live(&all, async |id| {
-        rc.prepare_read(id, &cache, &r, o.serial, 4096, 4096).await
-    })
-    .await;
+    let staged = stage_block(&all, &rc, &cache, &r, o, DATA_BLOCK, &bytes).await;
     let (old, QueueResult::Waiting(ticket)) =
         live(&all, async |id| wc.queue_writer(id, &w, inc(2)).await).await
     else {
@@ -86,7 +83,8 @@ async fn all_disks() {
         );
     }
     // Only the transport incarnation changes; these are the original holder gates.
-    let [(next, _, _), (reader, _, _)] = bindings(2);
+    let (reopened, [(next, _, _), (reader, _, _)]) = bindings(2);
+    assert_eq!(reopened, d);
     power("ONE", old);
     let (_, replayed) = live(&[old], async |id| next.write(id, op.request()).await).await;
     assert_eq!(replayed.outcome(), before);
@@ -162,7 +160,7 @@ async fn all_disks() {
     assert_eq!(g.view.root_digest, before.root);
     live(&all, async |id| {
         let result = next
-            .read_writer(id, &w, g.serial, before.root, 4096, &mut dst)
+            .read_writer(id, &w, g.serial, before.root, DATA_OFFSET, &mut dst)
             .await;
         if result.is_err() {
             assert_eq!(dst, [0x55; 4096]);
@@ -171,14 +169,14 @@ async fn all_disks() {
     })
     .await;
     assert_eq!(dst, bytes);
-    let mut op = domain()
+    let mut op = d
         .prepare_write(
             &w,
             g.serial,
             Nz::MIN,
             before.root,
             0,
-            b"after all voters restarted",
+            &[0x43; 4096],
         )
         .unwrap();
     let (_, ack) = live(&all, async |id| next.write(id, op.request()).await).await;

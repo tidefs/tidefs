@@ -9,7 +9,7 @@ async fn only_the_owner_can_inspect_a_wait_and_inspection_never_activates() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let open = |s, i: usize| {
         (
             trio.client(&roots, &c[i]),

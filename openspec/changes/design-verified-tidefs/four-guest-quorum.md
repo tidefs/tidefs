@@ -43,7 +43,8 @@ cargo test --locked -p tidefs-pool-log --test socket_quorum -- \
 Give each guest **only** its own `guestN.bundle`. On a private Ethernet link,
 assign `192.0.2.N/24` to guest N and bring up loopback. Voters 1–3 listen on
 TCP 19201 (Raft) and 19202 (holder RPC). Each has its own service and voter
-keys, the public roster, and its own empty writable filesystem. Guest 4 has
+keys, the public roster, and its own writable copy of the provisioned `seed`
+Pool member as `./member` in its working directory. Guest 4 has
 only holder keys and public service pins. It has no voter handle or access to
 any voter filesystem. The first voter bootstraps the static three-voter group.
 
@@ -172,15 +173,16 @@ slot credentials. Run each test from the root of the mounted test disk.
 The host creates three exclusive mode-0600 raw images in the new output
 directory. It verifies the device/inode pair before reattachment and never
 accepts a user-supplied block device. Only the first-boot initrd may create
-ext4: first check that `/dev/vda` has 131072 512-byte sectors and starts with
-the exact ASCII marker `TideFS/new-disk/1/N` for its slot. The reopen initrd
-**only mounts** `/dev/vda`; a missing filesystem or `store/image` is an error,
-not permission to format or initialize. The holder still uses private
-RAM-backed ext4 storage. New voter transport incarnations are preconfigured;
+ext4: first check that `/dev/vda` has 524288 512-byte sectors and starts with
+the exact ASCII marker `TideFS/new-disk/1/N` for its slot. Use a formatter
+that creates a journal (`mkfs.ext4`, not the BusyBox `mke2fs` applet). Mount
+and copy the provisioned seed to `./member` before starting the first voter
+process. The reopen initrd only mounts `/dev/vda`; a missing filesystem,
+`store/image`, or `member` is an error, not permission to format or copy the
+seed again. The holder still uses private RAM-backed storage. New voter transport incarnations are preconfigured;
 there is no automatic enrollment or discovery claim.
 
-Four fresh runs of the final client checked seven distinct kernel boots per
-run. A transport error during a positive read does not count as success: the
+The canonical test checks seven distinct kernel boots. A transport error during a positive read does not count as success: the
 client checks that its output is unchanged and retries the same grant, root,
 offset and length against the reopened services. Refusal checks do not retry.
 The [crash-replay model](../../../proofs/cluster-delegation/CrashReplay.v)
@@ -215,13 +217,11 @@ voters. In `guest4.gz`, run `holder_disk::writer`; in `guest5.gz`, run
 Prefix each test name with `process_trio::four_guest::`. Guests 4 and 5 also
 use TCP 19308 on their private link to schedule checks. This connection
 cannot release a grant. Give only guest 5 a persistent block device, with the
-same first-boot marker, size check and mount-only reopen procedure as the
-voter disk test, using slot 5. Run `private_link.py` once per profile with a
+same first-boot marker and mount-only reopen procedure as the voter disk
+test, using slot 5 and 131072 sectors. It does not get a Pool member. Run `private_link.py` once per profile with a
 new output directory for each run.
 
-The pinned and saved profiles each passed four initial runs. The drained-only
-profile passed two fresh runs, with pinned and saved controls. Each run
-checked six distinct kernel boots. The
+All three profiles check six distinct kernel boots. The
 [return-replay model](../../../proofs/cluster-delegation/RecallWorker.v)
 proves that a receipt or release for another grant cannot remove the current
 reader or activate the writer. The host killed the reader VM either before
@@ -233,10 +233,10 @@ participates.
 
 Both surviving voters served as replacement leader in the VM-stop runs. The
 partition runs additionally cover catch-up of still-running voters, not restart
-of a failed voter. The guests used separate RAM-backed ext4 filesystems on one
-physical machine. The cold-restart profile tests voter disk images across VM
+of a failed voter. The tests use separately booted guests on one physical
+machine. The cold-restart profile tests voter disk images across VM
 death on that same host, not a host power cut or independent disk failures.
 Only the reader-restart profiles reboot a holder. None gives a failover time
 bound or combines a holder restart with RDMA. The [five-guest peer read](five-guest-rxe.md)
-stops a voter leader between two completed software RDMA frame transfers. The delegation models describe grant
+stops a voter leader with a posted software RDMA receive still outstanding. The delegation models describe grant
 retention and return; they do not prove Raft or the hypervisor.

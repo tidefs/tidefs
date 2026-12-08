@@ -4,14 +4,14 @@ import os
 from pathlib import Path
 
 
-def private_disk(images, out, slot, reopening, prefix):
+def private_disk(images, out, slot, reopening, prefix, size_mib):
     if reopening != (slot in images):
         raise ValueError('only initial boot may create an image')
     path = Path(out) / f'{prefix}{slot}.tidefs-test.raw'
     if not reopening:
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), 'wb') as f:
             f.write(f'TideFS/new-disk/1/{slot}'.encode())
-            f.truncate(64 * 1024 * 1024)
+            f.truncate(size_mib * 1024 * 1024)
             f.flush()
             os.fsync(f.fileno())
             st = os.fstat(f.fileno())
@@ -32,7 +32,7 @@ class Restart:
     def disk(self, out, slot, reopening):
         if slot not in (1, 2, 3):
             raise ValueError('not a voter slot')
-        return private_disk(self.images, out, slot, reopening, 'voter')
+        return private_disk(self.images, out, slot, reopening, 'voter', 256)
 
     def change(self, action, slot, stop, start):
         if self.phase >= 3 or action != ('OFF', 'ONE', 'REST')[self.phase]:

@@ -22,7 +22,7 @@ async fn lost(cut: Cut) {
     let d = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(d.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(d.path(), 1, &ca, &c, true, Some(&domain));
+    let mut trio = Trio::start_fixture(d.path(), 1, &ca, &c, true, &domain);
     let wc = trio.client(&roots, &c[6]);
     let next = trio.client(&roots, &c[8]);
     let holder = |s, i: usize| {
@@ -243,7 +243,7 @@ async fn receipt_requires_original_identity_and_operands_even_for_reused_op() {
     let d = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(d.path(), [42; 16]);
-    let t = Trio::start_fixture(d.path(), 1, &ca, &c, true, Some(&domain));
+    let t = Trio::start_fixture(d.path(), 1, &ca, &c, true, &domain);
     let wc = t.client(&roots, &c[6]);
     let foreign = t.client(&roots, &c[8]);
     let w = Holder::start(

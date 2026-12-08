@@ -102,7 +102,7 @@ async fn experiment(crash: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &domain);
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -230,7 +230,7 @@ async fn experiment(crash: bool) {
     assert_ne!(leader, replacement);
     assert_eq!(decision, QueueResult::Waiting(ticket));
     drop(trio);
-    let reopened = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&domain));
+    let reopened = Trio::start_fixture(dir.path(), 2, &ca, &c, false, &domain);
     let wc = reopened.client(&roots, &c[6]);
     assert_eq!(
         retry(async |id| wc.queue_writer(id, &w, seq).await).await.1,

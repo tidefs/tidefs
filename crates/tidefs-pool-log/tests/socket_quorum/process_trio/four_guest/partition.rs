@@ -2,7 +2,7 @@
 //! No VM exits. The host changes the private switch before acknowledging each phase.
 use super::*;
 fn switch(action: &str, id: u64) {
-    println!("S9-LINK {action} {id}");
+    println!("\nS9-LINK {action} {id}");
     std::io::stdout().flush().unwrap();
     let mut ack = String::new();
     std::io::stdin().read_line(&mut ack).unwrap();
@@ -15,7 +15,7 @@ fn others(id: u64) -> Vec<u64> {
 #[ignore = "four isolated VMs with host-controlled voter peer links and live client ingress"]
 async fn rotate() {
     let dir = tempfile::tempdir().unwrap();
-    let ((wc, w), (rc, r)) = holders(dir.path());
+    let (d, [(wc, w), (rc, r)]) = holders(dir.path());
     let all = [1, 2, 3];
     let (_, TryGrant::Granted(o)) = live(&all, async |id| {
         wc.try_acquire(id, &w, Access::Write, Nz::MIN).await
@@ -29,14 +29,14 @@ async fn rotate() {
         .unwrap()
         .read_exact(&mut bytes)
         .unwrap();
-    let mut op = domain()
-        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 4096, &bytes)
+    let mut op = d
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, DATA_OFFSET, &bytes)
         .unwrap();
     let (old, ack) = live(&all, async |id| wc.write(id, op.request()).await).await;
     let before = op.resolve(&ack).unwrap();
     assert_eq!(before.status, WriteStatus::Written);
     let mut dst = [0x55; 4096];
-    wc.read_writer(old, &w, o.serial, before.root, 4096, &mut dst)
+    wc.read_writer(old, &w, o.serial, before.root, DATA_OFFSET, &mut dst)
         .await
         .unwrap();
     assert_eq!(dst, bytes);
@@ -53,8 +53,8 @@ async fn rotate() {
     );
     // Change every byte so a stale block cannot compare equal by chance.
     bytes.iter_mut().for_each(|b| *b = !*b);
-    let mut unknown = domain()
-        .prepare_write(&w, o.serial, inc(2), before.root, 4096, &bytes)
+    let mut unknown = d
+        .prepare_write(&w, o.serial, inc(2), before.root, DATA_OFFSET, &bytes)
         .unwrap();
     assert!(
         wc.write(old, unknown.request()).await.is_err(),
@@ -93,13 +93,13 @@ async fn rotate() {
     // after the other majority acknowledged different bytes at the same offset.
     dst.fill(0x55);
     assert!(
-        wc.read_writer(old, &w, o.serial, before.root, 4096, &mut dst)
+        wc.read_writer(old, &w, o.serial, before.root, DATA_OFFSET, &mut dst)
             .await
             .is_err(),
         "stale root served by reachable former leader"
     );
     assert_eq!(dst, [0x55; 4096]);
-    wc.read_writer(new, &w, o.serial, committed.root, 4096, &mut dst)
+    wc.read_writer(new, &w, o.serial, committed.root, DATA_OFFSET, &mut dst)
         .await
         .unwrap();
     assert_eq!(dst, bytes);
@@ -117,10 +117,7 @@ async fn rotate() {
     };
     assert_eq!(ro.view.root_digest, committed.root);
     let cache = VolumeCache::default();
-    let (_, staged) = live(&a, async |id| {
-        rc.prepare_read(id, &cache, &r, ro.serial, 4096, 4096).await
-    })
-    .await;
+    let staged = stage_block(&a, &rc, &cache, &r, ro, DATA_BLOCK, &bytes).await;
     // A minority refusal says nothing about another copy of this attempt.
     // The majority retires it before any queue/recall. The still-open reader
     // must not receive a recall for the cancelled, never-admitted attempt.
@@ -248,18 +245,18 @@ async fn rotate() {
         QueueResult::Issued(g.serial)
     );
     assert_eq!(g.view.root_digest, committed.root);
-    wc.read_writer(id, &w, g.serial, committed.root, 4096, &mut dst)
+    wc.read_writer(id, &w, g.serial, committed.root, DATA_OFFSET, &mut dst)
         .await
         .unwrap();
     assert_eq!(dst, bytes);
-    let mut op = domain()
+    let mut op = d
         .prepare_write(
             &w,
             g.serial,
             Nz::MIN,
             committed.root,
             0,
-            b"after rotated cut",
+            &[0x44; 4096],
         )
         .unwrap();
     let (_, ack) = live(&b, async |id| wc.write(id, op.request()).await).await;

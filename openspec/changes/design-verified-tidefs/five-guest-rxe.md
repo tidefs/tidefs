@@ -51,7 +51,7 @@ set to a fresh private directory. Give each guest only its own bundle, use
 `192.0.2.N/24` and the local loopback, and point `TIDEFS_TEST_GUEST_BUNDLE` to
 that guest's bundle. Give guests 1–3 separate writable copies of the provisioned
 `seed` file as `./member` in their working directories. They run
-`process_trio::four_guest::rxe::voter`, not the inline quorum fixture voter.
+`process_trio::four_guest::voter`.
 Install RXE on guests 4 and 5 and provision their reciprocal GIDs as in the
 [RXE interface setup](two-guest-rxe.md). Run
 `process_trio::four_guest::rxe::transfer::flight::source` and

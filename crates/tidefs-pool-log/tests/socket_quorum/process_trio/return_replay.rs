@@ -108,7 +108,7 @@ async fn exercise(cut: Cut) {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &domain);
     let d = dir.path().join("reader");
     fs::create_dir(&d).unwrap();
     let spawn = |name: &str, trio: &Trio| {

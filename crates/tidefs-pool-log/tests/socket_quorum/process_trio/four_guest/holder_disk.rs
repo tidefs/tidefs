@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Guest 4 retains the writer and expected serials; guest 5 loses all RAM.
 //! The schedule socket carries only fixture milestones and expected numbers.
-use super::{client::live, *};
+use super::{client::{live, stage_block}, *};
 use tidefs_delegation_rpc::{CacheReadError, ReturnPermit, VolumeCache};
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
 use tokio::{
@@ -14,9 +14,10 @@ const CTRL: u16 = 19308;
 #[ignore = "offline split five-guest holder-restart credentials"]
 fn provision() {
     let path = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_PROVISION_DIR").unwrap());
-    let (c, ca) = provision_voters(&path);
+    let (d, c, ca) = provision_voters(&path);
     for (slot, owner) in [(4, 6), (5, 7)] {
         let mut f = output(&path, slot);
+        put_domain(&mut f, &d);
         put(&mut f, &ca);
         for srv in &c[3..6] {
             put(&mut f, &srv.cert)
@@ -26,6 +27,7 @@ fn provision() {
     }
 }
 struct Party {
+    d: Domain,
     roots: RootCertStore,
     me: Cred,
     c: Client,
@@ -34,6 +36,7 @@ impl Party {
     fn open(slot: usize) -> Self {
         let (id, mut f) = bundle();
         assert_eq!(id, slot);
+        let d = read_domain(&mut f);
         let mut roots = RootCertStore::empty();
         roots.add(get(&mut f).into()).unwrap();
         let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), 1, get(&mut f).into()));
@@ -43,14 +46,14 @@ impl Party {
         };
         assert_eq!(Read::read(&mut f, &mut [0]).unwrap(), 0);
         let c = Client::new(
-            domain(),
+            d.clone(),
             peers,
             roots.clone(),
             vec![me.cert.clone()],
             me.key.clone_key(),
         )
         .unwrap();
-        Self { roots, me, c }
+        Self { d, roots, me, c }
     }
     fn start(&self, s: Scope) -> std::io::Result<Holder> {
         Holder::start(
@@ -64,7 +67,7 @@ impl Party {
     fn checkpoint(&self) -> std::io::Result<ReturnPermit> {
         ReturnPermit::recover_checkpoint(
             Path::new("."),
-            reader_scope(),
+            reader_scope_for(&self.d),
             self.roots.clone(),
             vec![self.me.cert.clone()],
             self.me.key.clone_key(),
@@ -77,7 +80,7 @@ fn console() -> String {
     s.trim_end().into()
 }
 fn mark(s: &str) {
-    println!("{s}");
+    println!("\n{s}");
     std::io::stdout().flush().unwrap()
 }
 async fn connect() -> TcpStream {
@@ -120,7 +123,7 @@ async fn acquire(n: &Party, h: &Holder, seq: Nz) -> GrantOffer {
 #[ignore = "initial reader on a new private virtio disk"]
 async fn reader() {
     let n = Party::open(5);
-    let h = n.start(reader_scope()).unwrap();
+    let h = n.start(reader_scope_for(&n.d)).unwrap();
     let mut ctl = connect().await;
     let old = acquire(&n, &h, Nz::MIN).await;
     let (_, Some(p)) = live(&ALL, async |i| n.c.prepare_return(i, &h, old.serial).await).await
@@ -132,10 +135,7 @@ async fn reader() {
     let o = acquire(&n, &h, inc(2)).await;
     assert!(o.serial > old.serial);
     let cache = VolumeCache::default();
-    let (_, staged) = live(&ALL, async |i| {
-        n.c.prepare_read(i, &cache, &h, o.serial, 0, 4).await
-    })
-    .await;
+    let staged = stage_block(&ALL, &n.c, &cache, &h, o, 0, &[0; 4096]).await;
     for num in [old.serial, idx, o.serial] {
         ctl.write_u64(num.get()).await.unwrap()
     }
@@ -150,12 +150,12 @@ async fn reader() {
         mark("S9-READER-CUT PINNED");
         std::future::pending::<()>().await;
     }
-    let mut dst = [0x55; 4];
+    let mut dst = [0x55; 4096];
     assert!(matches!(
         staged.publish(&mut dst),
         Err(CacheReadError::Gate(_))
     ));
-    assert_eq!(dst, [0x55; 4]);
+    assert_eq!(dst, [0x55; 4096]);
     let (_, RecallPoll::Ready(p)) =
         live(&ALL, async |i| n.c.poll_recall(i, &h, o.serial).await).await
     else {
@@ -180,7 +180,7 @@ async fn reader() {
 async fn reopened() {
     let n = Party::open(5);
     assert!(
-        matches!(n.start(reader_scope()),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists)
+        matches!(n.start(reader_scope_for(&n.d)),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists)
     );
     // No serial, saved receipt, mode or pre-crash RAM is supplied to recovery.
     let p = n.checkpoint().unwrap();
@@ -201,7 +201,7 @@ async fn reopened() {
 #[ignore = "independent writer stays live across reader VM death"]
 async fn writer() {
     let n = Party::open(4);
-    let h = n.start(scope()).unwrap();
+    let h = n.start(scope_for(&n.d)).unwrap();
     let listener = TcpListener::bind(addr(4, CTRL)).await.unwrap();
     mark("S9-ASK-CUT");
     let mode = match console().as_str() {
@@ -253,18 +253,18 @@ async fn writer() {
             panic!("writer still blocked after exact return")
         };
         assert!(idx > t && g.view.applied_index > idx);
-        let mut bytes = [0; 32];
+        let mut bytes = [0; 4096];
         fs::File::open("/dev/urandom")
             .unwrap()
             .read_exact(&mut bytes)
             .unwrap();
-        let mut op = domain()
+        let mut op = n.d
             .prepare_write(&h, g.serial, Nz::MIN, g.view.root_digest, 0, &bytes)
             .unwrap();
         let (_, ack) = live(&ALL, async |i| n.c.write(i, op.request()).await).await;
         let w = op.resolve(&ack).unwrap();
         assert_eq!(w.status, WriteStatus::Written);
-        let mut dst = [0; 32];
+        let mut dst = [0; 4096];
         live(&ALL, async |i| {
             n.c.read_writer(i, &h, g.serial, w.root, 0, &mut dst).await
         })

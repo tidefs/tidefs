@@ -52,7 +52,7 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &domain);
     let sink = Holder::start(
         dir.path(),
         second_scope_for(&domain),

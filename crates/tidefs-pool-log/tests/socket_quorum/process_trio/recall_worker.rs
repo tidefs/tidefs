@@ -98,7 +98,7 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &domain);
     let d = dir.path().join("reader");
     fs::create_dir(&d).unwrap();
     let mut process = spawn_reader(
@@ -194,7 +194,7 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(dir.path(), [42; 16]);
-    let t = Trio::start_fixture(dir.path(), 1, &ca, &c, true, Some(&domain));
+    let t = Trio::start_fixture(dir.path(), 1, &ca, &c, true, &domain);
     let open = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -351,7 +351,7 @@ async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (domain, _) = canonical::seed(dir.path(), [42; 16]);
-    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &domain);
     let reader_dir = tempfile::tempdir().unwrap();
     let h = Holder::start(
         reader_dir.path(),

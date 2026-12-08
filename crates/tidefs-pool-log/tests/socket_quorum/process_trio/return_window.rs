@@ -32,7 +32,7 @@ async fn recovered_permit_at_release_receipt_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -89,7 +89,7 @@ async fn recovered_permit_at_release_receipt_boundary() {
         panic!("writer bypassed new reader")
     };
     drop(trio);
-    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, &d);
     let (rc, wc) = (cold.client(&roots, &c[7]), cold.client(&roots, &c[6]));
     let saved = recover();
     // A follower that has not applied the evicting entry can still have the

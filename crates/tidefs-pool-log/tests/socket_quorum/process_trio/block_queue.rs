@@ -28,7 +28,7 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let mut t = Trio::start_fixture(dir.path(), 1, &ca, &c, true, Some(&d));
+    let mut t = Trio::start_fixture(dir.path(), 1, &ca, &c, true, &d);
     let wc = t.client(&roots, &c[6]);
     let next = t.client(&roots, &c[8]);
     let holder = |s, i: usize| {
@@ -185,7 +185,7 @@ async fn refused_writer_reads_leave_grant_available_for_attachment() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let t = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let t = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let wc = t.client(&roots, &c[6]);
     let next = t.client(&roots, &c[8]);
     let h = Holder::start(

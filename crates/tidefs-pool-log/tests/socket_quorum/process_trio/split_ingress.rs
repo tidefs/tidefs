@@ -25,7 +25,7 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
-    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, true, Some(&d));
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, true, &d);
     let wc = trio.client(&roots, &c[6]);
     let rc = trio.client(&roots, &c[7]);
     let holder = |scope, i: usize| {

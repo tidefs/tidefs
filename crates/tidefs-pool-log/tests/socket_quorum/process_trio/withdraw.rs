@@ -10,7 +10,7 @@ async fn delayed_grant_reply_after_withdraw_and_return_cannot_open_the_holder() 
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
     let writer = scope_for(&d);
-    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let open = |s, i: usize| {
         Holder::start(
             dir.path(),
@@ -123,7 +123,7 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     let (roots, c, ca) = credentials();
     let (d, _) = canonical::seed(dir.path(), [42; 16]);
     let writer = scope_for(&d);
-    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, &d);
     let open = |s, i: usize| {
         Holder::start(
             dir.path(),
@@ -202,7 +202,7 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     })
     .await;
     drop(trio);
-    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, &d);
     let wc = cold.client(&roots, &c[6]);
     let rc = cold.client(&roots, &c[7]);
     assert_eq!(
