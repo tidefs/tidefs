@@ -9284,17 +9284,29 @@ impl Pool {
             });
         }
 
-        // Only a complete, ordinary read-only EC view can reuse the exact
-        // target read. Publication and missing-member paths retain their
-        // existing observations. Never reuse witnesses across the payload.
-        let reuse_target_reads = self.read_only
-            && !self.missing_member_rebuild_only
-            && self.allocation_fenced_device_guid.is_none()
-            && self.devices.len() == self.expected_device_count as usize
+        // Reuse a target's verified sole slot only within one observation.
+        // A live Pool cannot mutate its topology or slot index through this
+        // shared borrow. Re-observe after payload verification as before.
+        // Publication checks, recovery and incomplete placement stay separate.
+        let single_member = self.expected_device_count == 1
+            && indices == [0]
+            && self.device_label_indices.as_slice() == [0]
+            && self.device_guids == self.durable_device_guids
+            && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+            && !self.missing_member_rebuild_active
+            && self.replacement.is_none()
+            && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none();
+        let read_only_erasure = self.read_only
             && matches!(
                 self.properties.redundancy_policy,
                 PoolRedundancyPolicy::Erasure { .. }
             );
+        let reuse_target_reads = !self.missing_member_rebuild_only
+            && self.allocation_fenced_device_guid.is_none()
+            && self.devices.len() == self.expected_device_count as usize
+            && (single_member || read_only_erasure);
         let (receipt, exact_targets) = map_strict_read_object_io(
             self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
             "strict read could not inspect every placement receipt copy",
@@ -17603,6 +17615,41 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strict_single_raw_read_requires_a_valid_current_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"strict-single-raw-receipt");
+        let payload = b"authenticated single-member payload";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
+        pool.sync_all().unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        assert!(pool.devices[0].has_single_raw_receipt_slot());
+        assert!(!pool.read_only);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((payload.to_vec(), receipt))
+        );
+        let receipt_key = placement_receipt_object_key(key);
+        pool.devices[0]
+            .put_pool_internal(receipt_key, b"invalid receipt")
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            pool.get_with_current_receipt(IoClass::Data, key),
+            "corrupt or unverifiable placement receipt",
+        );
+        pool.devices[0].delete_pool_internal(receipt_key).unwrap();
+        assert_invalid_options_reason_contains(
+            pool.get_with_current_receipt(IoClass::Data, key),
+            "receiptless raw payload",
+        );
     }
 
     #[test]

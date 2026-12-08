@@ -269,14 +269,23 @@ builds recovered the exact 17,314 paths and 88,510,127 file bytes after
 explicit fsync and owner kill, and again after clean export. These runs did
 not establish a mounted speedup; leave the production cache unchanged.
 
-**Taken — session eight, receipt observation, single raw member:** measure
-whether a healthy, ordinary replicated singleton repeats the exact same
-physical placement-receipt read within each side of an authenticated payload
-read. Reuse an exact verified sole-slot observation only for that side;
-retain independent observations before and after the payload and preserve
-the target identity, typed refusal, rollback, and all durability boundaries.
-This does not cover cold-child selection, receipt publication, rebuild, or
-multi-member placement.
+On an ordinary single attached raw member with replicated width one, a
+strict receipt scan now also verifies the target's sole physical copy. The
+Pool still observes that copy independently before and after authenticating
+the payload. Missing or corrupt authority still refuses the read. Publication,
+rebuild, and multi-member placement keep their existing paths.
+
+On the default 4,096-file Linux archive slice, owner member `pread64` calls
+fell from 118,101 to 105,767 during extraction; 12,334 fewer calls read
+placement-receipt records. The traced extraction issued the same 8,237
+writes, 4,133 `fdatasync` and 20 `fsync` calls. Across both mounted
+post-crash verification passes, member `pread64` calls fell from 125,868
+to 90,751. Every arm verified 4,322 paths and 18,318,872 file bytes after
+explicit file and directory fsync and immediate owner kill, and again after
+clean export and reopen. The untraced extract-plus-fsync pair took
+17.50 s and 17.97 s, so the extraction
+speedup is not established. The two untraced file-read passes took 3.13/3.10 s
+and 2.66/2.78 s respectively. The 600-second full-unpack gate stays in place.
 
 An earlier candidate verified the same bytes but timed out in the final
 clean export while the owner joined the FUSE receive thread. Retaining the

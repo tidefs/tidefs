@@ -36,3 +36,29 @@ Theorem two_fresh_observations_preserve_refusal before after single wanted slot 
   (reuse_check before single wanted slot && reuse_check after single wanted slot) =
   (target_check before wanted slot && target_check after wanted slot).
 Proof. now rewrite !reuse_preserves_each_target_check. Qed.
+
+(* Each observed sole slot must be exact for its own side. The model assumes
+   the member cannot change between the scan and target check on that side.
+   Other topologies keep taking the two separate observations. *)
+Definition bracketed_read before after exact_payload :=
+  before && exact_payload && after.
+
+Theorem reuse_one_read_on_each_side only_slot wanted before after payload :
+  bracketed_read (reuse_check before only_slot wanted 0)
+                 (reuse_check after only_slot wanted 0) payload =
+  bracketed_read (target_check before wanted 0)
+                 (target_check after wanted 0) payload.
+Proof. unfold bracketed_read; now rewrite !reuse_preserves_each_target_check. Qed.
+
+Theorem a_changed_or_unreadable_final_slot_still_refuses
+    only_slot wanted before after payload :
+  after 0 <> Some wanted ->
+  bracketed_read (reuse_check before only_slot wanted 0)
+                 (reuse_check after only_slot wanted 0) payload = false.
+Proof.
+  intro H. rewrite reuse_one_read_on_each_side. unfold bracketed_read.
+  assert (after_refused : target_check after wanted 0 = false).
+  { unfold target_check, accepts. destruct (after 0) as [value|]; [|reflexivity].
+    apply Nat.eqb_neq. intro E. apply H. now subst. }
+  now rewrite after_refused, andb_false_r.
+Qed.
