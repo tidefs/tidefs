@@ -1342,8 +1342,12 @@ Pool owner processes. Preserve each Pool's ordering and durability authority.
 No per-mount executor or local executor fallback for admitted work. The
 [completion custody model](design/local-fuse-concurrency.md#host-executor-completion-custody)
 checks the exact owner and slot generation and retains in-flight buffers
-until terminal release. Start the carrier work with exact immutable member
-reads; verify same-mount progress, cross-Pool bounds, and owner loss. The
+until terminal release. The [lane budget model](design/local-fuse-concurrency.md#reserve-progress-in-a-shared-lane)
+checks fixed slot and byte reservations for two Pools and control. One Pool
+can collect its completed read even when the lane is full and another Pool
+is stalled. This is a model of accounting, not an I/O progress result.
+Start carrier work with exact immutable member reads; verify same-mount
+progress, cross-Pool bounds, and owner loss. The
 executor and carrier tests have not landed. This does not claim the Linux
 7.0 selftests/OpenZFS comparison.
 

@@ -309,6 +309,38 @@ the owner wait it removes. Compare exact useful completions, p95 and full
 drain at the same guarantees before claiming an advantage over OpenZFS or
 Ceph. This design does not qualify supercomputer-scale scheduling.
 
+### Reserve progress in a shared lane
+
+Start with two Pool reservations and a separate control reservation. Back
+their sum with actual host capacity before admitting either Pool. Within
+each reservation, admit the descriptor and worst-case resident bytes in
+one step. Charge overlapping input, scratch, and output for as long as
+they coexist. Keep the reservation and charge in the slot; a completion
+message cannot choose which reservation to refund. Use fixed reservations
+in the first trial. Lending idle credit to data requires a separate design
+that cannot strand the lender behind an uninterruptible request.
+
+[HostExecutorLaneBudget.v](../../proofs/local-root/HostExecutorLaneBudget.v)
+checks that admission and collection respect the slot and byte limits.
+A Pool at its limit cannot consume another Pool's or control's reservation.
+Exact completion updates the charged slot without taking another credit.
+Only collecting or discarding that exact result returns its credit; stale
+results and in-flight work leave the counters unchanged. The model assumes
+the service selects an authorized reservation and obtains the refund from
+the trusted slot record. It does not prove that the backend drains or that
+the scheduling policy submits runnable work promptly.
+
+Separate reservation accounting from physical progress. The two-Pool
+carrier trial needs independently serviceable backing queues. Keep the
+completion loop runnable while a member is stalled; do not make it wait on
+a blocking I/O worker. Verify that Pool B finishes an exact read and that
+control can still run while Pool A holds its full reservation, both before
+and after A's owner stops. On a shared stalled device, claim bounded memory
+and prompt refusal when credit runs out, not bounded data completion time.
+On a small host, reserve only as much as the useful concurrency warrants.
+On a wide host, make the reservation local to the backing queue rather
+than introducing one host-wide lock on every I/O.
+
 ## How to measure and qualify it
 
 - Use a disposable Pool and the exact installed build, kernel, members and
