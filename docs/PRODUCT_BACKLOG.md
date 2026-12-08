@@ -120,11 +120,18 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
-**Taken — session six, Linux ublk FUA write-zeroes:** require enabled
-write-zeroes requests carrying FUA to use the same durability boundary as
-ordinary FUA writes. Check failure completion and exact acknowledged zeroed
-range plus a guard after owner loss. This does not claim per-dataset intent,
-ordinary discard semantics, physical trim, or native/clustered policy.
+**Taken — session six, reopen after interrupted standalone ublk close:**
+check exact same-boot recovery when Linux has already retired the disk but
+Pool export fails or the owner dies before releasing custody. An old open
+block device must still require exact recovery; ambiguity must fail closed.
+Keep numeric detach, mounted export, clustered leases and on-disk encoding
+unchanged.
+
+The ordinary ublk device advertises a volatile cache, not native FUA. Linux
+uses a post-flush for FUA requests on this queue. The adapter's write-zeroes
+flag handling does not establish a missing durability barrier on the ordinary
+profile. Do not enable native FUA without qualifying write-zeroes as well as
+ordinary writes.
 
 On `tidefs/tidefs@e82ba8d3`, the default install served two named 64 MiB
 volumes through one mounted FUSE owner on a disposable Linux loop member.
