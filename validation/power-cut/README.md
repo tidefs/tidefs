@@ -261,7 +261,7 @@ guard, and the next export must succeed.
 ## Named volume snapshot scrub
 
 ```sh
-python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --volume-snapshot-scrub verify
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --volume-snapshot-scrub
 ```
 
 Compare the exact retained snapshot before and after a one-byte error in

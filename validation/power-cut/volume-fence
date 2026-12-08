@@ -43,7 +43,7 @@ snapshot-scrub-*)
         wait "$mount_owner"
         ! mounted
     }
-    if [ "$arm" = seed ] || [ "$arm" = blocked ]; then
+    if [ "$arm" = seed ]; then
         tidefsctl pool create "$pool" --no-mount --devices /dev/vda
         tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
         attach
@@ -53,19 +53,16 @@ snapshot-scrub-*)
         attach
         m2-consumer volume-sibling-write /dev/ublkb0 M
         close_disk
-        if [ "$arm" = seed ]; then
-            mount_fs
-            echo guard >/mnt/guard
-            $bb sync
-            tidefsctl snapshot create "$pool@fs-guard"
-            export_fs
-        fi
+        mount_fs
+        echo guard >/mnt/guard
+        $bb sync
+        tidefsctl snapshot create "$pool@fs-guard"
+        export_fs
     fi
     scrub() {
         if tidefsctl snapshot scrub "$target" --json > /scrub.out 2>/scrub.err; then code=0; else code=$?; fi
         $bb cat /scrub.out /scrub.err
         case "$arm" in
-        blocked) [ "$code" -ne 0 ]; $bb grep -qi 'unsupported' /scrub.err /scrub.out ;;
         seed)
             [ "$code" = 0 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub.out
             $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
@@ -88,7 +85,6 @@ snapshot-scrub-*)
     m2-consumer volume-sibling-check /dev/ublkb0 M
     close_disk
     echo "M2:volume-snapshot-scrub-$arm-standalone"
-    [ "$arm" != blocked ] || exit 0
     mount_fs --read-only
     before=$($bb sha256sum /dev/vda)
     scrub

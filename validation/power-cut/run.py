@@ -391,7 +391,7 @@ def main():
                        help='count exact backing payload reads of a fragmented named-volume range')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
-    modes.add_argument('--volume-snapshot-scrub', choices=('verify', 'blocked'),
+    modes.add_argument('--volume-snapshot-scrub', action='store_true',
                        help='scrub a retained volume before and after damaging its old-only payload')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked'),
                        help='kill a standalone named ublk owner before disk publication')
@@ -517,26 +517,22 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
-        if opts.volume_snapshot_scrub == 'blocked':
-            boot(opts, 'volume-fence-snapshot-scrub-blocked', disk,
-                 expect=('M2:volume-snapshot-scrub-blocked-standalone',))
-        else:
-            boot(opts, 'volume-fence-snapshot-scrub-seed', disk,
-                 expect=('M2:volume-snapshot-scrub-seed-standalone',
-                         'M2:volume-snapshot-scrub-seed-fuse'))
-            # Only the first old page is damaged; the other old page and
-            # both live pages carry different bytes. Require one exact hit.
-            import mmap
-            with disk.open('r+b') as image, mmap.mmap(image.fileno(), 0) as writer:
-                needle = b'G' * 4096
-                offset = writer.find(needle)
-                if offset < 0 or writer.find(needle, offset + 1) != -1:
-                    raise RuntimeError('retained volume payload does not have one exact raw location')
-                writer[offset + 2048] ^= 1
-                writer.flush()
-            boot(opts, 'volume-fence-snapshot-scrub-damaged', disk,
-                 expect=('M2:volume-snapshot-scrub-damaged-standalone',
-                         'M2:volume-snapshot-scrub-damaged-fuse'))
+        boot(opts, 'volume-fence-snapshot-scrub-seed', disk,
+             expect=('M2:volume-snapshot-scrub-seed-standalone',
+                     'M2:volume-snapshot-scrub-seed-fuse'))
+        # Only the first old page is damaged; the other old page and
+        # both live pages carry different bytes. Require one exact hit.
+        import mmap
+        with disk.open('r+b') as image, mmap.mmap(image.fileno(), 0) as writer:
+            needle = b'G' * 4096
+            offset = writer.find(needle)
+            if offset < 0 or writer.find(needle, offset + 1) != -1:
+                raise RuntimeError('retained volume payload does not have one exact raw location')
+            writer[offset + 2048] ^= 1
+            writer.flush()
+        boot(opts, 'volume-fence-snapshot-scrub-damaged', disk,
+             expect=('M2:volume-snapshot-scrub-damaged-standalone',
+                     'M2:volume-snapshot-scrub-damaged-fuse'))
         return
     if opts.ordinary_ublk_startup:
         disk = dst / 'singleton.raw'
