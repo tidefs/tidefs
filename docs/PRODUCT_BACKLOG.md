@@ -2595,6 +2595,15 @@ physical power cut or installed-release benchmark.
 Trace log SHA-256 `6d3550ae0b0725f8bb0f822ed1b4fdcb72859f709c89424d36b451351c90cf9b`.
 Untraced log SHA-256 `4b842b8440b94787328aaf5a8b9058ec57fa4d9a37e4ba017307c35a3a630b33`.
 
+### M3/M7: separate native intent I/O from verification cost
+
+**Taken — release integration agent:** use the canonical native AIO arm
+where both carriers issue the same number of flushes. Attribute per-write
+worker time between shape validation, intent receipt construction, pair
+store/barrier/readback and window rotation. Select the next optimization
+only from the observed cost, preserving both independent intent copies
+and the acknowledged-prefix contract. No ordinary named ublk changes.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
