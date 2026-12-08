@@ -1833,6 +1833,22 @@ cannot be authenticated. Next: share the redo selector observation under
 that guard, and exercise refusal followed by userspace recovery and native
 reopen on the same member. Do not bend the format to use both selectors.
 
+`58881320b` also shares the redo envelope codec. Userspace publication
+and cold recovery now validate the same wire contract that native admission
+will use; a header alone is still not authority. Coq 8.20.1 checked
+`RedoSeal.exact_successor`, `partial_copies_keep_prior`, `confirmed_survives`
+and `next_slot_disjoint`. Source `b4be35a0d9d1039cdf5d2446604d0499a8171b34` passed the same five
+replayable ublk KVM cuts with exact roots, live and snapshot bytes and a
+subsequent write (log SHA-256
+`ebf15e78dc6b5dd9f22fa37db539470890b772725e2befb84bf680d4c4189872`).
+
+The native read-only graph currently requires virgin allocation generations.
+Replayable placements bind allocation generation to frame version, so merely
+allowing the label would not give valid admission. The replayable verifier
+must check the proper placement invariant under the existing pinned-reader
+custody, and refuse rather than repair or publish. Native writes and native
+VFS remain outside this handoff.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
