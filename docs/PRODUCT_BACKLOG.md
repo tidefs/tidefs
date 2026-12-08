@@ -7095,10 +7095,25 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered directory sync:** Verify Linux
-`fsync` on a retained directory descriptor against lost rename replies and
-minority; replace the currently inherited immediate success with the exact
-retry and fresh majority barrier. Scope: canonical quorum FUSE only.
+Clustered FUSE now validates the live root directory handle and uses the
+same exact retry and final majority barrier for `fsync(dir)` as it uses for
+file sync. The old package returned success in a minority and after a lost
+rename reply without unblocking subsequent reads. The fixed package returns
+`EIO` in a minority and resolves the original rename without appending or
+publishing it twice. Directory capture still preserves the original cookies.
+An abandoned unresolved request continues to block the replacement holder.
+
+The packaged candidate passed both rename VM cuts using directory `fsync`,
+plus the four file resize and overwrite VM-cut regressions. Independently
+reopened journals agreed on exactly one committed mutation per run. Rocq
+checked the live-handle and majority obligations and the exact retry rule.
+This does not qualify physical power loss or the namespace performance gate.
+
+- Tested package source: `1202f2f4504ac4f09a50ebe2be0b0e880110a16d`.
+- Installed CLI SHA-256: `2a4ed0e9a48f9f24e05c32bbc85df6d33fac23298e1b92e3e7b5b5d8ca7a557c`.
+- Before-fix minority log SHA-256: `aaa8ec94b0476140720879757add9243bed289751d4afa51f9fffdc2a53c4dde`.
+- Mounted lost rename log SHA-256: `71f34b41aabc5bf494397ab2b941bfec3ef09191a36fd0ef4b7b74804ef8b625`.
+- Lost rename VM-cut log SHA-256: `188ed84f86dfd54e2ea93245dafc3a5dcc14ad628494d9ac9f4ba9b4dbbdc49e`.
 
 On Linux `7.0.0-44-generic`, a lost reply to a committed growth left the
 kernel's old inode size in place even after `fsync` resolved the edit.
