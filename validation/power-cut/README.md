@@ -168,6 +168,21 @@ A fresh guest verifies the synced data from both filesystems and the volume and 
 This tests shutdown after a signal, not a normal export request with busy
 users or the durability of unsynced data.
 
+## FUSE-owned Pool: retain a detached secondary close error across export retries
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --secondary-close
+```
+
+In a KVM guest, sync both filesystems and the volume. A normal export with
+an open file on the secondary must refuse without unmounting it. Unmount
+that secondary normally, then fail its final member sync during the next
+export while an open file keeps the primary busy. The owner must report
+both errors. Close the primary file and retry: shutdown must still report
+the secondary close failure and leave the label `ACTIVE`. A fresh guest
+verifies the previously synced bytes from both filesystems and the volume,
+then exports cleanly.
+
 ## FUSE-owned ublk: recover after the shared owner is killed
 
 ```sh

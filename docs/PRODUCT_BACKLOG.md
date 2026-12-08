@@ -4893,11 +4893,25 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
-**Taken — session six, secondary FUSE close failures across export retries.**
-Keep a failed final filesystem close after its carrier is detached. A normal
-kernel busy refusal stays retryable, but a later successful unmount cannot
-turn an already failed close into a clean label in the same owner lifetime.
-Use the existing mixed-carrier recovery gate and do not change label format.
+**Retain a detached secondary FUSE close failure across export retries.**
+`f25ed83bd` records a failed final close after the secondary carrier has
+been removed. A busy mount that has not detached remains retryable. Once
+shutdown can proceed, a recorded close error still prevents a clean label.
+
+The [export retry gate](../validation/power-cut/README.md#fuse-owned-pool-retain-a-detached-secondary-close-error-across-export-retries)
+reproduced a false clean export on installed `1e6ae56d4`: the first request
+reported the secondary member `fsync` error, but the retry succeeded and
+`pool scan` showed `EXPORTED`. The default Nix install from
+`3bace35c54c4292667c1e0127738a177f4aebbe5` (CLI SHA-256
+`61dc95d3ab6f525e826d5c873df95ed4d9cbcf6ce0a0ff575a1ec27ec0bcfe71`)
+reported the secondary close error and busy primary, then reported the same
+close error on retry and left the label `ACTIVE`. A fresh Linux
+`7.0.0-44-generic` KVM guest read the synced bytes from both filesystems and
+the volume and exported cleanly. The busy-export, failed ublk drain, and
+signal shutdown gates passed on that same package. Combined log SHA-256:
+`6efe3ba9ada4145150f8d07d16f22aecb4621a92b30ece47feb6aeda6c38e61b`.
+The model checks retention and label admission, not kernel unmount semantics
+or durability of unsynced writes.
 
 **Drain ublk even if a secondary FUSE mount is busy at shutdown.**
 `2b554bd22` waits for the attached block carrier to return custody before
