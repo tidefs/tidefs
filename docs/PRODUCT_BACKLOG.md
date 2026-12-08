@@ -1111,11 +1111,27 @@ the acceptance ledger.
 
 ### M5: integrate clustered vhost-user-blk on master
 
-**Taken — release integration agent:** recover the clustered guest block
-carrier from `ab2099d16` using the current canonical quorum queue and
-operator-managed grants. Verify normal guest write/flush, reset and fenced
-handoff on real Linux guests before landing. This does not claim ublk fault
-matrix work, native carriers, virtiofs or clustered performance tuning.
+`block cluster-guest` uses the canonical voter-owned Pool and the same
+receipt-backed write queue as clustered ublk; the holder opens no Pool media.
+The default Nix package built from `edc730a28cb74cad5148dd9e64277bb905db05cb`
+installed into a fresh profile (CLI SHA-256
+`f2975cdca74eb474367f44c8d65d04d151dfdd039d8225a88b800af3127b0866`).
+`validation/guest-block/cluster.py` exercised three real loopback voter
+processes, each with its own member, and two Linux 6.8.0-31 ARM64 VMMs.
+A real guest wrote and flushed before and after the elected voter was killed.
+The guest recovered both exact 4 KiB blocks and an unwritten hole after driver
+unbind/rebind. A second holder and clean VMM recovered the same bytes after
+committed return (indices 7 and 10). With confirmation withheld, no successor
+socket appeared and the old grant stayed live. Rocq checked all 29 queue
+assumption reports, including settled flush, fault retention and fencing.
+
+This is scoped to one aligned 4 KiB operation at a time and requires trusted
+supervisor confirmation that the old VM and all consumers are fenced. It does
+not cover a guest write lost between quorum commit and reply, a minority cut,
+independent voter kernels, another carrier receiving the guest's data, or
+matched performance. The packaged revision predates the landing rebase; the
+carrier and runner were unchanged by that rebase, but this is not one
+cumulative release candidate.
 
 ### Clustered block: durable recovery and write cost
 
