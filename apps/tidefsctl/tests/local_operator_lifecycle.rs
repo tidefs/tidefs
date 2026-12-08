@@ -2593,17 +2593,26 @@ fn mounted_reuse_with_snapshot_without_export() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_overwrites_recycle_a_half_live_raw_member_without_idling() {
+    assert_mounted_raw_overwrite_recycling(64, 16, 8, 128);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_overwrites_recycle_above_the_raw_control_reserve() {
+    assert_mounted_raw_overwrite_recycling(256, 64, 32, 384);
+}
+
+fn assert_mounted_raw_overwrite_recycling(member_mib: usize, guard_mib: u64, pages: usize, turns: usize) {
     use std::{os::unix::fs::FileExt, os::unix::process::ExitStatusExt};
 
     const MIB: usize = 1 << 20;
-    const PAGES: usize = 8;
     let work = tempfile::tempdir().unwrap();
-    let mut pool = Pool::new(work.path(), "retained-overwrite");
+    let mut pool = Pool::new(work.path(), &format!("retained-overwrite-{member_mib}"));
     File::options()
         .write(true)
         .open(&pool.member)
         .unwrap()
-        .set_len(64 * MIB as u64)
+        .set_len((member_mib * MIB) as u64)
         .unwrap();
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     pool.mount_again(&[]);
@@ -2624,8 +2633,8 @@ fn mounted_overwrites_recycle_a_half_live_raw_member_without_idling() {
     let name = pool.mount.join("working");
     let guard_file = File::create(&guard).unwrap();
     let working = File::create(&name).unwrap();
-    let guards: Vec<_> = (0..16).map(block).collect();
-    let saved: Vec<_> = (16..16 + PAGES as u64).map(block).collect();
+    let guards: Vec<_> = (0..guard_mib).map(block).collect();
+    let saved: Vec<_> = (guard_mib..guard_mib + pages as u64).map(block).collect();
     for (page, bytes) in guards.iter().enumerate() {
         write(&guard_file, page, bytes);
     }
@@ -2642,10 +2651,10 @@ fn mounted_overwrites_recycle_a_half_live_raw_member_without_idling() {
     );
 
     // No reopen, unlink, or idle interval. Each overwrite on the same
-    // descriptor is acknowledged while the original 8 MiB remains pinned.
+    // descriptor is acknowledged while the original snapshot remains pinned.
     let mut live = saved.clone();
-    for turn in 0..128 {
-        let page = turn % PAGES;
+    for turn in 0..turns {
+        let page = turn % pages;
         let bytes = block(1000 + turn as u64);
         write(&working, page, &bytes);
         live[page] = bytes;
