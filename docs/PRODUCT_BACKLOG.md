@@ -2326,6 +2326,11 @@ Use the existing ready-write drain rather than adding a waiter queue for
 this workload. This healthy file-backed result does not isolate publication
 counts, qualify fault recovery, or pass the OpenZFS gate.
 
+**Taken — adaptive pool delivery, late mounted FUSE write attribution:**
+locate the wait before daemon receipt versus inside write dispatch when a
+disjoint write arrives during a file sync. Observe the existing local `2+1`
+carrier without changing behavior or claiming a worker or publication path.
+
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
 kept the excluded member `Present` and `Offline` in live status, refused
