@@ -471,20 +471,20 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Next: caches, allocator, and member I/O.** Begin with the parked-read pin,
-volume map/dirty-leaf access, shared capacity credits and per-member append
-queues. Trace what remains locked on cold read, small write, ENOSPC, stalled
-member, and reclaimed-space reuse. Separate immutable view lifetime from
-coarse mutex scope. Keep mounted POSIX handle retirement and expiry during
-publication open in the later lifetime and recovery passes. No new carrier
-run is needed to inventory these paths.
+**Next: checkpoint and recovery.** Trace one ordinary raw filesystem or
+volume commit through the exact dependency seal, root write, receipt, final
+barrier and cold reopen. For singleton and mirror, identify the first
+recoverable successor, retained predecessor, indeterminate outcomes and
+the physical reuse frontier. Use the existing compact failure fixtures;
+do not start a new carrier campaign. Keep mounted POSIX expiry during
+publication open until the downstream custody and receipt checks are mapped.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |
 | Local FUSE and named ublk | Dispatch and main lock paths traced at `9bb266863` | Validate range/frontier and reissue ordering before parallelizing. Close reverse admin/cache edges and parked-plan pin lifetime in later passes. Trace native local entry paths separately. |
 | Clustered POSIX | Main mounted RPC and advisory paths traced at `284e04985` | Local-only advisory locks and serial RPC are established. Close peer handle retirement, authority/teardown progress and expiry during publication in later passes. |
 | Canonical clustered block and native | Holder, voter and read routes traced at `e71d082a3` | Current fixed roster, receipt/replay, and local-native boundary recorded. Finish native read and teardown details and checkpoint expiry/reuse in their respective passes. |
-| Caches, allocator, and members | Not traced | Inventory cache guards and invalidation, allocator/shard lock scopes, pin/unpin, placement I/O queues and per-member serialization. Trace saturation, ENOSPC and stalled devices. |
+| Caches, allocator, and members | [Main paths traced](locking-audit-cache-and-allocation.md) at `305c1b2b0` | Parked and active pins, volume root pins, Pool credit, and synchronous raw member scans are distinct. Follow notification/drain reversals in maintenance; trace precise reuse authority in checkpoint/recovery. |
 | Checkpoint and recovery | Initial boundary only | Map exact receipt, barrier and publication dependencies; distinguish immutable preparation, selection, replay, reuse, and owner reattachment. |
 | Maintenance and control | Not traced | Trace scrub, rebuild, trim, compaction, reclaim, snapshots, growth, topology, shutdown, and status; identify required progress despite foreground load. |
 | Design synthesis and acceptance | Provisional | Check lock order and fairness across all passes; compare sources at matched guarantees, scope proofs, and record the smallest real-carrier tests for implementation. |
