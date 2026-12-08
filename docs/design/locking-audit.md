@@ -471,13 +471,12 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Next: maintenance and control.** Trace the live scheduler and operator
-entry points into scrub, reclaim, rebuild, trim, snapshot changes, topology
-and shutdown. Identify which ticks or drains can wait with the engine or
-owner locked, and which critical actions cannot make progress until those
-locks are released. Include notification and remote-handle retirement
-edges. Separate bounded work per tick from bounded wait for that tick; use
-existing focused evidence rather than starting a campaign.
+**Next: design synthesis and acceptance.** Build a single proposed order of
+admission, conflict, lifetime, and publication boundaries from the traced
+carriers. Close the native-local and guest carrier inventory, then choose the
+smallest safe first slice; specify fairness, fencing, failure behavior, formal
+obligations and real-carrier acceptance against matched OpenZFS and Ceph
+semantics. Put prioritized follow-ups in the backlog, not implementation.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |
@@ -486,7 +485,7 @@ existing focused evidence rather than starting a campaign.
 | Canonical clustered block and native | Holder, voter and read routes traced at `e71d082a3` | Current fixed roster, receipt/replay, and local-native boundary recorded. Finish native read and teardown details and checkpoint expiry/reuse in their respective passes. |
 | Caches, allocator, and members | [Main paths traced](locking-audit-cache-and-allocation.md) at `305c1b2b0` | Parked and active pins, volume root pins, Pool credit, and synchronous raw member scans are distinct. Follow notification/drain reversals in maintenance; trace precise reuse authority in checkpoint/recovery. |
 | Checkpoint and recovery | [Raw publication and reuse traced](locking-audit-checkpoint-and-recovery.md) at `0199be249` | Exact receipt selection, final sync, and two-copy raw selector are distinct. Lease expiry during in-flight mounted publication still lacks downstream fencing evidence; mirror retry refusal is a separate progress gap. |
-| Maintenance and control | Not traced | Trace scrub, rebuild, trim, compaction, reclaim, snapshots, growth, topology, shutdown, and status; identify required progress despite foreground load. |
+| Maintenance and control | [Main routes traced](locking-audit-maintenance-and-control.md) at `ea2908768` | Scrub, reclaim, topology, snapshots, status and stop waits mapped. Keep outstanding-custody versus completed-with-error and remote orphan retirement as explicit acceptance cuts. |
 | Design synthesis and acceptance | Provisional | Check lock order and fairness across all passes; compare sources at matched guarantees, scope proofs, and record the smallest real-carrier tests for implementation. |
 
 A pass is complete only when it names the carrier, conflict key, lock/queue

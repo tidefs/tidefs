@@ -2081,6 +2081,11 @@ deadline does not cancel member I/O. Show a downstream fence or confirmed
 quiescence and custody transfer that prevents the old owner from publishing
 after replacement. See the [checkpoint audit](design/locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
 
+Bound remote POSIX handle retention across disconnect and same-incarnation
+reconnect. Verify last-close orphan retirement and distinguish a carrier
+that stopped with an error from one that still holds I/O custody before
+export or lease handback. See the [teardown audit](design/locking-audit-maintenance-and-control.md#stop-cancellation-and-ownership-return).
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2710 | `tidefsctl cluster voter` starts and reopens the fixed-roster control quorum. Three Linux CLI processes confirmed a majority, were killed, and reopened the same journals. One reopened voter did not confirm a majority; it returned with its peers. Canonical Pool replication and holder enrollment/attach are not wired. |
