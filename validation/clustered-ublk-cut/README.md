@@ -207,6 +207,13 @@ or sending any new RoCEv2 packets. The row still requires refusal after the
 subsequent voter kernel cuts. This tests recovery from a missed confirmation,
 not the cause of an unexplained I/O failure on an uncut link.
 
+Use `--fragment-control-cut --blocks 8 --member-mib 192` with `--rxe-root`
+to interrupt the sink's next voter pair lookup after the first fragment of
+a cold read. The read must return EIO without payload and leave the same
+attachment in place. Restoring the pair routes must let a new read fetch
+both fragments and return the exact block. The test then verifies the
+range and requires both readers to return their grants.
+
 Use `--issue-cut --blocks 8 --member-mib 192` with `--rxe-root` to lose the
 leader's reply to a queued writer. The test holds a real reader opener until
 the writer queues, then closes it and waits for both reader grants to return.

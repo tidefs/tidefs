@@ -223,6 +223,10 @@ class Lab:
         self.cut_reader_control = False
         self.read_probe_leader = None
         self.read_probe_origin = (6, b'tidefs-read/1')
+        self.fragment_cut = False
+        self.fragment_before = 0
+        self.fragment_demands = set()
+        self.fragment_pairs_dropped = set()
         self.read_probe_flows = {}
         self.read_probe_calls = set()
         self.dropped_probe_replies = Counter()
@@ -267,7 +271,8 @@ class Lab:
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
-                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority')
+                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
+                                    'read-fragment-cut')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -374,6 +379,20 @@ class Lab:
         self.dropped_probe_replies[slot] += 1
         return True
 
+    def observe_fragment_cut(self, dest, segment):
+        src, dst, _, payload = segment
+        if dest == SOURCE_SLOT and dst == 19203 and offers_alpn(payload, b'tidefs-rc-frame/1'):
+            self.fragment_demands.add(src)
+        if not (self.fragment_cut and self.fragment_demands and self.roce[SOURCE_SLOT, 6] > self.fragment_before and
+                dest <= 3 and dst == 19202):
+            return False
+        # Withhold the next sink pair lookup only. Leave source-to-voter
+        # checks, recall, and the first fragment's RC traffic connected.
+        flow = (dest, src)
+        if offers_alpn(payload, b'tidefs-reader-pair/2'):
+            self.fragment_pairs_dropped.add(flow)
+        return flow in self.fragment_pairs_dropped
+
     def wait(self, what, done, limit, holders=()):
         deadline = time.monotonic() + limit
         while not done():
@@ -405,6 +424,8 @@ class Lab:
                             self.dropped_reader_control[slot, dest] += 1
                             continue
                         if self.read_probe_leader and segment and self.cut_read_probe(slot, dest, segment):
+                            continue
+                        if self.opts.fragment_control_cut and slot == 6 and segment and self.observe_fragment_cut(dest, segment):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
@@ -591,7 +612,33 @@ def run(opts, tmp):
             mode = 'read-issue-cut'
         elif opts.handoff:
             mode = 'read-handoff'
+        elif opts.fragment_control_cut:
+            mode = 'read-fragment-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
+        if opts.fragment_control_cut:
+            lab.wait('cold reader before its first read', lambda: lab.has(6, 'CUT-FRAGMENT-ARM'), 60)
+            lab.fragment_demands.clear()
+            lab.fragment_before = lab.roce[source, 6]
+            lab.fragment_cut = True
+            commands = lab.vm[6].stdin
+            commands.write(b'READ-WITH-PAIR-CUT\n')
+            commands.flush()
+            try:
+                lab.wait('EIO between two fragments without reader retirement',
+                         lambda: lab.has(6, 'CUT-FRAGMENT-REFUSED'), 20, holders=(6,))
+            finally:
+                print('Dropped second fragment pair flows:', sorted(lab.fragment_pairs_dropped),
+                      'first frame demands:', sorted(lab.fragment_demands), flush=True)
+            require(len(lab.fragment_demands) == 1 and {s for s, _ in lab.fragment_pairs_dropped} == set(votes),
+                    'did not deliver the first fragment and block all second pair routes')
+            lab.fragment_cut = False
+            lab.fragment_demands.clear()
+            commands.write(b'READ-WITH-PAIR-RESTORED\n')
+            commands.flush()
+            lab.wait('exact cold read on the same attachment', lambda: lab.has(6, 'CUT-FRAGMENT-RECOVERED'), 30)
+            require(len(lab.fragment_demands) == 2, 'the refused read published a partial cache fill')
+            commands.write(b'VERIFY-READER\n')
+            commands.flush()
         if opts.leader_cut or opts.minority_read:
             lab.wait('live reader before leader cut', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
             require(lab.has(6, 'CUT-EXACT read-one 1') and lab.roce[source, 6] and lab.roce[6, source],
@@ -867,6 +914,8 @@ def main():
     parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
     parser.add_argument('--successor-read-probe-cut', action='store_true',
                         help='withhold one voter confirmation round on the distinct successor writer’s first ublk read')
+    parser.add_argument('--fragment-control-cut', action='store_true',
+                        help='interrupt the sink pair lookup between two received fragments of one cold read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
@@ -896,6 +945,10 @@ def main():
             '--read-probe-cut requires --warm-minority-read with the default cache and no other reader fault')
     require(not opts.successor_read_probe_cut or (opts.issue_cut and not opts.read_probe_cut),
             '--successor-read-probe-cut requires --issue-cut and no reader probe cut')
+    require(not opts.fragment_control_cut or (opts.rxe_root and not (
+            opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
+            opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain)),
+            '--fragment-control-cut requires RXE and no simultaneous fault or handoff')
     require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,

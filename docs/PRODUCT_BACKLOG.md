@@ -5260,12 +5260,16 @@ fresh-majority check, not why the voter confirmations failed, and not the
 cause of the earlier source-side EOF. Console archive SHA-256
 `68abe556553ff952dd8ece7387a3fdd19ff831f77f294a38fa42a5610e9075c0`.
 
-**Taken — session nine (within #2719):** keep the canonical ublk reader
-attached when the next fragment's voter pair lookup is interrupted after
-a definite receive completion. Refuse the whole block and require fresh
-authorization on the next read. Cover the cut between the two fragments
-on the installed RXE carrier. Keep uncertain posts and drain behavior
-unchanged; no source or cache policy changes.
+An interrupted sink pair lookup after a completed fragment now refuses the
+block without retiring the canonical ublk reader. With `--fragment-control-cut`,
+the switch delivered one frame and blocked the next pair lookup to all three
+voters. The installed `5cb39a769` reader shut down after Linux EIO. The default
+package built from `27c619c13` plus the sink fix returned EIO without payload,
+then fetched both fragments for a new exact read on the same attachment.
+It verified all eight committed blocks after restarting all voter kernels,
+and both readers returned through quorum. Uncertain receives still stop the
+reader. This cut does not explain the earlier source-side EOF or writer EIO.
+Runner log SHA-256 `cd50f51305eb75f01c9aa267fd0e43259f6a0dac17d78c9a18225e1b5338081f`.
 
 `4d332f46b` landed the shared voter recheck. The clean default Nix install
 at test pin `5cb39a769` (same recheck patch before rebase; CLI SHA-256

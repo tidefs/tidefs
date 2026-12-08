@@ -165,8 +165,8 @@ impl<'a> FrameSink<'a> {
     }
     /// Capture a canonical read by two independent verified receives. The
     /// device owner publishes the entire private block against its read gate.
-    /// `None` refuses this I/O: a control lookup was interrupted before any
-    /// receive attempt. The next request must get a fresh witness.
+    /// `None` refuses this I/O with no outstanding receive. The next request
+    /// must get a fresh witness; private fragments from this read are discarded.
     pub fn prepare_block(&mut self, rt: &Runtime, block: u64) -> io::Result<Option<PreparedRead<'a>>> {
         block_witness::offset(&self.client.domain, block)?;
         if self.pending.is_some() {
@@ -184,18 +184,16 @@ impl<'a> FrameSink<'a> {
             Err(e) => return Err(e),
         };
         self.slot = slot;
-        let mut attempted = false;
         match self.cache
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
-                // Warm fragments do not consult the peer. On a cold miss fresh
-                // quorum authority must supply both rows before the first post.
+                // Every earlier callback returned only after a verified
+                // receive completed. This lookup is before the next post.
                 let (slot, pair) = match rt.block_on(client.locate_read_pair(self.slot, self.lookup)) {
                     Ok(pair) => pair,
-                    Err(e) if !attempted && interrupted(&e) => return Err(FillError::Unavailable),
+                    Err(e) if interrupted(&e) => return Err(FillError::Unavailable),
                     Err(e) => return Err(FillError::Stop(e)),
                 };
                 self.slot = slot;
-                attempted = true;
                 DemandEndpoint {
                     holder,
                     pair: &pair,

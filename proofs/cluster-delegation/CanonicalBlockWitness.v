@@ -69,20 +69,35 @@ Theorem recalled_block_witness_cannot_publish h q w live trusted captured closed
  publish_block (run events (recall h closed)) live q w trusted captured=None.
 Proof. intro L. unfold publish_block. now apply late_block_refuses. Qed.
 
-(* A failed control lookup can refuse just the current block only while
-   no receive has been attempted. Once the receive path has been entered,
-   an I/O error cannot establish that the provider never saw a post. The
-   next block begins with a new witness, not a saved authorization. *)
+(* Each successful capture settles its own receive before the next lookup.
+   A lookup error is before the next post and discards all private captures.
+   A receive error, including one with no observer, is not that evidence.
+   The next block begins with a fresh witness, not saved authorization. *)
 Inductive refusal := RefuseBlock | StopReader.
-Definition lookup_failure interrupted attempted :=
- if interrupted && negb attempted then RefuseBlock else StopReader.
-Theorem interrupted_lookup_requires_no_receive interrupted attempted :
- lookup_failure interrupted attempted=RefuseBlock ->
- interrupted=true /\ attempted=false.
-Proof. destruct interrupted, attempted; cbn; intuition discriminate. Qed.
-Theorem interrupted_lookup_cannot_publish h live q captured :
- complete_block h (grant_serial q) live (root (requested q)) None captured=None.
+Inductive fill_event := Settled | LookupInterrupted | LookupRejected | ReceiveFailed.
+Fixpoint capture_block remaining trace : (refusal + unit)%type :=
+ match remaining, trace with
+ | 0, _ => inr tt
+ | S n, Settled :: tail => capture_block n tail
+ | _, LookupInterrupted :: _ => inl RefuseBlock
+ | _, _ => inl StopReader
+ end.
+Theorem interrupted_lookup_after_settled_fragment :
+ capture_block 2 [Settled; LookupInterrupted] = inl RefuseBlock.
 Proof. reflexivity. Qed.
+Theorem receive_error_stops_even_after_settled_fragment :
+ capture_block 2 [ReceiveFailed] = inl StopReader /\
+ capture_block 2 [Settled; ReceiveFailed] = inl StopReader.
+Proof. auto. Qed.
+Definition finish_capture remaining trace h live q expected captured :=
+ match capture_block remaining trace with
+ | inl _ => None
+ | inr _ => complete_block h (grant_serial q) live (root (requested q)) expected captured
+ end.
+Theorem interrupted_lookup_cannot_publish h live q expected captured :
+ finish_capture 2 [LookupInterrupted] h live q expected captured = None /\
+ finish_capture 2 [Settled; LookupInterrupted] h live q expected captured = None.
+Proof. auto. Qed.
 
 (* Fixed local fragment indices, not the fixture's volume-wide frame packing.
    With u64 byte-bounded block capacity, the two frame IDs cannot overflow. *)

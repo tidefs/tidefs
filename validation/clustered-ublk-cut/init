@@ -79,7 +79,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -172,6 +172,23 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
         # Report after the kernel error and shutdown have finished logging.
         echo 'CUT-MINORITY-WRITE-EIO AND RETIRED'
         poweroff -f
+    fi
+    if [ "$mode" = read-fragment-cut ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
+        disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'
+        echo 'CUT-FRAGMENT-ARM'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = READ-WITH-PAIR-CUT ] || fail 'missing fragment cut command'
+        consumer refuse-eio "$socket" 1 || { cat /holder.log; fail 'fragment pair cut did not return EIO'; }
+        kill -0 "$pid" && [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] &&
+            [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'fragment pair cut retired the attachment'
+        echo 'CUT-FRAGMENT-REFUSED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = READ-WITH-PAIR-RESTORED ] || fail 'missing pair restore command'
+        consumer read-one "$socket" 1 || { cat /holder.log; fail 'cold read after pair restore'; }
+        kill -0 "$pid" && [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] &&
+            [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'restored read used another attachment'
+        echo 'CUT-FRAGMENT-RECOVERED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = VERIFY-READER ] || fail 'missing reader verification command'
     fi
     if [ "$mode" = read-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
