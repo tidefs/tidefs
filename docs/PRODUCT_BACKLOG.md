@@ -295,10 +295,16 @@ median write plus file and directory sync was 3.99 s before and 3.53 s after
 and activation evidence, not an OpenZFS or general speed claim. The member
 read, durability barrier, and publication still wait in order.
 
-**Taken — mounted scrub execution (snajpagent):** batch the ordinary
-live `pool scrub` scan over independently verifiable plain chunks on a
-single raw member. Keep report ordering and the existing diagnostic
-fallback. No change to snapshot scrub or repair publication authority.
+Live `pool scrub` now uses a dedicated two-worker lane for bounded batches
+of plain content on a single raw member. The owner still selects and
+records findings in file order. The [mounted scrub fixture](../validation/mounted-scrub-workers/README.md)
+observed the two workers, reported two exact damaged chunks in order,
+and verified that the scan did not change the member. Three alternating
+runs on the 8 MiB fixture put the median of run medians at 421 ms before
+and 399 ms after (`07fa3600c` vs. `e3c263b17`); individual runs varied
+widely. This verifies activation and refusal, not a general speedup.
+Foreground admission still waits for the owner, and repair, snapshot scrub,
+and transformed or redundant members are unchanged.
 
 **Taken — mounted independent read progress (snajpagent):** reproduce an
 unrelated cold read blocked by a held ordinary local FUSE write barrier,
