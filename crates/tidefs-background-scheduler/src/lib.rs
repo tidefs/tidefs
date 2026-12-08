@@ -886,7 +886,7 @@ pub struct CycleReport {
     pub services_ran: usize,
     /// Number of services skipped (idle).
     pub services_skipped: usize,
-    /// True if budget was exhausted before all services ran.
+    /// True if the cycle exhausted a bounded item or byte allowance.
     pub budget_exhausted: bool,
     /// Total items successfully processed across all services.
     pub total_processed: u64,
@@ -940,7 +940,7 @@ impl fmt::Display for CycleReport {
 ///    - Divide the remaining budget among them.
 ///    - Dispatch ticks round-robin.
 ///    - Cascade unused budget to the next stage.
-/// 3. Terminate early when budget is exhausted in all dimensions.
+/// 3. Stop when a bounded item or byte allowance is exhausted.
 ///
 /// # Example
 ///
@@ -1106,15 +1106,19 @@ impl BackgroundScheduler {
         store.update_record(&record)
     }
 
+    fn hard_budget_exhausted(&self, remaining: ServiceBudget) -> bool {
+        (self.global_budget.max_items != 0 && remaining.max_items == 0)
+            || (self.global_budget.max_bytes != 0 && remaining.max_bytes == 0)
+    }
+
     pub fn run_cycle(&mut self) -> CycleReport {
         let cycle_start = crate_time_now_ms();
         let mut remaining_budget = self.global_budget;
         let mut report = CycleReport::default();
-        let mut last_index: usize = 0;
 
         // Organize services by priority, preserving insertion order
         // within each stage for round-robin dispatch.
-        for stage in &ServicePriority::ALL {
+        for (stage_index, stage) in ServicePriority::ALL.iter().enumerate() {
             // Collect indices of services at this priority that have work.
             let mut indices: Vec<usize> = Vec::new();
             for (i, svc) in self.services.iter().enumerate() {
@@ -1132,27 +1136,26 @@ impl BackgroundScheduler {
             let per_service_budget = remaining_budget.fraction(1, count);
 
             // Round-robin dispatch within this stage.
-            // Start from the service after last_index within this stage's index set.
-            let start_pos = indices.iter().position(|&i| i >= last_index).unwrap_or(0);
+            let cursor = self.cursors[stage_index];
+            let start_pos = indices.iter().position(|&i| i >= cursor).unwrap_or(0);
 
             for offset in 0..indices.len() {
                 let pos = (start_pos + offset) % indices.len();
                 let idx = indices[pos];
 
-                if self.global_budget.is_bounded()
-                    && remaining_budget.max_items == 0
-                    && remaining_budget.max_bytes == 0
-                    && remaining_budget.max_ms == 0
-                {
-                    report.budget_exhausted = true;
-                    break;
-                }
-
+                // Keep the stage's fair share, but cap it by the remaining
+                // cycle balance. A bounded zero never reaches this call.
+                let grant = ServiceBudget {
+                    max_items: per_service_budget.max_items.min(remaining_budget.max_items),
+                    max_bytes: per_service_budget.max_bytes.min(remaining_budget.max_bytes),
+                    max_ms: per_service_budget.max_ms,
+                };
+                self.cursors[stage_index] = idx + 1;
                 let (svc_name, dispatch_id, tick_result, checkpoint, service_has_work) = {
                     let svc = &mut self.services[idx];
                     let dispatch_id = self.service_dispatch_ids[idx];
                     let svc_name = svc.name();
-                    let tick_result = svc.tick(&per_service_budget);
+                    let tick_result = svc.tick(&grant);
                     let checkpoint = if tick_result.is_ok() {
                         svc.dispatch_checkpoint()
                     } else {
@@ -1191,20 +1194,17 @@ impl BackgroundScheduler {
                         report.total_skipped += tick_report.skipped;
                         report.total_errors += tick_report.errors;
                         report.push(svc_name, tick_report);
-                        last_index = idx;
                     }
                     Err(_e) => {
-                        // Service errored; skip it this cycle but
-                        // don't remove it. The error is logged by
-                        // the caller/integration layer.
+                        // A failed tick gives no consumption report. Do not
+                        // lend its grant to another service in this cycle.
+                        remaining_budget.subtract_consumed(grant.max_items, grant.max_bytes, 0);
                         report.services_skipped += 1;
                     }
                 }
 
-                // Demand preemption: if the preempt flag is set, yield
-
-                // after completing the current service tick.
-
+                report.budget_exhausted = self.hard_budget_exhausted(remaining_budget);
+                // Demand can preempt only between service ticks.
                 if let Some(ref flag) = self.preempt_flag {
                     if flag.load(Ordering::Relaxed) {
                         report.preempted = true;
@@ -1217,12 +1217,7 @@ impl BackgroundScheduler {
                     }
                 }
 
-                if self.global_budget.is_bounded()
-                    && remaining_budget.max_items == 0
-                    && remaining_budget.max_bytes == 0
-                    && remaining_budget.max_ms == 0
-                {
-                    report.budget_exhausted = true;
+                if report.budget_exhausted {
                     break;
                 }
             }
@@ -2550,6 +2545,68 @@ mod tests {
         // Both should have run: Critical first (with small budget),
         // then BestEffort with cascaded budget.
         assert!(report.services_ran >= 2, "expected both services to run");
+    }
+
+    #[test]
+    fn scheduler_spends_the_last_item_once_and_rotates_peers() {
+        let mut scheduler = BackgroundScheduler::new(ServiceBudget {
+            max_items: 1,
+            ..ServiceBudget::DEFAULT_TICK
+        });
+        for (id, name) in [(1, "a"), (2, "b")] {
+            let job = MockJob::new(id, JobKind::DeferredCleanup, 8);
+            scheduler.register(Box::new(IncrementalJobAdapter::new(name, job)));
+        }
+        for expected in ["a", "b", "a", "b"] {
+            let report = scheduler.run_cycle();
+            assert!(report.budget_exhausted);
+            assert_eq!(report.total_processed, 1);
+            assert_eq!(report.per_service.len(), 1);
+            assert_eq!(report.per_service[0].0, expected);
+        }
+    }
+
+    #[test]
+    fn scheduler_does_not_pass_exhausted_bytes_as_unlimited() {
+        struct Service(&'static str, ServicePriority, bool);
+
+        impl BackgroundService for Service {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn priority(&self) -> ServicePriority {
+                self.1
+            }
+            fn has_work(&self) -> bool {
+                true
+            }
+            fn tick(&mut self, budget: &ServiceBudget) -> Result<TickReport, ServiceError> {
+                assert_eq!(budget.max_items, 0, "items were configured unlimited");
+                assert_eq!(budget.max_bytes, 1);
+                if self.2 {
+                    return Err(ServiceError::Stopped { service: self.0 });
+                }
+                Ok(TickReport {
+                    bytes_consumed: 1,
+                    ..TickReport::default()
+                })
+            }
+        }
+
+        for fails in [false, true] {
+            let mut scheduler = BackgroundScheduler::new(ServiceBudget {
+                max_items: 0,
+                max_bytes: 1,
+                max_ms: 10,
+            });
+            scheduler.register(Box::new(Service("first", ServicePriority::Critical, fails)));
+            scheduler.register(Box::new(Service("second", ServicePriority::BestEffort, false)));
+            let report = scheduler.run_cycle();
+            assert!(report.budget_exhausted);
+            assert_eq!(report.services_ran, usize::from(!fails));
+            assert_eq!(report.services_skipped, usize::from(fails));
+            assert_eq!(report.remaining_budget.max_bytes, 0);
+        }
     }
 
     #[test]

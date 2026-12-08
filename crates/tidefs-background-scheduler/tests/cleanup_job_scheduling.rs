@@ -271,15 +271,16 @@ fn cleanup_priority_respected_with_critical_service() {
     let cleanup = CleanupJob::new(make_items(100));
     scheduler.register(Box::new(IncrementalJobAdapter::new("cleanup", cleanup)));
 
-    let crit = MockJob::new(1, JobKind::Scrub, 5);
+    let crit = MockJob::new(1, JobKind::Scrub, 4);
     scheduler.register(Box::new(IncrementalJobAdapter::new("scrub", crit)));
 
     let report = scheduler.run_cycle();
-    assert!(
-        report.services_ran >= 2,
-        "both services should run with budget cascade, ran={}",
-        report.services_ran
-    );
+    assert_eq!(report.per_service.len(), 2);
+    assert_eq!(report.per_service[0].0, "scrub");
+    assert_eq!(report.per_service[0].1.items_consumed, 4);
+    assert_eq!(report.per_service[1].0, "cleanup");
+    assert_eq!(report.per_service[1].1.items_consumed, 1);
+    assert!(report.budget_exhausted);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
