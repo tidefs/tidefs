@@ -2478,12 +2478,37 @@ carriers and is not physical-power evidence.
 
 ### M3/M7: fold the replayable window under the quiesced native owner
 
-**Taken — release integration agent:** remove ublk startup and takeover
-from the measured clean native replayable checkpoint. Expose a separate
-privileged native checkpoint for the quiesced volume; use the existing
-verified prefix fold with observable failure and keep normal block flushes,
-crash replay and ublk handoff available under their existing contracts.
-Scope: bounded canonical native block, its CLI, and matched clean fixture.
+`tidefsctl block checkpoint-native` folds the verified window under its
+native owner. Stop writers and keep them stopped until unload. The
+privileged exclusive open is not a fence against a new raw writer. A
+normal flush still does not fold the window. An unclean unload still uses
+ublk for recovery.
+
+The archived `c2ccf06c0` product build used Ubuntu `7.0.0-44-generic`,
+KVM, and the same 48 aligned durable 4 KiB writes on each side. All six
+clean arms reopened with all 2,048 blocks exact; native reopens also
+required the exact returned clean root. The final checkpoint plus lower
+filesystem sync took **22.583 ms, 256 sectors, 4 flushes** median, versus
+the earlier **180.772 ms, 280 sectors, 6 flushes** through ublk. The older
+path includes ublk startup and shutdown; this measures the clean workflow,
+not isolated seal latency. OpenZFS took **7.972 ms, 80 sectors, 2 flushes**
+in the new comparison. All six cut arms also recovered every block.
+Matched throughput and p95: clean native **4.1856 MiB/s, 0.756 ms** versus
+zvol **5.3665 MiB/s, 0.773 ms**; cut native **4.2885 MiB/s, 0.759 ms**
+versus zvol **5.7450 MiB/s, 0.753 ms**. Throughput still fails the gate.
+This run is not installed-package, physical-power or FPGA acceptance.
+
+A nonexclusive checkpoint was refused. Failing lower virtual-device
+writes during the checkpoint returned `EIO` and fenced the native writer.
+After SIGKILL and a fresh boot, read-only status required intent replay,
+and ublk replayed the same media with all 2,048 blocks exact. The separate
+standalone flush fault failed and remained fenced after lower service was
+restored. Both fault profiles passed with the final fixture; it preserves
+kernel errors in dmesg so they cannot split exact console markers. The
+local-root proof and 15 CLI authorization checks passed. Matched log
+SHA-256 `e008baedad14861ec5d07b76e1cc541b769f87dd462cc49041903f7c97b01485`
+(includes the original standalone fault marker splice); final fault log
+SHA-256 `65034b659868f4e7335670c8e048ca437843ce323d521bf05772e80da16c2727`.
 
 ### M5: integrate clustered vhost-user-blk on master
 

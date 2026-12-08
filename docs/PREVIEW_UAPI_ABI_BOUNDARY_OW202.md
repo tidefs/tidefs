@@ -106,6 +106,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `block guest-writable` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve an exclusively owned canonical volume to a private local VMM socket |
 | `block reclaim` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or control reclaim on an exact live canonical block attachment |
 | `block snapshot` | `public-operator` | `live-owner` | `local-only` | `visible` | capture a volume snapshot on an exact live canonical block attachment |
+| `block checkpoint-native` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | fold a quiesced native replayable block volume before unload |
 | `block pack-move` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | inspect or queue a verified replica move directly on a native pack-backed disk |
 | `block detach` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | remove a dead, unowned ublk slot by numeric id |
 | `block list` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | list attached ublk devices |
