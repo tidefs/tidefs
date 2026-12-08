@@ -1201,6 +1201,14 @@ strict FUSE at `c6debc5`; a separate mount verified every value in the
 1,000-name batch and all 65,536 bytes of the long value. The model assumes
 admission and does not establish native capacity or persistence.
 
+**Taken — session five, xattr refusal:** extend the flagged xattr model and
+fix live local filesystem `setxattr` refusals without rolling back earlier
+acknowledged work. On installed strict FUSE at `f2024c3`, replacing an
+absent key returned `ENODATA` but made a newly created open inode stale.
+Creating an existing key returned `EEXIST` but discarded its previously
+acknowledged value. Verify exact name, inode, and value preservation across
+both refusals, and verify ordinary flagged replacement separately.
+
 The [rename model](../proofs/xfstests/README.md#rename-results-and-identity-generic023025)
 reproduces the pinned output for `generic/023`–`025` and checks refusal
 preservation and inode movement. All three rows passed on strict FUSE
@@ -1225,10 +1233,14 @@ matched; file sync, unlink, and directory sync succeeded. A new 1 MiB file
 synced and read back, and a separate read-only reopen verified its exact
 bytes and the deleted name's absence. Both exports completed on each build.
 The 1% recovery check still failed: at 120 seconds both builds reported
-205,537,280 bytes available versus 259,510,272 initially. Keep that check
-open under the raw Pool space-reuse work below. This observation does not
-establish permanently lost space, a crash-recovery pass, or an upstream
-`generic/015` pass.
+205,537,280 bytes available versus 259,510,272 initially. The mounted
+reclaim turn (`60b6b40`, including `6d74d10`) and singleton checkpoint
+retirement (`f2024c3`) independently reproduced the same 120-second result.
+A separate run of `60b6b40` still reported 205,537,280 at 300 seconds.
+Each preserved the acknowledged prefix and passed the replacement write,
+read-only reopen, and export checks. Keep space recovery open under the
+raw Pool space-reuse work below. This does not establish permanently lost
+space, a crash-recovery pass, or an upstream `generic/015` pass.
 
 The proof gate now compares extracted OCaml using token boundaries, so line
 wrapping no longer masks whether the downstream oracle checks run. The full
