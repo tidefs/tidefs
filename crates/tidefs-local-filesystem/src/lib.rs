@@ -8251,6 +8251,17 @@ impl PoolDatasetOwner {
             return Ok(0);
         }
         let layout = self.read_committed_content_layout(inode_id, record)?;
+        Self::materialized_layout_bytes_in_ranges(&layout, record.size, ranges)
+    }
+
+    fn materialized_layout_bytes_in_ranges(
+        layout: &ContentLayout,
+        size: u64,
+        ranges: &[(u64, u64)],
+    ) -> Result<u64> {
+        if ranges.is_empty() || size == 0 {
+            return Ok(0);
+        }
         let mut bytes = 0_u64;
         match layout {
             ContentLayout::Inline(content) => {
@@ -8276,13 +8287,13 @@ impl PoolDatasetOwner {
                     let len = usize::try_from(length)
                         .map_err(|_| FileSystemError::SizeOverflow { requested: length })?;
                     let Some((first_chunk, last_chunk)) =
-                        overlay_chunk_index_bounds(record.size, offset, len)?
+                        overlay_chunk_index_bounds(size, offset, len)?
                     else {
                         continue;
                     };
-                    let range_end = offset.saturating_add(length).min(record.size);
+                    let range_end = offset.saturating_add(length).min(size);
                     for chunk_index in first_chunk..=last_chunk {
-                        let Some(chunk_ref) = find_chunk_in_manifest(&manifest, chunk_index) else {
+                        let Some(chunk_ref) = find_chunk_in_manifest(manifest, chunk_index) else {
                             continue;
                         };
                         if chunk_ref.is_hole() {
@@ -10318,9 +10329,13 @@ impl PoolDatasetOwner {
                 bytes: &patch.bytes,
             })
             .collect();
-        let old_layout = self.read_committed_content_layout(inode_id, &old_record)?;
+        Self::ensure_file_like_content(inode_id, &old_record)?;
+        let predecessor = self
+            .mounted_content_reader()
+            .read_patch_predecessor(inode_id, &old_record)?;
+        let old_layout = predecessor.layout();
         let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
-            &old_layout,
+            old_layout,
             &planned_record,
             &content_patches,
             true,
@@ -10334,7 +10349,7 @@ impl PoolDatasetOwner {
         let new_blocks = allocation_bytes / content_chunk_size() as u64;
         let patch_ranges = self.coalesced_patch_ranges(patches)?;
         let replaced_data_bytes =
-            self.materialized_content_bytes_in_ranges(inode_id, &old_record, &patch_ranges)?;
+            Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &patch_ranges)?;
         #[cfg(feature = "policy-observation")]
         if allocation_bytes > old_allocation_bytes {
             self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
@@ -10355,24 +10370,27 @@ impl PoolDatasetOwner {
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
                 let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-                write_chunked_content_with_patch_batch(WriteChunkedContentPatchBatch {
-                    dedup_enabled: self.filesystem.dedup_enabled,
-                    store: &mut content_store,
-                    inode_id,
-                    old_record: &old_record,
-                    new_record: &record,
-                    patches: &content_patches,
-                    allow_holes: true,
-                    dedup_index: &mut dedup,
-                    #[cfg(feature = "quorum-write")]
-                    quorum_store: self.filesystem.quorum_store.as_mut(),
-                    compression_policy: &self.filesystem.content_compression_policy,
-                    workers: Some(&mut self.write_chunk_workers),
-                })?
+                write_mounted_content_with_patch_batch(
+                    WriteChunkedContentPatchBatch {
+                            dedup_enabled: self.filesystem.dedup_enabled,
+                            store: &mut content_store,
+                            inode_id,
+                            old_record: &old_record,
+                            new_record: &record,
+                            patches: &content_patches,
+                            allow_holes: true,
+                            dedup_index: &mut dedup,
+                            #[cfg(feature = "quorum-write")]
+                            quorum_store: self.filesystem.quorum_store.as_mut(),
+                            compression_policy: &self.filesystem.content_compression_policy,
+                            workers: Some(&mut self.write_chunk_workers),
+                    },
+                    &predecessor,
+                )?
             };
             self.rewrite_side_state_after_content_write(
                 inode_id,
-                &old_layout,
+                old_layout,
                 &record,
                 &content_write,
             )
@@ -17491,14 +17509,18 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         record: &InodeRecord,
     ) -> Result<ContentLayout> {
+        Self::ensure_file_like_content(inode_id, record)?;
+        self.mounted_content_reader().read_layout(inode_id, record)
+    }
+
+    fn ensure_file_like_content(inode_id: InodeId, record: &InodeRecord) -> Result<()> {
         if !matches!(record.kind(), NodeKind::File | NodeKind::Symlink) {
             return Err(FileSystemError::NotFile {
                 path: format!("inode:{}", inode_id.get()),
                 kind: record.kind(),
             });
         }
-        let content_reader = self.mounted_content_reader();
-        content_reader.read_layout(inode_id, record)
+        Ok(())
     }
 
     fn resolve_parent_and_name(&self, path: &str) -> Result<(InodeId, Vec<u8>)> {

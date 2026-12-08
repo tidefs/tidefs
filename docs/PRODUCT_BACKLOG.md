@@ -168,6 +168,23 @@ and placement all consume one strict Pool read. Keep chunk receipt checks,
 capacity admission, close errors, and root publication unchanged. Do not retain
 this layout between requests or reuse it during intent replay.
 
+The mounted patch rewrite now shares its one strictly read layout across
+planning, replacement accounting and placement. On 32 mounted partial
+overwrites, manifest reads fell from 96 to 32 and all member reads from 964
+to 580. Member writes, chunk reads and syncs were unchanged. Both builds
+recovered every byte and mode on two passes after explicit file/directory
+fsync and an immediate owner kill. A receiptless predecessor still refuses
+flush and keeps the accepted dirty overlay without selecting a new root.
+The 4,096-file Linux archive slice matched on both builds after the kill and
+clean reopen; extraction I/O counts were identical. This is not a tar speedup.
+
+A buffered write wholly beyond a new, smaller EOF followed by an in-range
+write still fails with “pending file claim omits its retained tail.” The
+existing truncate test reproduced it on the unchanged parent as well as the
+layout candidate. It belongs to the shared Pool payload-admission path:
+project dirty coverage at the requested EOF before pricing the retained tail.
+Do not mask the refusal or mark the truncate test green.
+
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
 those caps also bound the number of encoded chunks and manifests. The first

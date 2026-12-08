@@ -703,6 +703,22 @@ pub(crate) fn read_content_from_write_store<S: ContentWriteStore + ?Sized>(
     }
 }
 
+/// Strictly read and decoded predecessor for one exclusive mounted rewrite.
+/// No Pool mutation, owner release, or reuse in another request may intervene.
+pub(crate) struct MountedPatchPredecessor {
+    keyspace: FilesystemObjectKeyspace,
+    inode_id: InodeId,
+    data_version: u64,
+    file_size: u64,
+    layout: ContentLayout,
+}
+
+impl MountedPatchPredecessor {
+    pub(crate) fn layout(&self) -> &ContentLayout {
+        &self.layout
+    }
+}
+
 pub(crate) struct MountedContentReadAuthority<'a> {
     pool: &'a Pool,
     keyspace: FilesystemObjectKeyspace,
@@ -736,6 +752,20 @@ impl<'a> MountedContentReadAuthority<'a> {
         record: &InodeRecord,
     ) -> Result<ContentLayout> {
         read_content_layout_from_pool_in_keyspace(self.pool, inode_id, record, self.keyspace)
+    }
+
+    pub(crate) fn read_patch_predecessor(
+        &self,
+        inode_id: InodeId,
+        record: &InodeRecord,
+    ) -> Result<MountedPatchPredecessor> {
+        Ok(MountedPatchPredecessor {
+            keyspace: self.keyspace,
+            inode_id,
+            data_version: record.data_version,
+            file_size: record.size,
+            layout: self.read_layout(inode_id, record)?,
+        })
     }
 
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
@@ -2849,10 +2879,36 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
 pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     request: WriteChunkedContentPatchBatch<'_, S>,
 ) -> Result<ContentWriteOutcome> {
+    let old_layout =
+        read_content_layout_from_write_store(request.store, request.inode_id, request.old_record)?;
+    write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
+}
+
+pub(crate) fn write_mounted_content_with_patch_batch(
+    request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
+    predecessor: &MountedPatchPredecessor,
+) -> Result<ContentWriteOutcome> {
+    if request.store.keyspace() != predecessor.keyspace
+        || request.inode_id != predecessor.inode_id
+        || request.old_record.inode_id != predecessor.inode_id
+        || request.old_record.data_version != predecessor.data_version
+        || request.old_record.size != predecessor.file_size
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "mounted patch predecessor no longer matches the write authority",
+        });
+    }
+    write_chunked_content_with_patch_batch_from_layout(request, predecessor.layout())
+}
+
+fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
+    request: WriteChunkedContentPatchBatch<'_, S>,
+    old_layout: &ContentLayout,
+) -> Result<ContentWriteOutcome> {
     let WriteChunkedContentPatchBatch {
         dedup_enabled,
         store,
-        inode_id,
+        inode_id: _,
         old_record,
         new_record,
         patches,
@@ -2863,7 +2919,6 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
         compression_policy,
         workers,
     } = request;
-    let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
     if allow_holes {
         // The general patch path needs old bytes, dedup and/or quorum state.
         // Only a complete, large new file bypasses that shared work.
@@ -2899,10 +2954,10 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
             }
         }
         return match old_layout {
-            ContentLayout::Chunked(ref old_manifest) => write_sparse_patch_batch(
+            ContentLayout::Chunked(old_manifest) => write_sparse_patch_batch(
                 dedup_enabled,
                 store,
-                &old_layout,
+                old_layout,
                 old_manifest,
                 old_record,
                 new_record,
@@ -2915,7 +2970,7 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
             ContentLayout::Inline(_) => write_inline_sparse_patch_batch(
                 dedup_enabled,
                 store,
-                &old_layout,
+                old_layout,
                 old_record,
                 new_record,
                 patches,

@@ -2840,6 +2840,59 @@ fn dedup_canonical_payload_substitution_falls_back_to_older_root() {
 }
 
 #[test]
+fn mounted_patch_close_rejects_receiptless_predecessor_and_keeps_dirty_buffer() {
+    let root = temp_root("mounted-patch-close-receiptless-predecessor");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
+    let base = vec![0x5a; content_chunk_size() as usize * 2];
+    fs.create_file("/data.bin", 0o640).expect("create file");
+    fs.write_file("/data.bin", 0, &base).expect("write base");
+    fs.sync_all().expect("commit base");
+    fs.set_auto_commit(false)
+        .expect("defer ordinary mounted writes");
+    let original = fs.stat("/data.bin").expect("stat base");
+    let original_key = content_object_key_for_version(original.inode_id, original.data_version);
+    fs.write_file("/data.bin", 30, b"updated")
+        .expect("accept partial write");
+    let dirty = fs.stat("/data.bin").expect("stat accepted write");
+    assert_ne!(dirty.data_version, original.data_version);
+    let dirty_key = content_object_key_for_version(dirty.inode_id, dirty.data_version);
+    let root_before = fs
+        .selected_committed_root_summary()
+        .expect("inspect selected root");
+    stage_receiptless_raw_object_substitute(&mut fs, original_key);
+
+    let error = fs
+        .flush_write_buffer(dirty.inode_id)
+        .expect_err("close must refuse");
+    assert!(
+        matches!(
+            error,
+            FileSystemError::Store(StoreError::InvalidOptions {
+                reason: "strict read refuses a receiptless raw payload"
+            })
+        ),
+        "unexpected refusal: {error:?}"
+    );
+    assert_eq!(fs.stat("/data.bin").expect("stat dirty inode"), dirty);
+    assert!(fs.write_buffers.contains_key(&dirty.inode_id));
+    assert!(fs
+        .store
+        .pool()
+        .placement_receipt_for_key(DeviceIoClass::Data, dirty_key)
+        .expect("inspect pending placement")
+        .is_none());
+    assert_eq!(
+        fs.selected_committed_root_summary()
+            .expect("inspect root after close refusal"),
+        root_before
+    );
+
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn mounted_partial_mutation_does_not_launder_receiptless_chunk() {
     let root = temp_root("mounted-partial-mutation-receiptless-chunk");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
