@@ -79,3 +79,5 @@ From Stdlib Require Import ExtrOcamlZInt.
 Require AppendReserve.
 Extraction "append_reserve.ml" AppendReserve.writer_counts AppendReserve.sequence_from
   AppendReserve.eof_stages AppendReserve.bytes_071.
+Require XattrDirsync.
+Extraction "xattr_dirsync.ml" XattrDirsync.expected_073 XattrDirsync.expected_eof_073.

@@ -53,7 +53,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **63 rows to observation models** and leaves **1,827 unmapped**.
+The TSV maps **65 rows to observation models** and leaves **1,825 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1455,3 +1455,33 @@ allocation and write lengths, exported and mounted the same member again
 without a file `fsync`, and checked inode identity, EOF and every byte.
 This verifies a clean mount cycle, not power-loss recovery. Native K7 and
 the full xfstests row-runner verdicts remain open.
+
+## Xattr identity and file replay after directory sync: generic/070 and generic/073
+
+`XattrDirsync.v` models user attributes by inode, not by pathname. Replacing
+an existing name does not transfer its attributes, and an edit to the source
+inode cannot change the still-open displaced inode. Refused edits preserve
+all attribute tables. The strict and writeback FUSE companions at
+`tidefs@fab6be2` tested 360 successful create, replace, and remove calls
+per mount, checking values up to 10,000 bytes, a retained empty value, and
+`ENODATA` through the held descriptor after removal.
+
+The pinned `generic/070` `fsstress` helpers pass bare `a...` names to
+`lsetxattr`. In the fixed-seed, 10,000-operation companion using the row's
+frequencies, those calls returned `EOPNOTSUPP` on both profiles; a mounted
+ext4 control returned the same error. A successful `fsstress` exit does not
+qualify those xattr writes. The separate `user.*` companion tests actual
+mutations and does not model the full random workload.
+
+For `generic/073`, the model distinguishes directory and file durability
+receipts. A directory receipt does not discard the file's pending bytes or
+substitute for a file receipt. The checker requires exactly 8 KiB of
+`0xaa` followed by 8 KiB of `0xbb` and exact EOF. On both FUSE profiles at
+`tidefs@fab6be2`, the companions renamed `bar`, synced its old parent, then
+synced the file with the two writes. The extracted checker passed after
+an owner kill on file members and, separately, after unmount with
+`dm-flakey` dropping writes on a loop-backed block member. An independent
+block write/read control confirmed that the mapper acknowledged but dropped
+writes before running the fault scenario. The custom mapper was not the
+pinned runner's scratch carrier. Full pinned-row verdicts, real power-loss
+qualification, and native K7 remain open.

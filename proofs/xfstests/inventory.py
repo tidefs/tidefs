@@ -75,7 +75,9 @@ MODELS = {
     "generic/067": "MountControl.v",
     "generic/068": "MountControl.v",
     "generic/069": "AppendReserve.v",
+    "generic/070": "XattrDirsync.v",
     "generic/071": "AppendReserve.v",
+    "generic/073": "XattrDirsync.v",
     "generic/486": "Xattr.v",
 }
 
