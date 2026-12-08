@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List Bool.
+From Stdlib Require Import Arith List Bool Lia.
 Import ListNotations.
 
 Section Recovery.
@@ -195,3 +195,74 @@ Proof.
   change (recover DamagedBody = RefuseDamagedSelection) in after.
   rewrite before in after. discriminate after.
 Qed.
+
+(* Each observed copy has already been checked against the member identity.
+   None is a damaged or unreadable copy, not an empty authenticated choice.
+   The writer only starts after the copies agree, writes and verifies the
+   exact receipt first, then activates it one disjoint copy at a time. *)
+Record receipt_selection := {
+  selection_generation : nat;
+  exact_receipt_birth : option nat;
+}.
+
+Definition select_receipt (a b : option receipt_selection) :=
+  match a, b with
+  | None, single | single, None => single
+  | Some x, Some y =>
+      let gx := selection_generation x in
+      let gy := selection_generation y in
+      if Nat.eqb gx gy then
+        match exact_receipt_birth x, exact_receipt_birth y with
+        | None, None => Some x
+        | Some px, Some py => if Nat.eqb px py then Some x else None
+        | _, _ => None
+        end
+      else if Nat.eqb (S gx) gy then Some y
+      else if Nat.eqb (S gy) gx then Some x
+      else None
+  end.
+
+Inductive selected_read := EmptyCheckpoint | ExactCheckpoint (birth : nat) | RefuseCheckpoint.
+
+Definition read_selected_receipt (verify : nat -> bool) a b :=
+  match select_receipt a b with
+  | None => RefuseCheckpoint
+  | Some choice =>
+      match exact_receipt_birth choice with
+      | None => EmptyCheckpoint
+      | Some birth => if verify birth then ExactCheckpoint birth else RefuseCheckpoint
+      end
+  end.
+
+Theorem unselected_damage_cannot_hide_exact_predecessor verify generation previous :
+  verify previous = true ->
+  let old := {| selection_generation := generation; exact_receipt_birth := Some previous |} in
+  read_selected_receipt verify (Some old) (Some old) = ExactCheckpoint previous /\
+  read_selected_receipt verify None (Some old) = ExactCheckpoint previous.
+Proof.
+  intro V. cbv beta iota zeta delta [read_selected_receipt select_receipt selection_generation exact_receipt_birth].
+  rewrite ?Nat.eqb_refl, ?V. auto.
+Qed.
+
+Theorem one_new_copy_never_falls_back_to_old_receipt verify generation previous next :
+  verify next = false ->
+  let old := {| selection_generation := generation; exact_receipt_birth := Some previous |} in
+  let new := {| selection_generation := S generation; exact_receipt_birth := Some next |} in
+  read_selected_receipt verify (Some new) (Some old) = RefuseCheckpoint /\
+  read_selected_receipt verify (Some old) (Some new) = RefuseCheckpoint.
+Proof.
+  intro V. cbv beta iota zeta delta [read_selected_receipt select_receipt selection_generation exact_receipt_birth].
+  assert (G1 : S generation =? generation = false) by (apply Nat.eqb_neq; lia).
+  assert (G2 : generation =? S generation = false) by (apply Nat.eqb_neq; lia).
+  assert (G3 : S (S generation) =? generation = false) by (apply Nat.eqb_neq; lia).
+  rewrite ?G1, ?G2, ?G3, ?Nat.eqb_refl, ?V. auto.
+Qed.
+
+Theorem acknowledged_choice_survives_either_copy_loss verify choice :
+  read_selected_receipt verify None (Some choice) =
+  read_selected_receipt verify (Some choice) None.
+Proof. reflexivity. Qed.
+
+Theorem no_selector_cannot_be_interpreted_as_empty verify :
+  read_selected_receipt verify None None = RefuseCheckpoint.
+Proof. reflexivity. Qed.

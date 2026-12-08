@@ -62,6 +62,11 @@ fuse-receipt-probe:*)
         $bb sleep 0.05
     done
     m2-consumer fuse-verify /mnt
+    tidefsctl pool scrub "$pool" --json > /scrub.json
+    $bb grep -Eq '"pass":[[:space:]]*true' /scrub.json
+    export_pool
+    mount_pool --read-only
+    m2-consumer fuse-reopen /mnt
     export_pool
     echo 'M2:fuse-receipt-predecessor-exact';;
 fuse-verify)
