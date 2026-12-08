@@ -29,7 +29,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 };
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-    run_ublk_live_device, StandaloneExportRequest,
+    run_mounted_ublk_device, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -1713,11 +1713,9 @@ fn block_attach(
         )
     });
 
-    let result = run_ublk_live_device(
-        None,
+    let result = run_mounted_ublk_device(
         &mut backend,
         Arc::clone(&export_shutdown),
-        false,
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
