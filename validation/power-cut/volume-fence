@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log /busy-export.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log /busy-export.log /retired-export.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -23,6 +23,7 @@ attach() {
     done
 }
 mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
+if [ "$phase" = retired-reopen ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
 attach
 case "$phase" in
 inject)
@@ -120,6 +121,25 @@ busy-export|unsupported-export)
     wait "$owner"
     [ ! -e /dev/ublkb0 ]
     echo "M2:ublk-$phase-closed"
+    ;;
+retired-reopen)
+    m2-consumer volume-fence-after-refusal /dev/ublkb0
+    before=$($bb cat /sys/class/block/ublkb0/diskseq)
+    : > /fail-retired-export
+    if $bb timeout 8 tidefsctl pool export "$pool" >/retired-export.log 2>&1; then
+        echo M2:ublk-retired-export-unexpected-success
+        exit 1
+    fi
+    if wait "$owner"; then exit 1; fi
+    $bb grep -q 'write label at .*Input/output error' /retired-export.log
+    [ ! -e /sys/class/block/ublkb0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+    echo M2:ublk-retired-export-failed
+    attach
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" != "$before" ]
+    m2-consumer volume-fence-verify-after-refusal /dev/ublkb0
+    $bb timeout 8 tidefsctl pool export "$pool"
+    wait "$owner"
+    echo M2:ublk-retired-reopened-exact
     ;;
 *) exit 2;;
 esac

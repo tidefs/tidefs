@@ -39,6 +39,19 @@ ssize_t write(int fd, const void *buf, size_t count)
 {
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
     if (!real) _exit(20);
+    if (count > 297 && !memcmp(buf, "VBFS", 4) &&
+        ((const unsigned char *)buf)[297] == 1 &&
+        unlink("/fail-retired-export") == 0) {
+        struct stat opened, member;
+        if (fstat(fd, &opened) || stat("/dev/vda", &member) ||
+            !S_ISBLK(opened.st_mode) || opened.st_rdev != member.st_rdev ||
+            access("/sys/class/block/ublkb0", F_OK) == 0 ||
+            access("/sys/class/ublk-char/ublkc0", F_OK) == 0)
+            _exit(51);
+        mark("ublk-retired-before-label-export", 0, 0);
+        errno = EIO;
+        return -1;
+    }
     ssize_t n = real(fd, buf, count);
     if (n >= 0 && is_pool_root(buf, n) && access("/arm", F_OK) == 0) {
         struct stat opened;

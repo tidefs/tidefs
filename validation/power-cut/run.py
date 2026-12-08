@@ -269,9 +269,15 @@ def ordinary_ublk_fence(opts):
          forbid=('M2:ublk-orphan-mount-admitted',))
     if opts.standalone_export:
         phase = f'{opts.standalone_export}-export'
-        boot(opts, f'volume-fence-{phase}', disk,
-             expect=(f'M2:ublk-{phase}-refused', f'M2:ublk-{phase}-closed'),
-             forbid=('M2:ublk-busy-export-admitted',))
+        if opts.standalone_export == 'retired':
+            boot(opts, 'volume-fence-retired-reopen', disk,
+                 expect=('M2:ublk-retired-before-label-export ',
+                         'M2:ublk-retired-export-failed', 'M2:ublk-retired-reopened-exact'),
+                 forbid=('M2:ublk-retired-export-unexpected-success',))
+        else:
+            boot(opts, f'volume-fence-{phase}', disk,
+                 expect=(f'M2:ublk-{phase}-refused', f'M2:ublk-{phase}-closed'),
+                 forbid=('M2:ublk-busy-export-admitted',))
 
 
 def mixed_mirror(opts):
@@ -365,7 +371,7 @@ def main():
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
-    p.add_argument('--standalone-export', choices=('busy', 'unsupported'),
+    p.add_argument('--standalone-export', choices=('busy', 'unsupported', 'retired'),
                    help='also check refused standalone export on a kernel with or without TRY_STOP_DEV')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
