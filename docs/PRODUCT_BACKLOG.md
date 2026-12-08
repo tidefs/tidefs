@@ -1455,9 +1455,28 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — adaptive storage, singleton raw payload attribution:** split
-the measured FUSE chunk read into member reads and integrity checks.
-Diagnostic only; keep cache, layout, and verification behavior unchanged.
+**Integrity checks dominate the measured raw chunk read.** Three runs
+instrumented release `tidefs/tidefs@eb7926ad7` and repeated the same
+singleton FUSE fixture. All six 64 MiB passes matched length, EOF, and
+SHA-256. Each pass traced 512 raw chunks. The runs did not drop caches.
+
+| Chunk stage | Summed time per pass |
+| --- | ---: |
+| Positioned member reads of header and tail | 13–16 ms |
+| Raw payload checksum | 126–186 ms |
+| Raw integrity trailer verification | 180–197 ms |
+| Pool receipt's logical payload digest | 88–127 ms |
+
+The three integrity stages together took 395–510 ms per pass. These elapsed
+scopes include guest scheduling; they do not measure CPU time or cold-media
+performance. The raw trailer hashes payload bytes in two different
+transcripts; the Pool digest serves a separate placement check. Keep all
+checks until an alternative preserves record identity, current placement,
+and corruption refusal through live reads, reopen, and scrub. Prioritize
+reducing repeated payload work over adding a member I/O queue for this
+workload. Trace summary SHA-256:
+`c9dcc9f97275f7ae023fc768a4ee7f1c4dc60ebee5b408e3e31273c7103db16c`.
+No runtime change.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
