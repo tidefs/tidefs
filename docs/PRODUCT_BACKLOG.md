@@ -2795,6 +2795,11 @@ packet cut. The diagnostic did not catch the original writer-side failure
 or identify the cause of the earlier RXE failure. Neither result clears
 healthy acceptance.
 
+**Taken — session nine:** run the clustered ublk matrix on the default Nix
+package. Stage its matching userspace RXE provider and configuration in
+the private guest without changing the installed executable. This covers
+test packaging, not the managed reader cache or production RDMA transport.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
