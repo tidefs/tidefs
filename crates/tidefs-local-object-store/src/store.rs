@@ -9778,36 +9778,38 @@ impl LocalObjectStore {
         let decoded = Self::read_raw_record_with_header(
             &self.current_file, &self.root, self.capacity_bytes(), from,
         )?;
-        let payload = decoded.payload;
-        let compression_algorithm = decoded.header.compression_algorithm;
-        let record = RecordHeader {
-            format_version: RECORD_FORMAT_VERSION,
-            // A copied PUT is selected by the inventory, never tail replay.
-            raw_window_epoch: 0,
-            raw_receipt_parent: decoded.header.raw_receipt_parent,
-            raw_receipt_prepared: decoded.header.raw_receipt_prepared,
-            kind: RecordKind::Put,
-            sequence: from.sequence,
-            key: from.key,
-            payload_len: from.payload_len,
-            payload_checksum: from.payload_checksum,
-            compression_algorithm,
-        };
+        Self::write_inventory_only_put(
+            &self.current_file, &self.root, to, decoded.header, &decoded.payload,
+        )
+    }
+
+    /// Install one complete frame outside the replay stream. The allocator
+    /// owns the destination; this function cannot change the live index or
+    /// select an inventory. The caller must sync and verify before selection.
+    fn write_inventory_only_put(
+        file: &File,
+        path: &Path,
+        destination: ObjectLocation,
+        mut record: RecordHeader,
+        payload: &[u8],
+    ) -> Result<()> {
+        validate_location_header(destination, record)?;
+        record.format_version = RECORD_FORMAT_VERSION;
+        record.raw_window_epoch = 0;
         let mut header = [0; RECORD_HEADER_LEN];
         encode_header(&mut header, record);
         let footer = encode_footer(record);
         let trailer = encode_integrity_trailer_v2(&build_integrity_trailer_v2(
-            record, &header, &payload, &footer,
+            record, &header, payload, &footer,
         ));
         let mut bytes =
             Vec::with_capacity(RECORD_HEADER_LEN + payload.len() + footer.len() + trailer.len());
         bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(payload);
         bytes.extend_from_slice(&footer);
         bytes.extend_from_slice(&trailer);
-        self.current_file
-            .write_all_at(&bytes, to.record_offset)
-            .map_err(|source| io_error("stage relocated checkpoint record", &self.root, source))
+        file.write_all_at(&bytes, destination.record_offset)
+            .map_err(|source| io_error("stage inventory-only record", path, source))
     }
 
     fn repair_raw_selectors(&mut self) -> Result<()> {
@@ -14308,6 +14310,109 @@ mod block_device_open_tests {
                 reason: "invalid selected raw span descriptor"
             })
         ));
+    }
+
+    #[test]
+    fn inventory_only_installs_complete_out_of_order_without_replaying_unselected_births() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let reopen = || LocalObjectStore::open_block_device_read_only_existing(
+            &image, StoreOptions::test_fast(), id.pool_guid, id.device_guid,
+        ).unwrap();
+        let mut writer = LocalObjectStore::open_block_device_writable_existing(
+            &image, StoreOptions::test_fast(), id,
+        ).unwrap();
+        let guard = ObjectKey::from_name(b"committed ordinary put");
+        writer.put(guard, b"predecessor").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        assert!(writer.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        let active = writer.raw_span.unwrap();
+        assert_ne!(active.epoch(), 0);
+        let floor = writer.next_sequence;
+        let limit = writer.capacity_bytes();
+        let held = writer.raw_checkpoint_locations(&writer.history).unwrap();
+        let staging = raw_span::largest_gap(&active.checkpoint_staging_gaps(
+            writer.current_offset, limit, held,
+        ).unwrap()).unwrap();
+        // Fund both complete frames and a separate descriptor before writing.
+        let a = ObjectKey::from_name(b"stalled file A");
+        let b = ObjectKey::from_name(b"independent file B");
+        let (a_bytes, b_bytes) = (b"later A".as_slice(), b"early B".as_slice());
+        let row = |key, sequence, record_offset, payload: &[u8]| ObjectLocation {
+            key, segment_id: 0, record_offset,
+            payload_offset: record_offset + RECORD_HEADER_LEN_U64,
+            payload_len: payload.len() as u64, sequence, payload_checksum: checksum64(payload),
+        };
+        let a = row(a, floor, staging.end - 4 * raw_span::ALIGN, a_bytes);
+        let b = row(b, floor + 1, staging.end - 3 * raw_span::ALIGN, b_bytes);
+        let a_end = a.record_offset + LocalObjectStore::checked_record_total_len_u64(a.payload_len);
+        let b_end = b.record_offset + LocalObjectStore::checked_record_total_len_u64(b.payload_len);
+        assert!(staging.start <= a.record_offset && a_end <= b.record_offset);
+        let write = |location: ObjectLocation, payload| {
+            let header = RecordHeader {
+                format_version: RECORD_FORMAT_VERSION,
+                raw_window_epoch: active.epoch(), // The writer must clear this.
+                raw_receipt_parent: None, raw_receipt_prepared: false,
+                kind: RecordKind::Put, sequence: location.sequence, key: location.key,
+                payload_len: location.payload_len, payload_checksum: location.payload_checksum,
+                compression_algorithm: 0,
+            };
+            LocalObjectStore::write_inventory_only_put(
+                &writer.current_file, &image, location, header, payload,
+            ).unwrap();
+        };
+        std::thread::scope(|scope| {
+            let (release_a, waiting_a) = std::sync::mpsc::channel::<()>();
+            // File A still owns its range when B becomes durable and selected.
+            let write_a = &write;
+            let worker = scope.spawn(move || {
+                if waiting_a.recv().is_ok() {
+                    write_a(a, a_bytes);
+                }
+            });
+            write(b, b_bytes);
+            let disk = &writer.current_file;
+            disk.sync_data().unwrap();
+            let observed = LocalObjectStore::read_raw_record_with_header(disk, &image, limit, b).unwrap();
+            assert_eq!(observed.payload, b_bytes);
+            assert_eq!(observed.header.raw_window_epoch, 0);
+            let before_selection = reopen();
+            assert_eq!(before_selection.get(guard).unwrap().as_deref(), Some(b"predecessor".as_slice()));
+            assert_eq!(before_selection.get(b.key).unwrap(), None);
+            assert_eq!(before_selection.next_sequence, floor);
+            drop(before_selection);
+
+            let mut index = writer.index.read().unwrap().clone();
+            let mut history = writer.history.clone();
+            index.insert(b.key, b);
+            history.insert(b.key, vec![b]);
+            let inventory = raw_inventory::encode(&index, &history, &writer.retired_raw_births, floor + 2)
+                .unwrap().unwrap();
+            let descriptor = raw_span::Active::checkpoint_metadata_start(&staging, inventory.len() as u64).unwrap();
+            assert!(b_end <= descriptor);
+            let mut held = writer.raw_checkpoint_locations(&history).unwrap();
+            // B is selected; A remains excluded from the successor append window
+            // even though it has no selected reference yet.
+            held.push(a.record_offset..a_end);
+            let transition = active.prepare_checkpoint(limit, inventory, descriptor, held).unwrap().unwrap();
+            transition.stage(disk, &image).unwrap();
+            disk.sync_data().unwrap();
+            transition.publish(disk, &image).unwrap();
+            let selected = reopen();
+            assert_eq!(selected.get(a.key).unwrap(), None);
+            assert_eq!(selected.get(b.key).unwrap().as_deref(), Some(b_bytes));
+            drop(selected);
+            release_a.send(()).unwrap();
+            worker.join().unwrap();
+            disk.sync_data().unwrap();
+        });
+        drop(writer);
+        let recovered = reopen();
+        assert_eq!(recovered.get(guard).unwrap().as_deref(), Some(b"predecessor".as_slice()));
+        assert_eq!(recovered.get(b.key).unwrap().as_deref(), Some(b_bytes));
+        assert_eq!(recovered.get(a.key).unwrap(), None);
+        assert_eq!(recovered.next_sequence, floor + 2);
     }
 
     #[test]
