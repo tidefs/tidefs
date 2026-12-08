@@ -5241,6 +5241,15 @@ all 32 overwritten pages and a guard exact. TideFS wrote 11,648 512-byte
 sectors and issued 960 backing flushes per arm; OpenZFS wrote 3,384–3,408
 sectors and issued 162 flushes. OpenZFS-class performance is not met.
 
+**Taken — session six, final barrier after a shared singleton checkpoint:**
+Keep both selector copies' independent writes, barriers and verification.
+Test whether their completed publication also satisfies the final Pool barrier
+on the unchanged direct raw member with no pending metadata, repair or span
+work. Preserve the full barrier elsewhere. Compare matched named ublk writes
+and the OpenZFS zvol at the same durability; retain the cut before selection,
+post-acknowledgement recovery and exact readback. This does not claim general
+clean flush omission, per-dataset intent, mounted evacuation or raw reclaim.
+
 Do not put the two live selector copies behind one flush: a cut can tear
 both. Writing a disjoint pair avoids that cut, but must also invalidate
 both old copies durably before acknowledgement. Otherwise loss of both
