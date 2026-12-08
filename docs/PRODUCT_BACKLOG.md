@@ -3058,6 +3058,11 @@ packet cut. The diagnostic did not catch the original writer-side failure
 or identify the cause of the earlier RXE failure. Neither result clears
 healthy acceptance.
 
+A diagnostics-only rebuild of `8b9e0b456` logged read-check and applied-root
+refusals, cold receive phases, and ublk user-copy errors. Nine serial
+issuance-cut runs passed; none reproduced either EIO. No default timeout,
+retry or publication rule changed. The previous failure remains open.
+
 The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
 passed all ten rows of the clustered ublk matrix in one serial run on
 Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the
@@ -3107,10 +3112,12 @@ TideFS. This is a package baseline, not a comparison of individual patch
 effects. Run log SHA-256
 `41c39020d5d379e6c5946468a9f6e30da719c6f2fa433b3aa43ed3c9b755d92f`.
 
-**Taken — session nine:** make this exact durable ublk/zvol comparison
-reproducible from `validation/clustered-ublk-cut` and a pinned installed
-CLI, without the session VM's paths. This is the comparison runner and
-operator handoff only, not the canonical Pool and journal optimization.
+The [matched zvol runner](../validation/clustered-ublk-cut/README.md#compare-durable-writes-against-an-openzfs-zvol)
+reproduces the comparison from the pinned installed CLI. All six trials
+again verified 1,024 blocks each. Median TideFS throughput and p95 were
+0.066134 MiB/s and 84.916 ms versus OpenZFS at 1.869040 MiB/s and 3.887 ms.
+The gate still fails. Rerun log SHA-256
+`ac0ba8bf017f008bf6d1114e1d1fd9f6fd56a6f36de041d630dc4300026a5e82`.
 
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads

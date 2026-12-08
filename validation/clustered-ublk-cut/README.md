@@ -247,3 +247,34 @@ Run the cases serially. Keep each exit status and console, including any
 failure before the scheduled cut. A passing rerun does not explain an
 earlier healthy failure. Neither this matrix nor the software RXE transport
 qualifies the matched OpenZFS gate or physical RNICs.
+
+## Compare durable writes against an OpenZFS zvol
+
+Use a disposable Linux `7.0.0-44-generic` VM with CPUs 0–5 available,
+an ext4 scratch directory with at least 6 GiB free, and no existing ublk
+devices or imported ZFS pools. Install Bash, a C compiler, Python 3,
+OpenSSL, util-linux and OpenZFS (including `zvol_id`). The recorded baseline
+used OpenZFS userspace 2.2.2 and kernel module 2.4.1. Do not run this test
+concurrently with the fault matrix or another load in the VM.
+
+Pass the same installed CLI, its SHA-256, and the full source commit used
+for the fault matrix. Choose a new, short output path below the ext4
+scratch directory. On the disposable VM, run:
+
+```sh
+sudo install -d /run/tidefs/import
+sudo validation/clustered-ublk-cut/matched-zvol.sh \
+  "$INSTALLED_CLI" "$CLI_SHA256" "$SOURCE_REV" /var/tmp/tidefs-zvol-check
+```
+
+The runner alternates three 64 MiB zvols with three fresh canonical TideFS
+ublk volumes. Both use three 768 MiB ext4-backed member files on the same
+host. TideFS uses three authenticated loopback voters; OpenZFS uses a
+local three-way mirror, not a distributed reference. Each trial writes
+1,024 distinct, shuffled 4 KiB blocks at queue depth one with `O_DIRECT`
+and `O_DSYNC`, times the final `fdatasync`, then verifies all 1,024 blocks.
+Keep the six `stats` files, the reported medians and the output logs.
+Compare median throughput and median p95 against the repository's
+[performance gate](../../docs/TEST_SIGNAL_POLICY.md#performance-acceptance).
+The runner retains private test state on failure; do not publish keys or
+member files.
