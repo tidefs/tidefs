@@ -434,6 +434,12 @@ vs. 2.45 s. The runs varied too much to claim a speedup. This does not
 establish foreground progress during repair. The separate writer-first
 stall during idle reclaim planning is tracked under locking and concurrency.
 
+**Taken — mounted evacuation workers (snajpagent):** move bounded exact
+receipt-inventory reads for `device remove` onto a separate relocation
+lane. Preserve ordered authority selection, resume and topology publication.
+This does not claim named-volume retirement, erasure read admission, or a
+standalone rebake command.
+
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
 disjoint byte windows without owning placement or publication. Healthy
