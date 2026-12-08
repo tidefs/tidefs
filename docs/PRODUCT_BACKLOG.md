@@ -634,9 +634,17 @@ removal refusal behavior, and verify both owner-cut and clean remount. This
 scope does not change writeback, device lifecycle, raw append geometry, or
 which committed or replayable roots recover.
 
-**Taken — adaptive storage, raw receipt inventory streaming:** test removing
-the per-member receipt candidate buffer on ordinary raw members without
-changing the validation fold, custody, or number of scans.
+**Not shipped — stream raw receipt candidates during import.** The
+candidate removed the per-member buffer without changing the inventory
+checks or skipping a scan. Twelve receipt-generation tests passed. Two
+alternating pairs on Linux FUSE, with 12 sparse files on a two-member
+file-backed mirror, recovered exact live and snapshot bytes and sparse
+seek results. Median writable readiness after owner loss was 2.49 s on
+the baseline and 2.69 s with streaming. Median clean read-only readiness
+was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
+31 MiB. A separate 128-file debug baseline timed out during load, before
+reopen. These diagnostic runs do not establish a performance regression
+or a useful memory saving. Leave the candidate unshipped.
 
 **Repeated physical framing and receipt inventory.** A second 32,768-file
 QA-only run from `0b42150e` reached the last fsync in 189.88 s, then reopened
