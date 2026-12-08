@@ -7100,6 +7100,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered rename preflight:** Use one
+fresh selected directory observation for both names. Compare on the installed
+rename workload, preserving alias no-op, distinct-target refusal, and exact
+replay. Scope: canonical quorum FUSE; no change to receipt or member format.
+
 Clustered FUSE durable rename baseline, installed source `1202f2f4504ac4f09a50ebe2be0b0e880110a16d`
 (CLI SHA-256 `2a4ed0e9a48f9f24e05c32bbc85df6d33fac23298e1b92e3e7b5b5d8ca7a557c`), Linux `7.0.0-44-generic`: alternate three runs of
 TideFS and a local OpenZFS mirror. In each run, one process alternated one
