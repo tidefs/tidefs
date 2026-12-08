@@ -2955,6 +2955,13 @@ not explain the earlier healthy EIO, establish OpenZFS parity, or qualify
 physical RNICs. The write-reply fault does not kill the leader while the
 write is in flight.
 
+**Taken — session nine:** extend the installed canonical ublk write-reply
+test to cut the sending voter kernel before the holder can receive the
+second write's answer. Require the same holder to settle from a surviving
+voter without another data submission, then verify both blocks after
+reopening all voter media. Scope: `validation/clustered-ublk-cut` only;
+the guest-block reply gate and journal-order fault are separate.
+
 The same installed CLI missed the matched OpenZFS gate. Both paths used
 Linux `7.0.0-44-generic`, fresh 64 MiB volumes on three ext4-backed member
 files, and the same 1,024 shuffled 4 KiB direct synchronous writes at queue
