@@ -1125,9 +1125,10 @@ fn verify_disjoint_member_ranges(devices: &mut [DeviceHandle]) -> Result<(), Imp
     }
     let mut ranges = Vec::with_capacity(devices.len());
     for device in devices {
-        let range = device.file.seek(SeekFrom::End(0)).and_then(|capacity| {
-            tidefs_pool_scan::linux_member_range(&device.file, capacity)
-        });
+        let range = device
+            .file
+            .seek(SeekFrom::End(0))
+            .and_then(|capacity| tidefs_pool_scan::linux_member_range(&device.file, capacity));
         let (backing, start, end) = range.map_err(|error| ImportError::Io {
             device_path: Some(device.device_path.clone()),
             msg: format!("cannot verify import member geometry: {error}"),
@@ -1136,7 +1137,8 @@ fn verify_disjoint_member_ranges(devices: &mut [DeviceHandle]) -> Result<(), Imp
     }
     ranges.sort_unstable();
     for pair in ranges.windows(2) {
-        let [(first_backing, _, first_end, first), (second_backing, second_start, _, second)] = pair
+        let [(first_backing, _, first_end, first), (second_backing, second_start, _, second)] =
+            pair
         else {
             unreachable!("two adjacent member ranges");
         };
