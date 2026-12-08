@@ -350,11 +350,18 @@ was high. These builds do not qualify a default codec lane. The next
 comparison needs per-stage CPU and wait time, rather than a larger batch
 alone. The existing write-preparation and scrub lanes remain enabled.
 
-**Taken — receipt-native parity execution (snajpagent):** bound and
-parallelize pure Cauchy encoding and degraded reconstruction for the
-ordinary local erasure Pool. Keep healthy reads, shard admission, and
-ordered receipt publication on their existing paths. This does not claim
-the peer whole-guest recovery fixtures or member replacements.
+The ordinary local erasure Pool uses two dedicated parity workers for
+eligible receipt stripes. Encoding and the reconstruction helper calculate
+disjoint byte windows without owning placement or publication. Healthy
+reads and small stripes do not start parity workers. The [3+1 mounted
+fixture](../validation/mounted-parity-workers/README.md) verified durable
+writes, byte-exact cold reads, and refusal of a damaged shard. Separate
+unit tests checked reconstruction and contiguous output across a partial
+final worker window. Ordinary strict FUSE reads still reject a damaged
+shard; this does not add degraded FUSE recovery or repair. Three
+alternating 8 MiB Linux trials took 3.27 vs. 3.22 s at the median for the
+write and both syncs (`b2a4bfd23` vs. `cd6e8dae6`). The runs varied too
+widely to claim a speedup or OpenZFS parity.
 
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
