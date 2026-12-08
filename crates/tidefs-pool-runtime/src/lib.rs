@@ -1023,6 +1023,19 @@ impl PoolRuntime {
         canonical_root_object_keys_for(&self.pool, &self.root)
     }
 
+    /// Retain the selected filesystem's semantic root and any canonical
+    /// snapshot source for that dataset. This does not walk file or volume data.
+    pub fn filesystem_semantic_root_keys(&self, id: DatasetId) -> Result<Vec<ObjectKey>> {
+        let mut keys = Vec::new();
+        visit_canonical_semantic_roots(&self.pool, &self.root, |reference| {
+            if reference.kind == DatasetRootKind::Filesystem && reference.dataset_id == id {
+                keys.push(reference.object_key);
+            }
+            Ok(())
+        })?;
+        Ok(keys)
+    }
+
     /// Publish one exact semantic root through the current catalog. The
     /// immutable semantic object becomes durable before the canonical root.
     pub fn publish_dataset_root(
@@ -3793,6 +3806,26 @@ fn visit_volume_map_object_keys(
     Ok(())
 }
 
+fn visit_canonical_semantic_roots(
+    pool: &Pool,
+    root: &CanonicalPoolRoot,
+    mut visit: impl FnMut(DatasetRootRef) -> Result<()>,
+) -> Result<()> {
+    for reference in root.dataset_roots.values().copied() {
+        visit(reference)?;
+        if reference.kind == DatasetRootKind::Snapshot {
+            let snapshot = decode_snapshot_root(&load_immutable_object(pool, reference)?)?;
+            if snapshot.snapshot_generation != reference.semantic_generation {
+                return Err(PoolRuntimeError::InvalidSnapshot(
+                    "snapshot generation differs from its typed reference",
+                ));
+            }
+            visit(snapshot.source_reference)?;
+        }
+    }
+    Ok(())
+}
+
 fn canonical_root_object_keys_for(pool: &Pool, root: &CanonicalPoolRoot) -> Result<Vec<ObjectKey>> {
     let mut keys = Vec::with_capacity(
         root.dataset_roots
@@ -3809,25 +3842,14 @@ fn canonical_root_object_keys_for(pool: &Pool, root: &CanonicalPoolRoot) -> Resu
             .iter()
             .map(|cursor| cursor.plan.object_key),
     );
-    for reference in root.dataset_roots.values().copied() {
+    visit_canonical_semantic_roots(pool, root, |reference| {
         keys.push(reference.object_key);
-        match reference.kind {
-            DatasetRootKind::Filesystem => {}
-            DatasetRootKind::Volume => {
-                let volume = decode_volume_root(&load_immutable_object(pool, reference)?)?;
-                collect_volume_root_object_keys(pool, &volume, &mut keys)?;
-            }
-            DatasetRootKind::Snapshot => {
-                let snapshot = decode_snapshot_root(&load_immutable_object(pool, reference)?)?;
-                let source = snapshot.source_reference;
-                keys.push(source.object_key);
-                if source.kind == DatasetRootKind::Volume {
-                    let volume = decode_volume_root(&load_immutable_object(pool, source)?)?;
-                    collect_volume_root_object_keys(pool, &volume, &mut keys)?;
-                }
-            }
+        if reference.kind == DatasetRootKind::Volume {
+            let volume = decode_volume_root(&load_immutable_object(pool, reference)?)?;
+            collect_volume_root_object_keys(pool, &volume, &mut keys)?;
         }
-    }
+        Ok(())
+    })?;
     replicated_volume::retain(pool, root, &mut keys)?;
     keys.sort_unstable();
     keys.dedup();

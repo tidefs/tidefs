@@ -7472,11 +7472,19 @@ impl PoolDatasetOwner {
             .is_none_or(|plan| plan.pool_generation != pool_generation)
         {
             let retained = self.canonical_reclaim_roots()?;
+            // PoolRuntime owns these references, including snapshot sources;
+            // the filesystem walks their signed manifest descendants below.
+            let keys = if checkpoint_retirement_enabled(self.store.pool()) {
+                self.store.filesystem_semantic_root_keys(self.object_keyspace().dataset_id())?
+                    .into_iter().collect()
+            } else {
+                HashSet::new()
+            };
             self.filesystem.idle_reclaim_preparation = Some(IdleReclaimPreparation {
                 pool_generation,
                 roots: retained.into_iter(),
                 current_walk: None,
-                keys: HashSet::new(),
+                keys,
             });
         }
         let keyspace = self.object_keyspace();

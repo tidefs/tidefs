@@ -66,3 +66,24 @@ Proof.
   intros F H. unfold project in H. apply filter_In in H as [I _].
   now apply Forall_forall with (x := r) in F.
 Qed.
+
+(* Before the successor Pool root is selected the predecessor key is
+   current. After selection it can still be a snapshot source. Candidate
+   discovery (including a durable queue written before selection) supplies
+   neither fact; the consumer subtracts all exact selected root edges. *)
+Definition may_omit_semantic_root (candidate current snapshot_source : bool) :=
+  candidate && negb current && negb snapshot_source.
+
+Theorem semantic_root_omission_excludes_current_and_snapshot candidate current snapshot :
+  may_omit_semantic_root candidate current snapshot = true ->
+  candidate = true /\ current = false /\ snapshot = false.
+Proof. now destruct candidate, current, snapshot. Qed.
+
+Theorem same_durable_candidate_is_safe_across_publication chosen snapshot :
+  let current := negb chosen in
+  (chosen = false \/ snapshot = true) ->
+  may_omit_semantic_root true current snapshot = false.
+Proof. simpl. destruct chosen, snapshot; intuition discriminate. Qed.
+
+Print Assumptions semantic_root_omission_excludes_current_and_snapshot.
+Print Assumptions same_durable_candidate_is_safe_across_publication.

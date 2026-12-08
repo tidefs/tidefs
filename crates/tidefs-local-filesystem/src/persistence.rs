@@ -735,6 +735,12 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             &prior_manifest,
             &successor_index,
         ));
+        if crate::checkpoint_retirement_enabled(runtime.pool()) {
+            let prior = runtime.dataset_root(source_dataset_id).ok_or(
+                FileSystemError::CorruptState { reason: "mounted filesystem lacks its typed root" },
+            )?;
+            obsolete.push(prior.object_key);
+        }
         let mut queue = queue.lock().unwrap();
         for key in obsolete {
             queue.insert(crate::ReclaimQueueEntry::new(
