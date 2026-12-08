@@ -1720,6 +1720,12 @@ keeps one Pool root and uses bounded changed mapping and allocation pages.
 It does not take over append-range search and reuse, mounted admission
 retries, or the authenticated read design. No ordinary writes switched.
 
+The next experiment replaces fixture-assigned body offsets with bounded
+member reservations held through positioned install, readback and publication.
+Checkpoint planning and installation must both exclude the exact live ranges;
+appends stay within their selected window. This does not claim free-space
+refill, authenticated leaf encoding, or activation of physical discard.
+
 A second Linux release test (`ccad5ddef`, landed as `2c08389fb`) used the
 existing Pool root receipt to select a 96-byte test mapping after installing,
 syncing and verifying the exact detached frame. The raw sequence and old
