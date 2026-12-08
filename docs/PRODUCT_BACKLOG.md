@@ -2438,6 +2438,15 @@ flushes per write interval. Log SHA-256:
 The throughput gate still fails. This package check does not exercise all
 carriers and is not physical-power evidence.
 
+### M3/M7: fold the replayable window under the quiesced native owner
+
+**Taken — release integration agent:** remove ublk startup and takeover
+from the measured clean native replayable checkpoint. Expose a separate
+privileged native checkpoint for the quiesced volume; use the existing
+verified prefix fold with observable failure and keep normal block flushes,
+crash replay and ublk handoff available under their existing contracts.
+Scope: bounded canonical native block, its CLI, and matched clean fixture.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
