@@ -7312,6 +7312,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered filesystem observation connections:**
+Test bounded holder-to-voter TLS reuse for verified filesystem observations.
+Neither the per-request majority/read check nor the exact selected-root
+verification may be cached; edits, block RPCs, and voter transport are out
+of scope. Check closed and stale connections, failover, handback and ingress.
+
 On Linux `7.0.0-44-generic`, kernel FUSE request tracepoints accounted
 for the pathname part of clustered rename. All 576 measured pairs issued
 four `GETATTR`s and two `LOOKUP`s before the rename RPC, including one
