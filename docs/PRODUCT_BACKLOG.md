@@ -2863,12 +2863,22 @@ the timings do not isolate a regression in the new build. Both TideFS builds
 still issued 640 member flushes per arm; OpenZFS issued 160. The new build
 still misses the throughput and p95 gate.
 
-**Taken — live-packs delivery agent, singleton named-write flush attribution:**
-map the four observed member flushes to exact source call sites on the ordinary
-mounted-owner ublk path. Test any duplicate dependency or owner flush only
-with the existing receipt and allocator authority and matching crash cuts.
-This does not claim changing the canonical receipt selector or mirror/EC
-publication, which remain with their current owner.
+The four member flushes before `630b08d90` were the immutable dependency
+batch, canonical root payload, selecting receipt, and final Pool sync. The
+independent selector added two member flushes. A local candidate `2cdfc8f9b`
+removed the final sync only on a quiet raw singleton with an exact activated
+receipt at the append frontier. Pending snapshot pins still took the full
+sync. Separate Linux guest cuts before receipt publication and after the
+client acknowledged both reopened the expected data and snapshot.
+
+Do not ship that candidate in isolation. Across two alternating 160-write
+runs against its exact parent `f2f07b440`, member flushes fell from 960 to
+800 with the same 11,616 sectors. There was no consistent throughput gain:
+the parent reached 75.9 and 83.7 ops/s, the candidate 80.0 and 73.7. Its p95
+was worse in both runs (20.11 and 21.43 ms versus 16.99 and 16.66 ms).
+OpenZFS reached 323.2 and 418.8 ops/s at 5.91 and 4.81 ms p95 with 160
+member flushes per run. All six arms reopened exact. Test the shared
+checkpoint prepare and selector changes before revisiting this omission.
 
 A separate fixed-working-set VM run reached 9,421 unpaced block overwrites
 with the scheduler alone, 11,758 with obsolete filesystem descriptors also
