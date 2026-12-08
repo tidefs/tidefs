@@ -66,7 +66,9 @@ read path with no network dependency. Do not copy every tier onto every node.
   current Pool placement receipt. `get_with_current_receipt` checks the
   selected receipt and checks again after I/O. The ordinary named volume's
   `PoolVolume::read_blocks` walks up to eight immutable radix-map nodes and
-  loads an entire 1 MiB chunk even for a 4 KiB read. The canonical member's
+  authenticates a whole referenced allocation even for a 4 KiB read. Older
+  allocations can be 1 MiB; new unbound volume writes pack changed blocks into
+  allocations of at most 64 KiB. The canonical member's
   `read_bound_range` re-reads the catalog and checks map pages for a view it
   already holds decoded. Adding a payload cache to each caller leaves this
   work in place on hits.
@@ -106,6 +108,12 @@ otherwise readable request. Pinned bytes continue to count until completion;
 writeback pressure uses the existing Pool admission and checkpoint rules.
 
 ### Per-dataset limits are part of admission
+
+Ordinary mounted FUSE shares one retained-payload budget across the primary
+and attached filesystem mounts of a live Pool owner. It charges existing
+whole-file copies against 32 MiB per owner and 16 MiB per dataset. That
+bounds this one class of RAM, not block payloads, the Linux page cache, or
+the node-wide and cluster-wide tiers described below.
 
 Extend the local governor's dataset partitions, not a memory ceiling per
 FUSE daemon. For each tier enforce both a node-wide capacity and a dataset's

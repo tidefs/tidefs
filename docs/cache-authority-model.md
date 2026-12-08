@@ -41,7 +41,7 @@ live daemon cache has been consolidated onto cache-core.
 | **local-fs PageCache** | `tidefs-local-filesystem/src/page_cache/` | Page cache mirroring object-store content with its own DirtyPageTracker and reclaim | Derived from object store; never authoritative for durability | **Derived** (delegates to cache-core PageCache for page-level authority) | Merged into kernel page cache in kernel mode |
 | **DirtyPageTracker (range)** | `tidefs-local-filesystem/src/dirty_page_tracker.rs` | Per-inode dirty range tracking with coalescing for writeback flush path | Authoritative for dirty byte ranges awaiting flush | **Authoritative** | Replaced by kernel dirty-folio tracking in kernel mode |
 | **DirtySet** | `tidefs-local-filesystem/src/writeback.rs` | Writeback dirty accounting: data bytes, metadata ops, dirty inodes, catalog dirty flag | Authoritative for dirty-state classification and commit-group triggers | **Authoritative** | Replaced by kernel writeback in kernel mode |
-| **FUSE ReadCache** | `tidefs-posix-filesystem-adapter-daemon` | Separate daemon-local whole-file LRU keyed by inode (64 MiB default byte limit) | None (non-authoritative by design) | **Derived** (not currently dispatched through cache-core PageCache) | Not applicable in kernel mode |
+| **FUSE ReadCache** | `tidefs-posix-filesystem-adapter-daemon` | Whole-file copies keyed by inode within each mount. Ordinary mounts share a 32 MiB retained-payload limit per live Pool owner, with 16 MiB per dataset. | None (non-authoritative by design) | **Derived** (not dispatched through cache-core PageCache) | Not applicable in kernel mode |
 | **FUSE WritebackInodeCache** | `tidefs-posix-filesystem-adapter-daemon` | Buffered-write inode cache for FUSE writeback-cache path | Delegated to local-filesystem writeback path | **Derived** | Not applicable in kernel mode |
 | **FUSE writeback cache** | `tidefs-posix-filesystem-adapter-daemon` | Optional buffered-write cache in the FUSE daemon hot path | Delegated to local-filesystem writeback path; gated behind `--writeback-cache` flag | **Optional** (off by default per A11/A16 red gate) | Not applicable in kernel mode |
 | **Kernel page cache** | Linux 7.0 VFS | Native kernel folio/page cache for FUSE and kmod mounts | Authoritative in kernel mode; mirrors userspace authorities in FUSE mode | **Authoritative** (kernel mode) / **Experimental** (FUSE mode: kernel decides eviction) | Definitive |
@@ -63,6 +63,14 @@ live daemon cache has been consolidated onto cache-core.
    filesystem cache alone does not establish it. Adapter code may consume
    cache-core APIs, but cache-core must not depend upward on adapter-owned
    traits or worker packages.
+
+   A whole-file fill uses the existing generation check and charges the
+   mounted dataset before making a retained copy. If the Pool is full, the
+   miss returns the authoritative read normally without retaining it. One
+   dataset cannot evict another dataset's bytes. `tidefsctl pool status`
+   reports the shared limit and its current retained payload charges. This
+   does not count the kernel page cache, transient replies, metadata, or
+   dirty bytes, and does not limit other Pools or processes on the node.
 
 4. The local-filesystem `page_cache/` module is classified as **Derived**. It
    mirrors object-store content for read acceleration and must never be cited

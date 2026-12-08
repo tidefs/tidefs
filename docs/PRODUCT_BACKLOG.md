@@ -821,12 +821,25 @@ performance remain separate work.
 
 ### Shared Pool read cost
 
-**Taken — Pool cache delivery, mounted read-cache accounting:** ordinary
-primary and attached FUSE mounts each have a separate whole-file read cache.
-Bound their combined retained payload under the live Pool owner while
-keeping each dataset's own ceiling, generation fence and direct-read bypass.
-Exercise pressure and unmount/reopen through real FUSE. This does not add
-block residency or change Pool receipt verification.
+Ordinary FUSE mounts of one live Pool share a 32 MiB retained read-payload
+ceiling, with 16 MiB per dataset. `tidefsctl pool status` reports the total
+and nonempty dataset charges. This only bounds the existing whole-file
+copies; it does not allocate block residency, change receipt checks, or
+count the kernel page cache or other Pools on the node.
+
+On Linux `7.0.0-44-generic`, a root mount and two attached filesystems ran on
+one file-backed member using the block-enabled CLI built from `e13ded480`
+with the accounting patch. Holding 256 exact 64 KiB reads open in each of
+two datasets filled the 32 MiB budget. Sixteen exact reads in the third
+dataset bypassed admission while three root files were reread repeatedly;
+the two existing charges stayed at 16 MiB each. Another file in the second
+dataset displaced only its own entry. Closing the second dataset's read
+descriptors released its charge. The third dataset then retained a new
+64 KiB read; its subsequent exact direct read did not add a charge. An
+export and reimport started with zero retained bytes and verified data in
+all three mounts. This checks residency isolation and read correctness, not
+tail-latency isolation: the rereads may have hit the Linux page cache. It
+does not qualify mounted performance or a node-wide or cluster-wide limit.
 
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
