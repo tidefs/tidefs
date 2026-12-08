@@ -140,6 +140,18 @@ Pool root and its unselected receipt. Verify the prior data, perform a
 new acknowledged write, and check both surfaces after a clean reopen.
 This gate exercises guest interruption; it is not a physical power cut.
 
+## FUSE-owned Pool: refuse export with a delegated ublk attachment
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-export
+```
+
+Keep the Linux block disk open while requesting export. The command must
+return busy without initiating shutdown, unmounting FUSE, or replacing the
+disk. Both carriers must accept and sync another write. After closing the
+block descriptor and stopping the foreground attach, export normally, boot
+a second guest, and verify both changed pages and all untouched bytes.
+
 ## Named ublk: refuse I/O on a fenced Pool owner
 
 ```sh
