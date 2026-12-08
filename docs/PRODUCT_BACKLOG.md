@@ -2931,12 +2931,31 @@ changed. The minority drill does not inspect the failed range after recovery.
 
 ### M5: recover a lost clustered guest block write reply
 
-**Taken — release integration agent:** cut the elected voter after its
-second-write response reaches the isolated fixture relay but before the
-relay lets the guest observe the reply loss. Require receipt settlement
-through a surviving majority, no duplicate write submission, and exact
-cold readback through host ublk and a fresh guest. This covers the
-combined guest-block failure, not RDMA or minority grant recovery.
+On the installed `3deb3c589` package identified in the handoff run below,
+`cluster-nodes.py --receipt-cut --cut-receipt-leader --host-ublk` passed
+twice. The fixture waited for the full second write reply, killed the
+serving voter's VM, and only then released the reply loss to the holder.
+Its trace recorded a completed receipt exchange with a surviving voter.
+The original guest completed the write and flush with exactly two data
+submissions across both guest writes. After the other voters were cut
+and all three reopened on the original media, a separate ublk host read
+both pages and the hole, wrote and synced a third page, and returned its
+grant. A fresh guest verified all three pages and the hole. The lost-reply
+control without an early leader kill also passed.
+
+The fixture checks the history covered by
+`CommittedWrite.saved_result_survives_retry` and
+`ClusterWriter.flush_requires_settled`; it does not change product code.
+This cut is after the complete reply reaches the relay, not before the
+voter forms its reply, and does not resolve a faulted minority grant.
+
+Combined run-log SHA-256:
+`fdf07078210c3e299a69263ca97055e42287415a958b161ee6295f81cac47e53`,
+`fce97191c48aae4553fd7120a57b1233f77b033d762e85e23968e7d419d2c84d`.
+Control run-log SHA-256:
+`a0dcc8439167653768640759b79e2cc079f21769f73c7cebddeff67e8885e066`.
+
+**Earlier lost-reply run.**
 
 `validation/guest-block/cluster-nodes.py --receipt-cut` passed twice using the
 installed Nix package from `57d2f544dc00c94ee8e364d41990e5743b9894c7`
