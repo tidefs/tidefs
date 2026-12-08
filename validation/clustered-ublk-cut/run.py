@@ -240,6 +240,11 @@ class Lab:
         self.fragment_before = 0
         self.fragment_demands = set()
         self.frame_connects = 0
+        self.cut_frame_reply = False
+        self.frame_sessions = set()
+        self.frame_selectors = set()
+        self.frame_routes = set()
+        self.dropped_frame_replies = 0
         self.fragment_pairs_dropped = set()
         self.read_probe_flows = {}
         self.read_probe_calls = set()
@@ -287,7 +292,7 @@ class Lab:
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
-                                    'read-source-return')
+                                    'read-source-return', 'read-reply-cut')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -394,6 +399,32 @@ class Lab:
         self.dropped_probe_replies[slot] += 1
         return True
 
+    def lose_frame_reply(self, slot, dest, segment):
+        src, dst, _, payload = segment
+        if slot == 6 and dest == SOURCE_SLOT and dst == 19203:
+            if offers_alpn(payload, b'tidefs-rc-frame/1'):
+                self.frame_sessions.add(src)
+            # Match the encrypted selector (16 bytes), then route (64),
+            # whether TCP delivers the two TLS records together or separately.
+            if src in self.frame_sessions:
+                at = 0
+                while at + 5 <= len(payload):
+                    tag = payload[at:at+3]
+                    size = int.from_bytes(payload[at+3:at+5], 'big')
+                    at += 5 + size
+                    if at > len(payload):
+                        break
+                    if tag != b'\x17\x03\x03':
+                        continue
+                    if size == 33:
+                        self.frame_selectors.add(src)
+                    elif size == 81 and src in self.frame_selectors:
+                        self.frame_routes.add(src)
+        if slot == SOURCE_SLOT and dest == 6 and src == 19203 and dst in self.frame_routes and payload:
+            self.dropped_frame_replies += 1
+            return True
+        return False
+
     def observe_fragment_cut(self, dest, segment):
         src, dst, _, payload = segment
         if dest == SOURCE_SLOT and dst == 19203 and offers_alpn(payload, b'tidefs-rc-frame/1'):
@@ -442,6 +473,8 @@ class Lab:
                             continue
                         if self.read_probe_leader and segment and self.cut_read_probe(slot, dest, segment):
                             continue
+                        if self.cut_frame_reply and segment and self.lose_frame_reply(slot, dest, segment):
+                            continue
                         if self.opts.fragment_control_cut and slot == 6 and segment and self.observe_fragment_cut(dest, segment):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
@@ -474,7 +507,8 @@ class Lab:
                             self.traffic[slot, dest] += 1
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.minority_read:
+                            if (self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
+                                    self.opts.minority_read or self.opts.source_reply_cut):
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -664,6 +698,8 @@ def run(opts, tmp):
             mode = 'read-source-return'
         elif opts.source_connect_cut:
             mode = 'read-connect-cut'
+        elif opts.source_reply_cut:
+            mode = 'read-reply-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
         if opts.source_return:
             lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-SOURCE-RETURN-ARM'), 60)
@@ -891,6 +927,28 @@ def run(opts, tmp):
             with commands:
                 commands.write(b'STOP-READER\n')
             lab.wait('minority reader guest poweroff', lambda: 6 not in lab.vm, 30, holders=(6,))
+        elif opts.source_reply_cut:
+            lab.wait('exact direct warm guard before cutting one peer reply', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
+            before = lab.roce.copy()
+            require(before[source, 6] and before[6, source], 'no verified warm guard over RXE')
+            lab.cut_frame_reply = True
+            with lab.vm[6].stdin as commands:
+                commands.write(b'READ-COLD\n')
+            lab.wait('direct read refusal and sink return after missing peer reply', lambda: 6 not in lab.vm, 60, holders=(6,))
+            require(lab.has(6, 'CUT-COLD-REFUSED') and lab.has(6, 'CUT-SINK-DONE') and
+                    len(lab.frame_sessions) == 1 and lab.frame_sessions == lab.frame_routes and
+                    lab.dropped_frame_replies and lab.roce == before,
+                    f'expected one established demand and a lost route reply before RXE: sessions={lab.frame_sessions}, '
+                    f'route calls={lab.frame_routes}, reply packets={lab.dropped_frame_replies}')
+            require(lab.has(source, 'cluster frame demand refused: frame refused before SEND:') and
+                    not lab.has(source, 'grant returned at committed index'), 'source did not refuse before SEND')
+            lab.cut_frame_reply = False
+            lab.spawn(7, 'handoff')
+            lab.wait('source return after writer recall', lambda: lab.has(source, 'grant returned at committed index'),
+                     90, holders=(7,))
+            lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
+            require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
+            check_successor(lab, 7, 'handoff', opts.blocks)
         elif opts.rxe_cut:
             lab.wait('cold read armed', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
@@ -1046,6 +1104,9 @@ def run(opts, tmp):
         elif opts.source_return:
             print('PASS: retired source refused only cold I/O; sink drained and returned before writer takeover',
                   flush=True)
+        elif opts.source_reply_cut:
+            print('PASS: established peer reply lost before RXE; direct read refused, both grants returned, successor wrote',
+                  flush=True)
         elif opts.source_connect_cut:
             print('PASS: refused source connections left the same Linux reader usable for warm and restored cold I/O',
                   flush=True)
@@ -1094,6 +1155,8 @@ def main():
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--source-connect-cut', action='store_true',
                         help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
+    parser.add_argument('--source-reply-cut', action='store_true',
+                        help='withhold one authenticated frame reply before the sink posts its receive')
     parser.add_argument('--fragment-control-cut', action='store_true',
                         help='interrupt the sink pair lookup between two received fragments of one cold read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
@@ -1102,6 +1165,11 @@ def main():
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    require(not opts.source_reply_cut or (opts.rxe_root and opts.blocks == 2 and not (
+            opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
+            opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
+            opts.source_return or opts.source_connect_cut or opts.writer_leader_cut or opts.minority_write)),
+            '--source-reply-cut requires RXE and --blocks 2 without another fault or handoff')
     require(not opts.source_return or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
@@ -1166,7 +1234,7 @@ def main():
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
-                   7 if opts.handoff or opts.source_return or opts.minority_read or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, three fully populated members, and staging.

@@ -82,11 +82,6 @@ async fn mid_read_source() {
     run_source(Mode::MidRead).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "two private guests: close one authenticated frame demand before replying"]
-async fn disconnected_peer_source() {
-    run_source(Mode::Disconnect).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: withhold the SEND after authenticated receive-ready"]
 async fn unsent_frame_source() {
     run_source(Mode::Unsent).await;
@@ -96,18 +91,11 @@ enum Mode {
     Scheduled,
     Block,
     MidRead,
-    Disconnect,
     Unsent,
     Refuse,
 }
 async fn run_source(mode: Mode) {
-    let wait_for_block = matches!(
-        mode,
-        Mode::Block
-            | Mode::MidRead
-            | Mode::Disconnect
-            | Mode::Unsent
-    );
+    let wait_for_block = matches!(mode, Mode::Block | Mode::MidRead | Mode::Unsent);
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -223,7 +211,7 @@ async fn run_source(mode: Mode) {
             match ctl.read_u8().await.unwrap() {
                 0 => ctl.write_u8(0).await.unwrap(), // Fixture is ready; not a pair or a payload.
                 1 => break,
-                5 if matches!(mode, Mode::Disconnect | Mode::Unsent)
+                5 if mode == Mode::Unsent
                     && dropped_demands.is_none() =>
                 {
                     assert!(observed.ends_with(&[5, 6]));
@@ -247,40 +235,38 @@ async fn run_source(mode: Mode) {
             let req = tokio::task::block_in_place(|| {
                 tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf).unwrap()
             });
-            if mode == Mode::Unsent {
-                let (voter, pair) = retry(async |i| {
-                    c.read_pair(
-                        i,
-                        Lookup {
-                            own: o,
-                            other: reader_scope(),
-                            side: Role::Source,
-                        },
-                    )
-                    .await
+            let (voter, pair) = retry(async |i| {
+                c.read_pair(
+                    i,
+                    Lookup {
+                        own: o,
+                        other: reader_scope(),
+                        side: Role::Source,
+                    },
+                )
+                .await
+            })
+            .await;
+            let peer = tidefs_rdma_stage::peer::DemandPeer {
+                holder: &h,
+                pair: &pair,
+                identity: &idn,
+                gids: gates(),
+                cache: &cache,
+            };
+            // Preparation reads B's transcript-bound READY after the RX post.
+            // Do not call post(), drop the connected QP, or request recall.
+            let (ord, prepared) = tokio::task::block_in_place(|| {
+                req.prepare_send_with(&peer, |r| {
+                    tokio::runtime::Handle::current()
+                        .block_on(c.warm_inline_frame(voter, &cache, &h, o.serial, r))
                 })
-                .await;
-                let peer = tidefs_rdma_stage::peer::DemandPeer {
-                    holder: &h,
-                    pair: &pair,
-                    identity: &idn,
-                    gids: gates(),
-                    cache: &cache,
-                };
-                // Preparation reads B's transcript-bound READY after the RX post.
-                // Do not call post(), drop the connected QP, or request recall.
-                let (ord, prepared) = tokio::task::block_in_place(|| {
-                    req.prepare_send_with(&peer, |r| {
-                        tokio::runtime::Handle::current()
-                            .block_on(c.warm_inline_frame(voter, &cache, &h, o.serial, r))
-                    })
-                })
-                .unwrap();
-                // It may have been sent during initial disk probing, before eviction.
-                // No SEND for this demand: retain the prepared (unposted) source QP.
-                assert!([1, 2].contains(&ord));
-                unsent = Some((ord, prepared));
-            } // Otherwise drop the demand before replying with a route.
+            })
+            .unwrap();
+            // It may have been sent during initial disk probing, before eviction.
+            // No SEND for this demand: retain the prepared (unposted) source QP.
+            assert!([1, 2].contains(&ord));
+            unsent = Some((ord, prepared));
             *count += 1;
             continue;
         }
@@ -388,11 +374,11 @@ async fn run_source(mode: Mode) {
         println!(
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
-        if !matches!(mode, Mode::Disconnect | Mode::Unsent) {
+        if mode != Mode::Unsent {
             assert!(observed.windows(2).any(|w| w[0] > w[1]));
         }
-        if matches!(mode, Mode::Disconnect | Mode::Unsent) {
-            assert_eq!(unsent.is_some(), mode == Mode::Unsent);
+        if mode == Mode::Unsent {
+            assert!(unsent.is_some());
             assert_eq!(dropped_demands, Some(1));
             assert_eq!(observed.len(), sent_before_failure);
         } else if mode == Mode::MidRead {

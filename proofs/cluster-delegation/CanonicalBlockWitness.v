@@ -91,6 +91,18 @@ Theorem receive_error_stops_even_after_settled_fragment :
  capture_block 2 [ReceiveFailed] = inl StopReader /\
  capture_block 2 [Settled; ReceiveFailed] = inl StopReader.
 Proof. auto. Qed.
+(* The device reports EIO for either refusal. A fatal read error also
+   closes local admission; the transport errno is diagnostic only. *)
+Definition refused_completion (why : refusal) := (5, match why with
+ | RefuseBlock => false
+ | StopReader => true
+ end).
+Theorem failed_receive_completes_eio_and_stops :
+ (match capture_block 2 [ReceiveFailed] with
+  | inl why => Some (refused_completion why)
+  | inr _ => None
+  end) = Some (5, true).
+Proof. reflexivity. Qed.
 Theorem receive_not_started_refuses_only_this_block :
  capture_block 2 [ReceiveNotStarted] = inl RefuseBlock /\
  capture_block 2 [Settled; ReceiveNotStarted] = inl RefuseBlock.

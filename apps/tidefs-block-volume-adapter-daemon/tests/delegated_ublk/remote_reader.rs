@@ -128,11 +128,6 @@ async fn mid_read_sink() {
     run_block_sink(Profile::MidRead).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "two private guests: accepted demand closes before the source route reply"]
-async fn disconnected_peer_sink() {
-    run_block_sink(Profile::Disconnect).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: posted receive times out on the live block device"]
 async fn unsent_frame_sink() {
     run_block_sink(Profile::Unsent).await
@@ -160,16 +155,12 @@ enum Profile {
     Ordinary,
     FullSlots,
     MidRead,
-    Disconnect,
     Unsent,
     Resume,
 }
 async fn run_block_sink(profile: Profile) {
     let mid_read = profile == Profile::MidRead;
-    let peer_failure = matches!(
-        profile,
-        Profile::Disconnect | Profile::Unsent | Profile::Resume
-    );
+    let peer_failure = matches!(profile, Profile::Unsent | Profile::Resume);
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();

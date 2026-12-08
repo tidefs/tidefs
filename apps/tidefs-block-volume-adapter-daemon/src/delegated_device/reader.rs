@@ -44,7 +44,10 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
             Ok(None) => return Err(io::Error::from_raw_os_error(libc::EIO).into()),
             Err(e) => {
                 self.stop.store(true, Ordering::Release);
-                return Err(e.into());
+                // This attachment is retiring, not asking Linux to retry
+                // the read. Keep the underlying failure in the holder log.
+                eprintln!("delegated block reader stopped: {e}");
+                return Err(io::Error::from_raw_os_error(libc::EIO).into());
             }
         };
         Ok(BackendReadResult {

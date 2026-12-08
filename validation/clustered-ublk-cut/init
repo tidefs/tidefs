@@ -130,7 +130,7 @@ create|reopen|reopen-minority|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -274,6 +274,20 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'restored read used another attachment'
         echo 'CUT-FRAGMENT-RECOVERED'
         IFS= read -r action </dev/ttyS0 && [ "$action" = VERIFY-READER ] || fail 'missing reader verification command'
+    fi
+    if [ "$mode" = read-reply-cut ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        busybox dmesg -n 3 || fail 'set console log level'
+        consumer source-reply-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct cold read after lost peer reply'; }
+        busybox dmesg -n 4 || fail 'restore console log level'
+        busybox dmesg | grep -F 'I/O error, dev ublkb0' || :
+        wait "$pid" || { cat /holder.log; fail 'unclean reader drain'; }
+        cat /holder.log
+        grep -Fq 'delegated block reader stopped: ' /holder.log || fail 'missing peer failure diagnostic'
+        check_reader_return
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale reader endpoint or disk'
+        echo 'CUT-SINK-DONE'
+        poweroff -f
     fi
     if [ "$mode" = read-cut ] || [ "$mode" = read-source-kill ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'

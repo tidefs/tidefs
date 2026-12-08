@@ -130,17 +130,16 @@ changing the destination. A warm block and a warm hole still read exactly on
 the original descriptor. A new writer takes over only after the sink drains
 and returns its own grant.
 
-### Disconnect a peer after it accepts a demand
+### Lose a peer reply after the source accepts a demand
 
-Run `process_trio::two_guest::transfer::disconnected_peer_source` on A and
-`remote_reader::disconnected_peer_sink` on B with the same setup. B first
-verifies block 5 over RXE. For the next cold read, A accepts the authenticated
-selector and route header, then closes the stream without replying. B returns
-`EIO` without changing the 4,096-byte buffer and deletes the device. A sees no
-second demand. Unlike loss of the voter majority, this peer failure stops the
-device before a writer requests recall. The writer still waits for consumer
-confirmation and the sink's committed return. The failed transfer never
-posted a receive; this check does not exercise completion after a post.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with `--source-reply-cut --blocks 2` and `--rxe-root`. A warm direct read
+first verifies the RXE path. The switch then withholds the reply to one
+established, authenticated cold demand. The sink cannot post a receive
+without that reply. The cold read reports `EIO` without changing the buffer;
+the holder logs the transport failure, removes the device, and returns its
+grant. A queued writer waits for the source grant to return, verifies the
+old data, and writes a new block. This does not test a fault after posting.
 
 ### Withhold the SEND after the sink posts its receive
 

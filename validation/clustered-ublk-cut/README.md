@@ -204,6 +204,12 @@ when Linux `TRY_STOP_DEV` times out on the retained opener. The writer must
 withdraw without serving a socket or device. The guest closes the test
 opener only after that refusal; the test does not recover the reader grant.
 
+With `--rxe-root`, add `--source-reply-cut --blocks 2` to withhold the route
+reply to an authenticated cold demand after an exact warmup over RXE. The
+Linux read must return `EIO` without changing the buffer or receiving any
+new RXE traffic. The sink removes the device and returns its grant, then a
+queued writer waits for the source to return before verifying and writing data.
+
 With `--rxe-root`, use `--minority-read --blocks 2` to stop both non-source
 voters while a reader holds an open `O_DIRECT` descriptor. In minority, two
 cold reads and one warm read must return `EIO` without changing the

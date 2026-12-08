@@ -118,17 +118,21 @@ static void refuse_direct_read(int fd, uint64_t block) {
         if (page[i] != 0x55) { errno = EILSEQ; fail("refused read changed the destination", block); }
     }
 }
-static int dead_source_read(const char *disk) {
+static int cold_fault_read(const char *disk, int warm_guard) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
     const unsigned char hole[BLOCK] = {0};
+    if (warm_guard) {
+        pattern(FIRST);
+        direct_block(fd, FIRST, 0, expected);
+    }
     direct_block(fd, CAPACITY - 1, 0, hole);
     puts("CUT-FAULT-ARM");
     if (fflush(stdout)) fail("publish cold read marker", FIRST);
     char command[16];
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-COLD\n"))
         return 2;
-    refuse_direct_read(fd, FIRST);
+    refuse_direct_read(fd, FIRST + warm_guard);
     if (close(fd)) fail("close direct Linux reader", FIRST);
     puts("CUT-COLD-REFUSED");
     return 0;
@@ -284,7 +288,9 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "writer-leader-cut"))
         return writer_leader_cut(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "dead-source-read"))
-        return dead_source_read(argv[2]);
+        return cold_fault_read(argv[2], 0);
+    if (argc == 3 && !strcmp(argv[1], "source-reply-cut"))
+        return cold_fault_read(argv[2], 1);
     if (argc == 3 && !strcmp(argv[1], "source-connect-refused"))
         return source_connect_refused(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "minority-writer-read")) {
