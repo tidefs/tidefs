@@ -584,7 +584,7 @@ fn pool_import_owned_inner(
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
-    let stats = admission.admit_owned(read_only, claim)?;
+    let stats = admission.admit_owned(read_only, claim, filesystem_mount)?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
@@ -2222,6 +2222,7 @@ impl PoolImport {
         &mut self,
         read_only: bool,
         claim: ImportClaim,
+        filesystem_mount: bool,
     ) -> Result<PoolImportStats, ImportError> {
         let start = Instant::now();
         self.read_only = read_only;
@@ -2229,7 +2230,22 @@ impl PoolImport {
 
         self.open_devices(read_only)?;
         acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
-        self.verify_superblock()?;
+        if let Err(error) = self.verify_superblock_for_mode(filesystem_mount) {
+            // No label writes have started. Only this ordinary mount claim
+            // can be released here; carrier recovery has different custody.
+            if filesystem_mount {
+                let directory = self
+                    .lock_path
+                    .parent()
+                    .expect("import lock path has a parent");
+                if let Err(release) = release_import_lock(directory, &self.pool_config.pool_uuid) {
+                    return Err(ImportError::Assembly {
+                        msg: format!("{error}; release refused mount claim: {release}"),
+                    });
+                }
+            }
+            return Err(error);
+        }
         if !read_only {
             self.activate_pool_labels()?;
         }
@@ -2351,6 +2367,10 @@ impl PoolImport {
     /// device_count, pool-wide redundancy policy, feature flags, and
     /// commit_group.
     fn verify_superblock(&mut self) -> Result<(), ImportError> {
+        self.verify_superblock_for_mode(false)
+    }
+
+    fn verify_superblock_for_mode(&mut self, filesystem_mount: bool) -> Result<(), ImportError> {
         // Gate: refuse import if pool state is Destroyed.
         if !self.pool_config.state.is_importable() {
             return Err(ImportError::BadPoolState {
@@ -2360,6 +2380,9 @@ impl PoolImport {
 
         let report = build_label_agreement_report_for_devices(&mut self.devices)?;
         verify_label_agreement(&report)?;
+        if filesystem_mount {
+            verify_opened_mount_roster(&self.pool_config, &report)?;
+        }
         let first = &report.members[0];
 
         if first.redundancy_policy != self.pool_config.redundancy_policy {
@@ -2689,6 +2712,9 @@ fn encode_initial_vrbt(
 struct LeafDevice {
     device_path: PathBuf,
     device_index: u32,
+    device_guid: [u8; 16],
+    capacity_bytes: u64,
+    device_class: tidefs_types_pool_label_core::DeviceClass,
 }
 
 /// Walk the device tree and collect all leaf devices.
@@ -2703,11 +2729,17 @@ fn collect_leaves_impl(node: &DeviceType, out: &mut Vec<LeafDevice>) {
         DeviceType::Leaf {
             device_path,
             device_index,
+            device_guid,
+            capacity_bytes,
+            device_class,
             ..
         } => {
             out.push(LeafDevice {
                 device_path: device_path.clone(),
                 device_index: *device_index,
+                device_guid: *device_guid,
+                capacity_bytes: *capacity_bytes,
+                device_class: *device_class,
             });
         }
         DeviceType::PoolWideData { children }
@@ -2718,6 +2750,40 @@ fn collect_leaves_impl(node: &DeviceType, out: &mut Vec<LeafDevice>) {
             }
         }
     }
+}
+
+// Device opening and agreement reporting preserve the assembled leaf order.
+// Agreement among the opened labels alone says nothing about which Pool was
+// assembled and claimed from the earlier path reads.
+fn verify_opened_mount_roster(
+    config: &PoolConfig,
+    report: &LabelAgreementReport,
+) -> Result<(), ImportError> {
+    let leaves = collect_leaves(&config.device_tree);
+    if report.members.len() != leaves.len() {
+        return Err(ImportError::Assembly {
+            msg: "opened member count does not match the assembled mount roster".into(),
+        });
+    }
+    for (opened, leaf) in report.members.iter().zip(leaves) {
+        if opened.pool_uuid != config.pool_uuid
+            || opened.topology_generation != config.topology_generation
+            || opened.device_count != config.device_count
+            || opened.device_path != leaf.device_path
+            || opened.member_uuid != leaf.device_guid
+            || opened.device_index != leaf.device_index
+            || opened.device_capacity_bytes != leaf.capacity_bytes
+            || opened.device_class != leaf.device_class
+        {
+            return Err(ImportError::Assembly {
+                msg: format!(
+                    "opened member {} does not match the assembled mount roster",
+                    opened.device_path.display(),
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Format a 16-byte UUID as a hex string.
@@ -3372,6 +3438,43 @@ mod tests {
 
         import.verify_superblock().unwrap();
         assert!(import.stats.superblock_verified);
+    }
+
+    #[test]
+    fn ordinary_mount_refuses_mismatched_opened_member_before_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let lock_dir = dir.path().join("locks");
+        for (pool, member) in [([0xBB; 16], [1; 16]), ([0xAA; 16], [2; 16])] {
+            let mut file = File::create(&path).unwrap();
+            write_test_label_for_device(
+                &mut file,
+                pool,
+                member,
+                "testpool",
+                0,
+                1,
+                PoolState::Exported,
+            );
+            drop(file);
+            let before = fs::read(&path).unwrap();
+            let mut config = make_single_device_config(path.clone());
+            if let DeviceType::Leaf { capacity_bytes, .. } = &mut config.device_tree {
+                *capacity_bytes = tidefs_types_pool_label_core::decode_label(&before)
+                    .unwrap()
+                    .device_capacity_bytes;
+            }
+            let mut import = PoolImport::new(config, &lock_dir, None, None);
+            let error = import
+                .admit_owned(false, ImportClaim::Ordinary, true)
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ImportError::Assembly { msg } if msg.contains("does not match the assembled mount roster")
+            ));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(!import.lock_path.exists());
+        }
     }
 
     #[test]
