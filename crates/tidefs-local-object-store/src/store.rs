@@ -774,6 +774,48 @@ impl RawReadLease {
         self.held
     }
 
+    pub(crate) fn uses_host_lane(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        { self.host_io.is_some() }
+        #[cfg(not(target_os = "linux"))]
+        { false }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn supports_deferred_read(&self, record: &LeasedRawRecord) -> bool {
+        let location = record.location;
+        let len = LocalObjectStore::checked_record_total_len_u64(location.payload_len);
+        self.host_io.is_some() && location.record_offset.checked_add(len)
+            .is_some_and(|end| end <= self.data_end)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_deferred_read(&self, record: &LeasedRawRecord)
+        -> Result<crate::host_foreground_io::PendingRead>
+    {
+        assert!(self.held);
+        let location = record.location;
+        self.host_io.as_ref().expect("admitted host read")
+            .begin_read(&self.current_file, location.record_offset,
+                LocalObjectStore::checked_record_total_len_u64(location.payload_len) as usize)
+            .map_err(|error| io_error("submit leased member read", &self.path, error))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_deferred_read(&self, record: &LeasedRawRecord, bytes: &[u8])
+        -> Result<Option<Vec<u8>>>
+    {
+        assert!(self.held);
+        let location = record.location;
+        let (header, mut tail) = bytes.split_at(RECORD_HEADER_LEN);
+        let header = header.try_into().expect("admitted record header");
+        let found = decode_header(&header, location.segment_id, location.record_offset)?;
+        validate_location_header(location, found)?;
+        let decoded = decode_stored_record_after_header(&mut tail, &self.path,
+            location.segment_id, location.record_offset, self.data_end, header)?;
+        self.verify_read_result(record, decoded.payload, found.compression_algorithm)
+    }
+
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
@@ -784,6 +826,12 @@ impl RawReadLease {
             self.data_end,
             location,
         )?;
+        self.verify_read_result(record, payload, compression)
+    }
+
+    fn verify_read_result(&self, record: &LeasedRawRecord, payload: Vec<u8>, compression: u8)
+        -> Result<Option<Vec<u8>>>
+    {
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if compression != 0 {

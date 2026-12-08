@@ -2070,6 +2070,10 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
     } else {
         adapter = adapter.with_writeback_cache_disabled();
     }
+    #[cfg(target_os = "linux")]
+    if config.runtime.host_foreground_io.is_some() {
+        adapter.enable_host_foreground_reads();
+    }
     if effective_mode.read_only {
         adapter = adapter.with_read_only();
     }

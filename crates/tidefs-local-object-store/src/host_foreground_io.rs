@@ -90,6 +90,12 @@ impl Client {
         Ok(stream)
     }
 
+    pub(crate) fn begin_read(&self, file: &File, offset: u64, len: usize) -> io::Result<PendingRead> {
+        let stream = self.start(Lane::Read, file, None, offset, len)?;
+        stream.set_nonblocking(true)?;
+        Ok(PendingRead { stream, status: [0; 4], header_read: 0, bytes: vec![0; len], received: 0 })
+    }
+
     pub fn read_exact_at(&self, file: &File, out: &mut [u8], offset: u64) -> io::Result<()> {
         for (index, chunk) in out.chunks_mut(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
@@ -115,9 +121,50 @@ impl Client {
     }
 }
 
+pub(crate) struct PendingRead {
+    stream: UnixStream,
+    status: [u8; 4],
+    header_read: usize,
+    bytes: Vec<u8>,
+    received: usize,
+}
+
+impl PendingRead {
+    pub(crate) fn fd(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.stream)
+    }
+
+    pub(crate) fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
+        fn fill(stream: &mut UnixStream, out: &mut [u8], at: &mut usize) -> io::Result<bool> {
+            while *at < out.len() {
+                match stream.read(&mut out[*at..]) {
+                    Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                    Ok(n) => *at += n,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(true)
+        }
+        if !fill(&mut self.stream, &mut self.status, &mut self.header_read)? {
+            return Ok(None);
+        }
+        decode_status(self.status)?;
+        if !fill(&mut self.stream, &mut self.bytes, &mut self.received)? {
+            return Ok(None);
+        }
+        Ok(Some(std::mem::take(&mut self.bytes)))
+    }
+}
+
 fn status(stream: &mut UnixStream) -> io::Result<()> {
     let mut raw = [0; 4];
     stream.read_exact(&mut raw)?;
+    decode_status(raw)
+}
+
+fn decode_status(raw: [u8; 4]) -> io::Result<()> {
     match i32::from_le_bytes(raw) {
         0 => Ok(()),
         errno if errno > 0 => Err(io::Error::from_raw_os_error(errno)),

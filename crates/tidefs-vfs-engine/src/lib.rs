@@ -1878,6 +1878,14 @@ pub trait VfsEngine {}
 
 // ── StatFs convenience ────────────────────────────────────────────────────
 
+/// A submitted read owns its storage lease until completed or discarded.
+/// The descriptors are borrowed for one poll; no executor lives in the mount.
+#[cfg(target_os = "linux")]
+pub trait DeferredRead: Send {
+    fn readiness(&self, out: &mut Vec<i32>);
+    fn poll(&mut self) -> core::task::Poll<Result<Vec<u8>, Errno>>;
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -1889,6 +1897,14 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// This is an auxiliary VFS/statfs operation rather than a per-dataset
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
+
+    /// Submit a read only if the live carrier can complete without the engine lock.
+    #[cfg(target_os = "linux")]
+    fn begin_deferred_read(&self, _handle: &EngineFileHandle, _offset: u64, _len: u32)
+        -> Result<Option<alloc::boxed::Box<dyn DeferredRead>>, Errno>
+    {
+        Ok(None)
+    }
 
     /// Handle an imported-pool admin request owned by this live engine.
     ///

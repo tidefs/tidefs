@@ -405,6 +405,11 @@ pub trait Filesystem {
         Ok(())
     }
 
+    /// Reap ready deferred replies and list descriptors still awaiting I/O.
+    /// A filesystem that never defers replies leaves the list empty.
+    #[cfg(target_os = "linux")]
+    fn poll_deferred_replies(&mut self, _descriptors: &mut Vec<std::os::fd::RawFd>) {}
+
     /// Clean up filesystem.
     /// Called on filesystem exit.
     fn destroy(&mut self) {}

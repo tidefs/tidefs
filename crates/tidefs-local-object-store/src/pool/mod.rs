@@ -2079,7 +2079,106 @@ pub struct PreparedMemberReads {
     plans: Vec<PreparedMemberRead>,
 }
 
+#[cfg(target_os = "linux")]
+type PendingRecord = crate::host_foreground_io::PendingRead;
+
+#[cfg(target_os = "linux")]
+struct DeferredMemberRow {
+    payload: Option<PendingRecord>,
+    copy: Option<PendingRecord>,
+    payload_bytes: Option<Vec<u8>>,
+    copy_bytes: Option<Vec<u8>>,
+}
+
+/// Outstanding exact member reads. Dropping this plan cancels its clients;
+/// a detached host worker can only discard the result of a late read.
+#[cfg(target_os = "linux")]
+pub struct DeferredMemberReads {
+    selection: PreparedMemberReads,
+    pending: Vec<DeferredMemberRow>,
+}
+
+#[cfg(target_os = "linux")]
+impl DeferredMemberReads {
+    /// Append the raw socket descriptors for the current ingress poll only.
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        for row in &self.pending {
+            for next in [&row.payload, &row.copy].into_iter().flatten() {
+                out.push(next.fd());
+            }
+        }
+    }
+
+    /// Check exact positioned bytes and validate the captured receipt.
+    pub fn poll(&mut self) -> Result<Option<Vec<Result<Vec<u8>>>>> {
+        fn receive(pending: &mut Option<PendingRecord>, bytes: &mut Option<Vec<u8>>) -> std::io::Result<()> {
+            if let Some(request) = pending {
+                if let Some(received) = request.poll()? {
+                    *bytes = Some(received);
+                    *pending = None;
+                }
+            }
+            Ok(())
+        }
+        for row in &mut self.pending {
+            receive(&mut row.payload, &mut row.payload_bytes)
+                .and_then(|()| receive(&mut row.copy, &mut row.copy_bytes))
+                .map_err(|source| StoreError::Io { operation: "receive leased member read", path: std::path::PathBuf::new(), source })?;
+        }
+        if self.pending.iter().any(|row| row.payload.is_some() || row.copy.is_some()) {
+            return Ok(None);
+        }
+        let output = self.selection.plans.iter().zip(&mut self.pending).map(|(plan, row)| {
+            let payload = self.selection.accounting.observe(self.selection.lease.finish_deferred_read(
+                &plan.payload, &row.payload_bytes.take().expect("received payload")))?;
+            let copy = self.selection.accounting.observe(self.selection.lease.finish_deferred_read(
+                &plan.copy, &row.copy_bytes.take().expect("received receipt")))?;
+            verify_detached_read(plan, payload, copy)?.ok_or(StoreError::InvalidOptions {
+                reason: "leased read found an unsupported stored record",
+            })
+        }).collect();
+        Ok(Some(output))
+    }
+}
+
+fn verify_detached_read(
+    plan: &PreparedMemberRead, payload: Option<Vec<u8>>, copy: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>> {
+    let (Some(payload), Some(copy)) = (payload, copy) else { return Ok(None) };
+    verify_detached_payload(&payload, &plan.receipt)?;
+    if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
+        return Err(StoreError::InvalidOptions {
+            reason: "detached read placement receipt copy changed",
+        });
+    }
+    Ok(Some(payload))
+}
+
 impl PreparedMemberReads {
+    /// Member I/O uses host workers, not an owner-local executor.
+    pub fn uses_host_lane(&self) -> bool {
+        self.lease.uses_host_lane()
+    }
+
+    /// Submit only to the common host read lane, with no local workers.
+    #[cfg(target_os = "linux")]
+    pub fn begin_deferred(self) -> Result<Option<DeferredMemberReads>> {
+        if !self.plans.iter().all(|plan| self.lease.supports_deferred_read(&plan.payload)
+            && self.lease.supports_deferred_read(&plan.copy))
+        {
+            return Ok(None);
+        }
+        let mut pending = Vec::with_capacity(self.plans.len());
+        for plan in &self.plans {
+            pending.push(DeferredMemberRow {
+                payload: Some(self.lease.begin_deferred_read(&plan.payload)?),
+                copy: Some(self.lease.begin_deferred_read(&plan.copy)?),
+                payload_bytes: None,
+                copy_bytes: None,
+            });
+        }
+        Ok(Some(DeferredMemberReads { selection: self, pending }))
+    }
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
@@ -2096,19 +2195,13 @@ impl PreparedMemberReads {
         use rayon::prelude::*;
 
         let read = |(index, plan): (usize, &PreparedMemberRead)| {
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+            let payload = self.accounting.observe(self.lease.read(&plan.payload))?;
+            if payload.is_none() {
                 return Ok(None);
-            };
-            verify_detached_payload(&payload, &plan.receipt)?;
-            let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
-                return Ok(None);
-            };
-            if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "detached read placement receipt copy changed",
-                });
             }
-            Ok(Some(consume(index, payload, &plan.receipt)))
+            let copy = self.accounting.observe(self.lease.read(&plan.copy))?;
+            Ok(verify_detached_read(plan, payload, copy)?
+                .map(|payload| consume(index, payload, &plan.receipt)))
         };
         let rows: Vec<_> = if let Some(workers) = workers {
             workers.install(|| self.plans.par_iter().enumerate().map(read).collect())

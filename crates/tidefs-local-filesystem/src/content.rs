@@ -959,7 +959,40 @@ pub(crate) struct MemberReadPlan {
     len: usize,
 }
 
+#[cfg(target_os = "linux")]
+struct DeferredFileRead {
+    layout: Option<ContentLayout>,
+    read: tidefs_local_object_store::pool::DeferredMemberReads,
+    offset: u64,
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::DeferredRead for DeferredFileRead {
+    fn readiness(&self, out: &mut Vec<i32>) {
+        self.read.readiness(out);
+    }
+
+    fn poll(&mut self) -> std::task::Poll<std::result::Result<Vec<u8>, tidefs_vfs_engine::Errno>> {
+        let output = match self.read.poll() {
+            Ok(None) => return std::task::Poll::Pending,
+            Ok(Some(output)) => output,
+            Err(error) => return std::task::Poll::Ready(Err(crate::vfs_engine_impl::map_errno(&error.into()))),
+        };
+        let layout = self.layout.take().expect("completion is consumed once");
+        let result = MemberReadPlan::assemble(layout, self.offset, self.len, output)
+            .and_then(|bytes| bytes.ok_or(FileSystemError::CorruptState {
+                reason: "leased read found an unsupported content transform",
+            }));
+        std::task::Poll::Ready(result.map_err(|error| crate::vfs_engine_impl::map_errno(&error)))
+    }
+}
+
 impl MemberReadPlan {
+    pub(crate) fn uses_host_lane(&self) -> bool {
+        self.read.uses_host_lane()
+    }
+
     pub(crate) fn prepare(
         reader: &MountedContentReadAuthority<'_>,
         inode_id: InodeId,
@@ -1054,11 +1087,25 @@ impl MemberReadPlan {
         Ok(Some(Self { manifest, read, offset, len }))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_deferred(self) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>> {
+        let Self { manifest, read, offset, len } = self;
+        Ok(read.begin_deferred()?.map(|read| {
+            Box::new(DeferredFileRead { layout: Some(ContentLayout::Chunked(manifest)), read, offset, len }) as Box<dyn tidefs_vfs_engine::DeferredRead>
+        }))
+    }
+
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
         let Self { manifest, read, offset, len } = self;
         let Some(output) = read.read(workers) else {
             return Ok(None);
         };
+        Self::assemble(ContentLayout::Chunked(manifest), offset, len, output)
+    }
+
+    fn assemble(layout: ContentLayout, offset: u64, len: usize,
+        output: Vec<tidefs_local_object_store::Result<Vec<u8>>>,
+    ) -> Result<Option<Vec<u8>>> {
         // Policy may have changed since the chunk was written. Redirects
         // and compressed chunks must use the existing read path.
         let algorithm = CONTENT_CHUNK_MAGIC.len() + 2;
@@ -1072,7 +1119,7 @@ impl MemberReadPlan {
             return Ok(None);
         }
         let mut output = output.into_iter();
-        read_content_range_with(&ContentLayout::Chunked(manifest), offset, len, |inode_id, chunk_ref| {
+        read_content_range_with(&layout, offset, len, |inode_id, chunk_ref| {
             let raw = output.next().ok_or(FileSystemError::CorruptState {
                 reason: "leased read is missing an exact chunk result",
             })??;
