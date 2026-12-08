@@ -20485,6 +20485,103 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn rotating_raw_handoff_checks_held_roots_after_a_receipt_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(),
+            &[member],
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/keep", 0o644).unwrap();
+        let size = usize::try_from(content_chunk_size()).unwrap();
+        let original = vec![0x51; size * 2];
+        fs.replace_file("/keep", &original).unwrap();
+        fs.sync_all().unwrap();
+        let old = fs.stat("/keep").unwrap().inode_id;
+        let old_version = fs.filesystem.state.inodes[&old].data_version;
+        fs.create_snapshot("hold").unwrap();
+        fs.replace_file("/keep", &vec![0x44; size * 2]).unwrap();
+        fs.sync_all().unwrap();
+        assert!(checkpoint_retirement_enabled(fs.store.pool()));
+
+        let key = fs.object_keyspace().content_chunk(old, old_version, 0);
+        assert!(fs
+            .collect_canonical_reclaim_protected_keys()
+            .unwrap()
+            .contains(&key));
+        let witness = fs
+            .store
+            .pool()
+            .raw_receipt_identity(DeviceIoClass::Data, key)
+            .unwrap();
+        let candidate = ObjectKey::from_name(b"independent-unreachable-reclaim-candidate");
+        let queued = ReclaimObjectKey(*candidate.as_bytes());
+        fs.store
+            .pool_mut()
+            .put(DeviceIoClass::Data, candidate, b"retire")
+            .unwrap();
+        fs.filesystem.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(
+            queued,
+            -1,
+            ReclaimQueueFamily::Extent,
+        ));
+        let current = fs
+            .store
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, key)
+            .unwrap()
+            .unwrap()
+            .0;
+        fs.store
+            .pool_mut()
+            .put(DeviceIoClass::Data, key, b"wrong receipted payload")
+            .unwrap();
+        assert_ne!(
+            fs.store.pool().raw_receipt_identity(DeviceIoClass::Data, key),
+            Some(witness),
+        );
+        let drain = |fs: &mut LocalFileSystem| {
+            fs.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, true, None)
+                .unwrap()
+                .entries_drained
+        };
+        let candidate_exists = |fs: &LocalFileSystem| {
+            fs.store
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, candidate)
+                .unwrap()
+                .is_some()
+        };
+        assert_eq!(drain(&mut fs), 0);
+        assert!(fs
+            .filesystem
+            .reclaim_queue
+            .lock()
+            .unwrap()
+            .entries()
+            .iter()
+            .any(|(key, _)| *key == queued));
+        assert!(candidate_exists(&fs));
+
+        fs.store
+            .pool_mut()
+            .put(DeviceIoClass::Data, key, &current)
+            .unwrap();
+        assert!(drain(&mut fs) > 0);
+        assert!(!candidate_exists(&fs));
+        assert!(fs
+            .collect_canonical_reclaim_protected_keys()
+            .unwrap()
+            .contains(&key));
+    }
+
+    #[test]
     fn healthy_mounted_commit_leaves_unprocessed_reclaim_durable() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
