@@ -35,3 +35,89 @@ Proof. reflexivity. Qed.
 Theorem reclaim_cannot_overlap_parked_admission step parked :
   step <> Plan -> after_idle_step step parked = false.
 Proof. destruct step; simpl; congruence. Qed.
+
+(* A child read may select a range after the root writer has entered its
+   barrier. No offset or payload is selected at open. The read admits the
+   current child view and holds the raw generation before it uses locations.
+   This models admission; exact receipt and byte verification are separate. *)
+Record child_read_stamp := ChildReadStamp {
+  namespace_revision : nat;
+  raw_generation : nat;
+}.
+
+Definition admit_child_read (published : option child_read_stamp)
+    (current : child_read_stamp) (held : bool) : bool :=
+  match published with
+  | None => false
+  | Some view =>
+      Nat.eqb (namespace_revision view) (namespace_revision current) &&
+      Nat.eqb (raw_generation view) (raw_generation current) && negb held
+  end.
+
+Theorem child_admission_uses_exact_view published current held :
+  admit_child_read published current held = true ->
+  published = Some current /\ held = false.
+Proof.
+  destruct published as [[revision raw]|], current as [revision' raw']; simpl;
+    [|discriminate].
+  intros H. apply andb_true_iff in H as [H idle].
+  apply andb_true_iff in H as [R W].
+  apply Nat.eqb_eq in R, W. apply negb_true_iff in idle.
+  subst. now split.
+Qed.
+
+Theorem unrelated_root_barrier_allows_selection current :
+  admit_child_read (Some current) current false = true.
+Proof. destruct current; unfold admit_child_read; simpl; now rewrite !Nat.eqb_refl. Qed.
+
+Theorem prior_child_rewrite_rejects_view revision raw :
+  admit_child_read (Some (ChildReadStamp revision raw))
+    (ChildReadStamp (S revision) raw) false = false.
+Proof.
+  unfold admit_child_read; simpl.
+  assert (Nat.eqb revision (S revision) = false) as H by (apply Nat.eqb_neq; lia).
+  now rewrite H.
+Qed.
+
+Theorem prior_rotation_rejects_view revision raw :
+  admit_child_read (Some (ChildReadStamp revision raw))
+    (ChildReadStamp revision (S raw)) false = false.
+Proof.
+  unfold admit_child_read; simpl.
+  assert (Nat.eqb raw (S raw) = false) as H by (apply Nat.eqb_neq; lia).
+  now rewrite H, Nat.eqb_refl.
+Qed.
+
+(* Acquisition and the start of a physical reuse transition both check the
+   same raw state. A child mutation can advance its logical version while
+   earlier reads retain their exact births, but cannot leave its old view
+   available to a newly arriving read. *)
+Record child_read_state := ChildReadState {
+  current_stamp : child_read_stamp;
+  published_stamp : option child_read_stamp;
+  raw_held : bool;
+}.
+
+Inductive child_read_step : child_read_state -> child_read_state -> Prop :=
+| root_write_step s : child_read_step s s
+| admit_step current published :
+    admit_child_read published current false = true ->
+    child_read_step (ChildReadState current published false)
+      (ChildReadState current published true)
+| end_read current published :
+    child_read_step (ChildReadState current published true)
+      (ChildReadState current published false)
+| begin_rewrite revision raw published held :
+    child_read_step (ChildReadState (ChildReadStamp revision raw) published held)
+      (ChildReadState (ChildReadStamp (S revision) raw) None held)
+| rotate_raw revision raw published :
+    child_read_step (ChildReadState (ChildReadStamp revision raw) published false)
+      (ChildReadState (ChildReadStamp revision (S raw)) None false)
+| publish_child current held :
+    child_read_step (ChildReadState current None held)
+      (ChildReadState current (Some current) held).
+
+Theorem no_rotation_in_a_held_step before after :
+  child_read_step before after -> raw_held before = true ->
+  raw_generation (current_stamp before) = raw_generation (current_stamp after).
+Proof. destruct 1; simpl; congruence. Qed.
