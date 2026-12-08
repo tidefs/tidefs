@@ -3247,6 +3247,16 @@ neither a large-pool liveness bound nor OpenZFS parity. `RetainedEntryEvidence.v
 checks the reachability and reserve arithmetic under abstract trusted identity
 and I/O assumptions; the carrier tests exercise the real storage path.
 
+The exact landed `604a5b16e` release CLI (SHA-256
+`7beebd8b25d8321de6a512692fdb70a08c7fab7fd07c86644abebc082caf1d86`)
+completed 512 unpaced synced MiB on a half-live 512 MiB member, with a
+128 MiB guard and both a 64 MiB live file and its 64 MiB snapshot. Killing the
+whole QEMU guest after the final acknowledgement recovered all three byte sets
+and exported cleanly on a fresh boot. The earlier combined candidate also
+passed owner-loss recovery and exact readback at 1,536 MiB on the 128 MiB
+member, 1,024 MiB on the 256 MiB member, and 512 MiB on the 512 MiB member.
+No timings from these concurrent correctness runs qualify as performance.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
