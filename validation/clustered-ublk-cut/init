@@ -422,13 +422,16 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                 poweroff -f;;
         esac
     fi
-    if [ "$mode" = read-leader-cut ] || [ "$mode" = read-warm-minority ]; then
-        if [ "$mode" != read-warm-minority ]; then
-            consumer read-one "$socket" 1 || { cat /holder.log; fail 'pre-cut exact read'; }
-            echo 'CUT-LEADER-ARM'
-        fi
+    if [ "$mode" = read-leader-cut ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        consumer reader-leader-cut /dev/ublkb0 "$count" </dev/ttyS0 ||
+            { cat /holder.log; fail 'exact direct reads across voter loss'; }
+        IFS= read -r action </dev/ttyS0 && [ "$action" = VERIFY-LEADER-RECOVERY ] ||
+            fail 'missing post-election verification command'
+    fi
+    if [ "$mode" = read-warm-minority ]; then
         IFS= read -r action </dev/ttyS0 || fail 'missing post-cut read command'
-        if [ "$mode" = read-warm-minority ] && [ "$action" = READ-AFTER-PROBE-CUT ]; then
+        if [ "$action" = READ-AFTER-PROBE-CUT ]; then
             endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
             disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'
             consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact warm read after voter probe cut'; }
@@ -437,7 +440,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             echo 'CUT-READ-PROBE-RECOVERED'
             IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after probe cut'
         fi
-        if [ "$mode" = read-warm-minority ] && [ "$action" = READ-WITHOUT-CONTROL ]; then
+        if [ "$action" = READ-WITHOUT-CONTROL ]; then
             endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
             disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'
             consumer refuse-eio "$socket" "$count" || { cat /holder.log; fail 'control cut did not return EIO'; }
@@ -452,19 +455,15 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             echo 'CUT-CONTROL-RECOVERED'
             IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after recovery'
         fi
-        if [ "$mode" = read-warm-minority ]; then
-            [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
-            consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
-            cat /holder.log
-            ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
-            echo "CUT-MINORITY-REFUSED $count"
-            # The host collected the refusal, not a local poweroff as a fence.
-            IFS= read -r action </dev/ttyS0 || fail 'missing minority guest stop command'
-            [ "$action" = STOP-READER ] || fail 'invalid minority guest stop command'
-            poweroff -f
-        fi
-        [ "$action" = READ-AFTER-ELECTION ] || fail 'invalid post-election read command'
-        consumer read-one "$socket" "$count" || { cat /holder.log; fail 'post-election cold read'; }
+        [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
+        consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
+        cat /holder.log
+        ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
+        echo "CUT-MINORITY-REFUSED $count"
+        # The host collected the refusal, not a local poweroff as a fence.
+        IFS= read -r action </dev/ttyS0 || fail 'missing minority guest stop command'
+        [ "$action" = STOP-READER ] || fail 'invalid minority guest stop command'
+        poweroff -f
     fi
     if [ "$mode" = read-drain ]; then
         consumer read "$socket" "$count" || { cat /holder.log; fail 'exact read before failed drain'; }

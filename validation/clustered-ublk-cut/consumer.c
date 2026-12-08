@@ -201,6 +201,34 @@ static int source_returned(const char *disk) {
     puts("CUT-SOURCE-RETURN-EXACT");
     return 0;
 }
+static int reader_leader_cut(const char *disk, unsigned long count) {
+    const uint64_t cold = FIRST + count - 1;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", FIRST);
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    puts("CUT-LEADER-ARM");
+    if (fflush(stdout)) fail("publish reader marker", FIRST);
+    char command[32];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-ELECTION\n"))
+        return 2;
+    pattern(cold);
+    direct_block(fd, cold, 0, expected);
+    puts("CUT-LEADER-COLD-EXACT");
+    if (fflush(stdout)) fail("publish cold read marker", cold);
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-WARM\n"))
+        return 2;
+    direct_block(fd, cold, 0, expected);
+    puts("CUT-LEADER-WARM-EXACT");
+    if (fflush(stdout)) fail("publish warm read marker", cold);
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-HOLE\n"))
+        return 2;
+    const unsigned char hole[BLOCK] = {0};
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    if (close(fd)) fail("close direct Linux reader", cold);
+    puts("CUT-LEADER-HOLE-EXACT");
+    return 0;
+}
 static int minority_reader(const char *disk, unsigned long count) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
@@ -333,8 +361,9 @@ int main(int argc, char **argv) {
     int successor_probe = !strcmp(argv[1], "successor-read-probe");
     int minority_write = !strcmp(argv[1], "minority-write");
     int minority_read = !strcmp(argv[1], "minority-reader");
+    int reader_leader = !strcmp(argv[1], "reader-leader-cut");
     if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read &&
-        !direct_one && !direct_sweep && !successor_probe &&
+        !direct_one && !direct_sweep && !successor_probe && !reader_leader &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
@@ -343,6 +372,7 @@ int main(int argc, char **argv) {
     if (!count || count > 1024 || *end) return 2;
     if (successor_probe) return successor_read_probe(path, count);
     if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
+    if (reader_leader) return count < 2 ? 2 : reader_leader_cut(path, count);
     if (direct_one || direct_sweep) {
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         if (fd < 0) fail("open direct Linux reader", FIRST);

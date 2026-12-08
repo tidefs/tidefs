@@ -192,9 +192,11 @@ source still retains its grant. No writer device may serve during that wait.
 
 With `--rxe-root`, add `--leader-cut` to kill the elected voter while the
 RXE source and ublk reader stay alive. After a surviving voter confirms a
-fresh majority, the same reader must fetch a previously unread block over
-RXE and verify all written blocks. Both read grants must then return on the
-surviving quorum. This tests reads after a new election, not a read issued
+fresh majority, the same open Linux `O_DIRECT` descriptor must fetch a
+previously unread block over RXE and reread it without further RXE payload.
+The descriptor also verifies an end-of-volume hole, which the canonical
+reader may fetch as authenticated zero fragments. The reader then verifies
+all written blocks. Both read grants must return on the surviving quorum. This tests reads after a new election, not a read issued
 while no leader is available.
 
 With `--rxe-root`, add `--failed-drain` to hold a real block descriptor

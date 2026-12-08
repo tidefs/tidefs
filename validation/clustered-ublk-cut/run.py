@@ -770,10 +770,9 @@ def run(opts, tmp):
             require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
                     'the recovered cold block did not use cross-kernel RXE')
         if opts.leader_cut:
-            lab.wait('live reader before leader cut', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
-            require(lab.has(6, 'CUT-EXACT read-one 1') and lab.roce[source, 6] and lab.roce[6, source],
-                    'the original reader did not fetch its first block over RXE')
-        if opts.leader_cut:
+            lab.wait('exact guard on the live direct reader', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
+            require(lab.roce[source, 6] and lab.roce[6, source],
+                    'the original reader did not fetch its guard over RXE')
             require({s for s in votes if lab.has(s, 'confirmed a fresh majority')} == {elected},
                     'a second voter reported leadership before the cut')
             lab.take_down(elected, cut=True)
@@ -781,13 +780,25 @@ def run(opts, tmp):
             survivors = set(votes) - {elected}
             lab.wait('fresh majority after leader cut',
                      lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
-            before = lab.roce.copy()
             with lab.vm[6].stdin as commands:
+                before = lab.roce.copy()
                 commands.write(b'READ-AFTER-ELECTION\n')
-            lab.wait('exact cold block after election', lambda: lab.has(6, f'CUT-EXACT read-one {opts.blocks}'),
-                     30, holders=(6,))
-            require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
-                    'no cross-kernel RoCEv2 delivered after election')
+                commands.flush()
+                lab.wait('exact cold block on the original Linux descriptor',
+                         lambda: lab.has(6, 'CUT-LEADER-COLD-EXACT'), 30, holders=(6,))
+                require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                        'no cross-kernel RoCEv2 delivered after election')
+                before = lab.roce.copy()
+                commands.write(b'READ-WARM\n')
+                commands.flush()
+                lab.wait('exact warm block on the original Linux descriptor',
+                         lambda: lab.has(6, 'CUT-LEADER-WARM-EXACT'), 30, holders=(6,))
+                require(lab.roce == before, 'warm block sent RoCEv2 payload')
+                commands.write(b'READ-HOLE\n')
+                commands.flush()
+                lab.wait('exact hole on the original Linux descriptor',
+                         lambda: lab.has(6, 'CUT-LEADER-HOLE-EXACT'), 30, holders=(6,))
+                commands.write(b'VERIFY-LEADER-RECOVERY\n')
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
             if opts.reader_host_ram != 'none':
