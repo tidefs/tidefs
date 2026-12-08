@@ -61,5 +61,12 @@ boundary; FUSE must sync while block preparation is held on the candidate.
 `cross-guarded` adds one 4 KiB block to the same two leaves and must still
 wait. All rows check the exact volume data and surrounding holes on reopen.
 
+Run `instrument.py SOURCE copy` in a disposable source copy before building
+for `copy-serial` (baseline) or `copy-overlap` (candidate). The gate pauses an
+ordinary block write just after admission, before it copies into the private
+dirty map. The block write must not reply while held. The candidate must let
+FUSE sync, then return the exact unflushed block bytes and surrounding holes
+before the block client issues `fsync`. Check both carriers after reopen.
+
 This does not qualify larger reads or maps, standalone or clustered exports,
 or physical power loss.

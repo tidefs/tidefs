@@ -2774,6 +2774,18 @@ pub struct PoolVolume {
     claim: PayloadClaim,
 }
 
+struct VolumeLeafEdit<'a> {
+    index: u64,
+    fresh: volume_ranges::DirtyLeaf,
+    changes: Vec<(u16, bool, Option<&'a [u8]>)>,
+    edited: bool,
+}
+
+struct AdmittedVolumeEdit<'a> {
+    leaves: Vec<VolumeLeafEdit<'a>>,
+    append_bytes: u64,
+}
+
 /// One verified volume allocation chosen under the Pool owner. The borrow
 /// retains the export and its logical root, and the plan pins its raw bytes.
 #[must_use]
@@ -2937,6 +2949,32 @@ impl PoolVolume {
         start_block: u64,
         payload: &[u8],
     ) -> Result<()> {
+        let edit = self.admit_write(runtime, start_block, payload)?;
+        self.apply_admitted_edit(edit);
+        Ok(())
+    }
+
+    /// Keep the export exclusively borrowed across admission and staging, but
+    /// release the mounted Pool guard before copying into the private map.
+    pub fn write_blocks_releasing_owner<G>(
+        &mut self,
+        guard: G,
+        runtime: impl FnOnce(&G) -> &PoolRuntime,
+        start_block: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        let edit = self.admit_write(runtime(&guard), start_block, payload)?;
+        drop(guard);
+        self.apply_admitted_edit(edit);
+        Ok(())
+    }
+
+    fn admit_write<'a>(
+        &mut self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        payload: &'a [u8],
+    ) -> Result<AdmittedVolumeEdit<'a>> {
         runtime.ensure_writable_owner("volume write")?;
         let block_size = usize::try_from(self.root.geometry.block_size_bytes)
             .map_err(|_| PoolRuntimeError::Bounds)?;
@@ -2951,7 +2989,8 @@ impl PoolVolume {
         let offset = start_block
             .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
-        self.edit_range(runtime, offset, payload.len(), Some(payload))
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        self.admit_edit(runtime, offset, payload.len(), Some(payload))
     }
 
     pub fn zero_blocks(
@@ -2972,32 +3011,24 @@ impl PoolVolume {
                 .ok_or(PoolRuntimeError::Bounds)?,
         )
         .map_err(|_| PoolRuntimeError::Bounds)?;
-        self.edit_range(runtime, offset, len, None)
-    }
-
-    /// Authenticate the existing mappings and charge before changing visible bytes.
-    /// The admission plan borrows payload bytes until the charge succeeds.
-    fn edit_range(
-        &mut self,
-        runtime: &PoolRuntime,
-        offset: u64,
-        len: usize,
-        data: Option<&[u8]>,
-    ) -> Result<()> {
         self.claim.check_owner(runtime, self.dataset_id)?;
         if len == 0 {
             return Ok(());
         }
-        self.edit_block_range(runtime, offset, len, data)
+        let edit = self.admit_edit(runtime, offset, len, None)?;
+        self.apply_admitted_edit(edit);
+        Ok(())
     }
 
-    fn edit_block_range(
+    /// Authenticate mappings and reserve the successor's append cost before
+    /// changing any visible bytes. No fallible work follows a successful claim.
+    fn admit_edit<'a>(
         &mut self,
         runtime: &PoolRuntime,
         offset: u64,
         len: usize,
-        data: Option<&[u8]>,
-    ) -> Result<()> {
+        data: Option<&'a [u8]>,
+    ) -> Result<AdmittedVolumeEdit<'a>> {
         use volume_ranges::{BLOCK, BLOCKS, DirtyLeaf};
         let payload_limit = self.payload_limit(runtime);
         let cost = |edits, payloads, base| -> Result<u64> {
@@ -3011,7 +3042,7 @@ impl PoolVolume {
         let mut paths = self.dirty_ranges.len() as u64;
         let mut ordinal = offset / BLOCK as u64;
         let mut consumed = 0;
-        let mut plan = Vec::new();
+        let mut leaves = Vec::new();
         while consumed < len {
             let index = ordinal / u64::from(BLOCKS);
             let start = (ordinal % u64::from(BLOCKS)) as u16;
@@ -3057,7 +3088,7 @@ impl PoolVolume {
                 .checked_sub(u64::from(existing.is_some()))
                 .and_then(|n| n.checked_add(u64::from(edits != 0)))
                 .ok_or(PoolRuntimeError::Bounds)?;
-            plan.push((index, fresh, changes, edits != 0));
+            leaves.push(VolumeLeafEdit { index, fresh, changes, edited: edits != 0 });
             ordinal += count as u64;
             consumed += count * BLOCK;
         }
@@ -3070,7 +3101,11 @@ impl PoolVolume {
                 .ok_or(PoolRuntimeError::Bounds)?,
             len as u64,
         )?;
-        for (index, fresh, changes, edited) in plan {
+        Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes })
+    }
+
+    fn apply_admitted_edit(&mut self, edit: AdmittedVolumeEdit<'_>) {
+        for VolumeLeafEdit { index, fresh, changes, edited } in edit.leaves {
             if !edited {
                 self.dirty_ranges.remove(&index);
                 continue;
@@ -3084,8 +3119,7 @@ impl PoolVolume {
                 }
             }
         }
-        self.range_append_bytes = next_bytes;
-        Ok(())
+        self.range_append_bytes = edit.append_bytes;
     }
 
     /// Bound the current (one path per edited ordinal) publisher, without a
@@ -5262,7 +5296,7 @@ mod tests {
         assert_eq!(held.object_count, before.object_count);
         // A request crossing two chunks must not change its already-dirty prefix on failure.
         assert!(matches!(
-            b.write_blocks(&pool, blocks - 1, &[4; 8192]),
+            b.write_blocks_releasing_owner(&pool, |guard| *guard, blocks - 1, &[4; 8192]),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
         ));
         assert_eq!(

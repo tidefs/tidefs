@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Hold the local volume payload hash in a disposable source copy."""
+"""Hold the local volume payload hash or dirty-map copy in a disposable source copy."""
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
-cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
+copy = sys.argv[2:] == ['copy']
+assert len(sys.argv) == 2 or copy, 'expected SOURCE [copy]'
+if copy:
+    cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
+else:
+    cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
 indent = text[text.rfind('\n', 0, cut) + 1:cut]
 assert 'TIDEFS_QA_VOLUME_PREPARE' not in text
 hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
@@ -27,7 +32,13 @@ hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
     }
 }
 '''
+if copy:
+    start = hook.index('    let suffix = match')
+    end = hook.index('    let named', start)
+    hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
 path.write_text(text[:cut] + hook.replace('\n', '\n' + indent) + text[cut:])
+if copy:
+    sys.exit(0)
 
 # Older sources have no credit queue. Their third block reaches the hash
 # under the owner; on the candidate, first witness the actual queue entry.

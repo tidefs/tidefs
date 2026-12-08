@@ -866,7 +866,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     .ensure_mutation_allowed("write Pool volume blocks")
                     .map_err(map_filesystem_error)?;
                 volume
-                    .write_blocks(owner.pool_runtime(), start_block, payload)
+                    .write_blocks_releasing_owner(
+                        owner, |guard| guard.pool_runtime(), start_block, payload,
+                    )
                     .map_err(map_pool_runtime_error)?;
             }
         }

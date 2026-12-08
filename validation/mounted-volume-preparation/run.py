@@ -75,12 +75,17 @@ def actor(kind, path):
         if kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
-        elif kind != 'file':
+        elif kind not in ('file', 'copy'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
             assert os.write(fd, FILE) == len(FILE)
+        elif kind == 'copy':
+            block_io(fd, 2 * BLOCK, PAYLOAD, write=True)
+            # Observe WRITE completion before readback or submitting FLUSH.
+            print('written', flush=True)
+            block_io(fd, BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -98,6 +103,7 @@ def scenario(cli, work, mode):
     block_read = mode.startswith('block-read-') or mixed_read
     dirty_read = mode == 'block-read-dirty'
     cross = mode.startswith('cross-')
+    copy = mode.startswith('copy-')
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
         pool = 'qavprep' + secrets.token_hex(4)
@@ -260,6 +266,8 @@ def scenario(cli, work, mode):
                 block = start('read-dirty-volume' if dirty_read else 'read-volume', disks['volume'])
             elif cross:
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
+            elif copy:
+                block = start('copy', disks['volume'])
             else:
                 block = start('large' if fallback else 'volume', disks['volume'])
             fuse = start('cold' if cold else 'file', file)
@@ -308,6 +316,9 @@ def scenario(cli, work, mode):
                     assert os.write(gates['.sync'], b'g') == 1
                     done(writer)
                 assert os.write(gates[''], b'g') == 1
+                if copy:
+                    assert select([block.stdout], [], [], 10)[0]
+                    assert block.stdout.readline() == b'written\n'
             else:
                 go(block)
                 go(fuse)
@@ -368,6 +379,7 @@ if __name__ == '__main__':
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'mixed-read-serial', 'mixed-read-overlap',
-                                             'cross-serial', 'cross-overlap', 'cross-guarded'))
+                                             'cross-serial', 'cross-overlap', 'cross-guarded',
+                                             'copy-serial', 'copy-overlap'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

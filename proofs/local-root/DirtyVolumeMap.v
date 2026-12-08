@@ -103,3 +103,14 @@ Proof. unfold admit_preparation. now rewrite Nat.eqb_refl. Qed.
 Theorem later_waiter_cannot_take_released_credit head later :
   head <> later -> admit_preparation head later 1 = None.
 Proof. intro H. apply Nat.eqb_neq in H. unfold admit_preparation. now rewrite H. Qed.
+
+(* Admission has already reserved the complete successor's cost. One
+   exclusive export applies the change and acknowledges only after copying. *)
+Definition stage_volume_write (admitted copied : bool) (old next : nat) :=
+  if admitted && copied then (next, true) else (old, false).
+
+Theorem volume_write_requires_admission_and_copy old next :
+  stage_volume_write false true old next = (old, false) /\
+  stage_volume_write true false old next = (old, false) /\
+  stage_volume_write true true old next = (next, true).
+Proof. repeat split. Qed.
