@@ -272,8 +272,8 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
     if [ "$mode" = handoff ] || [ "$mode" = after-issue-cut ]; then
         consumer read "$socket" "$count" || { cat /holder.log; fail 'successor did not recover exact existing data'; }
         count=$((count+1))
-    fi
-    if [ "$mode" = write ] || [ "$mode" = handoff ] || [ "$mode" = after-issue-cut ]; then
+        consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }
+    elif [ "$mode" = write ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }

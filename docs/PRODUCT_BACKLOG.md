@@ -3675,12 +3675,18 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
-**Taken — session nine (clustered ublk validation only):** after handoff or
-lost issuance, have the successor write and flush only the new block, then
-compare it and the entire predecessor range. Keep the existing timeout and
-prove the successor did not rely on overwriting the old data. At 800
-blocks a diagnostic run timed out during final readback after 801 writes;
-this timeout is distinct from the healthy read EIO.
+The clustered ublk handoff and lost-issuance rows now verify the old
+range, write and flush only the new block, then verify the entire range
+and require a clean return. The switch requires exactly one successor
+write connection. On the installed `8b9e0b456` binary, the 800-block
+lost-issuance run completed within the existing deadline: the successor
+verified all 800 old blocks, wrote one new block and verified all 801.
+The previous runner had timed out during readback after 801 writes. Two
+short rows failed before handoff: one got EIO reading the last-block hole,
+and the other lost its reader device before the geometry check, following
+kernel read errors. Neither failure is cleared by the long run. Console
+archive SHA-256
+`cd60163a8c14f38ed0809ee3534b3a34653813efbd14ee4ad0bf03975c210752`.
 
 A diagnostics-only build completed three 800-block issuance-cut runs and
 failed on the fourth before the cut: the source logged a quorum-control

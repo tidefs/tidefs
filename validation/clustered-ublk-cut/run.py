@@ -230,6 +230,7 @@ class Lab:
         self.dropped_returns = Counter()
         self.write_flows = set()
         self.write_calls = set()
+        self.successor_write_calls = set()
         self.write_cut = None
         self.receipt_flows = set()
         self.receipt_calls = set()
@@ -333,6 +334,12 @@ class Lab:
             if flags & 1 and flow in self.receipt_flows and self.write_cut:
                 self.receipt_calls.add(flow)
 
+    def observe_successor_write(self, slot, dest, tcp):
+        src, dst, _, payload = tcp
+        successor = 8 if self.opts.issue_cut else 7
+        if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
+            self.successor_write_calls.add((dest, src))
+
     def cut_write_reply(self, slot, dest, tcp):
         src, dst, flags, payload = tcp
         if dest == 4 and src == 19202 and (slot, dst) == self.write_cut:
@@ -399,6 +406,8 @@ class Lab:
                             self.traffic[slot, dest] += 1
                             if self.opts.minority_write:
                                 self.observe_write_call(slot, dest, tcp)
+                            if self.opts.issue_cut or self.opts.handoff:
+                                self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
@@ -457,6 +466,22 @@ def minority_write(lab, votes, leader, elected):
     require(lab.has(5, 'CUT-WRITER-BUSY') and len(lab.boot_ids) == lab.opts.guests + 3,
             'reopened majority did not retain the old writer grant')
     print('PASS: direct minority write refused; restarted majority retained the old grant', flush=True)
+
+
+def check_successor(lab, slot, mode, blocks):
+    require(len(lab.successor_write_calls) == 1,
+            f'successor {slot} started {len(lab.successor_write_calls)} write RPCs, expected one')
+    milestones = iter((f'CUT-EXACT read {blocks} ',
+                       f'CUT-EXACT write-one {blocks + 1}',
+                       f'CUT-EXACT read {blocks + 1} ',
+                       f'CUT-HOLDER-DONE {mode}'))
+    next_marker = next(milestones)
+    for line in lab.lines.get(slot, ()):
+        if line.startswith(next_marker) and (next_marker.endswith(' ') or line == next_marker):
+            next_marker = next(milestones, None)
+            if next_marker is None:
+                return
+    raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
 
 
 def run(opts, tmp):
@@ -691,8 +716,7 @@ def run(opts, tmp):
             print('Dropped writer service reply packets:', dict(lab.dropped_issues), flush=True)
             lab.spawn(8, 'after-issue-cut')
             lab.wait('distinct successor write and return', lambda: 8 not in lab.vm, 120, holders=(8,))
-            require(lab.has(8, 'CUT-HOLDER-DONE after-issue-cut') and
-                    lab.has(8, f'CUT-EXACT write {opts.blocks + 1} '), 'no exact successor I/O')
+            check_successor(lab, 8, 'after-issue-cut', opts.blocks)
         elif opts.handoff:
             lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
@@ -702,8 +726,8 @@ def run(opts, tmp):
                      lab.has(source, 'cluster frame source: grant returned at committed index'), 90, holders=(6, 7))
             require(lab.has(6, 'CUT-SINK-DONE'), 'no drain and committed return of the sink')
             lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
-            require(lab.has(7, 'queued writer ticket') and lab.has(7, 'CUT-HOLDER-DONE handoff') and
-                    lab.has(7, f'CUT-EXACT write {opts.blocks + 1} '), 'no queued writer read/write/return')
+            require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
+            check_successor(lab, 7, 'handoff', opts.blocks)
         else:
             lab.wait('successor', lambda: 6 not in lab.vm, 900, holders=(6,))
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, f'CUT-HOLDER-DONE {mode}'),

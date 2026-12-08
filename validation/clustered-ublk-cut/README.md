@@ -148,7 +148,8 @@ not reuse an activation or assume a partitioned holder has returned.
 
 Run the VM gate with `--rxe-root … --handoff` to check writer-initiated recall
 without signaling the source or sink. A fresh seventh VM verifies prior
-bytes, writes, reads back and returns its grant. For the refusal case, use
+bytes, writes and flushes only one new block, then verifies both the old
+range and the new block before returning its grant. For the refusal case, use
 `--rxe-root … --rxe-cut --withdraw`: the immediate writer is refused, then
 a separate writer queues for four seconds and confirms withdrawal while the
 source still retains its grant. No writer device may serve during that wait.
@@ -195,9 +196,10 @@ the writer queues, then closes it and waits for both reader grants to return.
 The private switch lets the writer's authenticated request reach the leader
 but drops the reply on that connection. The test interrupts the waiting
 writer and requires a committed return of the previously issued serial, no
-serving socket or Linux device, and exact readback and a new durable write
-from a distinct writer. No production binary hooks or voter failures are
-used to cut the reply. This does not test loss of an acknowledged write.
+serving socket or Linux device. A distinct writer runs the same single-block
+write and full range check as in orderly handoff. No production binary hooks
+or voter failures are used to cut the reply. This does not test loss of an
+acknowledged write.
 
 Use `--return-cut --blocks 8 --member-mib 192` to lose the first return
 reply from each voter after the original writer drains. The switch leaves

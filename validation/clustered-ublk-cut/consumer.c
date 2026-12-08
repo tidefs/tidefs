@@ -99,14 +99,19 @@ static void check(const char *path, uint64_t block, int write) {
     if (code) { errno = (int)code; fail("request refused", block); }
     if (!write && memcmp(actual, expected, BLOCK)) { errno = EILSEQ; fail("readback differs", block); }
 }
+static void flush(const char *path) {
+    unsigned code = request(path, 3, 0);
+    if (code) { errno = (int)code; fail("flush refused", 0); }
+}
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");
-    int one = !strcmp(argv[1], "read-one");
+    int read_one = !strcmp(argv[1], "read-one");
+    int write_one = !strcmp(argv[1], "write-one");
     int sweep = !strcmp(argv[1], "read-sweep");
     int minority_write = !strcmp(argv[1], "minority-write");
-    if (!fault_read && !one && !sweep && !minority_write &&
+    if (!fault_read && !read_one && !write_one && !sweep && !minority_write &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
@@ -119,9 +124,10 @@ int main(int argc, char **argv) {
         printf("CUT-COLD-REFUSED\nCUT-REFUSED-BLOCK %lu\n", count);
         return 0;
     }
-    if (one) {
-        check(path, FIRST + count - 1, 0);
-        printf("CUT-EXACT read-one %lu\n", count);
+    if (read_one || write_one) {
+        check(path, FIRST + count - 1, write_one);
+        if (write_one) flush(path);
+        printf("CUT-EXACT %s %lu\n", argv[1], count);
         return 0;
     }
     struct timespec start, done;
@@ -131,8 +137,7 @@ int main(int argc, char **argv) {
         if ((i+1) % 128 == 0) { printf("CUT-PROGRESS %s %lu\n", argv[1], i+1); fflush(stdout); }
     }
     if (write) {
-        unsigned code = request(path, 3, 0);
-        if (code) { errno = (int)code; fail("flush refused", 0); }
+        flush(path);
     } else if (!sweep) {
         memset(expected, 0, BLOCK);
         if (request(path, 1, CAPACITY-1) || memcmp(actual, expected, BLOCK)) fail("last block is not a hole", CAPACITY-1);
