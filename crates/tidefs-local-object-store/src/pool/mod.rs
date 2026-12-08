@@ -1901,6 +1901,13 @@ type EncodeBatchParent<'a> = dyn FnMut(usize, &[u64]) -> Vec<u8> + 'a;
 enum BatchParent<'a> {
     Immutable(&'a [PrepublicationParent], &'a mut EncodeBatchParent<'a>),
     Checkpoint(&'a mut RootAppendPlan),
+    SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
+}
+
+struct SharedCheckpoint<'a> {
+    root: RootAppendPlan,
+    encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    write_started: &'a mut bool,
 }
 
 struct PreparedDependencyBatch {
@@ -6939,12 +6946,29 @@ impl Pool {
         receipt: &mut PlacementReceipt,
         predecessor: Option<&PlacementReceipt>,
     ) -> Result<StoredObject> {
+        let encoded = self.prepare_single_raw_checkpoint(receipt, predecessor)?;
+        self.devices[0].begin_prepublication_append_batch();
+        let result = (|| {
+            let (object, birth) = self.append_single_raw_checkpoint(payload, receipt, &encoded)?;
+            self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
+            self.select_single_raw_checkpoint(payload, receipt, &encoded, birth)?;
+            Ok(object)
+        })();
+        self.finish_single_raw_checkpoint_attempt(payload.len(), &result);
+        result
+    }
+
+    fn prepare_single_raw_checkpoint(
+        &self,
+        receipt: &mut PlacementReceipt,
+        predecessor: Option<&PlacementReceipt>,
+    ) -> Result<Vec<u8>> {
         let key = receipt.object_key;
         receipt.targets[0].stored_digest = receipt.payload_digest;
         self.validate_placement_receipt_publication(receipt, ReceiptPublicationDurability::Immediate)?;
         let encoded = receipt.encode()?;
-        // Do not hide a changed or damaged selected receipt by appending a
-        // successor. The absence case must have proved virgin raw genesis.
+        // Never hide a damaged choice by appending a successor. Absence
+        // must independently prove virgin genesis.
         if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != predecessor
             || (predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, &[0]))
         {
@@ -6957,39 +6981,54 @@ impl Pool {
                 reason: "canonical checkpoint has no recoverable predecessor payload",
             })?;
         }
-        self.devices[0].begin_prepublication_append_batch();
-        let result = (|| {
-            let object = self.devices[0].put_prepublication(key, payload)?;
-            let birth = self.devices[0].store_mut().stage_raw_canonical_receipt(&encoded)?;
-            self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
-            if self.devices[0].get(key)?.as_deref() != Some(payload) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "canonical checkpoint did not persist the exact prepared root",
-                });
-            }
-            #[cfg(test)]
-            if std::mem::take(&mut self.fail_placement_receipt_verification_once) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "test fault: placement receipt verification failed",
-                });
-            }
-            // This also reads the exact prepared receipt birth and its
-            // parent, before touching either copy of the active selector.
-            self.select_canonical_roster_receipt(&[0], receipt, &encoded, &[(0, birth)])?;
-            Ok(object)
-        })();
+        Ok(encoded)
+    }
+
+    fn append_single_raw_checkpoint(
+        &mut self,
+        payload: &[u8],
+        receipt: &PlacementReceipt,
+        encoded: &[u8],
+    ) -> Result<(StoredObject, u64)> {
+        let object = self.devices[0].put_prepublication(receipt.object_key, payload)?;
+        let birth = self.devices[0].store_mut().stage_raw_canonical_receipt(encoded)?;
+        Ok((object, birth))
+    }
+
+    fn select_single_raw_checkpoint(
+        &mut self,
+        payload: &[u8],
+        receipt: &PlacementReceipt,
+        encoded: &[u8],
+        birth: u64,
+    ) -> Result<()> {
+        if self.devices[0].get(receipt.object_key)?.as_deref() != Some(payload) {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical checkpoint did not persist the exact prepared root",
+            });
+        }
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_placement_receipt_verification_once) {
+            return Err(StoreError::InvalidOptions {
+                reason: "test fault: placement receipt verification failed",
+            });
+        }
+        // Read the exact prepared receipt birth and parent before changing
+        // either selector copy.
+        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)])
+    }
+
+    fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, result: &Result<StoredObject>) {
         self.devices[0].store_mut().clear_prepublication_batch_readback();
-        self.record_device_write_result(0, payload.len(), &result);
+        self.record_device_write_result(0, len, result);
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
         if result.is_err() {
-            // An error may leave a partly installed append, or may have
-            // reached a selector. No rollback append is needed or allowed.
-            // The old exact selected birth remains available until selection.
+            // No rollback append: the old selected birth remains available
+            // until selection. A partly installed attempt requires a reopen.
             self.canonical_root_selection_uncertain = true;
             self.raw_store_mutation_allowed.store(false, Ordering::Release);
         }
-        result
     }
 
     // A cold import can select an older receipted root while a newer,
@@ -8516,12 +8555,14 @@ impl Pool {
             self.ensure_receipt_generation_authority_converged()?;
         }
         let mut newly_staged = BTreeSet::new();
-        let checkpoint = match parent {
-            Some(BatchParent::Checkpoint(plan)) => Some(plan),
-            _ => None,
+        let (checkpoint, mut shared) = match parent {
+            Some(BatchParent::Checkpoint(plan)) => (Some(plan), None),
+            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared)),
+            _ => (None, None),
         };
         let publishing_root = checkpoint.is_some();
-        if !absent.is_empty() || publishing_root {
+        let mut shared_root = None;
+        if !absent.is_empty() || publishing_root || shared.is_some() {
             let count = absent
                 .len()
                 .checked_add(usize::from(publishing_root))
@@ -8560,6 +8601,18 @@ impl Pool {
                 planned.push((key, payload, checksum, placement));
             }
             self.reserve_placement_receipt_generations(count)?;
+            let first_birth = if let Some(shared) = shared.as_mut() {
+                // The shared entry point already required reserved generations,
+                // a clean writer and a complete singleton roster. No operation
+                // in the following append is allowed to perform a separate sync.
+                let start = self.devices[0].store().raw_member_next_record().ok_or(
+                    StoreError::InvalidOptions { reason: "shared checkpoint lost its raw member frontier" },
+                )?;
+                *shared.write_started = true;
+                Some(start)
+            } else {
+                None
+            };
             for &idx in &authority_indices {
                 self.devices[idx].begin_prepublication_append_batch();
             }
@@ -8590,21 +8643,60 @@ impl Pool {
                 }
             }
 
-            let mut tail_error = None;
-            for &idx in &authority_indices {
-                if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
-                    tail_error.get_or_insert(error);
+            if let Some(shared) = shared {
+                if let Some(error) = stage_error {
+                    return Err(error);
                 }
-            }
-            if let Some(error) = stage_error.or(tail_error) {
-                return match self.sync_prepublication_batch(&authority_indices) {
-                    Ok(()) => Err(error),
-                    Err(sync_error) => Err(sync_error),
-                };
+                let first = first_birth.expect("shared begin captures its raw frontier");
+                let required = first.checked_add(
+                    (newly_staged.len() as u64).checked_mul(2).ok_or(StoreError::NoSpace)?,
+                ).ok_or(StoreError::NoSpace)?;
+                let frontiers = self.raw_member_next_records();
+                if frontiers.get(&self.device_guid_for_index(0)) != Some(&required) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "canonical checkpoint dependencies changed their planned frontier",
+                    });
+                }
+                let bytes = (shared.encode)(frontiers);
+                if bytes.len() != shared.root.len {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "encoded canonical root size differs from its append plan",
+                    });
+                }
+                self.check_write_admission(class, bytes.len() as u64)?;
+                let mut receipt = shared.root.placement.take().ok_or(StoreError::InvalidOptions {
+                    reason: "shared checkpoint lost its reserved placement",
+                })?;
+                receipt.generation = self.allocate_placement_receipt_generation()?;
+                receipt.payload_digest = digest32(&bytes);
+                let encoded = self.prepare_single_raw_checkpoint(&mut receipt, shared.root.predecessor.as_ref())?;
+                let (object, birth) = self.append_single_raw_checkpoint(&bytes, &receipt, &encoded)?;
+                let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
+                if object.sequence != required || required.checked_add(1) != Some(birth) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "canonical checkpoint and receipt did not follow their required frontier",
+                    });
+                }
+                self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
+                self.devices[0].store_mut().verify_raw_checkpoint_prefix(first, end)?;
+                shared_root = Some((bytes, receipt, encoded, birth, object));
+            } else {
+                let mut tail_error = None;
+                for &idx in &authority_indices {
+                    if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
+                        tail_error.get_or_insert(error);
+                    }
+                }
+                if let Some(error) = stage_error.or(tail_error) {
+                    return match self.sync_prepublication_batch(&authority_indices) {
+                        Ok(()) => Err(error),
+                        Err(sync_error) => Err(sync_error),
+                    };
+                }
             }
         }
 
-        if !newly_staged.is_empty() {
+        if !newly_staged.is_empty() && shared_root.is_none() {
             self.sync_prepublication_batch(&authority_indices)?;
             let mut readback_error = None;
             for &idx in &authority_indices {
@@ -8677,7 +8769,12 @@ impl Pool {
             }
         }
         let placements = readback_result?;
-        let direct_member_frontier = if !newly_staged.is_empty() && authority_indices == [0] {
+        let direct_member_frontier = if let Some((bytes, receipt, encoded, birth, object)) = shared_root {
+            let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth).map(|()| object);
+            self.finish_single_raw_checkpoint_attempt(bytes.len(), &result);
+            result?;
+            None
+        } else if !newly_staged.is_empty() && authority_indices == [0] {
             self.direct_raw_dependency_frontier()
         } else {
             None
@@ -8920,6 +9017,81 @@ impl Pool {
             ReceiptPublicationDurability::Immediate,
         )?;
         Ok(())
+    }
+
+    /// Try a single append and prepare barrier for ordinary immutable Data
+    /// dependencies plus the canonical checkpoint. `false` is an unmoved
+    /// fallback, not an I/O failure. Dependencies are subject to the normal
+    /// Data allowance; only the separately planned checkpoint can use its
+    /// own reservation. An attempted failure fences both raw and Pool writes.
+    pub fn try_put_canonical_root_with_shared_dependencies(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        write_started: &mut bool,
+        mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<bool> {
+        // Bound both the positioned append and its post-barrier readback,
+        // including framing and ordinary placement receipts. Larger requests
+        // must not force a new split or change ordinary write admission.
+        const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
+        let key = Self::canonical_root_key();
+        if entries.is_empty() || !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            // A configured logical watermark can require two independent
+            // admission observations. Leave that policy on the serial path.
+            || self.properties.low_watermark_bytes != 0
+            || self.devices[0].status().state != DeviceState::Online
+            || self.next_placement_receipt_generation == 0
+            || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
+                .is_none_or(|last| last == u64::MAX || last > self.reserved_placement_receipt_generation_through)
+        {
+            return Ok(false);
+        }
+        if entries.iter().any(|(dependency, _)| *dependency == key) {
+            return Err(StoreError::InvalidOptions {
+                reason: "invalid canonical root key in root append plan",
+            });
+        }
+        let store = self.devices[0].store();
+        let receipt = self.placement_receipt_record_bytes()?;
+        let dependency_bound = entries.iter().fold(0u64, |sum, (_, bytes)| {
+            sum.saturating_add(store.payload_append_cost(bytes.len() as u64)).saturating_add(receipt)
+        });
+        let root_bound = store.payload_append_cost(len as u64).saturating_add(receipt);
+        let bound = dependency_bound.saturating_add(root_bound);
+        if bound > MAX_SHARED_PREPARE_BYTES || !store.can_share_raw_checkpoint_prefix(bound) {
+            return Ok(false);
+        }
+        // Place the root against the space left after the largest possible
+        // dependency prefix. The ordinary batch still does its own exact
+        // absent-key plan under ordinary Data credit and checks the watermark.
+        let (_, free) = store.pool_member_append_capacity().expect("direct raw append capacity");
+        let mut credit = BTreeMap::from([(0, free - dependency_bound - receipt)]);
+        let mut root = RootAppendPlan { key, len, predecessor: None, placement: None };
+        match self.reserve_root_append(&mut root, &[0], &mut credit) {
+            Ok(()) => {}
+            Err(StoreError::NoSpace) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, &[0]) {
+            return Ok(false);
+        }
+        let placement = root.placement.as_ref().expect("successful root planning");
+        if placement.targets.len() != 1 || self.resolve_receipt_target(&placement.targets[0]) != Some(0) {
+            return Ok(false);
+        }
+        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started };
+        let result = self.put_prepublication_batch_and_dependent(
+            IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
+        );
+        if result.is_err() && *write_started {
+            self.devices[0].store_mut().clear_prepublication_batch_readback();
+            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+        }
+        result.map(|_| true)
     }
 
     /// Durably publish one immutable filesystem-metadata transaction batch.
