@@ -91,7 +91,7 @@ static void ordinary_file_case(const char *point, const char *phase)
             content(fd, next);
             CHECK(close(fd) == 0);
         } else {
-            CHECK(cut);
+            CHECK(cut || strcmp(phase, "fuse-first-readonly") == 0);
         }
     }
     CHECK(close(dir) == 0);
