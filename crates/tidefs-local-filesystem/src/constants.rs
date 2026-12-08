@@ -32,6 +32,11 @@ pub const DEFAULT_FILESYSTEM_CONTENT_CHUNK_SIZE: u32 = 131_072;
 
 static CONTENT_CHUNK_SIZE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
+/// Returns true if `chunk_size` is a power of two in [512, 1048576].
+pub(crate) fn is_valid_content_chunk_size(chunk_size: u32) -> bool {
+    (512..=1_048_576).contains(&chunk_size) && chunk_size.is_power_of_two()
+}
+
 /// Returns the current content chunk size.
 ///
 /// On first call reads `TIDEFS_CONTENT_CHUNK_SIZE` from the environment.
@@ -40,7 +45,7 @@ pub fn content_chunk_size() -> u32 {
     *CONTENT_CHUNK_SIZE.get_or_init(|| {
         if let Ok(val) = std::env::var("TIDEFS_CONTENT_CHUNK_SIZE") {
             if let Ok(parsed) = val.parse::<u32>() {
-                if (512..=1_048_576).contains(&parsed) && parsed % 512 == 0 {
+                if is_valid_content_chunk_size(parsed) {
                     return parsed;
                 }
             }

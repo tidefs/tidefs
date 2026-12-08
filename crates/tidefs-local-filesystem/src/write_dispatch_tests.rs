@@ -105,7 +105,7 @@ proptest! {
     #[test]
     fn proptest_chunk_count_covers_file_size(size in arb_file_size()) {
         let chunk_sz = content_chunk_size() as u64;
-        let count = content_chunk_count(size).expect("chunk count for valid size");
+        let count = content_chunk_count(content_chunk_size(), size).expect("chunk count for valid size");
         if size == 0 {
             prop_assert_eq!(count, 0, "zero-size file must have zero chunks");
         } else {
@@ -126,10 +126,10 @@ proptest! {
         if size == 0 {
             return Ok(());
         }
-        let count = content_chunk_count(size).expect("chunk count");
+        let count = content_chunk_count(content_chunk_size(), size).expect("chunk count");
         let mut total_len: u64 = 0;
         for i in 0..count {
-            let len = content_chunk_len(size, i)
+            let len = content_chunk_len(content_chunk_size(), size, i)
                 .expect("chunk len for valid index") as u64;
             prop_assert!(len > 0, "every chunk must have positive length");
             prop_assert!(len <= chunk_sz, "chunk length must not exceed chunk size");
@@ -146,17 +146,17 @@ proptest! {
         if size == 0 {
             return Ok(());
         }
-        let count = content_chunk_count(size).expect("chunk count");
-        prop_assert_eq!(content_chunk_start(0).expect("chunk_start 0"), 0);
+        let count = content_chunk_count(content_chunk_size(), size).expect("chunk count");
+        prop_assert_eq!(content_chunk_start(content_chunk_size(), 0).expect("chunk_start 0"), 0);
         for i in 0..count {
-            let start = content_chunk_start(i).expect("chunk_start");
+            let start = content_chunk_start(content_chunk_size(), i).expect("chunk_start");
             prop_assert_eq!(start, i * chunk_sz,
                 "chunk_start must equal i * chunk_size");
         }
         let beyond = count;
-        let start_beyond = content_chunk_start(beyond).expect("chunk_start beyond");
+        let start_beyond = content_chunk_start(content_chunk_size(), beyond).expect("chunk_start beyond");
         prop_assert_eq!(start_beyond, beyond * chunk_sz);
-        let result = content_chunk_len(size, beyond);
+        let result = content_chunk_len(content_chunk_size(), size, beyond);
         prop_assert!(result.is_err(), "chunk_len beyond count must fail");
     }
 }
@@ -197,7 +197,7 @@ proptest! {
             prop_assert_eq!(manifest.file_size, expected.len() as u64);
             prop_assert_eq!(manifest.chunk_size, content_chunk_size());
 
-            let expected_chunks = content_chunk_count(expected.len() as u64)
+            let expected_chunks = content_chunk_count(content_chunk_size(), expected.len() as u64)
                 .expect("chunk count") as usize;
             prop_assert!(
                 manifest.chunks.len() <= expected_chunks,
@@ -584,6 +584,7 @@ proptest! {
 
         let prev = chunk.clone();
         let _ = overlay_chunk_bytes(
+            content_chunk_size(),
             chunk_index, abs_offset, &overlay_data, &mut chunk,
         );
 
@@ -614,13 +615,13 @@ proptest! {
 fn write_dispatch_chunk_count_edge_cases() {
     let chunk_sz = content_chunk_size() as u64;
 
-    assert_eq!(content_chunk_count(0).unwrap(), 0);
-    assert_eq!(content_chunk_count(1).unwrap(), 1);
-    assert_eq!(content_chunk_count(chunk_sz).unwrap(), 1);
-    assert_eq!(content_chunk_count(chunk_sz + 1).unwrap(), 2);
-    assert_eq!(content_chunk_count(chunk_sz * 3).unwrap(), 3);
-    assert_eq!(content_chunk_count(chunk_sz * 3 - 1).unwrap(), 3);
-    assert_eq!(content_chunk_count(chunk_sz * 3 + 1).unwrap(), 4);
+    assert_eq!(content_chunk_count(content_chunk_size(), 0).unwrap(), 0);
+    assert_eq!(content_chunk_count(content_chunk_size(), 1).unwrap(), 1);
+    assert_eq!(content_chunk_count(content_chunk_size(), chunk_sz).unwrap(), 1);
+    assert_eq!(content_chunk_count(content_chunk_size(), chunk_sz + 1).unwrap(), 2);
+    assert_eq!(content_chunk_count(content_chunk_size(), chunk_sz * 3).unwrap(), 3);
+    assert_eq!(content_chunk_count(content_chunk_size(), chunk_sz * 3 - 1).unwrap(), 3);
+    assert_eq!(content_chunk_count(content_chunk_size(), chunk_sz * 3 + 1).unwrap(), 4);
 }
 
 #[test]
@@ -628,15 +629,15 @@ fn write_dispatch_chunk_len_edge_cases() {
     let chunk_sz = content_chunk_size() as u64;
     let size = chunk_sz * 3;
 
-    assert_eq!(content_chunk_len(size, 0).unwrap() as u64, chunk_sz);
-    assert_eq!(content_chunk_len(size, 1).unwrap() as u64, chunk_sz);
-    assert_eq!(content_chunk_len(size, 2).unwrap() as u64, chunk_sz);
+    assert_eq!(content_chunk_len(content_chunk_size(), size, 0).unwrap() as u64, chunk_sz);
+    assert_eq!(content_chunk_len(content_chunk_size(), size, 1).unwrap() as u64, chunk_sz);
+    assert_eq!(content_chunk_len(content_chunk_size(), size, 2).unwrap() as u64, chunk_sz);
 
     let partial = chunk_sz * 3 + 128;
-    assert_eq!(content_chunk_len(partial, 0).unwrap() as u64, chunk_sz);
-    assert_eq!(content_chunk_len(partial, 1).unwrap() as u64, chunk_sz);
-    assert_eq!(content_chunk_len(partial, 2).unwrap() as u64, chunk_sz);
-    assert_eq!(content_chunk_len(partial, 3).unwrap() as u64, 128);
+    assert_eq!(content_chunk_len(content_chunk_size(), partial, 0).unwrap() as u64, chunk_sz);
+    assert_eq!(content_chunk_len(content_chunk_size(), partial, 1).unwrap() as u64, chunk_sz);
+    assert_eq!(content_chunk_len(content_chunk_size(), partial, 2).unwrap() as u64, chunk_sz);
+    assert_eq!(content_chunk_len(content_chunk_size(), partial, 3).unwrap() as u64, 128);
 }
 
 #[test]
@@ -1296,7 +1297,7 @@ fn writeback_batch_keeps_dirty_pieces_minimal() {
     assert_eq!(patches[2].bytes, third);
 
     assert_eq!(
-        dirty_patch_batch_allocation_bytes(chunk * 2, &patches)
+        dirty_patch_batch_allocation_bytes(content_chunk_size(), chunk * 2, &patches)
             .expect("dirty patch batch accounting"),
         chunk * 2,
         "two dirty pieces in the first chunk must still account one rewritten chunk"
@@ -2081,7 +2082,7 @@ fn physical_claim_tracks_immutable_chunks_and_shrink_not_write_calls() {
     let grain = u64::from(content_chunk_size());
     fs.truncate_file("/active", 3 * grain).unwrap();
     fs.fsync_all().unwrap();
-    let claim = |fs: &LocalFileSystem| fs.buffered_space.get(&id).map_or(0, |c| c.reserved_bytes());
+    let claim = |fs: &LocalFileSystem| fs.buffered_space.get(&id).map_or(0, |c| c.claim.reserved_bytes());
     let available = |fs: &LocalFileSystem| fs.store.physical_capacity().unwrap().available_bytes;
     let initial = available(&fs);
     fs.write_file("/active", 0, &[1; 4096]).unwrap();

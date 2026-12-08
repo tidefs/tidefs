@@ -1066,6 +1066,7 @@ struct CoalescedBufferedWritePatch<'a> {
 }
 
 fn dirty_patch_batch_allocation_bytes(
+    grain: u32,
     new_size: u64,
     patches: &[CoalescedBufferedWritePatch<'_>],
 ) -> Result<u64> {
@@ -1076,7 +1077,7 @@ fn dirty_patch_batch_allocation_bytes(
     let mut touched_chunks = BTreeSet::new();
     for patch in patches {
         let Some((first_chunk, last_chunk)) =
-            overlay_chunk_index_bounds(new_size, patch.offset, patch.bytes.len())?
+            overlay_chunk_index_bounds(grain, new_size, patch.offset, patch.bytes.len())?
         else {
             continue;
         };
@@ -1087,7 +1088,7 @@ fn dirty_patch_batch_allocation_bytes(
 
     let mut total = 0_u64;
     for chunk_index in touched_chunks {
-        let chunk_len = u64::from(content_chunk_len(new_size, chunk_index)?);
+        let chunk_len = u64::from(content_chunk_len(grain, new_size, chunk_index)?);
         total = total
             .checked_add(crate::allocation::allocation_grains_for_len(chunk_len)?)
             .ok_or(FileSystemError::SizeOverflow {
@@ -2200,7 +2201,7 @@ pub struct FilesystemDatasetEngine {
     /// disconnected ranges add dirty-operation debt without another slot.
     /// Permits are released when dirty_set is cleared after a successful SYNC.
     pending_permits: BTreeMap<InodeId, LocalAdmissionPermit>,
-    buffered_space: BTreeMap<InodeId, tidefs_pool_runtime::PayloadClaim>,
+    buffered_space: BTreeMap<InodeId, write_buffer_space::BufferedClaim>,
     /// Centralised dirty-state tracker for the writeback layer (§4 of #1190).
     /// Accounts data bytes, metadata ops, inode/dir dirty sets, and catalog
     /// dirty flag.  Read by commit_group auto-sync triggers; cleared on successful SYNC.
@@ -8741,7 +8742,7 @@ impl PoolDatasetOwner {
                     }
                 })?;
                 let Some((first_chunk, last_chunk)) =
-                    overlay_chunk_index_bounds(record.size, offset, len)?
+                    overlay_chunk_index_bounds(manifest.chunk_size, record.size, offset, len)?
                 else {
                     return Ok(false);
                 };
@@ -8803,7 +8804,7 @@ impl PoolDatasetOwner {
                     let len = usize::try_from(length)
                         .map_err(|_| FileSystemError::SizeOverflow { requested: length })?;
                     let Some((first_chunk, last_chunk)) =
-                        overlay_chunk_index_bounds(size, offset, len)?
+                        overlay_chunk_index_bounds(manifest.chunk_size, size, offset, len)?
                     else {
                         continue;
                     };
@@ -8896,7 +8897,7 @@ impl PoolDatasetOwner {
                     if chunk_ref.is_hole() {
                         continue;
                     }
-                    let offset = content_chunk_start(chunk_ref.chunk_index)?;
+                    let offset = content_chunk_start(manifest.chunk_size, chunk_ref.chunk_index)?;
                     let len = u64::from(chunk_ref.len);
                     if len > 0 {
                         let _ = self
@@ -10864,7 +10865,7 @@ impl PoolDatasetOwner {
         let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
         #[cfg(feature = "policy-observation")]
         let allocation_bytes = allocation_bytes(&planned_entries)?;
-        let dirty_allocation_bytes = dirty_patch_batch_allocation_bytes(new_size, patches)?;
+        let dirty_allocation_bytes = dirty_patch_batch_allocation_bytes(old_layout.write_chunk_size(), new_size, patches)?;
         #[cfg(feature = "policy-observation")]
         let new_blocks = allocation_bytes / content_chunk_size() as u64;
         let patch_ranges = self.coalesced_patch_ranges(patches)?;
@@ -11231,7 +11232,9 @@ impl PoolDatasetOwner {
         for &inode_id in &inodes[..selected] {
             let base = &self.filesystem.buffered_write_base_records[&inode_id];
             let old = self.read_committed_content_layout(inode_id, base)?;
-            if !matches!(&old, ContentLayout::Chunked(manifest) if manifest.chunks.is_empty()) {
+            if !matches!(&old, ContentLayout::Chunked(manifest)
+                if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size())
+            {
                 // Preserve the ordinary behavior for legacy or unexpected
                 // empty layouts rather than synthesizing a different base.
                 return Ok(0);
@@ -11391,7 +11394,7 @@ impl PoolDatasetOwner {
             if chunk_ref.is_hole() {
                 continue;
             }
-            let chunk_start = content_chunk_start(chunk_ref.chunk_index)?;
+            let chunk_start = content_chunk_start(manifest.chunk_size, chunk_ref.chunk_index)?;
             let chunk_end = chunk_start
                 .checked_add(u64::from(chunk_ref.len))
                 .ok_or(FileSystemError::SizeOverflow {
@@ -11459,7 +11462,7 @@ impl PoolDatasetOwner {
             return Ok(false);
         };
         let Some((first_chunk, last_chunk)) =
-            overlay_chunk_index_bounds(committed.size, offset, committed_write_len)?
+            overlay_chunk_index_bounds(manifest.chunk_size, committed.size, offset, committed_write_len)?
         else {
             return Ok(false);
         };
@@ -12176,7 +12179,7 @@ impl PoolDatasetOwner {
         let previous_claim = self
             .buffered_space
             .get(&inode_id)
-            .map_or(0, |c| c.reserved_bytes());
+            .map(|c| (c.claim.reserved_bytes(), c.grain));
         let admitted = self.reserve_buffered_write(inode_id, offset, end, new_size, &committed_record);
         // Acquire a write-admission permit before dirty bytes enter
         // any tracked buffer.  The permit conserves dirty-byte and
@@ -15550,7 +15553,7 @@ impl PoolDatasetOwner {
         #[cfg(feature = "policy-observation")]
         let allocation_bytes = allocation_bytes(&planned_entries)?;
         let dirty_allocation_bytes =
-            dirty_overlay_allocation_bytes(new_size, overlay_offset, overlay_bytes)?;
+            dirty_overlay_allocation_bytes(old_layout.write_chunk_size(), new_size, overlay_offset, overlay_bytes)?;
         #[cfg(feature = "policy-observation")]
         let new_blocks = allocation_bytes / content_chunk_size() as u64;
         let replaced_data_bytes = if overlay_bytes.is_empty() {
@@ -19164,7 +19167,7 @@ mod mutation_reopen_fence_tests {
             fs.write_file(path, 0, bytes).unwrap();
         }
         let ids = [first.inode_id, second.inode_id];
-        let claim_sizes = ids.map(|id| fs.buffered_space[&id].reserved_bytes());
+        let claim_sizes = ids.map(|id| fs.buffered_space[&id].claim.reserved_bytes());
         assert!(claim_sizes.iter().all(|&bytes| bytes > 0));
         let root_before = fs.selected_committed_root_summary().unwrap();
         fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
@@ -19175,7 +19178,7 @@ mod mutation_reopen_fence_tests {
         assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
         assert!(ids.iter().all(|id| fs.write_buffers.contains_key(id)
             && fs.buffered_write_base_records.contains_key(id)));
-        assert_eq!(ids.map(|id| fs.buffered_space[&id].reserved_bytes()), claim_sizes);
+        assert_eq!(ids.map(|id| fs.buffered_space[&id].claim.reserved_bytes()), claim_sizes);
         for (path, bytes) in ["/first", "/second"].into_iter().zip(expected) {
             assert_eq!(fs.read_file(path).unwrap(), bytes);
         }

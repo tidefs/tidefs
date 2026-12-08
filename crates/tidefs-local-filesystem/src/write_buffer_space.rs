@@ -3,6 +3,13 @@
 //! and dirty-memory permits do not pay for copy-on-write publication.
 use super::*;
 
+#[derive(Debug)]
+pub(super) struct BufferedClaim {
+    // Dirty ranges are priced and sealed in their predecessor's coordinates.
+    pub(super) grain: u32,
+    pub(super) claim: tidefs_pool_runtime::PayloadClaim,
+}
+
 impl PoolDatasetOwner {
     fn buffered_chunk_cost(&self, len: u64) -> Result<u64> {
         // Both costs are in logical Pool append units. A new sparse entry
@@ -61,8 +68,8 @@ impl PoolDatasetOwner {
         base: u64,
         size: u64,
         write: Option<(u64, u64)>,
+        grain: u64,
     ) -> Option<(u64, u64)> {
-        let grain = u64::from(content_chunk_size());
         let shorter = base.min(size);
         if base == size || shorter % grain == 0 {
             return None;
@@ -108,7 +115,7 @@ impl PoolDatasetOwner {
         }
     }
 
-    fn change_buffered_claim(&mut self, id: InodeId, next: u64) -> Result<()> {
+    fn change_buffered_claim(&mut self, id: InodeId, next: u64, grain: u32) -> Result<()> {
         if next == 0 {
             self.filesystem.buffered_space.remove(&id);
             return Ok(());
@@ -117,7 +124,9 @@ impl PoolDatasetOwner {
             .filesystem
             .buffered_space
             .entry(id)
-            .or_insert_with(|| self.store.payload_claim());
+            .or_insert_with(|| BufferedClaim { claim: self.store.payload_claim(), grain });
+        debug_assert_eq!(claim.grain, grain);
+        let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
         let result = claim.replace(&self.store, next, next.saturating_sub(old));
         if result.is_err() && old == 0 {
@@ -136,23 +145,31 @@ impl PoolDatasetOwner {
         size: u64,
         base: &InodeRecord,
     ) -> Result<()> {
-        let grain = u64::from(content_chunk_size());
+        let held = self.filesystem.buffered_space.get(&id);
+        let mut layout = None;
+        let (mut next, chunk_size) = if let Some(held) = held {
+            (held.claim.reserved_bytes(), held.grain)
+        } else {
+            let base_layout = self.read_committed_content_layout(id, base)?;
+            let chunk_size = base_layout.write_chunk_size();
+            layout = Some(base_layout);
+            (0, chunk_size)
+        };
+        let grain = u64::from(chunk_size);
         let old_size = self.inode(id)?.size;
         let buffer = self.filesystem.write_buffers.get(&id);
-        let mut next = self
-            .filesystem
-            .buffered_space
-            .get(&id)
-            .map_or(0, |c| c.reserved_bytes());
         let before = if next == 0 {
             None
         } else {
-            self.uncovered_tail(id, base.size, old_size, None)
+            self.uncovered_tail(id, base.size, old_size, None, grain)
         };
-        let after = self.uncovered_tail(id, base.size, size, Some((offset, end)));
+        let after = self.uncovered_tail(id, base.size, size, Some((offset, end)), grain);
         // Healthy steady writes away from the boundary need no layout read.
         if next == 0 || before != after {
-            let layout = self.read_committed_content_layout(id, base)?;
+            let layout = match layout {
+                Some(layout) => layout,
+                None => self.read_committed_content_layout(id, base)?,
+            };
             if next == 0 {
                 next = self.buffered_base_cost(&layout)?;
             }
@@ -193,22 +210,26 @@ impl PoolDatasetOwner {
         for chunk in offset / grain..=(end - 1) / grain {
             add(chunk)?;
         }
-        self.change_buffered_claim(id, next)
+        self.change_buffered_claim(id, next, chunk_size)
     }
 
-    pub(super) fn restore_buffered_claim(&mut self, id: InodeId, bytes: u64) {
-        if self.change_buffered_claim(id, bytes).is_err() {
+    pub(super) fn restore_buffered_claim(&mut self, id: InodeId, previous: Option<(u64, u32)>) {
+        let (bytes, grain) = previous.unwrap_or((0, 0));
+        if self.change_buffered_claim(id, bytes, grain).is_err() {
             self.filesystem.mutation_requires_reopen = true;
         }
     }
 
     // Non-growth operations (truncate/punch/rollback) may split or remove
     // several ranges. Reconstruct coverage from the authoritative buffer.
-    pub(super) fn buffered_cost_at_size(&self, id: InodeId, size: u64) -> Result<u64> {
+    fn buffered_cost_at_size(&self, id: InodeId, size: u64) -> Result<(u64, u32)> {
         let Some(buffer) = self.filesystem.write_buffers.get(&id) else {
-            return Ok(0);
+            return Ok((0, 0));
         };
-        let grain = u64::from(content_chunk_size());
+        let base = self.committed_inode_record(id)?;
+        let layout = self.read_committed_content_layout(id, &base)?;
+        let chunk_size = layout.write_chunk_size();
+        let grain = u64::from(chunk_size);
         let mut end_chunk = 0;
         let mut total = 0u64;
         for (off, bytes) in buffer.segments() {
@@ -240,23 +261,22 @@ impl PoolDatasetOwner {
                 .buffered_write_base_records
                 .contains_key(&id)
         {
-            return Ok(0);
+            return Ok((0, chunk_size));
         }
-        let base = self.committed_inode_record(id)?;
-        let layout = self.read_committed_content_layout(id, &base)?;
         let tail =
-            self.retained_tail_cost(&layout, self.uncovered_tail(id, base.size, size, None))?;
+            self.retained_tail_cost(&layout, self.uncovered_tail(id, base.size, size, None, grain))?;
         total
             .checked_add(self.buffered_base_cost(&layout)?)
             .and_then(|n| n.checked_add(tail))
+            .map(|bytes| (bytes, chunk_size))
             .ok_or(FileSystemError::SizeOverflow {
                 requested: u64::MAX,
             })
     }
 
     pub(super) fn resize_buffered_epoch(&mut self, id: InodeId, size: u64) -> Result<()> {
-        let next = self.buffered_cost_at_size(id, size)?;
-        self.change_buffered_claim(id, next)
+        let (next, grain) = self.buffered_cost_at_size(id, size)?;
+        self.change_buffered_claim(id, next, grain)
     }
 
     pub(super) fn reconcile_buffered_claim(&mut self, id: InodeId) {

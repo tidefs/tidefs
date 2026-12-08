@@ -1957,7 +1957,7 @@ fn received_content_candidate_keys(
 
             if inode.size > 0 {
                 candidates.insert(content_key);
-                for chunk_index in 0..content_chunk_count(inode.size)? {
+                for chunk_index in 0..content_chunk_count(crate::constants::content_chunk_size(), inode.size)? {
                     candidates.insert(content_chunk_object_key_for_version(
                         inode.inode_id,
                         inode.data_version,

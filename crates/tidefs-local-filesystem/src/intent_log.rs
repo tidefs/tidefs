@@ -2241,7 +2241,7 @@ fn replay_entry_in_keyspace(
             let tick = next_generation_after(state.generation);
             record.data_version = tick;
             let chunk_size = content_chunk_size() as usize;
-            let chunk_count = content_chunk_count(new_size).unwrap_or(0);
+            let chunk_count = content_chunk_count(content_chunk_size(), new_size).unwrap_or(0);
             let mut manifest = ContentManifestObject {
                 inode_id: *inode_id,
                 data_version: tick,
@@ -2583,7 +2583,7 @@ impl ReplayBatcher {
             let tick = next_generation_after(state.generation);
             record.data_version = tick;
             let chunk_size = content_chunk_size() as usize;
-            let chunk_count = content_chunk_count(new_size).unwrap_or(0);
+            let chunk_count = content_chunk_count(content_chunk_size(), new_size).unwrap_or(0);
             let mut manifest = ContentManifestObject {
                 inode_id,
                 data_version: tick,
@@ -2729,7 +2729,7 @@ impl ReplayBatcher {
                     all_keys_absent = false;
                     break;
                 }
-                for chunk_index in 0..crate::content::content_chunk_count(new_size)? {
+                for chunk_index in 0..crate::content::content_chunk_count(crate::constants::content_chunk_size(), new_size)? {
                     let chunk_key = content_chunk_object_key_for_version(
                         inode_id,
                         target_data_version,

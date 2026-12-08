@@ -346,7 +346,7 @@ proptest! {
             prop_assert!(manifest.chunks.is_empty(),
                 "zero-length file must have no chunks, got {}", manifest.chunks.len());
         } else {
-            let expected_chunk_count = content_chunk_count(record.size)
+            let expected_chunk_count = content_chunk_count(content_chunk_size(), record.size)
                 .expect("chunk count for valid size") as usize;
             prop_assert_eq!(manifest.chunks.len(), expected_chunk_count,
                 "chunk count mismatch for size {}", record.size);

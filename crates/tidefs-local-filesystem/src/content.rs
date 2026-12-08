@@ -1180,6 +1180,16 @@ pub(crate) fn decode_content_layout(bytes: &[u8]) -> Result<ContentLayout> {
     }
 }
 
+impl ContentLayout {
+    // Existing chunk indices name positions in this file, not in the current mount.
+    pub(crate) fn write_chunk_size(&self) -> u32 {
+        match self {
+            Self::Chunked(manifest) => manifest.chunk_size,
+            Self::Inline(_) => content_chunk_size(),
+        }
+    }
+}
+
 pub(crate) fn validate_content_layout(
     inode_id: InodeId,
     record: &InodeRecord,
@@ -1235,9 +1245,6 @@ pub(crate) fn validate_content_manifest(
         return Err(FileSystemError::CorruptState {
             reason: "content manifest chunk size is invalid (must be power of two, 512..1048576)",
         });
-    }
-    if manifest.chunk_size != FILESYSTEM_CONTENT_CHUNK_SIZE as u32 {
-        // Non-default chunk size: accept but note for future compatibility
     }
     let expected_chunks = if record.size == 0 {
         0
@@ -1921,17 +1928,17 @@ fn write_same_size_sparse_overlay<S: ContentWriteStore>(
     >,
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<ContentWriteOutcome> {
-    let chunk_count = content_chunk_count(new_record.size)?;
+    let chunk_count = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
     let mut chunks_by_index = BTreeMap::new();
     for old_ref in &old_manifest.chunks {
         if old_ref.chunk_index >= chunk_count {
             continue;
         }
-        let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+        let new_len = content_chunk_len(old_manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
         if old_ref.len != new_len {
             continue;
         }
-        let chunk_start = content_chunk_start(old_ref.chunk_index)?;
+        let chunk_start = content_chunk_start(old_manifest.chunk_size, old_ref.chunk_index)?;
         let chunk_end =
             chunk_start
                 .checked_add(u64::from(new_len))
@@ -1945,7 +1952,7 @@ fn write_same_size_sparse_overlay<S: ContentWriteStore>(
     }
 
     let Some((first_overlay_chunk, last_overlay_chunk)) =
-        overlay_chunk_index_bounds(new_record.size, overlay_offset, overlay_bytes.len())?
+        overlay_chunk_index_bounds(old_manifest.chunk_size, new_record.size, overlay_offset, overlay_bytes.len())?
     else {
         return Err(FileSystemError::CorruptState {
             reason: "nonempty same-size overlay does not intersect its new content",
@@ -1953,13 +1960,14 @@ fn write_same_size_sparse_overlay<S: ContentWriteStore>(
     };
 
     for chunk_index in first_overlay_chunk..=last_overlay_chunk {
-        let chunk_len = content_chunk_len(new_record.size, chunk_index)? as usize;
+        let chunk_len = content_chunk_len(old_manifest.chunk_size, new_record.size, chunk_index)? as usize;
         let old_chunk_is_sparse_zero = match find_chunk_in_manifest(old_manifest, chunk_index) {
             Some(chunk_ref) => chunk_ref.is_hole(),
             None => true,
         };
         if old_chunk_is_sparse_zero
             && overlay_chunk_writes_only_zeros(
+                old_manifest.chunk_size,
                 chunk_index,
                 chunk_len as u32,
                 overlay_offset,
@@ -1977,7 +1985,7 @@ fn write_same_size_sparse_overlay<S: ContentWriteStore>(
             chunk_index,
             &mut chunk_bytes,
         )?;
-        overlay_chunk_bytes(chunk_index, overlay_offset, overlay_bytes, &mut chunk_bytes)?;
+        overlay_chunk_bytes(old_manifest.chunk_size, chunk_index, overlay_offset, overlay_bytes, &mut chunk_bytes)?;
 
         let per_inode_key = content_chunk_object_key_for_version(
             new_record.inode_id,
@@ -2018,7 +2026,7 @@ fn write_same_size_sparse_overlay<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: content_chunk_size(),
+        chunk_size: old_manifest.chunk_size,
         chunks: chunks_by_index.into_values().collect(),
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
@@ -2045,11 +2053,11 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
     >,
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<ContentWriteOutcome> {
-    let chunk_count = content_chunk_count(new_record.size)?;
+    let chunk_count = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
     let mut patches_by_chunk: BTreeMap<u64, Vec<ContentOverlayPatch<'_>>> = BTreeMap::new();
     for patch in patches {
         let Some((first_chunk, last_chunk)) =
-            overlay_chunk_index_bounds(new_record.size, patch.offset, patch.bytes.len())?
+            overlay_chunk_index_bounds(old_manifest.chunk_size, new_record.size, patch.offset, patch.bytes.len())?
         else {
             continue;
         };
@@ -2069,7 +2077,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
             continue;
         }
         if old_ref.is_hole() && !patches_by_chunk.contains_key(&old_ref.chunk_index) {
-            let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+            let new_len = content_chunk_len(old_manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
             chunks_by_index.insert(
                 old_ref.chunk_index,
                 ContentChunkRef::hole(old_ref.chunk_index, new_len),
@@ -2080,7 +2088,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
         if patches_by_chunk.contains_key(&old_ref.chunk_index) {
             continue;
         }
-        let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+        let new_len = content_chunk_len(old_manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
         if old_ref.len == new_len {
             chunks_by_index.insert(old_ref.chunk_index, old_ref.clone());
             continue;
@@ -2117,12 +2125,12 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
     }
 
     for (chunk_index, chunk_patches) in patches_by_chunk {
-        let chunk_len = content_chunk_len(new_record.size, chunk_index)? as usize;
+        let chunk_len = content_chunk_len(old_manifest.chunk_size, new_record.size, chunk_index)? as usize;
         let old_chunk_is_sparse_zero = match find_chunk_in_manifest(old_manifest, chunk_index) {
             Some(chunk_ref) => chunk_ref.is_hole(),
             None => true,
         };
-        let chunk_start = content_chunk_start(chunk_index)?;
+        let chunk_start = content_chunk_start(old_manifest.chunk_size, chunk_index)?;
         let replacement = chunk_patches.last().and_then(|patch| {
             let start = usize::try_from(chunk_start.checked_sub(patch.offset)?).ok()?;
             patch.bytes.get(start..start.checked_add(chunk_len)?)
@@ -2142,7 +2150,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
                 &mut chunk_bytes,
             )?;
             for patch in chunk_patches {
-                overlay_chunk_bytes(chunk_index, patch.offset, patch.bytes, &mut chunk_bytes)?;
+                overlay_chunk_bytes(old_manifest.chunk_size, chunk_index, patch.offset, patch.bytes, &mut chunk_bytes)?;
             }
             std::borrow::Cow::Owned(chunk_bytes)
         };
@@ -2173,6 +2181,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
     }
 
     publish_sparse_patch_batch(
+        old_manifest.chunk_size,
         dedup_index,
         store,
         new_record,
@@ -2197,12 +2206,12 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     >,
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<ContentWriteOutcome> {
-    let old_chunk_count = content_chunk_count(old_record.size)?;
-    let new_chunk_count = content_chunk_count(new_record.size)?;
+    let old_chunk_count = content_chunk_count(old_layout.write_chunk_size(), old_record.size)?;
+    let new_chunk_count = content_chunk_count(old_layout.write_chunk_size(), new_record.size)?;
     let mut patches_by_chunk: BTreeMap<u64, Vec<ContentOverlayPatch<'_>>> = BTreeMap::new();
     for patch in patches {
         let Some((first_chunk, last_chunk)) =
-            overlay_chunk_index_bounds(new_record.size, patch.offset, patch.bytes.len())?
+            overlay_chunk_index_bounds(old_layout.write_chunk_size(), new_record.size, patch.offset, patch.bytes.len())?
         else {
             continue;
         };
@@ -2219,7 +2228,7 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     {
         let mut stage_chunk =
             |chunk_index: u64, chunk_patches: Vec<ContentOverlayPatch<'_>>| -> Result<()> {
-                let chunk_len = content_chunk_len(new_record.size, chunk_index)? as usize;
+                let chunk_len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)? as usize;
                 let mut chunk_bytes = vec![0_u8; chunk_len];
                 copy_old_content_into_chunk(
                     store,
@@ -2229,7 +2238,7 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
                     &mut chunk_bytes,
                 )?;
                 for patch in chunk_patches {
-                    overlay_chunk_bytes(chunk_index, patch.offset, patch.bytes, &mut chunk_bytes)?;
+                    overlay_chunk_bytes(old_layout.write_chunk_size(), chunk_index, patch.offset, patch.bytes, &mut chunk_bytes)?;
                 }
                 if chunk_bytes.iter().all(|byte| *byte == 0) {
                     return Ok(());
@@ -2274,6 +2283,7 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     }
 
     publish_sparse_patch_batch(
+        old_layout.write_chunk_size(),
         dedup_index,
         store,
         new_record,
@@ -2477,6 +2487,7 @@ fn prepare_complete_sparse_chunk(
 }
 
 fn sparse_manifest_with_generations(
+    grain: u32,
     record: &InodeRecord,
     mut chunks: BTreeMap<u64, ContentChunkRef>,
     descriptors: &[ChunkDescriptor],
@@ -2499,7 +2510,7 @@ fn sparse_manifest_with_generations(
         inode_id: record.inode_id,
         data_version: record.data_version,
         file_size: record.size,
-        chunk_size: content_chunk_size(),
+        chunk_size: grain,
         chunks: chunks.into_values().collect(),
     }
 }
@@ -2556,6 +2567,7 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
                 let file = &files[index];
                 let descriptor = file.chunk.as_ref().map(|(_, descriptor)| *descriptor);
                 let manifest = sparse_manifest_with_generations(
+                    content_chunk_size(),
                     &file.record,
                     BTreeMap::new(),
                     descriptor.as_slice(),
@@ -2588,6 +2600,7 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
 // Both sparse rewrite paths produce the same immutable graph. Encode its
 // parent only after placement has assigned exact identities to its leaves.
 fn publish_sparse_patch_batch<S: ContentWriteStore>(
+    grain: u32,
     dedup_index: &mut DedupIndex,
     store: &mut S,
     record: &InodeRecord,
@@ -2607,6 +2620,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     let receipt =
         store.put_prepublication_data_with_parent(&payloads, manifest_key, |generations| {
             let manifest = sparse_manifest_with_generations(
+                grain,
                 record,
                 std::mem::take(&mut chunks),
                 &descriptors,
@@ -2661,7 +2675,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
     >,
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<ContentWriteOutcome> {
-    let new_chunk_count = content_chunk_count(new_record.size)?;
+    let new_chunk_count = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
     let max_retained_chunks = usize::try_from(new_chunk_count).unwrap_or(usize::MAX);
     let mut chunks = Vec::with_capacity(old_manifest.chunks.len().min(max_retained_chunks));
 
@@ -2669,7 +2683,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
         if old_ref.chunk_index >= new_chunk_count {
             continue;
         }
-        let expected_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+        let expected_len = content_chunk_len(old_manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
         if old_ref.len == expected_len {
             chunks.push(old_ref.clone());
             continue;
@@ -2719,7 +2733,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: content_chunk_size(),
+        chunk_size: old_manifest.chunk_size,
         chunks,
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
@@ -2748,15 +2762,15 @@ fn write_sparse_size_changing_overlay<S: ContentWriteStore>(
     >,
     compression_policy: &ContentCompressionPolicy,
 ) -> Result<ContentWriteOutcome> {
-    let new_chunk_count = content_chunk_count(new_record.size)?;
+    let new_chunk_count = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
     let mut chunks_by_index = BTreeMap::new();
 
     for old_ref in &old_manifest.chunks {
         if old_ref.chunk_index >= new_chunk_count {
             continue;
         }
-        let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
-        let chunk_start = content_chunk_start(old_ref.chunk_index)?;
+        let new_len = content_chunk_len(old_manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
+        let chunk_start = content_chunk_start(old_manifest.chunk_size, old_ref.chunk_index)?;
         let chunk_end =
             chunk_start
                 .checked_add(u64::from(new_len))
@@ -2822,14 +2836,15 @@ fn write_sparse_size_changing_overlay<S: ContentWriteStore>(
     }
 
     if let Some((first_overlay_chunk, last_overlay_chunk)) =
-        overlay_chunk_index_bounds(new_record.size, overlay_offset, overlay_bytes.len())?
+        overlay_chunk_index_bounds(old_manifest.chunk_size, new_record.size, overlay_offset, overlay_bytes.len())?
     {
         for chunk_index in first_overlay_chunk..=last_overlay_chunk {
-            let chunk_len = content_chunk_len(new_record.size, chunk_index)? as usize;
+            let chunk_len = content_chunk_len(old_manifest.chunk_size, new_record.size, chunk_index)? as usize;
             let old_chunk_is_sparse_zero = find_chunk_in_manifest(old_manifest, chunk_index)
                 .is_none_or(ContentChunkRef::is_hole);
             if old_chunk_is_sparse_zero
                 && overlay_chunk_writes_only_zeros(
+                    old_manifest.chunk_size,
                     chunk_index,
                     chunk_len as u32,
                     overlay_offset,
@@ -2847,7 +2862,7 @@ fn write_sparse_size_changing_overlay<S: ContentWriteStore>(
                 chunk_index,
                 &mut chunk_bytes,
             )?;
-            overlay_chunk_bytes(chunk_index, overlay_offset, overlay_bytes, &mut chunk_bytes)?;
+            overlay_chunk_bytes(old_manifest.chunk_size, chunk_index, overlay_offset, overlay_bytes, &mut chunk_bytes)?;
             if old_chunk_is_sparse_zero && chunk_bytes.iter().all(|byte| *byte == 0) {
                 continue;
             }
@@ -2892,7 +2907,7 @@ fn write_sparse_size_changing_overlay<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: content_chunk_size(),
+        chunk_size: old_manifest.chunk_size,
         chunks: chunks_by_index.into_values().collect(),
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
@@ -2973,7 +2988,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
             );
         }
     }
-    let chunk_count = content_chunk_count(new_record.size)?;
+    let chunk_count = content_chunk_count(old_layout.write_chunk_size(), new_record.size)?;
     let mut chunks = Vec::new();
     for chunk_index in 0..chunk_count {
         if let Some(retained) = retained_content_chunk_ref(
@@ -2992,9 +3007,9 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
             // Preserve sparse holes that the write doesn't touch. Chunks that
             // have no old data and no overlay stay absent from the manifest and
             // consume no capacity.
-            let cstart = content_chunk_start(chunk_index)?;
+            let cstart = content_chunk_start(old_layout.write_chunk_size(), chunk_index)?;
             let cend = cstart
-                .checked_add(u64::from(content_chunk_len(new_record.size, chunk_index)?))
+                .checked_add(u64::from(content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)?))
                 .ok_or(FileSystemError::SizeOverflow {
                     requested: u64::MAX,
                 })?;
@@ -3012,7 +3027,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
             }
         }
 
-        let chunk_len = content_chunk_len(new_record.size, chunk_index)? as usize;
+        let chunk_len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)? as usize;
         let mut chunk_bytes = vec![0_u8; chunk_len];
         copy_old_content_into_chunk(
             store,
@@ -3021,11 +3036,11 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
             chunk_index,
             &mut chunk_bytes,
         )?;
-        overlay_chunk_bytes(chunk_index, overlay_offset, overlay_bytes, &mut chunk_bytes)?;
+        overlay_chunk_bytes(old_layout.write_chunk_size(), chunk_index, overlay_offset, overlay_bytes, &mut chunk_bytes)?;
         // Hole (sparse) chunk detection: if the entire chunk lies beyond the old
         // file size and no overlay touches it, record a hole instead of storing zeros.
         // The hole marker keeps sparse truncation O(1) without materializing data.
-        let chunk_start = content_chunk_start(chunk_index)?;
+        let chunk_start = content_chunk_start(old_layout.write_chunk_size(), chunk_index)?;
         let is_beyond_old = chunk_start >= old_record.size;
         let is_overlay_empty = overlay_bytes.is_empty()
             || !range_intersects_overlay(
@@ -3077,7 +3092,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: content_chunk_size(),
+        chunk_size: old_layout.write_chunk_size(),
         chunks,
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
@@ -3115,8 +3130,11 @@ pub(crate) fn write_mounted_content_with_patch_batch(
     }
     if let Some(prepared) = prepared {
         // Check the committed predecessor before using detached work.
-        if matches!(predecessor.layout(), ContentLayout::Chunked(old) if old.chunks.is_empty()) {
+        if matches!(predecessor.layout(), ContentLayout::Chunked(old)
+            if old.chunks.is_empty() && old.chunk_size == content_chunk_size())
+        {
             return publish_sparse_patch_batch(
+                content_chunk_size(),
                 request.dedup_index,
                 request.store,
                 request.new_record,
@@ -3159,6 +3177,7 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
         if let [patch] = patches {
             if independent
                 && old_record.size == 0
+                && old_layout.write_chunk_size() as usize == chunk_size
                 && patch.offset == 0
                 && patch.bytes.len() as u64 == new_record.size
                 && patch.bytes.len() >= (4 * chunk_size).max(512 * 1024)
@@ -3170,6 +3189,7 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
                 if let Some(prepared) = prepared {
                     let (batch, descriptors) = prepared?;
                     return publish_sparse_patch_batch(
+                        content_chunk_size(),
                         dedup_index,
                         store,
                         new_record,
@@ -3253,9 +3273,9 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         unreachable!("punch_hole: expected Chunked layout after handling Inline");
     };
 
-    let chunk_size = content_chunk_size() as u64;
+    let chunk_size = old_manifest.chunk_size as u64;
     let hole_end = hole_offset.saturating_add(hole_length);
-    let total_chunks = content_chunk_count(new_record.size)?;
+    let total_chunks = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
 
     // Retain materialized chunks that do NOT overlap the hole range, or adjust
     // partial overlaps. Missing manifest entries are already sparse zeroes, so
@@ -3321,7 +3341,7 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: content_chunk_size(),
+        chunk_size: old_manifest.chunk_size,
         chunks,
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
@@ -3348,11 +3368,11 @@ pub(crate) fn retained_content_chunk_ref(
     let Some(old_ref) = find_chunk_in_manifest(manifest, chunk_index) else {
         return Ok(None);
     };
-    let new_len = content_chunk_len(new_size, chunk_index)?;
+    let new_len = content_chunk_len(manifest.chunk_size, new_size, chunk_index)?;
     if old_ref.len != new_len {
         return Ok(None);
     }
-    let chunk_start = content_chunk_start(chunk_index)?;
+    let chunk_start = content_chunk_start(manifest.chunk_size, chunk_index)?;
     let chunk_end =
         chunk_start
             .checked_add(u64::from(new_len))
@@ -3375,7 +3395,7 @@ pub(crate) fn copy_old_content_into_chunk<S: ContentWriteStore + ?Sized>(
     chunk_index: u64,
     chunk_bytes: &mut [u8],
 ) -> Result<()> {
-    let chunk_start = content_chunk_start(chunk_index)?;
+    let chunk_start = content_chunk_start(old_layout.write_chunk_size(), chunk_index)?;
     if chunk_start >= old_size || chunk_bytes.is_empty() {
         return Ok(());
     }
@@ -3389,6 +3409,7 @@ pub(crate) fn copy_old_content_into_chunk<S: ContentWriteStore + ?Sized>(
 }
 
 pub(crate) fn overlay_chunk_bytes(
+    grain: u32,
     chunk_index: u64,
     overlay_offset: u64,
     overlay_bytes: &[u8],
@@ -3397,7 +3418,7 @@ pub(crate) fn overlay_chunk_bytes(
     if overlay_bytes.is_empty() || chunk_bytes.is_empty() {
         return Ok(());
     }
-    let chunk_start = content_chunk_start(chunk_index)?;
+    let chunk_start = content_chunk_start(grain, chunk_index)?;
     let chunk_end =
         chunk_start
             .checked_add(chunk_bytes.len() as u64)
@@ -3431,6 +3452,7 @@ pub(crate) fn overlay_chunk_bytes(
 }
 
 pub(crate) fn overlay_chunk_writes_only_zeros(
+    grain: u32,
     chunk_index: u64,
     chunk_len: u32,
     overlay_offset: u64,
@@ -3439,7 +3461,7 @@ pub(crate) fn overlay_chunk_writes_only_zeros(
     if overlay_bytes.is_empty() || chunk_len == 0 {
         return Ok(true);
     }
-    let chunk_start = content_chunk_start(chunk_index)?;
+    let chunk_start = content_chunk_start(grain, chunk_index)?;
     let chunk_end =
         chunk_start
             .checked_add(u64::from(chunk_len))
@@ -3667,6 +3689,7 @@ pub(crate) fn range_intersects_overlay(
 }
 
 pub(crate) fn overlay_chunk_index_bounds(
+    grain: u32,
     file_size: u64,
     overlay_offset: u64,
     overlay_len: usize,
@@ -3686,7 +3709,7 @@ pub(crate) fn overlay_chunk_index_bounds(
     if overlay_end <= overlay_offset {
         return Ok(None);
     }
-    let chunk_size = content_chunk_size() as u64;
+    let chunk_size = grain as u64;
     Ok(Some((
         overlay_offset / chunk_size,
         (overlay_end - 1) / chunk_size,
@@ -3705,34 +3728,29 @@ pub(crate) fn find_chunk_in_manifest(
         .map(|index| &manifest.chunks[index])
 }
 
-/// Returns true if `chunk_size` is a power of two in [512, 1048576].
-pub(crate) fn is_valid_content_chunk_size(chunk_size: u32) -> bool {
-    (512..=1_048_576).contains(&chunk_size) && chunk_size.is_power_of_two()
-}
-
-pub(crate) fn content_chunk_count(size: u64) -> Result<u64> {
+pub(crate) fn content_chunk_count(grain: u32, size: u64) -> Result<u64> {
     if size == 0 {
         Ok(0)
     } else {
-        Ok((size - 1) / content_chunk_size() as u64 + 1)
+        Ok((size - 1) / grain as u64 + 1)
     }
 }
 
-pub(crate) fn content_chunk_len(file_size: u64, chunk_index: u64) -> Result<u32> {
-    let chunk_start = content_chunk_start(chunk_index)?;
+pub(crate) fn content_chunk_len(grain: u32, file_size: u64, chunk_index: u64) -> Result<u32> {
+    let chunk_start = content_chunk_start(grain, chunk_index)?;
     if chunk_start >= file_size {
         return Err(FileSystemError::CorruptState {
             reason: "content chunk starts beyond file size",
         });
     }
     let remaining = file_size - chunk_start;
-    let len = remaining.min(content_chunk_size() as u64);
+    let len = remaining.min(grain as u64);
     u32::try_from(len).map_err(|_| FileSystemError::SizeOverflow { requested: len })
 }
 
-pub(crate) fn content_chunk_start(chunk_index: u64) -> Result<u64> {
+pub(crate) fn content_chunk_start(grain: u32, chunk_index: u64) -> Result<u64> {
     chunk_index
-        .checked_mul(content_chunk_size() as u64)
+        .checked_mul(grain as u64)
         .ok_or(FileSystemError::SizeOverflow {
             requested: u64::MAX,
         })
@@ -4383,6 +4401,7 @@ mod tests {
             let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
             let checksum = checksum64(&bytes);
             publish_sparse_patch_batch(
+                content_chunk_size(),
                 &mut DedupIndex::new(), &mut pool.pool_store_mut(), record, BTreeMap::new(),
                 vec![(key, bytes)], vec![(0, advertised_len, checksum)],
                 #[cfg(feature = "quorum-write")]

@@ -11,7 +11,7 @@ use crate::constants::*;
 use crate::content::read_content_layout_from_store;
 use crate::content::{
     content_chunk_count, content_chunk_len, content_chunk_start, find_chunk_in_manifest,
-    is_valid_content_chunk_size, overlay_chunk_index_bounds, overlay_chunk_writes_only_zeros,
+    overlay_chunk_index_bounds, overlay_chunk_writes_only_zeros,
     range_intersects_overlay, retained_content_chunk_ref, ContentOverlayPatch,
     MountedContentReadAuthority,
 };
@@ -200,8 +200,8 @@ pub(crate) fn planned_chunk_allocation_entries_for_full_content(
     record: &InodeRecord,
 ) -> Result<BTreeMap<ObjectKey, u64>> {
     let mut entries = BTreeMap::new();
-    for chunk_index in 0..content_chunk_count(record.size)? {
-        let len = content_chunk_len(record.size, chunk_index)?;
+    for chunk_index in 0..content_chunk_count(content_chunk_size(), record.size)? {
+        let len = content_chunk_len(content_chunk_size(), record.size, chunk_index)?;
         let grains = allocation_grains_for_len(u64::from(len))?;
         debug_assert!(
             grains % content_chunk_size() as u64 == 0,
@@ -307,12 +307,12 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
     let mut entries = BTreeMap::new();
     if allow_holes && overlay_bytes.is_empty() {
         if let crate::records::ContentLayout::Chunked(manifest) = old_layout {
-            let new_chunk_count = content_chunk_count(new_record.size)?;
+            let new_chunk_count = content_chunk_count(old_layout.write_chunk_size(), new_record.size)?;
             for old_ref in &manifest.chunks {
                 if old_ref.is_hole() || old_ref.chunk_index >= new_chunk_count {
                     continue;
                 }
-                let expected_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+                let expected_len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, old_ref.chunk_index)?;
                 let data_version = if old_ref.len == expected_len {
                     old_ref.data_version
                 } else {
@@ -341,11 +341,11 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 if old_ref.is_hole() {
                     continue;
                 }
-                let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+                let new_len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, old_ref.chunk_index)?;
                 if old_ref.len != new_len {
                     continue;
                 }
-                let chunk_start = content_chunk_start(old_ref.chunk_index)?;
+                let chunk_start = content_chunk_start(old_layout.write_chunk_size(), old_ref.chunk_index)?;
                 let chunk_end = chunk_start.checked_add(u64::from(new_len)).ok_or(
                     FileSystemError::SizeOverflow {
                         requested: u64::MAX,
@@ -370,14 +370,15 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 );
             }
             if let Some((first_overlay_chunk, last_overlay_chunk)) =
-                overlay_chunk_index_bounds(new_record.size, overlay_offset, overlay_bytes.len())?
+                overlay_chunk_index_bounds(old_layout.write_chunk_size(), new_record.size, overlay_offset, overlay_bytes.len())?
             {
                 for chunk_index in first_overlay_chunk..=last_overlay_chunk {
-                    let len = content_chunk_len(new_record.size, chunk_index)?;
+                    let len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)?;
                     let old_chunk_is_sparse_zero = find_chunk_in_manifest(manifest, chunk_index)
                         .is_none_or(crate::records::ContentChunkRef::is_hole);
                     if old_chunk_is_sparse_zero
                         && overlay_chunk_writes_only_zeros(
+                            old_layout.write_chunk_size(),
                             chunk_index,
                             len,
                             overlay_offset,
@@ -407,13 +408,13 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
     }
     if allow_holes && old_record.size != new_record.size && !overlay_bytes.is_empty() {
         if let crate::records::ContentLayout::Chunked(manifest) = old_layout {
-            let new_chunk_count = content_chunk_count(new_record.size)?;
+            let new_chunk_count = content_chunk_count(old_layout.write_chunk_size(), new_record.size)?;
             for old_ref in &manifest.chunks {
                 if old_ref.is_hole() || old_ref.chunk_index >= new_chunk_count {
                     continue;
                 }
-                let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
-                let chunk_start = content_chunk_start(old_ref.chunk_index)?;
+                let new_len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, old_ref.chunk_index)?;
+                let chunk_start = content_chunk_start(old_layout.write_chunk_size(), old_ref.chunk_index)?;
                 let chunk_end = chunk_start.checked_add(u64::from(new_len)).ok_or(
                     FileSystemError::SizeOverflow {
                         requested: u64::MAX,
@@ -444,10 +445,10 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 );
             }
             if let Some((first_overlay_chunk, last_overlay_chunk)) =
-                overlay_chunk_index_bounds(new_record.size, overlay_offset, overlay_bytes.len())?
+                overlay_chunk_index_bounds(old_layout.write_chunk_size(), new_record.size, overlay_offset, overlay_bytes.len())?
             {
                 for chunk_index in first_overlay_chunk..=last_overlay_chunk {
-                    let len = content_chunk_len(new_record.size, chunk_index)?;
+                    let len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)?;
                     let old_chunk_is_sparse_zero =
                         match find_chunk_in_manifest(manifest, chunk_index) {
                             Some(chunk_ref) => chunk_ref.is_hole(),
@@ -455,6 +456,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                         };
                     if old_chunk_is_sparse_zero
                         && overlay_chunk_writes_only_zeros(
+                            old_layout.write_chunk_size(),
                             chunk_index,
                             len,
                             overlay_offset,
@@ -482,7 +484,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
             return Ok(entries);
         }
     }
-    for chunk_index in 0..content_chunk_count(new_record.size)? {
+    for chunk_index in 0..content_chunk_count(old_layout.write_chunk_size(), new_record.size)? {
         if let Some(retained) = retained_content_chunk_ref(
             old_layout,
             old_record.size,
@@ -513,9 +515,9 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
             // Preserve sparse holes that the write doesn't touch. Chunks that
             // have no old data and no overlay stay absent from the manifest and
             // consume no capacity.
-            let cstart = content_chunk_start(chunk_index)?;
+            let cstart = content_chunk_start(old_layout.write_chunk_size(), chunk_index)?;
             let cend = cstart
-                .checked_add(u64::from(content_chunk_len(new_record.size, chunk_index)?))
+                .checked_add(u64::from(content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)?))
                 .ok_or(FileSystemError::SizeOverflow {
                     requested: u64::MAX,
                 })?;
@@ -532,7 +534,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 }
             }
         }
-        let len = content_chunk_len(new_record.size, chunk_index)?;
+        let len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)?;
         let grains = allocation_grains_for_len(u64::from(len))?;
         debug_assert!(
             grains % content_chunk_size() as u64 == 0,
@@ -573,7 +575,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
     let mut patched_chunks: BTreeMap<u64, Vec<ContentOverlayPatch<'_>>> = BTreeMap::new();
     for patch in patches {
         let Some((first_chunk, last_chunk)) =
-            overlay_chunk_index_bounds(new_record.size, patch.offset, patch.bytes.len())?
+            overlay_chunk_index_bounds(manifest.chunk_size, new_record.size, patch.offset, patch.bytes.len())?
         else {
             continue;
         };
@@ -582,7 +584,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
         }
     }
 
-    let chunk_count = content_chunk_count(new_record.size)?;
+    let chunk_count = content_chunk_count(manifest.chunk_size, new_record.size)?;
     for old_ref in &manifest.chunks {
         if old_ref.chunk_index >= chunk_count
             || old_ref.is_hole()
@@ -590,7 +592,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
         {
             continue;
         }
-        let new_len = content_chunk_len(new_record.size, old_ref.chunk_index)?;
+        let new_len = content_chunk_len(manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
         let (data_version, len) = if old_ref.len == new_len {
             (old_ref.data_version, old_ref.len)
         } else {
@@ -612,7 +614,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
     }
 
     for (chunk_index, chunk_patches) in patched_chunks {
-        let len = content_chunk_len(new_record.size, chunk_index)?;
+        let len = content_chunk_len(manifest.chunk_size, new_record.size, chunk_index)?;
         let old_chunk_is_sparse_zero = match find_chunk_in_manifest(manifest, chunk_index) {
             Some(chunk_ref) => chunk_ref.is_hole(),
             None => true,
@@ -621,6 +623,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
             Ok::<bool, FileSystemError>(
                 all_zero
                     && overlay_chunk_writes_only_zeros(
+                        manifest.chunk_size,
                         chunk_index,
                         len,
                         patch.offset,
@@ -650,6 +653,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
 }
 
 pub(crate) fn dirty_overlay_allocation_bytes(
+    grain: u32,
     new_size: u64,
     overlay_offset: u64,
     overlay_bytes: &[u8],
@@ -660,13 +664,13 @@ pub(crate) fn dirty_overlay_allocation_bytes(
 
     let mut total = 0_u64;
     let Some((first_overlay_chunk, last_overlay_chunk)) =
-        overlay_chunk_index_bounds(new_size, overlay_offset, overlay_bytes.len())?
+        overlay_chunk_index_bounds(grain, new_size, overlay_offset, overlay_bytes.len())?
     else {
         return Ok(0);
     };
     for chunk_index in first_overlay_chunk..=last_overlay_chunk {
-        let chunk_start = content_chunk_start(chunk_index)?;
-        let chunk_len = content_chunk_len(new_size, chunk_index)?;
+        let chunk_start = content_chunk_start(grain, chunk_index)?;
+        let chunk_len = content_chunk_len(grain, new_size, chunk_index)?;
         let chunk_end =
             chunk_start
                 .checked_add(u64::from(chunk_len))
