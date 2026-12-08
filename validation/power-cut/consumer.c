@@ -195,6 +195,40 @@ static void fence_pages(int fd, unsigned char first)
     for (size_t i = 0; i < sizeof(page); ++i) CHECK(page[i] == 0x67);
 }
 
+static void map_page(int fd, off_t offset, unsigned char byte, int write)
+{
+    _Alignas(FRAME) unsigned char page[FRAME];
+    if (write) {
+        memset(page, byte, FRAME);
+        CHECK(pwrite(fd, page, FRAME, offset) == FRAME);
+    } else {
+        CHECK(pread(fd, page, FRAME, offset) == FRAME);
+        for (size_t i = 0; i < FRAME; ++i) CHECK(page[i] == byte);
+    }
+}
+
+static void volume_map(const char *phase, const char *path)
+{
+    const off_t boundary = 256L * 1024 * 1024;
+    int fd = open(path, O_RDWR | O_DIRECT);
+    CHECK(fd >= 0);
+    if (!strcmp(phase, "volume-map-seed")) {
+        map_page(fd, 0, 0x17, 1);
+        CHECK(fsync(fd) == 0);
+    } else if (!strcmp(phase, "volume-map-grow")) {
+        map_page(fd, 0, 0x17, 0);
+        map_page(fd, boundary, 0, 0);
+        map_page(fd, boundary - FRAME, 0x28, 1);
+        map_page(fd, boundary, 0x39, 1);
+        CHECK(fsync(fd) == 0);
+    } else {
+        map_page(fd, 0, 0x17, 0);
+        map_page(fd, boundary - FRAME, !strcmp(phase, "volume-map-exact") ? 0x28 : 0, 0);
+        map_page(fd, boundary, !strcmp(phase, "volume-map-exact") ? 0x39 : 0, 0);
+    }
+    CHECK(close(fd) == 0);
+}
+
 static void volume_fence(const char *phase, const char *path)
 {
     int fd = open(path, O_RDWR | O_DIRECT);
@@ -246,6 +280,8 @@ int main(int argc, char **argv)
         owner_loss(argv[2], 1);
     else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
         fence_pages(9, 0x57);
+    else if (strncmp(argv[1], "volume-map-", 11) == 0 && argc == 3)
+        volume_map(argv[1], argv[2]);
     else if (strncmp(argv[1], "volume-fence-", 13) == 0 && argc == 3)
         volume_fence(argv[1], argv[2]);
     else if (strncmp(argv[1], "fuse-", 5) == 0 && argc == 3)

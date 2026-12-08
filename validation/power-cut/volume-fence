@@ -23,6 +23,41 @@ attach() {
     done
 }
 mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
+close_disk() {
+    kill -TERM "$owner"; wait "$owner"
+    [ ! -e /dev/ublkb0 ]
+}
+case "$phase" in
+map-cut)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-map-seed /dev/ublkb0
+    close_disk
+    tidefsctl volume resize "$volume" --size 268439552 --devices /dev/vda
+    attach
+    m2-consumer volume-map-grow /dev/ublkb0
+    echo M2:ublk-volume-map-grow-acked
+    while :; do $bb sleep 30; done
+    ;;
+map-reopen)
+    attach
+    m2-consumer volume-map-exact /dev/ublkb0
+    close_disk
+    tidefsctl snapshot create "$volume@large" --devices /dev/vda
+    tidefsctl volume resize "$volume" --size 268431360 --devices /dev/vda
+    tidefsctl volume resize "$volume" --size 268439552 --devices /dev/vda
+    attach
+    m2-consumer volume-map-holes /dev/ublkb0
+    close_disk
+    tidefsctl snapshot rollback "$volume@large" --devices /dev/vda
+    attach
+    m2-consumer volume-map-exact /dev/ublkb0
+    close_disk
+    echo M2:ublk-volume-map-exact
+    exit 0
+    ;;
+esac
 if [ "$phase" = retired-reopen ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
 attach
 case "$phase" in

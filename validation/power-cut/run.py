@@ -60,7 +60,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_fence:
+        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
@@ -95,7 +95,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_loss
+    kvm = bool(members) or opts.mixed_export or opts.mixed_loss or opts.ordinary_ublk_map
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -380,6 +380,8 @@ def main():
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
+    modes.add_argument('--ordinary-ublk-map', action='store_true',
+                       help='cut a named volume grown across a radix boundary, then shrink and restore')
     modes.add_argument('--ordinary-ublk-fence', action='store_true',
                        help='test named ublk I/O after a sibling publication requires a fresh owner')
     modes.add_argument('--ordinary-fuse', action='store_true',
@@ -430,6 +432,13 @@ def main():
         return
     if opts.mixed_export:
         mixed_export(opts)
+        return
+    if opts.ordinary_ublk_map:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'volume-fence-map-cut', disk, cut_when=('M2:ublk-volume-map-grow-acked',))
+        boot(opts, 'volume-fence-map-reopen', disk, expect=('M2:ublk-volume-map-exact',))
         return
     if opts.ordinary_ublk_fence:
         ordinary_ublk_fence(opts)
