@@ -1599,6 +1599,15 @@ flush attribution separately from commit barriers, without hiding a
 fenced-writer or lower writeback error. Native block is still below the
 OpenZFS target; these VM cuts do not qualify physical power loss.
 
+### M3/M7: attribute native block publication and standalone flush cost
+
+**Taken — release integration agent:** use the mounted native block fixture
+and lower I/O to distinguish per-write publication barriers, application
+flushes, and ext4 backing overhead. Preserve all barriers and error paths
+until the measurements and root-publication model justify a specific change.
+Scope: native block controller and its validation, not ordinary/clustered
+ublk or Pool selector and filesystem checkpoint work.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
