@@ -973,12 +973,38 @@ performance remain separate work.
 
 ### Shared Pool read cost
 
-**Taken — Pool cache delivery, mixed reader baseline:** measure independent
-direct filesystem and named ublk readers alone and together on one ordinary
-local Pool, with a matched OpenZFS filesystem and zvol on the same host.
-Verify exact bytes; separate guest member I/O and owner scheduling from the
-userspace cache limit. This does not change write publication, worker
-admission, raw reclaim, or clustered read routing.
+On Linux `7.0.0-44-generic`, the installed block-enabled package from
+`d1df8f246` ran a read-only attached FUSE filesystem and ordinary named
+ublk volume on one singleton Pool. OpenZFS kernel `2.4.1` ran a filesystem
+and zvol on a second same-size loop member backed by the same guest
+filesystem, with checksums on, compression and dedup off, 128 KiB records,
+and a 16 KiB volblocksize. Each reader verified an 8 MiB working set before
+each six-second test, then checked every aligned `O_DIRECT` read. Trials
+alternated in TideFS/ZFS, ZFS/TideFS, and TideFS/ZFS order. Run medians:
+
+| Reader | Load | TideFS throughput | OpenZFS throughput | TideFS p95 | OpenZFS p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 128 KiB filesystem | Alone | 16.52 MiB/s | 280.43 MiB/s | 29.40 ms | 0.495 ms |
+| 128 KiB filesystem | Both | 22.04 MiB/s | 419.51 MiB/s | 10.70 ms | 0.526 ms |
+| 4 KiB block | Alone | 197 IOPS | 594 IOPS | 18.89 ms | 3.55 ms |
+| 4 KiB block | Both | 250 IOPS | 1,130 IOPS | 5.94 ms | 2.55 ms |
+
+TideFS reported zero retained userspace file payload and no guest member
+block reads in the timed windows. ZFS issued member reads in the file and
+mixed windows but not in the block-only windows. These are warm software
+path results, not matched media-cache behavior, cold-media throughput, or
+parity. CPU steal ranged from 27% to 40%; faster dual-reader medians do not
+show that co-location speeds up either reader.
+
+In two separate probes on the same installed build, holding one member
+`pread64` for a 128 KiB direct FUSE request made a 4 KiB direct ublk read
+on the same Pool wait for release. With a 512 KiB FUSE request, the block
+read completed while the file pread was still held. Both paths returned
+exact bytes and exported cleanly. The 128 KiB path holds the Pool owner
+during the read; the eligible 512 KiB attached-file path releases it after
+planning. This shows a specific cross-carrier wait, not general latency
+isolation. Changing the FUSE lease threshold belongs to the mounted
+independent-read slice above.
 
 An ordinary named ublk read can repeat the entire immutable map walk when
 it crosses a 1 MiB leaf boundary. A candidate at `5a36d713f` reused a checked
