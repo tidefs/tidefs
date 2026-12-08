@@ -2279,6 +2279,16 @@ lower errors. Check whether intent intervals can avoid journal transactions
 without removing a barrier or changing selection. Keep the final window's
 real clean checkpoint distinct from a lower filesystem sync.
 
+### M3/M7: initialize file-backed replayable intent windows at create
+
+**Taken — release integration agent:** materialize only the dormant intent
+ranges before a new replayable singleton file member becomes visible.
+An exact-byte KVM diagnostic reduced intent-related ext4 journal commits
+from 24 to zero, backing sectors from 2,872 to 1,712, and flushes from 123
+to 99 after filling label holes. No receipt or lower error handling changes.
+Scope: local-member creation, shared intent bounds, and the same-member
+native cut/comparison; no in-place changes to existing members.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
