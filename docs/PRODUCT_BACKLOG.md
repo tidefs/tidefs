@@ -3375,6 +3375,36 @@ passed owner-loss recovery and exact readback at 1,536 MiB on the 128 MiB
 member, 1,024 MiB on the 256 MiB member, and 512 MiB on the 512 MiB member.
 No timings from these concurrent correctness runs qualify as performance.
 
+On the same authorized Linux `7.0.0-44-generic` VM, three alternating rounds
+on fresh, preallocated 512 MiB ext4 file members ran 512 unpaced 1 MiB
+`pwrite` + `fsync` pairs, with a 64 MiB guard, 32 MiB overwritten file and
+its original 32 MiB snapshot. The OpenZFS 2.4.1 arms used `ashift=12`,
+128 KiB records, `sync=standard`, checksums on, compression and dedup off.
+TideFS used its ordinary mounted singleton path and incompressible data
+identical to OpenZFS's. All arms verified the live file, guard and snapshot
+exactly after export and cold reopen.
+
+| Backend | MiB/s, runs in order | p95 ms, runs in order |
+| --- | --- | --- |
+| TideFS `604a5b16e` | 1.634, 1.614, 1.602 | 1051.593, 1050.984, 1051.351 |
+| OpenZFS | 500.341, 498.289, 155.986 | 5.051, 4.971, 23.786 |
+
+An unrelated release build overlapped part of the final round. The first
+four arms showed the same gap without that build. The experiment misses
+both performance gates; it does not qualify parity. In a separate sampled
+TideFS arm, synchronous reclaim's full protected-content calculation and
+changed-inode manifest assembly accounted for 18.60% and 12.45% inclusive
+owner user-CPU samples, respectively; the raw checkpoint itself accounted
+for 1.19%. In the 512 MiB runs, many one-second syncs occurred with over
+160 MiB of usable append credit left.
+
+**Taken — session three, mounted singleton protection during sustained
+reclaim:** reuse exact retained-entry evidence in the rotating handoff when
+that handoff has work, and verify recovery and timing on the synced overwrite
+fixture. Session eight's no-op scheduling and queue publication work remain
+separate. Recheck full root and dependency coverage before authorizing any
+handoff; keep explicit drains and legacy fallback authority unchanged.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
