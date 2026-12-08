@@ -1183,6 +1183,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, backing for accepted file preallocation:** reserve and
+sync an unwritten file range, reopen the Pool, then compete for space through
+a named volume. Check whether the filesystem can still write and sync the
+reserved range and whether both carriers recover their accepted bytes. This
+is separate from refusal preserving an earlier write and from sustained reclaim.
+
 A refused file range reservation no longer rolls back earlier writes in the
 same group. On the default Linux FUSE install from `765b6282`, keep-size
 preallocation and both zero-range modes returned `ENOSPC` on a 256 MiB Pool
