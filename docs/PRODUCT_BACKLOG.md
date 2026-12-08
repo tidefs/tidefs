@@ -246,6 +246,23 @@ recovered 17,314 paths, 88,510,127 file bytes, and five symlink targets on
 both passes after immediate owner kill, and again after clean export and
 reopen. This is not a repeatable wall-time gain or an OpenZFS comparison.
 
+The default package from signed `638d9d8` passed the same 16,384-file
+gate independently. Extraction and explicit syncs took 114.63 s. A fresh
+owner verified both passes after the immediate kill and a third after clean
+export and reopen. Eight focused persistence tests passed. Installed CLI
+SHA-256 `599f61bdd37128a4a453a01955acb0cfb082ada3ef329f98a40f0fad4af81c35`.
+The full unpack remains gated at ten minutes.
+
+**Taken — session eight, dense small-file content:** test using the existing
+checksummed inline encoding for small complete mounted writes on the default
+single raw member. The 16,384-file slice has 11,163 nonempty files at most
+4 KiB; the full archive has 47,884. Remove a separate chunk and its receipt,
+not the batch's barrier or readback. Preserve partial overwrite, sparse growth,
+allocation and retention, close errors, and strict recovery. Do not select the
+representation for deduplication, compression, or replicated repair by
+changing those policies. Scope: filesystem data representation, not Pool
+checkpoint selection, authority recovery, or reclaim progress.
+
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
 fixture retains its committed file and excludes the unselected raw
