@@ -803,9 +803,15 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
-**Taken — adaptive storage, one redundant label selection:** derive the
-selected copy offsets and assembly entries together for import and label
-administration. Keep the final opened-member checks and raw Store scans.
+**One redundant label selection.** Import and administrative label
+updates derive copy offsets and roster entries from the same reading of
+the redundant labels. Partial backup staging still selects the predecessor;
+a complete successor selects its own copies and leaves out retired members.
+Linux loop-backed FUSE passed exact adjacent-member readback, export, and
+read-only reopen; overlapping ranges still refused without writing. The
+separate full `tidefs-pool-scan` suite still has the existing
+`explicit_blake3_validation_passes` failure, reproduced on the unchanged
+baseline. Final opened-member checks and raw Store scans are unchanged.
 
 **Writable mounted export assembles the current roster once.** The label
 export path still selects the current roster, verifies the owning Pool,

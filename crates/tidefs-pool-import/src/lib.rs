@@ -460,7 +460,10 @@ pub fn pool_import(
     encryption_key: Option<tidefs_encryption::StoreKey>,
     min_epoch: Option<u64>,
 ) -> Result<ImportedPool, ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
+    let tidefs_pool_scan::SelectedLabels {
+        entries,
+        offsets: label_offsets,
+    } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
@@ -468,8 +471,6 @@ pub fn pool_import(
         build_committed_root_agreement_report_for_paths(device_paths, &label_offsets, min_epoch)?;
     verify_committed_root_agreement(&committed_root_agreement)?;
 
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let mut import = PoolImport::new(config, lock_dir, encryption_key, min_epoch)
@@ -560,7 +561,10 @@ fn pool_import_owned_inner(
     claim: ImportClaim,
     expected_pool: Option<[u8; 16]>,
 ) -> Result<PoolImportOwner, ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
+    let tidefs_pool_scan::SelectedLabels {
+        entries,
+        offsets: label_offsets,
+    } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
@@ -572,8 +576,6 @@ fn pool_import_owned_inner(
         return Err(ImportError::EncryptedFilesystemMountUnsupported);
     }
 
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     if let Some(expected_pool) = expected_pool {
@@ -790,10 +792,11 @@ fn open_label_admin_devices(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
 ) -> Result<Vec<AdmittedAdminLabel>, ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     // Refresh label selection while holding authority for this exact Pool.
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
+    let tidefs_pool_scan::SelectedLabels {
+        entries,
+        offsets: label_offsets,
+    } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
@@ -4552,7 +4555,7 @@ mod tests {
         let (device_paths, backup_offset, _) =
             create_backup_lifecycle_pool(dir.path(), "backup-family-import");
 
-        let selected = tidefs_pool_scan::select_label_copy_offsets(&device_paths).unwrap();
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(&device_paths).unwrap().offsets;
         assert_eq!(selected.len(), device_paths.len());
         assert!(device_paths
             .iter()
@@ -4624,8 +4627,9 @@ mod tests {
 
         let owner = pool_import_owned(&device_paths, &dir.path().join("locks"), false, None)
             .expect("activate equal-sequence redundant lifecycle family");
-        let active_offsets = tidefs_pool_scan::select_label_copy_offsets(&device_paths)
-            .expect("select completed ACTIVE lifecycle family");
+        let active_offsets = tidefs_pool_scan::scan_labels_with_offsets(&device_paths)
+            .expect("select completed ACTIVE lifecycle family")
+            .offsets;
         for path in &device_paths {
             let active = read_label_bytes_at(path, active_offsets[path]);
             let label = tidefs_types_pool_label_core::decode_label(&active).unwrap();
@@ -4638,8 +4642,9 @@ mod tests {
         owner
             .export()
             .expect("export equal-sequence lifecycle family");
-        let exported_offsets = tidefs_pool_scan::select_label_copy_offsets(&device_paths)
-            .expect("select completed EXPORTED lifecycle family");
+        let exported_offsets = tidefs_pool_scan::scan_labels_with_offsets(&device_paths)
+            .expect("select completed EXPORTED lifecycle family")
+            .offsets;
         for path in &device_paths {
             let exported = read_label_bytes_at(path, exported_offsets[path]);
             let label = tidefs_types_pool_label_core::decode_label(&exported).unwrap();
@@ -5081,8 +5086,9 @@ mod tests {
         let lock_dir = dir.path().join("locks");
         let owner = pool_import_owned(&device_paths, &lock_dir, false, None)
             .expect("activate selected replacement lifecycle family");
-        let selected = tidefs_pool_scan::select_label_copy_offsets(&device_paths)
-            .expect("select active replacement lifecycle family");
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(&device_paths)
+            .expect("select active replacement lifecycle family")
+            .offsets;
 
         // Model a completed mounted topology publication: both redundant
         // families carry the exact selected ACTIVE topology and lifecycle.

@@ -1223,6 +1223,21 @@ pub fn scan_devices(
 /// label and returns a `DeviceScanEntry`.  Devices without a label are
 /// included with `has_tidefs_label = false`.
 pub fn scan_labels(device_paths: &[PathBuf]) -> Result<Vec<DeviceScanEntry>, ScanError> {
+    Ok(scan_labels_with_offsets(device_paths)?.entries)
+}
+
+/// The discovery entries and exact redundant copy offsets from one selection.
+pub struct SelectedLabels {
+    /// One entry per supplied path, including paths not in the selected roster.
+    pub entries: Vec<DeviceScanEntry>,
+    /// Only paths whose selected label contributed to the entries.
+    pub offsets: BTreeMap<PathBuf, u64>,
+}
+
+/// Read the redundant copies once and derive both views from the same
+/// topology and lifecycle selection. Callers must still validate opened
+/// members before writing; this path scan does not grant custody.
+pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabels, ScanError> {
     let mut scanned = Vec::with_capacity(device_paths.len());
     for p in device_paths {
         let mut info = DeviceInfo::new(p.clone());
@@ -1239,58 +1254,21 @@ pub fn scan_labels(device_paths: &[PathBuf]) -> Result<Vec<DeviceScanEntry>, Sca
     }
 
     let selected = select_highest_complete_topology(&scanned)?;
+    let mut offsets = BTreeMap::new();
     let entries = scanned
         .into_iter()
-        .map(|(info, mut copies)| {
-            let copy = selected
-                .as_ref()
-                .and_then(|selection| selection.get(&info.device_path).cloned())
-                .or_else(|| {
-                    selected
-                        .is_none()
-                        .then(|| copies.drain(..).next())
-                        .flatten()
-                });
+        .map(|(info, copies)| {
+            let copy = match &selected {
+                Some(selection) => selection.get(&info.device_path).cloned(),
+                None => copies.into_iter().next(),
+            };
+            if let Some(copy) = &copy {
+                offsets.insert(info.device_path.clone(), copy.label_offset);
+            }
             PoolLabelReader::scan_device_with_copy(&info, copy)
         })
         .collect();
-    Ok(entries)
-}
-
-/// Select the exact redundant label copy that carries the highest complete
-/// topology and lifecycle authority for each supplied member path.
-///
-/// Importers use these offsets so a crash during staged backup/primary label
-/// publication cannot make a mixed primary family supersede the previous or
-/// newly completed family.
-pub fn select_label_copy_offsets(
-    device_paths: &[PathBuf],
-) -> Result<BTreeMap<PathBuf, u64>, ScanError> {
-    let mut scanned = Vec::with_capacity(device_paths.len());
-    for path in device_paths {
-        let mut info = DeviceInfo::new(path.clone());
-        if let Ok(size) = device_capacity_bytes(path) {
-            info.size_bytes = size;
-        }
-        scanned.push((info, PoolLabelReader::read_label_copies(path)?));
-    }
-
-    if let Some(selected) = select_highest_complete_topology(&scanned)? {
-        return Ok(selected
-            .into_iter()
-            .map(|(path, copy)| (path, copy.label_offset))
-            .collect());
-    }
-
-    Ok(scanned
-        .into_iter()
-        .filter_map(|(info, copies)| {
-            copies
-                .into_iter()
-                .next()
-                .map(|copy| (info.device_path, copy.label_offset))
-        })
-        .collect())
+    Ok(SelectedLabels { entries, offsets })
 }
 
 fn select_highest_complete_topology(
@@ -2906,8 +2884,10 @@ mod tests {
             POOL_LABEL_SIZE as u64,
         );
 
-        let entries = scan_labels(&paths).unwrap();
+        let SelectedLabels { entries, offsets } = scan_labels_with_offsets(&paths).unwrap();
         assert_eq!(entries.len(), 3);
+        assert_eq!(offsets.len(), 3);
+        assert!(paths.iter().all(|path| offsets.get(path) == Some(&0)));
         assert!(entries.iter().all(|entry| entry.has_tidefs_label));
         assert!(entries
             .iter()
@@ -2935,12 +2915,15 @@ mod tests {
             POOL_LABEL_SIZE as u64,
         );
 
-        let entries = scan_labels(&paths).unwrap();
+        let SelectedLabels { entries, offsets } = scan_labels_with_offsets(&paths).unwrap();
         assert_eq!(entries.len(), 3);
+        assert_eq!(offsets.len(), 2);
+        assert!(!offsets.contains_key(&paths[0]));
         assert!(!entries[0].has_tidefs_label);
         assert_eq!(entries[0].device_path, paths[0]);
         for (index, entry) in entries[1..].iter().enumerate() {
             assert!(entry.has_tidefs_label);
+            assert_eq!(offsets[&entry.device_path], POOL_LABEL_SIZE as u64);
             assert_eq!(entry.topology_generation, Some(12));
             assert_eq!(entry.device_count, Some(2));
             assert_eq!(entry.device_index, Some(index as u32));
