@@ -1518,6 +1518,11 @@ refuses a stale view, wrong source, incomplete frame or digest mismatch.
 The publisher binding, framing and carrier tests remain open. No runtime,
 format or receipt checks changed.
 
+**Taken — adaptive storage, authenticated extent digest binding:** refine
+the authenticated read model's publisher input. Check that the selected
+reference binds the digest of exact post-barrier evidence. Leave the raw
+installer, allocator, and commit protocol with their owners.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
