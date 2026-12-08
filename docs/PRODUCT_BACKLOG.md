@@ -4054,6 +4054,14 @@ fresh-majority check, not why the voter confirmations failed, and not the
 cause of the earlier source-side EOF. Console archive SHA-256
 `68abe556553ff952dd8ece7387a3fdd19ff831f77f294a38fa42a5610e9075c0`.
 
+**Taken — session nine (within #2735):** reproduce a single failed majority
+check with the voters still running. Test one new check on the same voter
+within the existing deadline, only after Raft reports insufficient quorum.
+Require exact Linux ublk readback after the brief interruption and refusal
+under sustained minority. Keep fresh replies and the applied floor in one
+round. Do not retry a holder mutation, a forwarded/fatal read check, or a
+peer transfer. Scope is the shared voter check and its tests.
+
 The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
 passed all ten rows of the clustered ublk matrix in one serial run on
 Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the
