@@ -1817,12 +1817,13 @@ its summary still printed `Passed` but the run did not finish and no copy
 witness was published. These were harness checks, not matched performance
 runs. The timed xfstests and representative OpenZFS gates remain open.
 
-**Taken — session four, local xfstests comparison:** retest the ordinary
-FUSE `generic/001` copy chain against ext4 on Linux RAID1 with two equivalent
-loop members per filesystem. Use the same pinned row, verify that it runs
-in full on both sides, and retain the independent copy witness. This claim
-covers the local test and timing evidence, not writeback implementation or
-the separate OpenZFS comparison.
+**Taken — session four, local xfstests comparison and attribution:** run
+ordinary mirrored FUSE `generic/001` against ext4 RAID1 through a real
+`syncfs` on the same kernel. Retain the independent copy witness and time
+close separately. On a separate untimed run, measure the FUSE copy,
+write, close, and namespace requests to find the largest row costs. This
+covers the pinned row and attribution, not shared close, reclaim policy,
+or the separate OpenZFS comparison.
 
 The complete pinned `generic/001` row passed on installed FUSE candidate
 `8b6b7de2` and ext4 over Linux RAID1. Both independent copy witnesses matched.
