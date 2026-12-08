@@ -3760,6 +3760,16 @@ volume leaves), independent selectors, final owner sync and original fallback
 on other paths. This does not claim replayable/native intent, owner-barrier
 removal, mounted file fan-in, or multi-member publication.
 
+**Taken — ordinary named ublk intent acknowledgment:** test one bounded
+aligned-write intent window under the existing Pool Runtime on a direct raw
+singleton. The same owner must reserve space for application, expose the
+stable bytes and fold or replay the exact prefix before crossing any root,
+snapshot, geometry or reclaim boundary. Reuse the canonical intent wire
+and receipt checks where they agree; do not attach through the separate
+canonical-member catalog. Keep raw Pool ownership, native intent admission,
+cluster apply and the checkpoint prepare changes separate. A single sync
+only qualifies if real named ublk cuts and matched timings pass.
+
 The installed shared-prepare candidate `655345aca` against its exact parent
 `8ea37b019` removed one backing flush per durable overwrite without changing
 acknowledgement. Four interleaved 160-operation arms per TideFS build on the
