@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -59,8 +60,27 @@ static void verify(int fd, unsigned blocks, unsigned char cross)
     }
 }
 
+static int checkpoint(char **cmd)
+{
+    uint64_t start = stamp();
+    pid_t pid = fork();
+    if (pid < 0) fail("checkpoint fork");
+    if (pid == 0) {
+        execvp(*cmd, cmd);
+        fail("checkpoint exec");
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) fail("checkpoint wait");
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) return 1;
+    printf("M3B:checkpoint elapsed_ns=%" PRIu64 "\n", stamp() - start);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
     if (argc != 4) return 2;
     unsigned blocks = !strcmp(argv[3], "small") ? 80 : !strcmp(argv[3], "large") ? 240 : 0;
     if (!blocks) return 2;

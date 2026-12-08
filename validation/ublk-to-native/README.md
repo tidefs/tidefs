@@ -41,3 +41,11 @@ same 64 MiB file vdev or member size, and the same seeded pages. Each
 consumer issues 48 aligned `O_DIRECT|O_DSYNC` overwrites followed by
 `fdatasync`. The zvol uses `sync=standard`, a 4 KiB volblocksize, and no
 compression or deduplication. No clean export occurs before the cut.
+
+To account for deferred work, add `--checkpoint-after-ack` and use a
+new artifact directory. These are separate trials with the same timed
+batch. After the final `fdatasync`, the zvol arm runs `zpool sync` to
+force the transaction group, then both arms sync the ext4 mount. This
+interval is timed and counted separately. The runner checks the volume
+again and shuts down without a simulated cut. Use the default comparison
+for independent VM-cut recovery evidence.

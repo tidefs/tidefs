@@ -1511,12 +1511,34 @@ performance, pinned-kernel qualification, or physical-power evidence.
 
 ### M3/M7: account for native block flushes and deferred zvol work
 
-**Taken — release integration agent:** measure lower work in the existing
-native-block/zvol fixture after acknowledgment, separately from the VM-cut
-trials. Determine whether the native controller's standalone flush can use
-an already stable publication without suppressing a fenced-writer or lower
-writeback error. Keep selector/data barriers intact. This is native block
-only; ordinary and clustered ublk and FUSE claims are separate.
+The native-block/zvol runner now measures a clean checkpoint in separate
+trials, without changing the timed batch or the VM-cut trial. Three runs
+per arm verified all 2,048 blocks after the checkpoint. TideFS wrote
+32 additional backing sectors and issued one additional flush per run;
+OpenZFS wrote 80 additional sectors and issued two additional flushes per
+run. Median checkpoint duration was 1.22 ms for TideFS and 7.78 ms for
+OpenZFS. Counting both phases, TideFS still wrote 8,872 sectors and issued
+386 flushes per run, versus 1,320–1,360 sectors and 53–54 flushes on
+OpenZFS. No backing-device reads occurred in either phase. This short
+warm workload does not establish steady-state wear or release performance.
+The binaries and configuration match the comparison above; combined run
+log SHA-256 `12f0f008ab18786b8785108f6a4ff86012d0cf3558041f157b7772f26701327b`.
+
+The follow-on cut rerun stopped on the third native trial, before the
+native device was registered or any consumer write was acknowledged. The
+first two alternating pairs had recovered exactly. Linux reported
+`corrupted stack end detected inside scheduler` while the native clean
+writer waited in `ext4_sync_file` during descriptor confirmation on the
+module load path. Failing serial SHA-256
+`09b6f8af004bf9a0e65728497874a3b42e0d3ad6434cc36385f9dac6637551cd`.
+Don't count that rerun as a pass or change the flush contract to avoid it.
+
+**Taken — release integration agent:** remove excessive kernel stack use
+from the native clean-writer attachment path and re-run writable attach,
+refusals and ublk recovery on the matching Ubuntu and pinned release
+kernels. Keep the clean admission and publication rules, disk format and
+other carriers unchanged. Revisit flush attribution after attachment is
+stable.
 
 ### M5: integrate clustered vhost-user-blk on master
 
