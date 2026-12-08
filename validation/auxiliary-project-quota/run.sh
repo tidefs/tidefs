@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+umask 077
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case ${1-}:${2-} in /*:/*) ;; *) echo 'usage: unshare --mount --propagation private run.sh /absolute/tidefsctl /absolute/new-scratch' >&2; exit 2;; esac
+test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
+test "$(id -u)" = 0
+test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
+test -c /dev/ublk-control
+test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
+test -x "$1"
+mkdir -m 700 -- "$2"
+root=$(realpath "$2")
+tier=$root/tier
+mkdir "$tier"
+trap 'if mountpoint -q "$tier"; then umount "$tier"; fi' EXIT
+truncate -s 64M "$root/tier.img"
+mkfs.ext4 -F -b 4096 -O quota,project -E quotatype=prjquota "$root/tier.img"
+mount -o loop,prjquota "$root/tier.img" "$tier"
+dev=$(findmnt -no SOURCE --target "$tier")
+case $dev in /dev/loop[0-9]*) ;; *) echo 'expected disposable loop' >&2; exit 1;; esac
+mkdir "$tier/a" "$tier/b"
+chattr -p 21 +P "$tier/a"
+chattr -p 22 +P "$tier/b"
+cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
+"$root/quota" "$dev" 21 16
+"$root/quota" "$dev" 22 40
+# Keep the Python supervisor privileged to inspect quota and ublk. Remove
+# CAP_SYS_RESOURCE from the bounding set of each TideFS child in run.py.
+python3 -I "$here/run.py" "$1" "$root" "$dev"
+umount "$tier"
+test -z "$(losetup -j "$root/tier.img")"
+test -z "$(find /sys/class/block -maxdepth 1 -name 'ublkb*')"
