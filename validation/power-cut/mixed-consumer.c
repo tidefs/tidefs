@@ -45,6 +45,8 @@ static void verify(int fd, int volume, int later) {
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     if (!strcmp(argv[1], "old-disk")) {
+        int flags = fcntl(9, F_GETFL);
+        if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("bypass old disk page cache");
         errno = 0;
         ssize_t n = pread(9, got, PAGE, 3 * PAGE);
         const int error = errno;
