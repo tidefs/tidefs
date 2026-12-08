@@ -12,7 +12,11 @@ assert 'TIDEFS_QA_VOLUME_PREPARE' not in text
 hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
     use std::io::Read as _;
     let dir = std::path::PathBuf::from(dir);
-    let suffix = if payload.first() == Some(&b'D') { ".second" } else { "" };
+    let suffix = match payload.first() {
+        Some(b'D') => ".second",
+        Some(b'E') => ".third",
+        _ => "",
+    };
     let named = |name| dir.join(format!("{name}{suffix}"));
     if std::fs::rename(named("arm"), named("claimed")).is_ok() {
         let mut gate = std::fs::File::open(named("release")).expect("QA release FIFO");
@@ -24,3 +28,21 @@ hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
 }
 '''
 path.write_text(text[:cut] + hook.replace('\n', '\n' + indent) + text[cut:])
+
+# Older sources have no credit queue. Their third block reaches the hash
+# under the owner; on the candidate, first witness the actual queue entry.
+owner = path.parents[2] / 'tidefs-local-filesystem/src/lib.rs'
+text = owner.read_text()
+if 'struct VolumePreparationCredits' in text:
+    start = text.index('impl VolumePreparationCredits {')
+    cut = text.index('        let mut state = self.ready.wait_while', start)
+    hook = '''        if state.held == 2 {
+            if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
+                let dir = std::path::PathBuf::from(dir);
+                if dir.join("arm.third").exists() {
+                    std::fs::File::create(dir.join("queued.third")).expect("QA queue marker");
+                }
+            }
+        }
+'''
+    owner.write_text(text[:cut] + hook + text[cut:])

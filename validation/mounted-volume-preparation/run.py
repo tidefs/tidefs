@@ -18,6 +18,8 @@ BLOCK = 4096
 PREFIX = b'A' * BLOCK
 PAYLOAD = b'C' * (8 * BLOCK)
 SECOND_PAYLOAD = b'D' * (8 * BLOCK)
+THIRD_PAYLOAD = b'E' * (8 * BLOCK)
+BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
 FILE = b'F' * BLOCK
 
 
@@ -35,7 +37,7 @@ def actor(kind, path):
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
         if kind != 'file':
-            block_io(fd, 2 * BLOCK, PAYLOAD if kind == 'block' else SECOND_PAYLOAD, write=True)
+            block_io(fd, 2 * BLOCK, BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
@@ -62,13 +64,16 @@ def scenario(cli, work, mode):
         image = row / 'member'
         with image.open('xb') as f:
             f.truncate(256 << 20)
-        dual = mode.startswith('dual-')
+        saturated = mode.startswith('full-')
+        dual = saturated or mode.startswith('dual-')
+        volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
+        suffixes = ('', '.second', '.third')[:len(volumes)]
         gates = {}
-        for suffix in ('', '.second') if dual else ('',):
+        for suffix in suffixes:
             path = row / ('release' + suffix)
             os.mkfifo(path, 0o600)
             gates[suffix] = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-        owner = block = fuse = second = None
+        owner = block = fuse = second = third = None
         clients = {}
         disks = {}
 
@@ -98,7 +103,7 @@ def scenario(cli, work, mode):
             wait_until(lambda: os.path.ismount(mnt) and ctl('pool', 'status', pool).returncode == 0, [owner])
             disks.clear()
             clients.clear()
-            for volume in ('volume', 'sibling') if dual else ('volume',):
+            for volume in volumes:
                 previous = set(disks.values())
                 with (row / f'{phase}.{volume}.client.log').open('xb') as log:
                     client = sp.Popen([cli, 'block', 'attach', pool + '/' + volume, '--queue-depth', '8'],
@@ -156,7 +161,7 @@ def scenario(cli, work, mode):
         try:
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             ok('pool', 'create', '--no-mount', pool, '--devices', member)
-            for volume in ('volume', 'sibling') if dual else ('volume',):
+            for volume in volumes:
                 ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
             mount('live', instrument=mode != 'plain')
             with file.open('xb', buffering=0) as f:
@@ -169,9 +174,11 @@ def scenario(cli, work, mode):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+            if saturated:
+                third = start('third', disks['third'])
             if dual:
-                second = start('second', disks['sibling'])
-            block, fuse = start('block', disks['volume']), start('file', file)
+                second = start('sibling', disks['sibling'])
+            block, fuse = start('volume', disks['volume']), start('file', file)
             if mode != 'plain':
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
@@ -180,16 +187,31 @@ def scenario(cli, work, mode):
                     (row / 'arm.second').touch(exist_ok=False)
                     go(second)
                     wait_until((row / 'held.second').exists, [block, second, owner])
+                if saturated:
+                    (row / 'arm.third').touch(exist_ok=False)
+                    go(third)
+                    marker = 'queued.third' if mode == 'full-overlap' else 'held.third'
+                    wait_until((row / marker).exists, [third, owner])
+                    if mode == 'full-overlap':
+                        assert not (row / 'held.third').exists(), 'third hash bypassed the full credits'
                 go(fuse)
                 overlap = bool(select([fuse.stdout], [], [], 1.5)[0])
-                held = [block, second] if dual else [block]
+                held = [p for p in (block, second, third) if p is not None]
                 assert not select([p.stdout for p in held], [], [], 0)[0], 'block fsync replied before preparation'
                 print('FUSE sync overlapped block preparation' if overlap else 'FUSE sync waited', flush=True)
-                assert overlap == (mode in ('overlap', 'dual-overlap'))
+                assert overlap == mode.endswith('overlap')
+                if mode == 'full-serial':
+                    assert os.write(gates['.third'], b'g') == 1
+                    done(third)
                 if dual:
                     assert os.write(gates['.second'], b'g') == 1
                     done(second)
                     done(fuse)
+                    if mode == 'full-overlap':
+                        wait_until((row / 'held.third').exists, [third, owner])
+                        assert os.write(gates['.third'], b'g') == 1
+                        done(third)
+                        print('queued volume synced after one credit was released', flush=True)
                     assert not select([block.stdout], [], [], 0)[0], 'the earlier block fsync replied before release'
                     print('later volume published before the earlier volume', flush=True)
                 assert os.write(gates[''], b'g') == 1
@@ -202,7 +224,7 @@ def scenario(cli, work, mode):
             export()
             mount('reopen')
             for volume, disk in disks.items():
-                payload = PAYLOAD if volume == 'volume' else SECOND_PAYLOAD
+                payload = BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
@@ -218,7 +240,7 @@ def scenario(cli, work, mode):
         finally:
             for gate in gates.values():
                 os.close(gate)
-            for proc in (block, second, fuse, *clients.values(), owner):
+            for proc in (block, second, third, fuse, *clients.values(), owner):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
@@ -234,6 +256,7 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
-        parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap'))
+        parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
+                                             'full-serial', 'full-overlap'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

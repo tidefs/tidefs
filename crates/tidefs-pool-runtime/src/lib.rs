@@ -3045,16 +3045,22 @@ impl PoolVolume {
         self.flush_inner(runtime, None, None)
     }
 
+    /// Whether this handle can prepare its current image without the Pool.
+    #[must_use]
+    pub fn can_prepare_local_flush(&self) -> bool {
+        self.dirty_ranges.len() == 1
+            && self.root.generation < u64::MAX
+            && self.dirty_ranges.values().next()
+                .is_some_and(|dirty| dirty.edits.len() <= volume_ranges::PAYLOAD_BLOCKS)
+    }
+
     /// Pack at most one 64 KiB local payload and its leaf without touching the
     /// Pool. No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
-        if self.dirty_ranges.len() != 1 {
+        if !self.can_prepare_local_flush() {
             return None;
         }
         let (&index, dirty) = self.dirty_ranges.first_key_value()?;
-        if dirty.edits.len() > volume_ranges::PAYLOAD_BLOCKS {
-            return None;
-        }
         let generation = next_generation(self.root.generation).ok()?;
         let mut objects = Vec::new();
         let reference = self.prepare_dirty_leaf(

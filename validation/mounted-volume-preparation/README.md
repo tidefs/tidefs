@@ -26,5 +26,12 @@ hashes, then check whether FUSE can sync. Release the later volume first and
 require its `fsync` to finish while the earlier flush is still held. Reopen
 the Pool and check both distinct volume images and the FUSE file.
 
+Use `full-serial` and `full-overlap` for saturation with three attached
+volumes. Keep two hashes paused and start the third flush. On the baseline
+it reaches the hash under the Pool lock and blocks FUSE. On the candidate,
+it must queue without reaching the hash; FUSE must sync while it waits.
+Release one slot and verify the queued flush can finish with the first
+slot still paused. Check all three volumes and the FUSE file after reopen.
+
 Each block `fsync` checks one small dirty leaf. This does not qualify larger
 maps, standalone or clustered exports, or physical power loss.

@@ -2495,6 +2495,48 @@ impl Drop for NewFilePreparationPermit<'_> {
     }
 }
 
+#[derive(Default)]
+struct VolumePreparationCredits {
+    state: Mutex<VolumePreparationState>,
+    ready: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct VolumePreparationState {
+    tickets: PreparationTickets,
+    held: usize,
+}
+
+impl VolumePreparationCredits {
+    fn acquire(&self) -> VolumePreparationPermit<'_> {
+        let mut state = self.state.lock().unwrap();
+        let ticket = state.tickets.next;
+        // One ticket per live callback; outstanding callbacks cannot wrap the queue.
+        state.tickets.next = ticket.wrapping_add(1);
+        let mut state = self.ready.wait_while(state, |state| {
+            state.tickets.serving != ticket || state.held == 2
+        }).unwrap();
+        state.held += 1;
+        state.tickets.serving = state.tickets.serving.wrapping_add(1);
+        if state.held < 2 && state.tickets.serving != state.tickets.next {
+            self.ready.notify_all();
+        }
+        VolumePreparationPermit(self)
+    }
+}
+
+struct VolumePreparationPermit<'a>(&'a VolumePreparationCredits);
+
+impl Drop for VolumePreparationPermit<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.held -= 1;
+        if state.tickets.serving != state.tickets.next {
+            self.0.ready.notify_all();
+        }
+    }
+}
+
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -2508,7 +2550,7 @@ pub struct SharedPoolDatasetOwner {
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     new_file_preparation: Arc<[NewFilePreparationLane; 2]>,
-    volume_preparation: Arc<[Mutex<()>; 2]>,
+    volume_preparation: Arc<VolumePreparationCredits>,
     attached: bool,
 }
 
@@ -2818,16 +2860,16 @@ impl SharedPoolDatasetOwner {
         self.borrow().read_file_range_by_inode(inode_id, offset, len)
     }
 
-    /// Publish a mounted ublk flush under the selected authority. Two small
-    /// leaves may prepare without the owner; excess work stays on the
-    /// guarded path and never waits for the preparation permit.
+    /// Publish a mounted ublk flush under the selected authority. Eligible
+    /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
-        if let Some(_permit) = self.volume_preparation.iter().find_map(|slot| slot.try_lock().ok()) {
-            if let Some(prepared) = volume.prepare_local_flush() {
-                let mut owner = self.borrow_mut();
-                let runtime = owner.pool_runtime_mut("flush Pool volume")?;
-                return prepared.flush(runtime).map_err(FileSystemError::PoolRuntime);
-            }
+        if volume.can_prepare_local_flush() {
+            let _permit = self.volume_preparation.acquire();
+            // This callback holds the volume exclusively through the wait.
+            let prepared = volume.prepare_local_flush().expect("unchanged flush image");
+            let mut owner = self.borrow_mut();
+            let runtime = owner.pool_runtime_mut("flush Pool volume")?;
+            return prepared.flush(runtime).map_err(FileSystemError::PoolRuntime);
         }
         let mut owner = self.borrow_mut();
         let runtime = owner.pool_runtime_mut("flush Pool volume")?;

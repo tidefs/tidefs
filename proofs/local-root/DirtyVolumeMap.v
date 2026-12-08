@@ -72,3 +72,17 @@ Definition reserve_preparation (held : nat) :=
 Theorem third_preparation_does_not_acquire_credit :
   reserve_preparation 1 = Some 2 /\ reserve_preparation 2 = None.
 Proof. now split. Qed.
+
+(* Waiters enter the Pool publisher only after obtaining a credit and
+   completing preparation. Ticket order applies to admission, not sealing. *)
+Definition admit_preparation (head ticket held : nat) :=
+  if Nat.eqb head ticket then reserve_preparation held else None.
+
+Theorem saturated_head_waits_outside_publisher head :
+  admit_preparation head head 2 = None /\
+  admit_preparation head head 1 = Some 2.
+Proof. unfold admit_preparation. now rewrite Nat.eqb_refl. Qed.
+
+Theorem later_waiter_cannot_take_released_credit head later :
+  head <> later -> admit_preparation head later 1 = None.
+Proof. intro H. apply Nat.eqb_neq in H. unfold admit_preparation. now rewrite H. Qed.
