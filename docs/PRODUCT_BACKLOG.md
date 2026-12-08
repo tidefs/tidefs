@@ -7635,6 +7635,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, raw clustered filesystem recovery scan:**
+Measure the installed first-write scan against device size and verify that
+abandoned writes beyond an empty gap are never reused. Bound recovery only
+if the bound can be derived from durable authority; do not change ordinary
+raw Pool allocation or the clustered block writer.
+
 `cluster filesystem-install-seed` now installs a verified regular-file
 seed onto a dedicated blank Linux block device of the same capacity and
 preserves the source member ID. It syncs and checks the payload before
