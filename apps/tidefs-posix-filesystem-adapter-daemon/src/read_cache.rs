@@ -78,13 +78,15 @@ impl ReadCache {
         }
     }
 
-    pub(crate) fn set_budget(&mut self, governor: Governor, dataset: BudgetPartitionKey) {
+    /// Install the mount's fixed budget and report whether it permits retention.
+    pub(crate) fn set_budget(&mut self, governor: Governor, dataset: BudgetPartitionKey) -> bool {
         self.clear();
         let limit = governor.partition_limit(dataset, BudgetCategory::DataCache);
         self.max_bytes = self
             .max_bytes
             .min(usize::try_from(limit).unwrap_or(usize::MAX));
         self.budget = Some(ReadCacheBudget(governor, dataset));
+        self.max_bytes != 0 && self.bound != 0
     }
 
     fn release(&self, bytes: usize) {

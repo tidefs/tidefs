@@ -54,3 +54,15 @@ Theorem denied_directory_fill_preserves_reply {Dir Answer}
     (consume : Dir -> Answer) dir :
   fst (serve_directory consume dir false) = fst (serve_directory consume dir true).
 Proof. reflexivity. Qed.
+
+(* The adapter installs a fixed budget before serving. With zero capacity
+   there can be no resident hit or admitted fill. Skipping those steps
+   preserves the authoritative reply, including failures. *)
+Definition serve_payload_miss {A E} limit (answer : A + E) :=
+  (answer, match limit, answer with S _, inl bytes => Some bytes | _, _ => None end).
+
+Theorem zero_payload_limit_keeps_reply_without_fill {A E} (answer : A + E) :
+  serve_payload_miss 0 answer = (answer, None).
+Proof. destruct answer; reflexivity. Qed.
+
+Print Assumptions zero_payload_limit_keeps_reply_without_fill.
