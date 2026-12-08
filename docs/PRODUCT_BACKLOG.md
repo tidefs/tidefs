@@ -6665,6 +6665,14 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered filesystem byte writes:**
+replicate an in-place write to an open file through the canonical filesystem
+quorum and installed FUSE carrier. Bind the exact inode, offset and bytes to
+the prior logical root and durable operation history; verify reply loss,
+replay, and refusal without quorum. Own the filesystem-specific apply,
+member, holder RPC and mounted validation paths, not block write admission
+or local filesystem throughput.
+
 The clustered FUSE mount can enumerate the verified root. An already-open
 directory retains its captured name order and cookies across a rename;
 a fresh open sees the new name. Each page still requires a fresh majority.
