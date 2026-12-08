@@ -164,7 +164,8 @@ async fn wait_for_handoff(
         match outcome {
             QueueResult::Cancelled => Ok("withdrawal committed"),
             QueueResult::Issued(serial) => {
-                return_serial(client, holder, serial, id).await?;
+                let index = return_serial(client, holder, serial, id).await?;
+                eprintln!("cluster block attach: previously issued unused grant {serial} returned at committed index {index}");
                 Ok("unused grant returned")
             }
             QueueResult::Busy => Ok("attempt refused as busy"),
