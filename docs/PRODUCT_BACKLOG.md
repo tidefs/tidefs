@@ -112,6 +112,20 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+On `tidefs/tidefs@598287a8`, an exact default installation on Linux
+`7.0.0-44-generic` passed the local explicit-member and mixed FUSE/ublk
+whole-VM cuts, with both mixed sync orders; ordinary FUSE recovered the
+predecessor after a cut before its root receipt. Pending operations failed
+with `ECONNABORTED` on FUSE and `EIO` on ublk after owner loss, without losing
+acknowledged bytes. A damaged frame returned `EIO`. The same CLI passed
+ext4 file and directory sync and exact reopen on ordinary named ublk. A
+separate primary FUSE mount refused normal export with an open descriptor
+(`EBUSY`), stayed writable, then exported and reopened with the exact next
+write. CLI SHA-256:
+`dbbe090caa62fc6aaad452918e21b940936f2ea3b60a680125ae42b99ba99be5`.
+These are local guest and host-kernel results, not physical-drive power loss,
+cluster qualification, or performance acceptance.
+
 The [ordinary named-volume geometry check](../validation/named-ublk-geometry/README.md)
 passed on installed `0c780270` with Linux `7.0.0-44-generic`. With the block
 device open, the live owner refused resize; the same disk incarnation still
@@ -3210,14 +3224,24 @@ separate Linux block opener retained on disk sequence 61, numeric
 serving I/O. The owner logged `STOP_DEV`; the check did not qualify recovery
 or a clean export after that attempt. The command reaches synchronous kernel
 `DEL_DEV`, which can stop a disk before waiting for its numeric slot to be
-released. Session four owns the local fix; the delegated handoff is separate.
+released.
+
+On the exact default package from `tidefs/tidefs@598287a8`, Linux
+`7.0.0-44-generic` refused numeric detach with exit 1 and left the open
+64 MiB disk intact. It accepted another synced write; after the owner closed
+and the Pool exported, a new disk incarnation returned all 1,052,672 expected
+bytes and exported again. The [installed replay](../validation/named-ublk-busy-detach/README.md)
+checks the observed state. A separate live-kernel test refused tagged but
+not yet started local and delegated slots, and removed and reused a dead,
+untagged slot. Rocq checked the [slot eligibility model](../proofs/host-device/UblkNumericDetach.v),
+not kernel behavior or a race with independently issued privileged commands.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
 | --- | --- |
 | #2691 | Use actual ublk, equivalent durable 4 KiB writes and fresh paired throughput/p95 evidence; verify the working set does not exhaust space. Earlier paired 4 KiB durable writes measured 114 ops/s TideFS vs 1,770 OpenZFS. Reproduce at equal durability; measure p95 and verify bytes after reopening. |
-| #2731 | **Taken — session four, local numeric ublk detach:** hold a real Linux opener on a named volume and exercise the installed `block detach` path. A busy refusal must leave the same disk serving I/O, and owner shutdown after release must preserve acknowledged bytes on reopen. Keep numeric detach distinct from clean Pool export; delegated stop and handoff remain with their current owners. |
+| #2731 | The installed local numeric detach refusal and clean reopen are verified above. Numeric cleanup is not Pool export. Delegated stop and handoff remain separate. |
 | #2770 | One per-imported-pool transaction/TXG authority orders frontend mutations and pool metadata, with one durable prefix and replay path. |
 | #2771 | Bound work by admitted mutation and dependencies, not pool size or current dirty debt; prove real full/in-flight behavior. |
 | #2772 | Exercise bounded memory, bytes and jobs under Linux FUSE and ublk pressure before increasing queue depth. |

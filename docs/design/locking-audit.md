@@ -104,8 +104,9 @@ about parallelism in these named Pool paths.
    time inside that call or the final backend flush. The writable clean-close
    report requires completed teardown and final flush; the mounted route
    drops the backend pin before notifying waiters. Numeric `block detach`
-   instead issues guarded `DEL_DEV` after refusing delegated slots; do not
-   count it as a serving-owner flush or as proof of clean export.
+   only issues guarded `DEL_DEV` for a dead, untagged slot. It refuses
+   local or delegated ownership and every running or recoverable slot.
+   Do not count it as a serving-owner flush or as proof of clean export.
 5. **Same-boot reconnect is not cold recovery.** The ordinary profile asks
    for `USER_RECOVERY_REISSUE`. The named reconnect path checks the recorded
    disk incarnation, kernel quiescence and geometry before ending user
