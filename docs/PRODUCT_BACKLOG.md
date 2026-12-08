@@ -601,10 +601,15 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
-**Taken — encrypted FUSE mount refusal before import (snajpagent):**
-verify the TFR-006 refusal through the real CLI and prevent unsupported
-mount requests from creating import custody or touching member labels.
-Do not enable encryption, move crypto work, or change offline import.
+Device-level crypto has no supported mounted FUSE data path. Before this
+fix, a mount without an envelope refused the encrypted member only after
+leaving an import record. The ordinary filesystem mount now refuses an
+explicit envelope or an encrypted label before taking import custody.
+The [Linux CLI fixture](../validation/mounted-encryption-refusal/README.md)
+checked read/write and read-only refusal with and without an envelope,
+unchanged member bytes, and normal unencrypted mount and export. Offline
+import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
+still gates a mounted crypto worker lane.
 
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node
