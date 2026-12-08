@@ -153,8 +153,8 @@ final full member sync. The resize reports an uncertain outcome. Readback of
 the acknowledged bytes still works, but the clean flush and another 4 KiB
 write must both return `EIO` before the host kills the VM.
 
-A cold boot uses ordinary `pool mount` and `pool export` to recover and release
-the previous owner's active Pool. The new standalone attachment then checks
+A cold boot uses ordinary `block attach --devices` to recover the Pool and
+start a new disk, without mounting FUSE. The standalone attachment checks
 both pages, acknowledges a new write, and detaches cleanly. One more cold boot
 verifies the new bytes and the unchanged guard page. The test does not require
 a particular sibling resize outcome or claim to recover the previous kernel's
