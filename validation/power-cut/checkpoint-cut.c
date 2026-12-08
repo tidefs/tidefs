@@ -197,12 +197,14 @@ int fsync(int fd)
          * the shutdown fault. The shell checks the actual final-flush error. */
         fault = "/fail-mixed-shutdown-sync";
     }
+    if (access(fault, F_OK) != 0) fault = "/fail-secondary-close-sync";
     if (access(fault, F_OK) == 0) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
             S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
             unlink(fault) == 0) {
-            mark("mixed-drain-member-sync-injected", 0, 0);
+            mark(!strcmp(fault, "/fail-secondary-close-sync") ?
+                 "secondary-close-member-sync-injected" : "mixed-drain-member-sync-injected", 0, 0);
             errno = EIO;
             return -1;
         }
