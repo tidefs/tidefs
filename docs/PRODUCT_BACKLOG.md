@@ -301,10 +301,12 @@ shrunk the file to 4096 bytes, and attempted a four-byte write at offset
 1024. The last `pwrite` returned `EIO` while the owner was still live, and the
 4096 retained bytes stayed unchanged. The same test on the earlier default
 package from `5b35d902` accepted the write, synced the file and directory,
-and recovered the exact modified 4096 bytes after owner `SIGKILL`. Session
-two owns payload admission; session four will rerun the
+and recovered the exact modified 4096 bytes after owner `SIGKILL`. The
 [installed FUSE truncate check](../validation/fuse-truncate-recovery/README.md)
-on the fix.
+still returned `EIO` on the in-range write at `tidefs/tidefs@8568c8f2`,
+with the owner alive and the retained 4096 bytes unchanged. Session two
+owns payload admission; session four will verify the fix on an installed
+package.
 
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
@@ -645,6 +647,19 @@ is not an acceptance pass. Separate foreground sync, checkpoint preparation
 and selector I/O before reconsidering a trim worker. Do not discard any
 range without a durable per-member free-space decision and a fence against
 reuse until completion.
+
+On the exact default package at `tidefs/tidefs@8568c8f2` on Linux
+`7.0.0-44-generic`, a separate shutdown check did not reproduce the
+30-second timeout. Ordinary FUSE with `--enable-reclaim` used one
+preallocated 96 MiB file on ext4. After 128 unpaced 1 MiB `pwrite` and
+`fsync` pairs, the live export took 9.82 s. The owner exited normally,
+the mount disappeared, and offline status reported `EXPORTED`. A fresh
+read-only mount verified the live file, independent guard, and retained
+snapshot byte for byte, then exported cleanly again. The two-overwrite
+control exported in 1.67 s. This is one shutdown run on a different
+kernel and build, not a matched performance comparison or an explanation
+of the earlier timeout. Installed CLI SHA-256:
+`d7875bcf0b3624c6c618cf5779a10937487e2275d7f2258292ad654b91ab2485`.
 
 `perf.parity-workers` and `pool mount --node-parity-workers` bound the
 local parity lane. On the mounted 3+2 fixture, the lane grew from two to
