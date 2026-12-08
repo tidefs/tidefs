@@ -22,6 +22,9 @@ SECOND_PAYLOAD = b'D' * (8 * BLOCK)
 THIRD_PAYLOAD = b'E' * (8 * BLOCK)
 BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
 LARGE_PAYLOAD = PAYLOAD * 3
+BOUNDARY = 1 << 20
+CROSS_START = BOUNDARY - 8 * BLOCK
+CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
 DIRTY_BLOCK = b'Z' * BLOCK
 FILE = b'F' * BLOCK
@@ -69,7 +72,10 @@ def actor(kind, path):
         return
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
-        if kind != 'file':
+        if kind in ('cross', 'cross-large'):
+            data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
+            block_io(fd, CROSS_START, data, write=True)
+        elif kind != 'file':
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -91,6 +97,7 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     dirty_read = mode == 'block-read-dirty'
+    cross = mode.startswith('cross-')
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
         pool = 'qavprep' + secrets.token_hex(4)
@@ -251,6 +258,8 @@ def scenario(cli, work, mode):
                 second = start('sibling', disks['sibling'])
             if block_read:
                 block = start('read-dirty-volume' if dirty_read else 'read-volume', disks['volume'])
+            elif cross:
+                block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             else:
                 block = start('large' if fallback else 'volume', disks['volume'])
             fuse = start('cold' if cold else 'file', file)
@@ -314,7 +323,12 @@ def scenario(cli, work, mode):
                     payload = LARGE_PAYLOAD if fallback else BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
                 try:
-                    block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
+                    if cross:
+                        data = CROSS_PAYLOAD + DIRTY_BLOCK if mode == 'cross-guarded' else CROSS_PAYLOAD
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+                    else:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
                     os.close(fd)
             assert file.read_bytes() == (COLD_PREFIX + COLD_DATA if cold else FILE)
@@ -353,6 +367,7 @@ if __name__ == '__main__':
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
-                                             'mixed-read-serial', 'mixed-read-overlap'))
+                                             'mixed-read-serial', 'mixed-read-overlap',
+                                             'cross-serial', 'cross-overlap', 'cross-guarded'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

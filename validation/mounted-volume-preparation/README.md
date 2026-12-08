@@ -55,5 +55,11 @@ member sync. A cold read on the child must return the exact 1 MiB range at
 offset 1 MiB with both gates held. Neither held operation may reply early.
 Check both files and the volume after reopen.
 
+Run the hash-gated fixture with `cross-serial` on the baseline and
+`cross-overlap` on the candidate. A 64 KiB write straddles the 1 MiB leaf
+boundary; FUSE must sync while block preparation is held on the candidate.
+`cross-guarded` adds one 4 KiB block to the same two leaves and must still
+wait. All rows check the exact volume data and surrounding holes on reopen.
+
 This does not qualify larger reads or maps, standalone or clustered exports,
 or physical power loss.

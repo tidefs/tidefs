@@ -2789,17 +2789,16 @@ impl PreparedLocalVolumeRead<'_> {
     }
 }
 
-/// Bounded, unpublished work for one dirty leaf. The exclusive volume borrow
+/// Bounded, unpublished work for up to two dirty leaves. The exclusive volume borrow
 /// prevents edits, resize and re-prepare until the flush consumes or drops it.
 #[must_use]
 pub struct PreparedLocalVolumeFlush<'a> {
     volume: &'a mut PoolVolume,
-    leaf: PreparedVolumeLeaf,
+    leaves: PreparedVolumeLeaves,
 }
 
-struct PreparedVolumeLeaf {
-    index: u64,
-    reference: Option<ImmutableObjectRef>,
+struct PreparedVolumeLeaves {
+    edits: Vec<(u64, Option<ImmutableObjectRef>)>,
     objects: Vec<(ObjectKey, Vec<u8>)>,
 }
 
@@ -2815,7 +2814,7 @@ impl PreparedLocalVolumeFlush<'_> {
         runtime: &mut PoolRuntime,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
-        let result = self.volume.flush_inner(runtime, None, Some(self.leaf), withdraw);
+        let result = self.volume.flush_inner(runtime, None, Some(self.leaves), withdraw);
         if result.is_err() {
             withdraw();
         }
@@ -3142,27 +3141,24 @@ impl PoolVolume {
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
-        self.dirty_ranges.len() == 1
+        (1..=2).contains(&self.dirty_ranges.len())
             && self.root.generation < u64::MAX
-            && self.dirty_ranges.values().next()
-                .is_some_and(|dirty| dirty.edits.len() <= volume_ranges::PAYLOAD_BLOCKS)
+            && self.dirty_ranges.values().map(|dirty| dirty.edits.len()).sum::<usize>()
+                <= volume_ranges::PAYLOAD_BLOCKS
     }
 
-    /// Pack at most one 64 KiB local payload and its leaf without touching the
+    /// Pack up to 64 KiB across at most two local leaves without touching the
     /// Pool. No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
         if !self.can_prepare_local_flush() {
             return None;
         }
-        let (&index, dirty) = self.dirty_ranges.first_key_value()?;
         let generation = next_generation(self.root.generation).ok()?;
         let mut objects = Vec::new();
-        let reference = self.prepare_dirty_leaf(
-            index, dirty, generation, volume_ranges::PAYLOAD_BLOCKS, &mut Vec::new(), &mut objects,
-        );
+        let edits = self.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
         Some(PreparedLocalVolumeFlush {
             volume: self,
-            leaf: PreparedVolumeLeaf { index, reference, objects },
+            leaves: PreparedVolumeLeaves { edits, objects },
         })
     }
 
@@ -3170,7 +3166,7 @@ impl PoolVolume {
         &mut self,
         runtime: &mut PoolRuntime,
         replicated: Option<CommittedVolumeWrite>,
-        prepared: Option<PreparedVolumeLeaf>,
+        prepared: Option<PreparedVolumeLeaves>,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         if replicated.is_some()
@@ -3243,10 +3239,10 @@ impl PoolVolume {
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !runtime.root.member_next_records.is_empty();
-        let (map_root, objects) = if let Some(PreparedVolumeLeaf { index, reference, mut objects }) = prepared {
+        let (map_root, objects) = if let Some(PreparedVolumeLeaves { edits, mut objects }) = prepared {
             let map_root = prepare_volume_map(
                 runtime.pool(), self.dataset_id, self.root.map_root,
-                self.root.geometry.map_level(), &[(index, reference)], &mut objects,
+                self.root.geometry.map_level(), &edits, &mut objects,
             )?;
             (map_root, objects)
         } else {
@@ -3321,13 +3317,7 @@ impl PoolVolume {
         generation: u64,
         objects: &mut Vec<(ObjectKey, Vec<u8>)>,
     ) -> Result<Option<ImmutableObjectRef>> {
-        let limit = self.payload_limit(runtime);
-        let mut edits = Vec::with_capacity(self.dirty_ranges.len());
-        let mut runs = Vec::with_capacity(volume_ranges::PAYLOAD_BLOCKS);
-        for (&index, dirty) in &self.dirty_ranges {
-            let leaf = self.prepare_dirty_leaf(index, dirty, generation, limit, &mut runs, objects);
-            edits.push((index, leaf));
-        }
+        let edits = self.pack_dirty_leaves(generation, self.payload_limit(runtime), objects);
         prepare_volume_map(
             runtime.pool(),
             self.dataset_id,
@@ -3336,6 +3326,21 @@ impl PoolVolume {
             &edits,
             objects,
         )
+    }
+
+    fn pack_dirty_leaves(
+        &self,
+        generation: u64,
+        limit: usize,
+        objects: &mut Vec<(ObjectKey, Vec<u8>)>,
+    ) -> Vec<(u64, Option<ImmutableObjectRef>)> {
+        let mut edits = Vec::with_capacity(self.dirty_ranges.len());
+        let mut runs = Vec::with_capacity(volume_ranges::PAYLOAD_BLOCKS);
+        for (&index, dirty) in &self.dirty_ranges {
+            let leaf = self.prepare_dirty_leaf(index, dirty, generation, limit, &mut runs, objects);
+            edits.push((index, leaf));
+        }
+        edits
     }
 
     fn prepare_dirty_leaf(
@@ -6781,6 +6786,34 @@ mod tests {
         assert_eq!(resumed.pending_objects, 0);
         assert_eq!(resumed.pending_plans, 0);
         assert!(resumed.handoff_error.is_none());
+    }
+
+    #[test]
+    fn prepared_two_leaves_share_one_edit_budget() {
+        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 5);
+        let mut volume = owner.open_volume("vol").unwrap();
+        let start = u64::from(BLOCKS) - (PAYLOAD_BLOCKS / 2) as u64;
+        let bytes = vec![0x31; BLOCK * PAYLOAD_BLOCKS];
+        volume.write_blocks(&owner, start, &bytes).unwrap();
+        let prepared = volume.prepare_local_flush().unwrap();
+        assert_eq!(prepared.leaves.edits.len(), 2);
+        drop(prepared);
+        volume.write_blocks(&owner, start + PAYLOAD_BLOCKS as u64, &[0x33; BLOCK]).unwrap();
+        assert!(volume.prepare_local_flush().is_none());
+        volume.flush(&mut owner).unwrap();
+
+        volume.write_blocks(&owner, start, &[0x41; BLOCK]).unwrap();
+        volume.zero_blocks(&owner, u64::from(BLOCKS), 1).unwrap();
+        volume.prepare_local_flush().unwrap().flush(&mut owner).unwrap();
+        let owner = reopen(owner);
+        let live = owner.open_volume("vol").unwrap();
+        for (block, byte) in [(start, 0x41), (start + 1, 0x31), (u64::from(BLOCKS), 0),
+                              (u64::from(BLOCKS) + 1, 0x31), (start + PAYLOAD_BLOCKS as u64, 0x33)] {
+            assert_eq!(live.read_blocks(&owner, block, 1).unwrap(), [byte; BLOCK]);
+        }
     }
 
     #[test]
