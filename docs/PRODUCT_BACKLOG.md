@@ -1961,6 +1961,21 @@ flushes per operation and reached 92.3–100.8 ops/s (p95 12.60–14.30 ms).
 OpenZFS reached 452.5–524.8 ops/s (p95 3.70–3.89 ms); all arms reopened with
 exact data. This removes one flush, not a demonstrated throughput gain.
 
+`f2024c34` moves only the singleton canonical checkpoint pair's retirement
+into the verified raw inventory. It leaves dataset-object retirement and
+normal reclaim handoffs unchanged. The exact CLI (SHA-256
+`90bbb145c09ec8274a17046edd293a9118010b788955031122a0494731d0fe8d`)
+passed both VM crash suites, 55 fault-enabled Runtime tests, all three named
+ublk checks, and exact checkpoint-inventory reopen. The full 8 MiB Pool
+refused overwrite 534 and retained the last flush and guard after owner loss.
+The paired candidate comparison against `c5e9e2d56` cut backing flushes from
+1,120 to 800 and sectors from 11,960 to 9,088 per 160 overwrites. It reached
+148.2–150.4 ops/s (p95 8.76–9.46 ms) versus 93.1–103.1 ops/s (p95 12.10–14.94 ms).
+The exact landed OpenZFS comparison confirmed five backing flushes per TideFS
+operation and exact reopen in all arms, but timing varied sharply: TideFS
+16.6–38.8 ops/s versus OpenZFS 217.0–233.6 ops/s. Repeat on a quiet carrier;
+this is not evidence of parity or a stable landed throughput estimate.
+
 At `5b19f6a8`, two paired runs on Linux 7.0.0-44 measured 160 direct 4 KiB
 overwrites each, one `fsync` after every write. Both used fresh 64 MiB block
 devices, backed by equivalent 1 GiB files on the same host and loop device.
