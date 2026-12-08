@@ -8,7 +8,9 @@ async fn delayed_grant_reply_after_withdraw_and_return_cannot_open_the_holder() 
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let writer = scope_for(&d);
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let open = |s, i: usize| {
         Holder::start(
             dir.path(),
@@ -19,8 +21,14 @@ async fn delayed_grant_reply_after_withdraw_and_return_cannot_open_the_holder() 
         )
         .unwrap()
     };
-    let w = open(scope(), 6);
-    let w2 = open(second_scope(), 8);
+    let w = open(writer, 6);
+    let w2 = open(
+        Scope {
+            holder: [45; 16],
+            ..writer
+        },
+        8,
+    );
     let wc = trio.client(&roots, &c[6]);
     let other = trio.client(&roots, &c[8]);
     // The first holder discovers the leader and relinquishes its grant. The
@@ -34,7 +42,7 @@ async fn delayed_grant_reply_after_withdraw_and_return_cannot_open_the_holder() 
     let mut routes = trio.service.clone();
     routes[slot].addr = relay.local_addr().unwrap();
     let delayed = Client::new(
-        domain(),
+        d.clone(),
         routes,
         roots.clone(),
         vec![c[6].cert.clone()],
@@ -48,7 +56,7 @@ async fn delayed_grant_reply_after_withdraw_and_return_cannot_open_the_holder() 
             .accept(relay.accept().await.unwrap().0)
             .await
             .unwrap();
-        let mut call = [0; 84 + 41];
+        let mut call = [0; 84 + 73];
         s.read_exact(&mut call).await.unwrap();
         assert_eq!(call[124], 3);
         let mut peer = test_stream(&trio.service[slot], (&roots, &c[6]), ACQUIRE_ALPN)
@@ -113,7 +121,9 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let writer = scope_for(&d);
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let open = |s, i: usize| {
         Holder::start(
             dir.path(),
@@ -124,8 +134,14 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
         )
         .unwrap()
     };
-    let r = open(reader_scope(), 7);
-    let w = open(scope(), 6);
+    let r = open(
+        Scope {
+            holder: [44; 16],
+            ..writer
+        },
+        7,
+    );
+    let w = open(writer, 6);
     let rc = trio.client(&roots, &c[7]);
     let wc = trio.client(&roots, &c[6]);
     let n = Nz::MIN;
@@ -140,11 +156,11 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     let (id, ()) = retry(async |id| match rc.poll_recall(id, &r, o.serial).await? {
         RecallPoll::NoRecall => {
             lose_acquire_reply(
-                None,
+                &d,
                 &trio.service[id as usize - 1],
                 id,
                 (&roots, &c[6]),
-                scope(),
+                writer,
                 n,
                 3,
             )
@@ -158,11 +174,11 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     // Discard the withdrawal acknowledgement too. A duplicate queue attempt
     // cannot activate while the pin is held, and Stale proves withdrawal won.
     lose_acquire_reply(
-        None,
+        &d,
         &trio.service[id as usize - 1],
         id,
         (&roots, &c[6]),
-        scope(),
+        writer,
         n,
         5,
     )
@@ -171,11 +187,11 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
         Q::Stale => Ok(()),
         Q::Waiting(_) => {
             lose_acquire_reply(
-                None,
+                &d,
                 &trio.service[id as usize - 1],
                 id,
                 (&roots, &c[6]),
-                scope(),
+                writer,
                 n,
                 5,
             )
@@ -186,7 +202,7 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     })
     .await;
     drop(trio);
-    let cold = Trio::start(dir.path(), 2, &ca, &c);
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
     let wc = cold.client(&roots, &c[6]);
     let rc = cold.client(&roots, &c[7]);
     assert_eq!(

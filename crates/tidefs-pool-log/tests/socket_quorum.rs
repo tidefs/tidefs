@@ -542,8 +542,38 @@ async fn lose_write_reply(
     b.extend(bytes);
     abandon(peer, cred, b"tidefs-write/1", &b).await;
 }
+// Independent encoder for a canonical acquire/queue/withdraw call. Fault
+// drivers use it to hold EOF or discard the reply without changing the operand.
+fn acquire_call(
+    d: &Domain,
+    scope: Scope,
+    target: (u64, Nz),
+    round: Nz,
+    seq: Nz,
+    op: u8,
+) -> Vec<u8> {
+    let (id, incarnation) = target;
+    let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
+    b.extend(84u32.to_le_bytes());
+    b.extend(73u32.to_le_bytes());
+    b.extend(scope.pool);
+    b.extend(scope.holder);
+    for n in [scope.incarnation.get(), round.get(), 0, 1] {
+        b.extend(n.to_le_bytes())
+    }
+    b.extend(scope.dataset);
+    for n in [id, incarnation.get(), seq.get()] {
+        b.extend(n.to_le_bytes())
+    }
+    b.push(op);
+    let mut h = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
+    h.update(&d.root);
+    h.update(&d.volume_bytes.to_le_bytes());
+    b.extend(h.finalize().as_bytes());
+    b
+}
 async fn lose_acquire_reply(
-    canonical: Option<&Domain>,
+    d: &Domain,
     peer: &Peer,
     id: u64,
     cred: (&RootCertStore, &Cred),
@@ -551,26 +581,14 @@ async fn lose_acquire_reply(
     seq: Nz,
     op: u8,
 ) {
-    let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
-    b.extend(84u32.to_le_bytes());
-    let len = if canonical.is_some() { 73u32 } else { 41 };
-    b.extend(len.to_le_bytes());
-    b.extend(scope.pool);
-    b.extend(scope.holder);
-    for n in [scope.incarnation.get(), 81, 0, 1] {
-        b.extend(n.to_le_bytes())
-    }
-    b.extend(scope.dataset);
-    for n in [id, peer.incarnation.get(), seq.get()] {
-        b.extend(n.to_le_bytes())
-    }
-    b.push(op);
-    if let Some(d) = canonical {
-        let mut h = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
-        h.update(&d.root);
-        h.update(&d.volume_bytes.to_le_bytes());
-        b.extend(h.finalize().as_bytes());
-    }
+    let b = acquire_call(
+        d,
+        scope,
+        (id, peer.incarnation),
+        Nz::new(81).unwrap(),
+        seq,
+        op,
+    );
     abandon(peer, cred, b"tidefs-acquire/1", &b).await;
 }
 async fn abandon(peer: &Peer, cred: (&RootCertStore, &Cred), alpn: &[u8], b: &[u8]) {
@@ -766,7 +784,7 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
         .is_err());
     assert_eq!(v.metrics().last_log_index, prev);
     lose_acquire_reply(
-        Some(&d),
+        &d,
         &peers[first as usize - 1],
         first,
         (&roots, &c[3]),

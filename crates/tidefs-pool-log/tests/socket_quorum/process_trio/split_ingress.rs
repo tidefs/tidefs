@@ -19,29 +19,13 @@ async fn exact<T>(mut call: impl AsyncFnMut() -> std::io::Result<T>) -> T {
     .await
     .expect("exact call did not complete")
 }
-fn queue_retry(id: u64, inc: Nz, round: Nz) -> Vec<u8> {
-    let s = scope();
-    let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
-    b.extend(84u32.to_le_bytes());
-    b.extend(41u32.to_le_bytes());
-    b.extend(s.pool);
-    b.extend(s.holder);
-    for n in [s.incarnation.get(), round.get(), 0, 1] {
-        b.extend(n.to_le_bytes())
-    }
-    b.extend(s.dataset);
-    for n in [id, inc.get(), 1] {
-        b.extend(n.to_le_bytes())
-    }
-    b.push(3);
-    b
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn committed_return_can_pass_one_occupied_data_slot() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let trio = Trio::start_mode(dir.path(), 1, &ca, &c, true);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, true, Some(&d));
     let wc = trio.client(&roots, &c[6]);
     let rc = trio.client(&roots, &c[7]);
     let holder = |scope, i: usize| {
@@ -54,8 +38,15 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
         )
         .unwrap()
     };
-    let w = holder(scope(), 6);
-    let r = holder(reader_scope(), 7);
+    let writer = scope_for(&d);
+    let w = holder(writer, 6);
+    let r = holder(
+        Scope {
+            holder: [44; 16],
+            ..writer
+        },
+        7,
+    );
     let (id, o) = timeout(Duration::from_secs(16), async {
         loop {
             for id in 1..=3 {
@@ -75,7 +66,7 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     // The separate routing option cannot replace a slot's authenticated identity.
     let make = |peers, cred: &Cred| {
         Client::new(
-            domain(),
+            d.clone(),
             peers,
             roots.clone(),
             vec![cred.cert.clone()],
@@ -118,7 +109,7 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     // Hold final authenticated EOF of an otherwise valid queue retry. It owns
     // the single data worker and cannot activate until the reader's row is gone.
     let round = inc(71);
-    let b = queue_retry(id, target.incarnation, round);
+    let b = acquire_call(&d, writer, (id, target.incarnation), round, Nz::MIN, 3);
     let mut s = exact(async || test_stream(target, (&roots, &c[6]), ACQUIRE_ALPN).await).await;
     s.write_all(&b).await.unwrap();
     s.flush().await.unwrap();
@@ -162,17 +153,19 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     assert_eq!(g.view.applied_index.get(), applied);
     assert_eq!(&reply[117..125], &g.serial.get().to_le_bytes());
     assert_eq!(&reply[133..], &g.view.root_digest);
-    let mut write = domain()
-        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, 0, b"lane")
+    let data = holder_process::expected_block();
+    let at = holder_process::BLOCK * 4096;
+    let mut write = d
+        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, at, &data)
         .unwrap();
     let ack = exact(async || wc.write(id, write.request()).await).await;
     let out = write.resolve(&ack).unwrap();
     assert_eq!(out.status, WriteStatus::Written);
-    let mut dst = [0; 4];
+    let mut dst = [0x55; 4096];
     exact(async || {
-        wc.read_writer(id, &w, g.serial, out.root, 0, &mut dst)
+        wc.read_writer(id, &w, g.serial, out.root, at, &mut dst)
             .await
     })
     .await;
-    assert_eq!(&dst, b"lane");
+    assert_eq!(dst, data);
 }
