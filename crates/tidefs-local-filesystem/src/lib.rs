@@ -20232,6 +20232,74 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_idle_reclaim_preserves_plan_until_mutating_handoff() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(),
+            &[member],
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_filesystem_dataset(
+            "child",
+            DatasetId::from_bytes([0x42; 16]),
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+        fs.create_file("/obsolete", 0o644).unwrap();
+        fs.write_file("/obsolete", 0, &[0x33; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let primary = SharedPoolDatasetOwner::new(fs);
+        let child = primary.attach_filesystem("child", false).unwrap();
+        let bytes = vec![0x44; 1024 * 1024];
+        let inode = {
+            let mut attached = child.borrow_mut();
+            attached.create_file("/keep", 0o644).unwrap();
+            attached.write_file("/keep", 0, &bytes).unwrap();
+            attached.sync_all().unwrap();
+            attached.stat("/keep").unwrap().inode_id
+        };
+        {
+            let mut owner = primary.borrow_mut();
+            owner.unlink("/obsolete").unwrap();
+            owner.sync_all().unwrap();
+            assert!(owner.has_idle_reclaim_work());
+            assert!(!owner.store.pool().has_raw_online_checkpoint_work());
+        }
+
+        child.park_open_read(inode, 9, 1);
+        assert!(child.parked_file_read.lock().unwrap().is_some());
+        let planning = primary
+            .try_borrow_mut().unwrap()
+            .idle_reclaim_slice(16, 1, Duration::MAX)
+            .unwrap();
+        assert!(planning.preparing);
+        let plan = child.take_open_read(inode, 9, 1, 0, bytes.len()).unwrap();
+        assert_eq!(child.read_admitted_member_plan(plan).unwrap().unwrap(), bytes);
+
+        child.park_open_read(inode, 9, 1);
+        assert!(child.parked_file_read.lock().unwrap().is_some());
+        for _ in 0..1024 {
+            let slice = primary.try_borrow_mut().unwrap()
+                .idle_reclaim_slice(16, 1, Duration::MAX).unwrap();
+            if !slice.preparing {
+                assert!(child.parked_file_read.lock().unwrap().is_none());
+                assert_eq!(child.borrow().read_file("/keep").unwrap(), bytes);
+                return;
+            }
+            assert!(child.parked_file_read.lock().unwrap().is_some());
+        }
+        panic!("idle reclaim did not reach its handoff");
+    }
+
+    #[test]
     fn healthy_mounted_commit_leaves_unprocessed_reclaim_durable() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
