@@ -890,6 +890,19 @@ producer. The run log SHA-256 is
 This adds correspondence to the VM-cut results, not a physical power cut or
 on-board FPGA evidence.
 
+An independent sandboxed default install from `5086039c13657fbe1398ba3e3fe8c19b9584b841`
+passed five selected cases on Linux `7.0.0-44-generic`. Nested KVM recovered
+both mixed-mirror sync orders after whole-guest cuts, including the exact
+successor after clean export. The ordinary FUSE cut before the root receipt
+recovered the predecessor. Pending FUSE sync and ublk write failed after
+owner loss, and the previous bytes recovered. The explicit-member case
+recovered acknowledged file and volume data and refused reachable corruption.
+A real named ublk device carrying ext4 returned exact files on a fresh
+attachment after clean export. The installed `tidefsctl` SHA-256 was
+`f5dabe6baf609f4fa88431e4c7e59cabbb848cc2a51f1b351302f9871e9d08ec`.
+This run did not repeat receipt-damage, native handoff, guest reset, or
+performance tests and does not qualify later revisions.
+
 On the exact candidate source, Rocq 9.3.0 with Stdlib 9.2.0 checked all
 26 queue assumptions and the emitted completion, block transport, read-only
 and stable-write rules. Verus `0.2026.11.29.f823b28` (Rust 1.100.0) checked
