@@ -4740,13 +4740,24 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
-**Taken — session six, clean labels after mixed-carrier shutdown.** The
-FUSE owner joins its attached ublk carriers before closing the filesystem.
-Separate honest error reporting from the label decision: if a required
-carrier drain fails, don't label the Pool cleanly exported. Keep the
-successful close and existing busy-refusal behavior. Inject a real member
-barrier failure during an attached volume's final flush, inspect the label,
-and verify the acknowledged bytes after fresh recovery.
+**Clean labels after mixed-carrier shutdown.** `91f5a1f59` requires both a
+successful carrier drain and a successful mounted filesystem close before
+writing clean export labels. The filesystem close is still attempted after
+a carrier error. The [mixed export model](../proofs/mount-admission/MixedCarrierExport.v)
+checks the label admission rule, not Linux unmount or media behavior.
+
+On installed `4241a7880`, a one-shot member `fsync` failure during the
+attached ublk device's final flush made the owner and the export command
+fail, yet `pool scan` showed `EXPORTED`. The exact default Nix install from
+`dee4ebf9b7862b197547c86c6804b096c7f1abad` (CLI SHA-256
+`cfa2b601b9e085b011f36f1297b97d63531b3d38286aac045161a2fd477908fc`)
+reported the same close failure and left the label `ACTIVE`. A fresh Linux
+`7.0.0-44-generic` guest read every previously synced FUSE and ublk byte
+and exported cleanly. The busy-export/refusal gate and the mixed checkpoint
+cut passed on the same build. Failure and recovery log SHA-256:
+`b0d7988920ed70c750351485f0b7e181b9be46d010b423cb5a1c8a0b7d0f881f`.
+The injection failed the final barrier after the tested payloads had already
+been explicitly synced; it does not claim durability of unsynced writes.
 
 The [Pool writeback and reuse design](design/pool-writeback-and-reuse.md) orders changes to the common path. A narrower writeback win cannot qualify stable physical space or shared admission.
 
