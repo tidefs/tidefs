@@ -6245,19 +6245,15 @@ impl Pool {
         }
         let (object_id, placement_key) = placement_key_pair(key);
         let request = AllocationRequest::new(object_id, payload_len as u64, placement_key);
-        // A fresh single-copy object on same-size raw members already has a
-        // receipt on every authority member budgeted by the caller. Spend
-        // its payload on the most open eligible tail, not on the member
-        // whose current hash-ring interval happens to be larger. Device
-        // identity only breaks equal-room ties. Retained placement, mixed
-        // geometry, and multi-target domain separation keep the ring path.
+        // A fresh single-copy object already has a receipt budgeted on every
+        // raw authority member. Spend the payload on the most open eligible
+        // tail, independent of original device sizes; leave more shared
+        // receipt credit on the least open tail. Retained placement and
+        // multi-target domain separation still use the ring.
         let open_tail = (fresh_data
             && required == 1
             && devices.len() > 1
-            && candidates.iter().all(|i| credit.contains_key(i))
-            && devices
-                .iter()
-                .all(|device| device.total_bytes == devices[0].total_bytes))
+            && candidates.iter().all(|i| credit.contains_key(i)))
         .then(|| {
             devices
                 .iter()
@@ -27075,6 +27071,44 @@ mod tests {
             Some(&b"guard"[..])
         );
         assert_eq!(reopened.raw_data_append_credit().unwrap(), Some(0));
+    }
+
+    #[test]
+    fn prepublication_spends_fresh_payload_on_unequal_raw_tails() {
+        let root = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(root.path());
+        create_regular_file_device_with_size(&config.devices[1].path, 3 * 1024 * 1024);
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let bytes = vec![0x67; 80 * 1024];
+        let key = (0_u64..2048)
+            .map(|n| ObjectKey::from_name(&n.to_le_bytes()))
+            .find(|&key| {
+                pool.plan_pool_wide_placement(IoClass::Data, key, bytes.len(), &[0, 1])
+                    .unwrap()
+                    .targets[0]
+                    .device_index == 0
+            })
+            .unwrap();
+        let receipt = pool
+            .put_prepublication_data_batch(&[(key, bytes.clone())])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(receipt.targets[0].device_index, 1);
+        for device in &pool.devices {
+            assert!(device.get(placement_receipt_object_key(key)).unwrap().is_some());
+        }
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            reopened.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((bytes, receipt))
+        );
     }
 
     #[test]
