@@ -1156,6 +1156,16 @@ matched performance. The packaged revision predates the landing rebase; the
 carrier and runner were unchanged by that rebase, but this is not one
 cumulative release candidate.
 
+### M5: clustered guest block on independent voter kernels
+
+**Taken — release integration agent:** extend the installed `block
+cluster-guest` gate to three independent Linux voter kernels. Cut the elected
+voter, then isolate the single survivor and check that a direct guest write
+cannot complete successfully. Recover the voters and verify the acknowledged
+pages and unwritten hole in a fresh guest. This covers the vhost-user-blk
+failure boundary only; it does not change ublk, the read cache, or performance
+work and does not stand in for the separate lost-reply-after-commit gate.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
