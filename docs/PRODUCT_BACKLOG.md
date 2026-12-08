@@ -2208,6 +2208,16 @@ snapshot. This was clean refusal, not sustained mixed reuse. The geometry
 fix must not publish a successor window in which ordinary data can never
 be admitted and another online checkpoint cannot start.
 
+With raw repacking integrated, the unmerged candidate `d4e590f23` still
+refused the next block write after 632 block and 79 file overwrites. Both
+selectors were at epoch 2, before a reclaim inventory was selected. A
+separate boot again verified the acknowledged bytes. On the same release
+binary and member size, inserting a 600 ms idle interval after each file
+fsync allowed 1,024 block and 128 file overwrites, advanced both selectors
+to epoch 4, and recovered the file, volume, clone and snapshot exactly. The
+idle interval is a diagnostic: timing changes the outcome, but this run does
+not isolate the cause or pass the sustained workload.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
