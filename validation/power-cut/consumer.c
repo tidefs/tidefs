@@ -240,6 +240,8 @@ static void volume_fence(const char *phase, const char *path)
         memset(page, 0x67, sizeof(page));
         CHECK(pwrite(fd, page, FRAME, 8 * FRAME) == FRAME);
         CHECK(fsync(fd) == 0);
+    } else if (strcmp(phase, "volume-fence-verify-seed") == 0) {
+        fence_pages(fd, 0x35);
     } else if (strcmp(phase, "volume-fence-refuse") == 0) {
         fence_pages(fd, 0x35);
         errno = 0;

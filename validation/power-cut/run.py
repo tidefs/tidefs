@@ -60,7 +60,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map:
+        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
@@ -80,6 +80,9 @@ def stage(opts, dst):
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl')
+        if opts.ordinary_ublk_status:
+            run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
+                here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         for source in elf_runtime_paths(opts.cli):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +98,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_loss or opts.ordinary_ublk_map
+    kvm = bool(members) or opts.mixed_export or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -380,6 +383,8 @@ def main():
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
+    modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
+                       help='check live status during a held standalone member sync')
     modes.add_argument('--ordinary-ublk-map', action='store_true',
                        help='cut a named volume grown across a radix boundary, then shrink and restore')
     modes.add_argument('--ordinary-ublk-fence', action='store_true',
@@ -432,6 +437,14 @@ def main():
         return
     if opts.mixed_export:
         mixed_export(opts)
+        return
+    if opts.ordinary_ublk_status:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, f'volume-fence-status-{opts.ordinary_ublk_status}', disk,
+             expect=(f'M2:ublk-status-{opts.ordinary_ublk_status}-while-held',
+                     'M2:ublk-status-fresh-and-reopened'))
         return
     if opts.ordinary_ublk_map:
         disk = dst / 'singleton.raw'

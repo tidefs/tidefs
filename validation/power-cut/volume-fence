@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log /busy-export.log /retired-export.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -28,6 +28,64 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+status-busy|status-blocked)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
+    export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
+    $bb mkfifo /stall-release
+    exec 7<>/stall-release
+    LD_PRELOAD=/stall.so attach 7>&-
+    unset LD_PRELOAD
+    : > /stall-arm
+    m2-consumer volume-fence-seed /dev/ublkb0 7>&- & writer=$!
+    tries=0
+    until [ -f /stall-ready ]; do
+        kill -0 "$writer"
+        tries=$((tries+1)); [ "$tries" -lt 160 ]; $bb sleep 0.05
+    done
+    status_check() {
+        format=$1; shift
+        rc=0
+        $bb timeout 2 tidefsctl pool status "$pool" "$@" 7>&- \
+            >"/status-$format.out" 2>"/status-$format.err" || rc=$?
+        case "$phase:$format" in
+        status-busy:text)
+            [ "$rc" = 1 ]; [ ! -s /status-text.out ]
+            $bb grep -q 'retry pool status' /status-text.err
+            ;;
+        status-busy:json)
+            [ "$rc" = 1 ]
+            $bb grep -Eq '"kind"[[:space:]]*:[[:space:]]*"owner_busy"' /status-json.out
+            $bb grep -Eq '"retryable"[[:space:]]*:[[:space:]]*true' /status-json.out
+            $bb grep -Eq '"owner_response"[[:space:]]*:[[:space:]]*"refused"' /status-json.out
+            $bb grep -Eq '"status_facts_accepted"[[:space:]]*:[[:space:]]*false' /status-json.out
+            ! $bb grep -Eq '"(physical_capacity|carrier_statfs|members)"' /status-json.out
+            ;;
+        status-blocked:*)
+            [ "$rc" = 143 ]; [ ! -s "/status-$format.out" ]
+            ;;
+        esac
+    }
+    status_check text
+    status_check json --json
+    kill -0 "$writer"
+    echo "M2:ublk-$phase-while-held"
+    printf g >&7
+    exec 7>&-
+    wait "$writer"
+    tidefsctl pool status "$pool" --json > /status-fresh.out
+    $bb grep -Eq '"owner_kind"[[:space:]]*:[[:space:]]*"ublk"' /status-fresh.out
+    $bb grep -Eq '"physical_capacity"[[:space:]]*:[[:space:]]*\{' /status-fresh.out
+    $bb grep -Eq '"members"[[:space:]]*:[[:space:]]*\[' /status-fresh.out
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    attach
+    m2-consumer volume-fence-verify-seed /dev/ublkb0
+    close_disk
+    echo M2:ublk-status-fresh-and-reopened
+    exit 0
+    ;;
 map-cut)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
