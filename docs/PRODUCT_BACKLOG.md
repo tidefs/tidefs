@@ -501,6 +501,25 @@ also matched, but its third read took 165.50 s. That outlier has no confirmed
 cause. This run predates the in-place format correction and does not qualify
 current format compatibility or a full-archive run.
 
+**The gap persists outside the archive prefix.** Installed `26cb010b` and
+OpenZFS used fresh 12 GiB sparse members on the same ext4 guest, warmed inputs,
+cache flushes enabled, and explicit fsync of every file and directory. Each
+8,192-file slice ran OpenZFS, TideFS, OpenZFS. Ordinals count regular files from
+zero; each slice preserves archive order and adds required ancestor directories.
+
+| First file ordinal | File bytes | Symlinks | TideFS extract + fsync | OpenZFS before / after | TideFS exact read 1 / 2 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 31,239,519 | 1 | 32.96 s | 1.48 / 1.34 s | 5.77 / 5.47 s |
+| 42,373 | 116,718,487 | 0 | 35.79 s | 1.77 / 1.80 s | 6.54 / 6.61 s |
+| 84,747 | 70,011,529 | 57 | 32.51 s | 1.60 / 1.58 s | 5.97 / 5.90 s |
+
+Every path, mode, byte and symlink target matched. TideFS verified twice after
+immediate owner kill and again after clean export/reopen. OpenZFS verified
+after clean export/import; those times are not crash recovery comparisons.
+These fresh-member slices sample byte and namespace shape, not accumulated
+metadata and reclaim cost. Do not extrapolate them alone past the 600-second
+full-archive guard. Use a longer mixed slice on one member to measure growth.
+
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
 files. Each member was either sparse or reserved with `fallocate` and
