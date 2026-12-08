@@ -307,6 +307,13 @@ Placement and durability publication are still serialized. Larger worker
 batches, overwrites of committed data and other ineligible shapes keep the
 existing path. This is not a throughput or power-loss result.
 
+**Taken — mounted status during a held owner (snajpagent):** ordinary FUSE
+`pool status` must return an explicit retryable refusal while live capacity
+and topology are unavailable behind a held member barrier. It must not report
+stale capacity, fall back to offline label status, or queue for the Pool owner.
+Check both CLI output formats and fresh status after release. Do not change
+stop/export completion, ublk status, or commit authority.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
