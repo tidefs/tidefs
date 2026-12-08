@@ -7849,6 +7849,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered filesystem blocker reporting:**
+Report the exact current reservation to a blocked, enrolled mount caller
+only after a fresh majority. Prove the observation cannot queue, evict,
+or grant; exercise lost-holder refusal and truthful unavailability.
+
 A raw clustered filesystem voter now scans the append suffix under the
 held device claim after verifying the journal binding and applied cursor,
 before replay or service. The pending owner reuses that scan only while it
