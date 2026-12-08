@@ -6102,6 +6102,29 @@ Provide the current multi-run candidate as a source ref or bundle for the
 joint test, so the mounted retry can book the real batch and verify the
 next publication without taking over range placement.
 
+For the joint mounted retry test, the unshipped split-run source is
+`a61a63925c44e61e3b270088650e8dd725b57b7a`, VM ref
+`session3/refill-multirun-manifest-evidence` in `/srv/tidefs-session3/repo`
+on `tidefs-dev-6c44`. The bundle `refill-multirun-manifest-evidence.bundle`
+is in the `raw-many-body-runs.nqgXUM` directory next to
+`raw-first-write.PiAMz7`. Bundle SHA-256:
+`155ec858d4cc699488ddd2c95c2d5f36df631cbc4d27ead38dbd075ef2ccc398`.
+Use `TIDEFS_CONTENT_CHUNK_SIZE=65536` to reproduce this variant on a
+fresh member. It contains diagnostic triggers and is not for deployment.
+
+Reducing the payload chunk size to 64 KiB with a 1 MiB inventory workspace
+left eight files short on copy two in both profiles. One candidate had
+16,600,992 writable bytes before reserve but only 100 inventory rows;
+Data admission refused rather than spend recovery rows. A 2 MiB workspace
+restored the second copy, but five files were short on the third: an
+181,320-byte framed transaction manifest could not fit in the two or more
+remaining body gaps (228,840 bytes in aggregate). Allowing that manifest
+to consume the control run did not pass. Splitting manifests into 48 KiB
+pages removed that large-frame refusal, but both profiles still left
+`blob-009` empty after the second copy, despite writing more bytes in total.
+The allocator and retry must fund the actual complete batch and its
+publication, not just the largest Data frame or reported free bytes.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
