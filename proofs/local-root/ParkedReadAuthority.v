@@ -22,3 +22,16 @@ Section Parked.
   Theorem read_requires_captured_generation : accepts = true -> captured = current.
   Proof. unfold accepts. intros H. apply andb_true_iff in H as [E _]. now apply Nat.eqb_eq. Qed.
 End Parked.
+
+(* The idle protection walk mutates only its scratch cursor. Every step
+   that may change the selected namespace or retire media revokes first. *)
+Inductive idle_step := Plan | Handoff | Checkpoint.
+Definition after_idle_step step (parked : bool) :=
+  match step with Plan => parked | Handoff | Checkpoint => false end.
+
+Theorem planning_keeps_read_admission parked : after_idle_step Plan parked = parked.
+Proof. reflexivity. Qed.
+
+Theorem reclaim_cannot_overlap_parked_admission step parked :
+  step <> Plan -> after_idle_step step parked = false.
+Proof. destruct step; simpl; congruence. Qed.

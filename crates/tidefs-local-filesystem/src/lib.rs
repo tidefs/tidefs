@@ -2358,6 +2358,23 @@ impl DerefMut for SharedPoolOwnerGuard<'_> {
     }
 }
 
+impl SharedPoolOwnerGuard<'_> {
+    /// Idle protection planning changes only scratch state. Withdraw a parked
+    /// read before any actual handoff to reclaim or physical checkpoint, not
+    /// before inspecting the retained roots or advancing a planning cursor.
+    pub fn idle_reclaim_slice(
+        &mut self,
+        max_items: usize,
+        max_checks: usize,
+        max_check_time: Duration,
+    ) -> Result<IdleReclaimSlice> {
+        let parked = self.parked;
+        self.owner.idle_reclaim_slice_with_barrier(max_items, max_checks, max_check_time, || {
+            parked.lock().unwrap().take();
+        })
+    }
+}
+
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -6886,6 +6903,16 @@ impl PoolDatasetOwner {
         max_checks: usize,
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
+        self.idle_reclaim_slice_with_barrier(max_items, max_checks, max_check_time, || {})
+    }
+
+    fn idle_reclaim_slice_with_barrier(
+        &mut self,
+        max_items: usize,
+        max_checks: usize,
+        max_check_time: Duration,
+        mut before_mutation: impl FnMut(),
+    ) -> Result<IdleReclaimSlice> {
         if max_items == 0 || !self.has_idle_reclaim_work() {
             return Ok(IdleReclaimSlice::default());
         }
@@ -6956,6 +6983,7 @@ impl PoolDatasetOwner {
                     }
                 }
             }
+            before_mutation();
             match self
                 .store
                 .pool_mut()
@@ -7003,6 +7031,7 @@ impl PoolDatasetOwner {
             if protection.pool_generation == pool_generation {
                 self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
+                before_mutation();
                 return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys))
                 {
                     Ok(stats) => Ok(IdleReclaimSlice {
