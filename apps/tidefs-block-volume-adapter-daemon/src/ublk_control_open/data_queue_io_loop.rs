@@ -975,8 +975,24 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Some(error.to_string());
                                                         break 'io_loop;
                                                     }
+                                                    if standalone_stop.as_ref().is_some_and(|stop| stop.worker.is_finished()) {
+                                                        let (request, result) = standalone_stop.take().expect("finished stop").complete();
+                                                        match result {
+                                                            Err(error) => { let _ = request.send(Err(error)); }
+                                                            Ok(()) => {
+                                                                stop_dev_attempted = true;
+                                                                stop_dev_uring_cmd_completed = true;
+                                                                shutdown_graceful = true;
+                                                                if let Some(flag) = &shutdown {
+                                                                    flag.store(true, Ordering::Release);
+                                                                }
+                                                                let _ = request.send(Ok(()));
+                                                                break 'io_loop;
+                                                            }
+                                                        }
+                                                    }
                                                     if let Some(ref shutdown_flag) = shutdown {
-                                                        if shutdown_flag.load(Ordering::Relaxed) {
+                                                        if standalone_stop.is_none() && shutdown_flag.load(Ordering::Acquire) {
                                                             eprintln!("tidefs ublk-serve: shutdown signal received, draining I/O loop");
                                                             io_loop_failure_class =
                                                                 UblkDataQueueIoLoopFailureClass::None;

@@ -94,6 +94,7 @@ busy-export|unsupported-export)
         echo M2:ublk-busy-export-admitted
         exit 1
     fi
+    $bb cat /busy-export.log
     case "$phase" in
         busy-export) $bb grep -q 'Device or resource busy' /busy-export.log ;;
         unsupported-export) $bb grep -q 'kernel does not support ublk TRY_STOP_DEV' /busy-export.log ;;
