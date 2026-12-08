@@ -1230,6 +1230,15 @@ power cut. Lost reply after commit and recovering the unresolved guest
 writer's grant for a new attachment remain open. No ublk or storage behavior
 changed. The minority drill does not inspect the failed range after recovery.
 
+### M5: recover a lost clustered guest block write reply
+
+**Taken — release integration agent:** use the independent voter kernel
+fixture to withhold one authenticated write reply from `block cluster-guest`.
+Require the Linux guest to flush that write after the same operation's
+receipt is recovered, with no second data submission, then fence and read
+back through a fresh attachment. Scope: guest-block validation only unless
+it reproduces a carrier defect. The clustered ublk gate is separate.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
