@@ -27,7 +27,7 @@ if sys.argv[1] == 'actor':
 
 cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
 scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
-assert scenario in ('read', 'serial-read-control', 'write')
+assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -121,6 +121,48 @@ class Pool:
         if self.owner and self.owner.poll() is None:
             self.kill()
         self.detach()
+
+
+if scenario == 'startup-refusal':
+    with tempfile.TemporaryDirectory(prefix='host-foreground-refusal-', dir='/var/tmp') as scratch:
+        row = Path(scratch)
+        member, mountpoint = row / 'member', row / 'mnt'
+        mountpoint.mkdir()
+        with member.open('xb') as f:
+            f.truncate(1 << 30)
+        name = 'qahio' + secrets.token_hex(4)
+        sp.run([cli, 'pool', 'create', name, '--file-devices', '--no-mount',
+                '--devices', member], env=env, check=True, timeout=30)
+        # The administrator configured the service directory, but no service
+        # has bound the sockets. Keep that state until the importer unwinds.
+        command = [cli, 'pool', 'mount', name, mountpoint, '--devices', member]
+        refusal = sp.run(command, env=env, text=True, capture_output=True, timeout=30)
+        assert refusal.returncode != 0 and not mounted(mountpoint), refusal
+        assert 'host foreground I/O' in refusal.stderr, refusal.stderr
+        assert 'pool import unwound' in refusal.stderr, refusal.stderr
+        worker = sp.Popen([service, directory, '2', '1'], env=env)
+        owner = None
+        try:
+            until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+            owner = sp.Popen(command, env=env)
+            until(lambda: mounted(mountpoint), owner)
+            with (mountpoint / 'after-refusal').open('xb') as f:
+                f.write(guard)
+                f.flush()
+                os.fsync(f.fileno())
+            assert (mountpoint / 'after-refusal').read_bytes() == guard
+            sp.run([cli, 'pool', 'export', name], env=env, check=True, timeout=30)
+            assert owner.wait(timeout=30) == 0
+        finally:
+            if owner and owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            if mounted(mountpoint):
+                sp.run(['umount', '--lazy', '--no-canonicalize', mountpoint], check=True, timeout=10)
+            worker.terminate()
+            worker.wait(timeout=10)
+    print('configured offline service refused; clean reimport and write passed')
+    raise SystemExit(0)
 
 
 with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') as scratch:
