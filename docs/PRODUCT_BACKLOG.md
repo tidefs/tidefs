@@ -1316,6 +1316,11 @@ fsync went from 1.52 to 1.66 s, and median write plus both syncs went from
 speedup. The unit test preserved the first physical-record error under
 both worker and inline execution.
 
+**Taken — spare slots for raw checksum readback (snajpagent):** let a raw
+verification batch use a smaller worker group when the preferred width is
+busy. Test Pool and ordinary Linux host bounds, ordered failure and cold
+recovery. No change to other queues or clustered admission.
+
 Raw readback also limits the requested width to the independent record
 groups in the current batch, before applying CPU, Pool, and node caps.
 Batches too small for two verification tasks run inline. On matched Linux
