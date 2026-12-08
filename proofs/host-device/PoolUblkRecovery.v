@@ -131,3 +131,54 @@ Print Assumptions new_disk_requires_unclaimed_import.
 Print Assumptions cold_pool_uses_new_disk.
 Print Assumptions unresolved_active_disk_never_creates.
 Print Assumptions same_boot_stale_owner_keeps_recovery.
+
+(* The boot-local Pool authority marks a carrier claim before Linux can
+   publish its disk. The carrier owns the disk identity; the Pool lock owns
+   whether a claim can be replaced. All decisions below are made under the
+   import-directory lock, and replacing a claim is atomic. *)
+Inductive PoolCustody := Free | Live | Reapable | CarrierRecovery (owner : nat).
+Inductive PoolClaim := OrdinaryImport | NewCarrier | RecoverCarrier (owner : nat).
+Definition claim_permitted (request : PoolClaim) (state : PoolCustody) : bool :=
+  match request, state with
+  | OrdinaryImport, (Free | Reapable) | NewCarrier, Free => true
+  | RecoverCarrier expected, CarrierRecovery current => expected =? current
+  | _, _ => false
+  end.
+
+Theorem carrier_claim_requires_observed_dead_owner request owner :
+  claim_permitted request (CarrierRecovery owner) = true ->
+  request = RecoverCarrier owner.
+Proof.
+  destruct request; simpl; try discriminate.
+  intros H; apply Nat.eqb_eq in H; now subst.
+Qed.
+
+Theorem recovery_cannot_create_custody owner state :
+  claim_permitted (RecoverCarrier owner) state = true ->
+  state = CarrierRecovery owner.
+Proof.
+  destruct state; simpl; try discriminate.
+  intros H; apply Nat.eqb_eq in H; now subst.
+Qed.
+
+Theorem live_custody_never_replaced request :
+  claim_permitted request Live = false.
+Proof. now destruct request. Qed.
+
+Theorem cold_pool_still_admits_both_carriers :
+  claim_permitted OrdinaryImport Free = true /\ claim_permitted NewCarrier Free = true.
+Proof. auto. Qed.
+
+(* Crashing at either side of an atomic replacement of a carrier record
+   leaves protection in place. Only successful clean release removes it. *)
+Definition crash_during_carrier_takeover (replaced : bool) (old new : nat) :=
+  if replaced then CarrierRecovery new else CarrierRecovery old.
+Theorem ordinary_import_never_interposes_during_recovery replaced old new :
+  claim_permitted OrdinaryImport (crash_during_carrier_takeover replaced old new) = false.
+Proof. now destruct replaced. Qed.
+
+Print Assumptions carrier_claim_requires_observed_dead_owner.
+Print Assumptions recovery_cannot_create_custody.
+Print Assumptions live_custody_never_replaced.
+Print Assumptions cold_pool_still_admits_both_carriers.
+Print Assumptions ordinary_import_never_interposes_during_recovery.
