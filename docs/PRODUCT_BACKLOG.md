@@ -4740,6 +4740,12 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
+**Taken — session six, independent carrier drain after shutdown begins.**
+After the mounted owner stops admitting work, an attached filesystem's
+unmount or close error must not skip the ublk stop and join. Report both
+outcomes and withhold clean labels on either failure. Keep the existing
+busy-refusal semantics before normal export has started.
+
 **Clean labels after mixed-carrier shutdown.** `91f5a1f59` requires both a
 successful carrier drain and a successful mounted filesystem close before
 writing clean export labels. The filesystem close is still attempted after
