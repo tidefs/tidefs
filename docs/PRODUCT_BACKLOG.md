@@ -2411,6 +2411,23 @@ steady-state reuse. Matched 4 KiB durable writes reached 134 ops/s and
 p95 on OpenZFS. TideFS still used 640 member flushes to OpenZFS's 160 for
 160 writes. The performance gate remains unmet.
 
+The selected inventory and replay tail from the 7,840-write refusal
+contained 982 filesystem root descriptors. None was in the mounted file
+queue. An expanded mounted test reproduced the leak while keeping an older
+snapshot source. On unmerged `11f8fbf94`, the Pool's own rooted view also
+accounts for these descriptors. The same guest test reached 8,192 block and
+1,024 file overwrites, then synced a new block at a previously empty offset
+on the original attachment. Independent cold recovery verified that block,
+the live file and source, the clone, and the restored snapshot. The member
+retained only 16 root descriptors at this cutoff, all from the active tail.
+
+A longer run of that same binary still refused at 9,544 block and 1,193
+file overwrites. The new block was exact live and cold; its range stayed
+empty in the clone and after snapshot rollback. The selected inventory had
+4.52 MB of framed records, including a separate, growing history of file
+feature and quota records. This is progress on one leak, not steady-state
+reuse. The throughput and p95 gate above remains open.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
