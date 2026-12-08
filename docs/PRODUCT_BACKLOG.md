@@ -1913,6 +1913,16 @@ Outer log SHA-256
 Coq 8.20.1 checked the three `NativeGraphAdmission.native_replayable_*`
 properties and the full local-root flush checker.
 
+The same archived revision built with the locked Nix package and installed
+into a fresh profile (CLI SHA-256
+`3eb4e6b52bc5e7861e368e9990b7cff009678b74a2318999db991fb6d76093e9`).
+The installed CLI repeated the replayable handoff with a same-source Ubuntu
+module (log SHA-256
+`75f09a81d78580649c25c9ea6bc42a31da9c2b394add8678d70a44416368b086`).
+The installed CLI and packaged native block module also passed the two
+append-only checks on pinned Linux 7.0.0 (log SHA-256
+`29ed1bc001b97d1cdb1165545bbc763fa49bb25c01a2c3b86f77dd0496c3fc49`).
+
 Next: scope native replayable writes to the still-failing matched sync
 workload. Model and verify ordered intent receipts, bounded checkpoint
 capacity, error fencing, and restart on the same member before enabling
