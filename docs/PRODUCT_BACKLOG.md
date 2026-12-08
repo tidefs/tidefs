@@ -3523,6 +3523,13 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
+**Taken — session six, ordinary standalone block export with Linux openers:**
+exercise `pool export` through a healthy named ublk owner while Linux still
+holds a block opener. Keep the existing disk and Pool custody, report a
+bounded refusal without stopping I/O, then close cleanly and reopen the
+acknowledged bytes once the opener is gone. Keep numeric detach, mounted
+multi-carrier export, and delegated/clustered stop in their existing lanes.
+
 Same-boot standalone ublk custody landed in `f3d769d86`. A dead PID no
 longer lets an ordinary importer or offline Pool change take a marked
 carrier's lock. Recovery atomically replaces only the observed dead carrier
