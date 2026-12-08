@@ -1256,6 +1256,15 @@ cut during an ambiguous request. It does not show that an already faulted
 holder's unresolved grant can be recovered. The package source predates the
 runner and is not cumulative M1–M7 evidence.
 
+### M5: clustered guest block and host ublk handoff
+
+**Taken — release integration agent:** qualify cross-carrier block custody
+on the installed `block cluster-guest` and managed `block attach --cluster`
+paths. Read the guest's acknowledged blocks and hole through a real ublk
+block device after rebooting the voter kernels. Flush a third block through
+ublk and check all blocks from a new guest after a committed ublk return.
+Validation only; does not change the local detach or ambiguous ublk cut tests.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
