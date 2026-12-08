@@ -1379,6 +1379,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, delegated cache lifetime:** tie the managed
+Linux peer reader's bounded RAM cache to one outstanding ordered read grant.
+Drop all retained frames before the grant can return, including during
+recall. Keep existing admission, voter wire records, and provider drain
+rules. This covers managed canonical block reader RAM, not other tiers,
+writers, or the inline-volume migration.
+
 A disposable direct-I/O frame cache for read-only canonical ublk passed
 the Linux carrier fault checks but did not land. A warm, independently
 verified data frame survived damage to the member copy. Damage to both
