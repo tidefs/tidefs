@@ -14416,6 +14416,127 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn independent_body_stays_unselected_until_existing_pool_receipt_selects_its_mapping() {
+        use crate::device::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, IoClass};
+        use crate::pool::{Pool, PoolConfig, PoolProperties};
+
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let config = PoolConfig {
+            name: "exact-body".into(),
+            root_path: dir.path().join("metadata"),
+            devices: vec![DeviceConfig {
+                path: image.clone(), backing: DeviceBacking::RegularFileDev,
+                class: DeviceClass::Data, kind: DeviceKind::Block { path: image.clone() },
+                encryption: None, compression: None, media_class: Default::default(),
+            }],
+        };
+        let options = StoreOptions::default();
+        let props = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+
+        // Fund a separate body region *before* admitting work. This uses the
+        // real raw selector with fixture geometry; it is not a Pool allocator.
+        let store = pool.raw_primary_store_mut();
+        let active = store.raw_span.unwrap();
+        let limit = store.capacity_bytes();
+        let mut held = store.raw_checkpoint_locations(&store.history).unwrap();
+        let staging = raw_span::largest_gap(&active.checkpoint_staging_gaps(
+            store.current_offset, limit, held.clone(),
+        ).unwrap()).unwrap();
+        let body_start = staging.end - 4 * raw_span::ALIGN;
+        let descriptor = staging.end - 2 * raw_span::ALIGN;
+        assert!(body_start >= staging.start);
+        let inventory = raw_inventory::encode(
+            &store.index.read().unwrap(), &store.history,
+            &store.retired_raw_births, store.next_sequence,
+        ).unwrap().unwrap();
+        assert!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64).unwrap()
+            <= staging.end - descriptor);
+        held.push(body_start..descriptor);
+        let transition = active.prepare_checkpoint(limit, inventory, descriptor, held).unwrap().unwrap();
+        let disk = store.current_file.try_clone().unwrap();
+        transition.stage(&disk, &image).unwrap();
+        disk.sync_data().unwrap();
+        let member = transition.publish(&disk, &image).unwrap();
+        assert!(member.end <= body_start || member.start >= descriptor);
+        drop(pool);
+        let open = || Pool::open(config.clone(), props.clone(), &options).unwrap();
+        let mut pool = open();
+
+        let payload = b"independent fresh data";
+        let frame = ObjectLocation {
+            key: ObjectKey::from_name(b"detached body B"), segment_id: 0,
+            record_offset: body_start + raw_span::ALIGN,
+            payload_offset: body_start + raw_span::ALIGN + RECORD_HEADER_LEN_U64,
+            payload_len: payload.len() as u64, sequence: 1 << 60,
+            payload_checksum: checksum64(payload),
+        };
+        let header = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+            raw_receipt_parent: None, raw_receipt_prepared: false,
+            kind: RecordKind::Put, sequence: frame.sequence, key: frame.key,
+            payload_len: frame.payload_len, payload_checksum: frame.payload_checksum,
+            compression_algorithm: 0,
+        };
+        LocalObjectStore::write_inventory_only_put(&disk, &image, frame, header, payload).unwrap();
+        disk.sync_data().unwrap();
+        let expected = *blake3::hash(payload).as_bytes();
+        let read_body = |frame| LocalObjectStore::read_raw_record_with_header(&disk, &image, limit, frame);
+        let installed = read_body(frame).unwrap();
+        assert_eq!(blake3::hash(&installed.payload).as_bytes(), &expected);
+        let floor = pool.raw_primary_store().next_sequence;
+        assert_eq!(pool.get(IoClass::Data, frame.key).unwrap(), None);
+        drop(pool);
+        pool = open();
+        assert_eq!(pool.raw_primary_store().next_sequence, floor);
+        assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
+
+        // A bounded ordinary dependency carries the exact detached reference.
+        // The preexisting Pool selector owns visibility. Lookup by raw key
+        // must never be enough to find a detached body.
+        let mut mapping = [0; 96];
+        mapping[..32].copy_from_slice(frame.key.as_bytes());
+        for (field, value) in mapping[32..64].chunks_exact_mut(8).zip([
+            frame.record_offset, frame.sequence, frame.payload_len, frame.payload_checksum.get(),
+        ]) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        mapping[64..].copy_from_slice(&expected);
+        let key = ObjectKey::from_name(b"fixture extent leaf");
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[(key, &mapping)], 32, &mut started,
+            |_| key.as_bytes().to_vec()).unwrap();
+        assert!(started);
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), member.epoch());
+        drop(pool);
+        let pool = open();
+        let selected = pool.get(IoClass::Data, root).unwrap().unwrap();
+        let key = ObjectKey::from_bytes32(selected.try_into().unwrap());
+        let selected = pool.get(IoClass::Data, key).unwrap().unwrap();
+        assert_eq!(selected, mapping);
+        let word = |at| u64::from_le_bytes(selected[at..at + 8].try_into().unwrap());
+        let decoded = ObjectLocation {
+            key: ObjectKey::from_bytes32(selected[..32].try_into().unwrap()), segment_id: 0,
+            record_offset: word(32), payload_offset: word(32) + RECORD_HEADER_LEN_U64,
+            sequence: word(40), payload_len: word(48), payload_checksum: IntegrityDigest64(word(56)),
+        };
+        assert_eq!(decoded, frame);
+        let installed = read_body(decoded).unwrap();
+        assert_eq!(blake3::hash(&installed.payload).as_bytes(), &selected[64..]);
+        assert_eq!(installed.payload, payload);
+        assert_eq!(pool.get(IoClass::Data, frame.key).unwrap(), None);
+        disk.write_all_at(b"!", frame.payload_offset).unwrap();
+        disk.sync_data().unwrap();
+        assert!(read_body(decoded).is_err());
+    }
+
+    #[test]
     fn raw_receipt_selection_survives_inventory_with_a_newer_unselected_birth() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
