@@ -526,16 +526,24 @@ and returned all 88,510,127 file bytes and five symlink targets on both
 passes. The third pass matched after clean export and reopen. This is a
 larger recovery check, not a paired timing result or a power cut.
 
-**Taken — session eight, mounted reclaim-queue cost after paging:** measure
-queue reads, hashing and publication on the installed archive workload.
-The index avoids rewriting unchanged pages, but planning still scans the
-ordered queue and strictly verifies selected predecessor pages. Superseded
-page and index objects must remain eligible for reclamation only after
-proven retirement of the selecting root; explicit safe reclamation already
-retains the selected graph. Bound incremental planning and retirement
-without weakening checks or claiming that large-queue publication now has
-constant cost. Session three retains physical reclamation, protected-set
-policy and append-window selection. Keep the 600-second full-unpack cutoff.
+**Measured — reclaim queue planning after paging.** An instrumentation-only
+build on `85afc891` took 199.20 s through all file and directory fsyncs on
+the 32,768-file slice. Both passes after immediately killing the owner, and
+the pass after clean reopen, matched 34,582 paths, 239,782,833 file bytes,
+and eight symlink targets.
+
+The queue reached 311,000 entries. Across 39 paged plans, strict predecessor
+verification read 10,999 page payloads (231,222,894 bytes) in 1.76 s. The
+successor page encoding and hashing took 0.29 s. Thirteen ordinary commits
+with a changed paged queue spent 1.08 s publishing the combined filesystem
+root and queue; that time is not attributable to the queue alone. These
+measurements do not include physical reclamation or the separate retained
+root walks. Queue planning is not the main archive bottleneck at this scale.
+
+Keep strict predecessor checks and prioritize per-file close costs. Large
+queues still need bounded planning and safe retirement of superseded index
+and page objects. Never free a page until its selecting roots are retired.
+This run does not justify a full unpack under the ten-minute gate.
 
 The clean-page cursor kept the existing recency order and skipped a prefix
 already known to be ineligible, with no extra per-page storage. On matched
