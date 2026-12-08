@@ -5376,10 +5376,16 @@ exact bytes. An uncertain unlink or directory sync stops cleanup without
 counting those bytes as retired. Owner loss still leaves unknown objects
 alone. This is not a cache quota or a performance result.
 
-**Taken — Pool cache delivery, canonical auxiliary pack range I/O:**
-measure bounded reads of adjacent, requested frames in one checked pack.
-Keep exact live-map selection, per-frame verification and member/S3
-fallback. No change to ordinary FUSE, raw refill, or pack authority.
+Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
+one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
+and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
+and 77,824 respectively. Damaging a later frame still fell back to the
+member, and a separate read-only reopen returned exact data in both builds.
+In five alternating pairs of 768 warm direct reads per size and layout,
+median run p95 for 128 KiB increased from 6.58 to 12.18 ms (dense) and
+57.04 to 66.65 ms (sparse). The 4 KiB medians improved but the pairs were
+mixed. The guest averaged 35% CPU steal across the run. The trace proves
+fewer calls, not a latency benefit or a storage-tier qualification.
 
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
