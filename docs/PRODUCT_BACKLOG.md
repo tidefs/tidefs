@@ -584,6 +584,26 @@ export/import. The larger run takes much longer per file than the isolated
 comparison does not attribute the excess to a single layer. It does rule
 out launching a full archive on the small-slice estimates.
 
+**Where the mixed-slice extraction time goes.** An instrumented build of
+`26cb010b` took 519.01 s to extract the same 49,152 files and 571.89 s through
+all fsyncs. It matched all 52,686 paths, link targets, and file bytes on two
+passes after immediate owner kill and a third after clean reopen. This is
+phase attribution, not a new uninstrumented performance comparison.
+
+The 24 instrumented commit callbacks during extraction spent 167.68 s in
+foreground reclaim, 32.80 s in root selection, and 6.75 s staging extents.
+The six commits with callbacks starting in the first minute spent 2.73 s
+in reclaim and 3.27 s in selection combined; a late commit spent 16.38 s
+in reclaim versus 2.07 s in selection by itself. A separate set of close
+(`FLUSH`) callbacks occupied 165.42 s, including 9.12 s in callbacks of at
+least 100 ms. That is time in callbacks, not solely physical barrier time.
+Timers nested under a callback are not additional time. Check protection,
+queue persistence, and retirements separately before changing reclaim.
+Batching already-pending closes is separate work and cannot remove a series
+of dependent closes from a single client. The full-unpack gate still applies.
+Phase summary SHA-256:
+`1d6ae6642249a017f5844551120d12c8cf5fc5a908cd253d90b3d91ec049d9c4`.
+
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
 files. Each member was either sparse or reserved with `fallocate` and
