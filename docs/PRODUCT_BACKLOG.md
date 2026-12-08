@@ -7135,15 +7135,44 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered rename preflight:** Use one
-fresh selected directory observation for both names. Compare on the installed
-rename workload, preserving alias no-op, distinct-target refusal, and exact
-replay. Scope: canonical quorum FUSE; no change to receipt or member format.
+Clustered FUSE now classifies both rename names using one fresh, verified
+directory view at the selected root. The commit still checks the exact
+predecessor. Installed tests verified a hard-link alias no-op, refusal of
+an occupied distinct target and missing source without a member or journal
+change, minority refusal, exact lost-reply recovery, and a fenced successor
+when the request was abandoned. All six rename, resize and overwrite VM
+cuts passed. Rocq checked the single-view and no-replacement rules.
+
+Three alternating installed before/after runs of the 96-operation workload
+below measured:
+
+| Preflight | Trial | Durable pairs/s | Rename median (ms) | Pair p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Two lookups | 1 | 51.651 | 17.829 | 22.067 |
+| Two lookups | 2 | 52.920 | 17.965 | 20.136 |
+| Two lookups | 3 | 55.456 | 17.021 | 19.230 |
+| Two lookups | median | 52.920 | 17.829 | 20.136 |
+| One directory observation | 1 | 56.614 | 16.418 | 18.900 |
+| One directory observation | 2 | 58.260 | 16.140 | 18.267 |
+| One directory observation | 3 | 57.871 | 16.102 | 18.688 |
+| One directory observation | median | 57.871 | 16.140 | 18.688 |
+
+A separate 24-pair trace counted two holder connections within each rename
+instead of three; directory sync still used one. The four Linux pathname
+revalidation requests preceding rename were unchanged. The improvement does
+not close the performance gate. Next, measure the remaining leader-check,
+transport and durable apply spans before choosing what to change. Do not
+remove the fresh majority or exact selected-root checks to reduce RPC count.
+
+- Tested package source: `863bf8dcb738ffc2178a27acd6874d297a45653f`.
+- Installed CLI SHA-256: `a8455af147de209b2082810124982287f1dfe0ce0712178acda8420fdf832ebf`.
+- Six trial logs (before 1–3, then after 1–3) SHA-256: `d96bad12fc104bed1d17ac620db5ce035e97915ae60fb1aa374a36fe8b278f9b`.
+- Traced after-run holder log SHA-256: `eae27357744a7d89ea7cc191c84a19665d08ddc86ee115d02d2a6c42721b69db`.
 
 Clustered FUSE durable rename baseline, installed source `1202f2f4504ac4f09a50ebe2be0b0e880110a16d`
 (CLI SHA-256 `2a4ed0e9a48f9f24e05c32bbc85df6d33fac23298e1b92e3e7b5b5d8ca7a557c`), Linux `7.0.0-44-generic`: alternate three runs of
 TideFS and a local OpenZFS mirror. In each run, one process alternated one
-455-byte file between `source` and `destination`, calling `fsync` on the
+442-byte file between `source` and `destination`, calling `fsync` on the
 same directory descriptor after every successful `rename`. Exclude eight
 warmup pairs and measure 96 more. Every run verified the exact final name,
 inode and bytes, and then the name and bytes again after grant handback or
