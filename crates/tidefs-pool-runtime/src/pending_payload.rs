@@ -43,6 +43,16 @@ impl PayloadClaim {
     /// Resize this writer's reservation without changing any sibling's share.
     /// A refusal leaves the original reservation in place.
     pub fn replace(&mut self, runtime: &PoolRuntime, next: u64, request: u64) -> Result<()> {
+        self.replace_protecting(runtime, 0, next, request)
+    }
+
+    pub(super) fn replace_protecting(
+        &mut self,
+        runtime: &PoolRuntime,
+        floor: u64,
+        next: u64,
+        request: u64,
+    ) -> Result<()> {
         if !Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
             return Err(PoolRuntimeError::InvalidPayloadClaim);
         }
@@ -56,7 +66,8 @@ impl PayloadClaim {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let others = *sum - self.bytes;
         if next > self.bytes {
-            runtime.check_payload_capacity(next, others, request)?;
+            let protected = others.checked_add(floor).ok_or(PoolRuntimeError::Bounds)?;
+            runtime.check_payload_capacity(next, protected, request)?;
         }
         *sum = others.checked_add(next).ok_or(PoolRuntimeError::Bounds)?;
         self.bytes = next;

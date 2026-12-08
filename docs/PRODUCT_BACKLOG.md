@@ -1208,11 +1208,20 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, backing for accepted file preallocation:** reserve and
-sync an unwritten file range, reopen the Pool, then compete for space through
-a named volume. Check whether the filesystem can still write and sync the
-reserved range and whether both carriers recover their accepted bytes. This
-is separate from refusal preserving an earlier write and from sustained reclaim.
+**Named volume pressure after file preallocation.** The selected Pool root now
+carries each filesystem's unwritten byte count. Growing a named volume's
+pending write claim leaves those bytes available. On a 96 MiB singleton,
+TideFS accepted and synced a 16 MiB file reservation, then exported and
+reopened the Pool. Previously the volume synced 88 MiB and the file hit
+`ENOSPC` at offset 3 MiB. With the fix, the volume synced 73 MiB and the
+file synced all 16 MiB. After killing the FUSE owner, a fresh owner read
+both datasets byte-for-byte and read zeros at the refused volume write.
+A separate `KEEP_SIZE` run retained the zero-length file and its backing
+after reopen, let the volume accept another 332 KiB in 4 KiB writes, then
+recovered all file and volume data after owner loss. Both runs used a
+file-backed member; neither simulated physical power loss.
+The protected byte count is a lower bound: pricing fragmented conversions,
+replica/erasure overhead, and writes from competing files remains open.
 
 A refused file range reservation no longer rolls back earlier writes in the
 same group. On the default Linux FUSE install from `765b6282`, keep-size

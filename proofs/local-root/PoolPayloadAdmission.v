@@ -154,3 +154,19 @@ Proof. intros Hp Hn. split; apply Nat.mul_le_mono_r.
   - now apply Nat.min_glb.
   - apply Nat.le_min_l.
 Qed.
+
+(* The selected filesystem roots carry the sum of their unspent logical
+   UNWRITTEN bytes. This is a lower bound, not a price for all future COW.
+   A volume may grow its append claim only out of the remainder. Existing
+   claims are not revoked by a new observation of filesystem space. *)
+Definition volume_growth free promised siblings own next :=
+  replace (free - promised) siblings own next.
+Theorem volume_growth_leaves_selected_file_floor free promised siblings own next charged :
+  own < next -> volume_growth free promised siblings own next = Some charged ->
+  charged + promised <= free.
+Proof.
+  unfold volume_growth. intros G H.
+  pose proof (admitted_growth_fits _ _ _ _ _ G H) as F.
+  unfold replace in H. rewrite (proj2 (Nat.leb_gt _ _) G) in H; simpl in H.
+  destruct (siblings + next <=? free - promised); inversion H; lia.
+Qed.

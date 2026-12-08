@@ -448,6 +448,9 @@ pub struct DatasetRootUpdate<'a> {
     pub kind: DatasetRootKind,
     pub semantic_generation: u64,
     pub bytes: &'a [u8],
+    /// Unwritten logical bytes selected with this filesystem transaction.
+    /// Snapshots and volumes do not grant writable file reservations.
+    pub unwritten_bytes: u64,
 }
 
 /// The filesystem supplies an immutable queue index and the new pages it names.
@@ -472,6 +475,7 @@ struct CanonicalPoolRoot {
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
+    file_reservations: FileReservations,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
     replicated_volume: Option<replicated_volume::Binding>,
     member_next_records: BTreeMap<[u8; 16], u64>,
@@ -488,6 +492,31 @@ struct VolumeReclaimCursor {
 struct PoolMetadataCandidate {
     catalog: DatasetCatalog,
     pool_properties: PropertySet,
+}
+
+// A volume can advance its root many times without changing a single file
+// reservation. Clone the index by reference; resize only the changed entry.
+#[derive(Clone, Debug, Default)]
+struct FileReservations {
+    bytes: Arc<BTreeMap<DatasetId, u64>>,
+    total: u64,
+}
+
+impl FileReservations {
+    fn set(&mut self, id: DatasetId, bytes: u64) -> Result<()> {
+        let old = self.bytes.get(&id).copied().unwrap_or(0);
+        if old != bytes {
+            self.total = (self.total - old).checked_add(bytes).ok_or(
+                PoolRuntimeError::CorruptRoot("filesystem reservation total overflow"),
+            )?;
+            if bytes == 0 {
+                Arc::make_mut(&mut self.bytes).remove(&id);
+            } else {
+                Arc::make_mut(&mut self.bytes).insert(id, bytes);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Neutral owner shared by filesystem and volume dataset engines.
@@ -520,6 +549,7 @@ impl PoolRuntime {
                     catalog: DatasetCatalog::new(),
                     pool_properties: PropertySet::new(),
                     dataset_roots: BTreeMap::new(),
+                    file_reservations: FileReservations::default(),
                     filesystem_reclaim_indexes: BTreeMap::new(),
                     volume_reclaim_cursors: Vec::new(),
                     replicated_volume: None,
@@ -1055,6 +1085,12 @@ impl PoolRuntime {
         let mut encoded_updates = Vec::with_capacity(updates.len());
         for update in updates {
             validate_catalog_dataset_type(&next.catalog, update.dataset_id, update.kind)?;
+            if update.kind != DatasetRootKind::Filesystem && update.unwritten_bytes != 0 {
+                return Err(PoolRuntimeError::CorruptRoot(
+                    "non-filesystem holds a file reservation",
+                ));
+            }
+            next.file_reservations.set(update.dataset_id, update.unwritten_bytes)?;
             let reference = make_dataset_root_ref(
                 update.dataset_id,
                 update.kind,
@@ -1065,8 +1101,20 @@ impl PoolRuntime {
             next.dataset_roots.insert(update.dataset_id, reference);
         }
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        if self.pending_metadata.is_some() {
+            for id in self.root.file_reservations.bytes.keys() {
+                if !next.dataset_roots.contains_key(id) {
+                    next.file_reservations.set(*id, 0)?;
+                }
+            }
+        }
         next.filesystem_reclaim_indexes
             .retain(|id, _| next.catalog.get_by_id(id).is_some());
+        let floor = next.file_reservations.total;
+        if floor > self.root.file_reservations.total {
+            // Do not install a new promise over a previously admitted writer.
+            self.ensure_physical_capacity(floor)?;
+        }
         let has_reclaim = reclaim.is_some();
         if let Some(update) = reclaim {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
@@ -1809,6 +1857,7 @@ impl PoolRuntime {
         next.catalog.destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
         next.filesystem_reclaim_indexes.remove(&dataset_id);
+        next.file_reservations.set(dataset_id, 0)?;
         next.generation = next_generation(next.generation)?;
         self.publish_root(next)?;
         Ok(dataset_id)
@@ -2822,8 +2871,9 @@ impl PoolVolume {
             consumed += count * BLOCK;
         }
         let metadata = self.commit_bound(runtime, paths)?;
-        self.claim.replace(
+        self.claim.replace_protecting(
             runtime,
+            runtime.root.file_reservations.total,
             next_bytes
                 .checked_add(metadata)
                 .ok_or(PoolRuntimeError::Bounds)?,
@@ -3846,6 +3896,8 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(&reference.semantic_generation.to_le_bytes());
         bytes.extend_from_slice(reference.object_key.as_bytes());
         bytes.extend_from_slice(&reference.digest);
+        let reserved = root.file_reservations.bytes.get(&reference.dataset_id).copied().unwrap_or(0);
+        bytes.extend_from_slice(&reserved.to_le_bytes());
     }
     for cursor in &root.volume_reclaim_cursors {
         bytes.extend_from_slice(cursor.plan.object_key.as_bytes());
@@ -3872,7 +3924,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     const HEADER: usize = 8 + 2 + 8 + 4 * 5 + 1;
     const MEMBER_NEXT_RECORD: usize = 16 + 8;
-    const ROOT_RECORD: usize = 16 + 1 + 8 + 32 + 32;
+    const ROOT_RECORD: usize = 16 + 1 + 8 + 32 + 32 + 8;
     const RECLAIM_CURSOR_RECORD: usize = 32 + 32 + 8 + 8;
     if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..8] != POOL_ROOT_MAGIC {
         return Err(PoolRuntimeError::CorruptRoot("bad Pool-root header"));
@@ -3951,12 +4003,22 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     let pool_properties = PropertySet::from_key_value_blob(&bytes[offset..properties_end]);
     offset = properties_end;
     let mut dataset_roots = BTreeMap::new();
+    let mut file_reservations = FileReservations::default();
     for _ in 0..root_count {
         let id = DatasetId::from_bytes(take_array::<16>(bytes, &mut offset)?);
         let kind = DatasetRootKind::decode(take_u8(bytes, &mut offset)?)?;
         let semantic_generation = take_u64(bytes, &mut offset)?;
         let object_key = ObjectKey::from_bytes32(take_array::<32>(bytes, &mut offset)?);
         let digest = take_array::<32>(bytes, &mut offset)?;
+        let reserved = take_u64(bytes, &mut offset)?;
+        if reserved != 0 {
+            if kind != DatasetRootKind::Filesystem {
+                return Err(PoolRuntimeError::CorruptRoot(
+                    "non-filesystem holds a file reservation",
+                ));
+            }
+            file_reservations.set(id, reserved)?;
+        }
         if dataset_roots
             .insert(
                 id,
@@ -4029,6 +4091,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         pool_properties,
         dataset_roots,
         filesystem_reclaim_indexes,
+        file_reservations,
         volume_reclaim_cursors,
         replicated_volume,
         member_next_records,
@@ -5058,6 +5121,7 @@ mod tests {
             catalog: DatasetCatalog::new(),
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
+            file_reservations: FileReservations::default(),
             filesystem_reclaim_indexes: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
             replicated_volume: None,
@@ -6400,6 +6464,7 @@ mod tests {
             kind: DatasetRootKind::Filesystem,
             semantic_generation: 2,
             bytes: &too_large,
+            unwritten_bytes: 0,
         };
         assert!(matches!(
             owner.publish_metadata_with_roots(&[update]),
@@ -6453,6 +6518,7 @@ mod tests {
             kind: DatasetRootKind::Filesystem,
             semantic_generation: 2,
             bytes: b"next",
+            unwritten_bytes: 0,
         };
         let key = make_dataset_root_ref(
             next.dataset_id,

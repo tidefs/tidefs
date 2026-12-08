@@ -701,6 +701,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         kind: DatasetRootKind::Filesystem,
         semantic_generation: signed.generation,
         bytes: &bytes,
+        unwritten_bytes: state.space_accounting.projected_counters_after_pending().reserved_bytes,
     });
     updates.extend(snapshot_roots.iter().map(
         |(dataset_id, semantic_generation, snapshot_bytes)| DatasetRootUpdate {
@@ -708,6 +709,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             kind: DatasetRootKind::Snapshot,
             semantic_generation: *semantic_generation,
             bytes: snapshot_bytes,
+            unwritten_bytes: 0,
         },
     ));
     let reclaim = if let Some(queue) = mounted_reclaim_queue {
