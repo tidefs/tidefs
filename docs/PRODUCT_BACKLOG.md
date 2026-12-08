@@ -258,12 +258,23 @@ placed about 15% under committed-root reclaim protection and 6% under the
 clean-page candidate scan. These shares are inclusive, and not a prediction
 of speedup. Leave reclaim ordering with session three.
 
-**Taken — session eight, clean-page eviction:** avoid scanning past dirty
-page-cache entries on each insertion and scanning the full recency order on
-hits. Keep the same oldest eligible page and retain the independent dirty
-index, pinned/writeback flags, failures, and budget accounting. Measure the
-capacity path under a long dirty prefix and on the default mounted archive
-slice. This does not claim Pool reclaim, cache authority, or codec work.
+The clean-page cursor kept the existing recency order and skipped a prefix
+already known to be ineligible, with no extra per-page storage. On matched
+16,384-file profiles, cache insertion fell from 6.65% to 0.29% of sampled
+owner user CPU, but tar took 64.06 s on the control and 70.07 s on the
+candidate. The unprofiled pair took 65.36 s and 78.20 s respectively. Both
+builds recovered the exact 17,314 paths and 88,510,127 file bytes after
+explicit fsync and owner kill, and again after clean export. These runs did
+not establish a mounted speedup; leave the production cache unchanged.
+
+**Taken — session eight, receipt observation, single raw member:** measure
+whether a healthy, ordinary replicated singleton repeats the exact same
+physical placement-receipt read within each side of an authenticated payload
+read. Reuse an exact verified sole-slot observation only for that side;
+retain independent observations before and after the payload and preserve
+the target identity, typed refusal, rollback, and all durability boundaries.
+This does not cover cold-child selection, receipt publication, rebuild, or
+multi-member placement.
 
 An earlier candidate verified the same bytes but timed out in the final
 clean export while the owner joined the FUSE receive thread. Retaining the
