@@ -3596,6 +3596,28 @@ credit. Keep admission on real credit and coordinate the release/geometry
 boundary with session three; this claim does not replace raw selector or
 protection ownership, or session two's retained partial-chunk work.
 
+On the unmodified `938387d6` Linux FUSE CLI, both profiles copied
+257,687,552 bytes on pass one and zero bytes on pass two. Cross-device
+clone and `copy_file_range` returned `EXDEV`; the first 128 KiB write
+after each `O_TRUNC` returned `ENOSPC`. The same fixture on ext4 copied
+229,113,856 bytes on each pass, also reporting real exhaustion at the end.
+A disposable foreground checkpoint let TideFS rewrite most bytes on pass
+two but still left previously complete files short. For the first such file,
+1,835,008 accepted bytes held all but 94,820 bytes of append credit. Committing
+that prefix spent the remaining data credit. The next exact projection
+could drop 66 obligations, yet its largest candidate was 7,995,392 bytes
+against a 7,997,283-byte remaining tail, both below the existing reserve.
+Publishing the omissions alone did not make the next write admissible.
+
+Session three: preserve the singleton pair-deletion claim. For this
+reproducer, the mounted side needs a way to ask for a **specific minimum
+post-reserve append credit** before making the next write live, not just a
+checkpoint attempt. The next geometry question is whether more
+than one predecessor-free staging range can carry the needed copies. Please
+coordinate any work on that candidate packing; keep exact held extents and
+both selector barriers. Do not spend the metadata reserve or count queued
+objects as credit. This result is not the mounted reuse acceptance gate.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
