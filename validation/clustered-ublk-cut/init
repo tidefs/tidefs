@@ -100,7 +100,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|reopen|source)
+create|reopen|reopen-minority|source)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ]; then set -- --create; else set --; fi
     if [ "$rxe" = 1 ]; then
@@ -362,7 +362,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                 poweroff -f;;
         esac
     fi
-    if [ "$mode" = read-leader-cut ] || [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
+    if [ "$mode" = read-leader-cut ] || [ "$mode" = read-warm-minority ]; then
         if [ "$mode" != read-warm-minority ]; then
             consumer read-one "$socket" 1 || { cat /holder.log; fail 'pre-cut exact read'; }
             echo 'CUT-LEADER-ARM'
@@ -392,7 +392,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             echo 'CUT-CONTROL-RECOVERED'
             IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after recovery'
         fi
-        if [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
+        if [ "$mode" = read-warm-minority ]; then
             [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
             consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
             cat /holder.log
@@ -425,8 +425,18 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         exec 3<&-
         poweroff -f
     fi
-    if [ "$mode" = read-handoff ] || [ "$mode" = read-issue-cut ] || [ "$mode" = read-source-return ]; then
-        if [ "$mode" = read-source-return ]; then
+    if [ "$mode" = read-handoff ] || [ "$mode" = read-issue-cut ] || [ "$mode" = read-source-return ] || [ "$mode" = read-minority ]; then
+        if [ "$mode" = read-minority ]; then
+            [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+            # Keep the kernel's expected EIO messages in its ring buffer so
+            # they cannot split a consumer marker on the shared serial line.
+            busybox dmesg -n 3 || fail 'set console log level'
+            result=0
+            consumer minority-reader /dev/ublkb0 "$count" </dev/ttyS0 || result=$?
+            busybox dmesg -n 4 || fail 'restore console log level'
+            busybox dmesg | grep -F 'I/O error, dev ublkb0' || :
+            [ "$result" = 0 ] || { cat /holder.log; fail 'minority refusal or exact recovery'; }
+        elif [ "$mode" = read-source-return ]; then
             [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
             consumer source-returned /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'read after committed source return'; }
         else

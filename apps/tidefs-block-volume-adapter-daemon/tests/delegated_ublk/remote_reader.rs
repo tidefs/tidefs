@@ -83,18 +83,11 @@ fn direct_consumer() {
         println!("owned ublkb{n}: full sink slots refused one cold read; repeat and hole succeeded; one freed slot restored the cold block on the same descriptor");
         return;
     }
-    let minority = std::env::var_os("TIDEFS_TEST_MINORITY").is_some();
-    let disconnect = std::env::var_os("TIDEFS_TEST_PEER_DISCONNECT").is_some();
-    if disconnect || minority {
+    if std::env::var_os("TIDEFS_TEST_PEER_DISCONNECT").is_some() {
         let expected = fs::read("expected").unwrap();
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
-        let cut = if disconnect {
-            5
-        } else {
-            3
-        };
-        assert_eq!(control(cut).unwrap(), cut);
+        assert_eq!(control(5).unwrap(), 5);
         b.0.fill(0x55);
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
@@ -104,35 +97,7 @@ fn direct_consumer() {
             Some(libc::EIO)
         );
         assert_eq!(b.0, [0x55; 4096]);
-        if disconnect {
-            println!("owned ublkb{n}: failed peer demand; EIO left 4096 bytes unchanged");
-            return;
-        }
-        // No cache fill and no new attachment after the refusal.
-        assert_eq!(
-            dev.read_at(&mut b.0, 5 * 4096)
-                .expect("verified block after refused cold miss"),
-            4096
-        );
-        assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
-        assert_eq!(dev.read_at(&mut b.0, 7 * 4096).unwrap(), 4096);
-        assert_eq!(b.0, [0; 4096]);
-        if minority {
-            b.0.fill(0x55);
-            assert_eq!(
-                dev.read_at(&mut b.0, 4096).unwrap_err().raw_os_error(),
-                Some(libc::EIO)
-            );
-            assert_eq!(b.0, [0x55; 4096]);
-            assert_eq!(control(4).unwrap(), 4);
-            assert_eq!(dev.read_at(&mut b.0, 4096).unwrap(), 4096);
-            assert_eq!(
-                blake3::hash(&b.0).as_bytes(),
-                fs::read("earlier").unwrap().as_slice()
-            );
-            println!("owned ublkb{n}: two cold reads failed; same descriptor verified a fresh RXE fill after quorum recovery");
-        }
-        println!("owned ublkb{n}: cold miss returned EIO without copying; same fd then served verified block and hole");
+        println!("owned ublkb{n}: failed peer demand; EIO left 4096 bytes unchanged");
         return;
     }
     for (block, hashfile) in [(5, "expected"), (1, "earlier"), (5, "expected")] {
@@ -161,11 +126,6 @@ async fn full_sink_slots() {
 #[ignore = "private Linux block device: recall before the second frame fetch"]
 async fn mid_read_sink() {
     run_block_sink(Profile::MidRead).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "two private guests: read through temporary loss of the voter majority"]
-async fn minority_sink() {
-    run_block_sink(Profile::Minority).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: accepted demand closes before the source route reply"]
@@ -200,7 +160,6 @@ enum Profile {
     Ordinary,
     FullSlots,
     MidRead,
-    Minority,
     Disconnect,
     Unsent,
     Resume,
@@ -432,13 +391,9 @@ async fn run_block_sink(profile: Profile) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .env_remove("TIDEFS_TEST_RECALL_MID_BLOCK")
-        .env_remove("TIDEFS_TEST_MINORITY")
         .env_remove("TIDEFS_TEST_PEER_DISCONNECT");
     if peer_failure {
         command.env("TIDEFS_TEST_PEER_DISCONNECT", "1");
-    }
-    if profile == Profile::Minority {
-        command.env("TIDEFS_TEST_MINORITY", "1");
     }
     if mid_read {
         command.env("TIDEFS_TEST_RECALL_MID_BLOCK", "1");
@@ -482,13 +437,7 @@ async fn run_block_sink(profile: Profile) {
         .await
         .unwrap();
     }
-    // A minority pass can spend a full timeout at each of three slots.
-    let budget = if profile == Profile::Minority {
-        Duration::from_secs(40)
-    } else {
-        WAIT
-    };
-    let status = timeout(budget, async {
+    let status = timeout(WAIT, async {
         loop {
             if let Some(s) = child.0.try_wait().unwrap() {
                 break s;
@@ -578,10 +527,6 @@ async fn run_block_sink(profile: Profile) {
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
     if peer_failure {
         println!("two kernels: peer failure stopped the device before writer recall; return {slot} required consumer confirmation");
-        return;
-    }
-    if profile == Profile::Minority {
-        println!("two kernels: original reader survived quorum loss, filled the cold block after recovery, and returned at {slot}");
         return;
     }
     if mid_read {

@@ -178,6 +178,38 @@ static int source_returned(const char *disk) {
     puts("CUT-SOURCE-RETURN-EXACT");
     return 0;
 }
+static int minority_reader(const char *disk, unsigned long count) {
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", FIRST);
+    const unsigned char hole[BLOCK] = {0};
+    const unsigned long cold = FIRST + count - 1;
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    puts("CUT-MINORITY-ARM");
+    if (fflush(stdout)) fail("publish minority marker", FIRST);
+    char command[24];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-IN-MINORITY\n"))
+        return 2;
+    refuse_direct_read(fd, cold);
+    refuse_direct_read(fd, FIRST);
+    refuse_direct_read(fd, cold);
+    puts("CUT-MINORITY-DIRECT-REFUSED");
+    if (fflush(stdout)) fail("publish minority refusal", cold);
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-MAJORITY\n"))
+        return 2;
+    direct_block(fd, FIRST, 0, expected);
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    puts("CUT-MINORITY-WARM-EXACT");
+    if (fflush(stdout)) fail("publish restored warm read", FIRST);
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-COLD-AGAIN\n"))
+        return 2;
+    pattern(cold);
+    direct_block(fd, cold, 0, expected);
+    if (close(fd)) fail("close direct Linux reader", FIRST);
+    puts("CUT-MINORITY-COLD-EXACT");
+    return 0;
+}
 static void *read_after_election(void *arg) {
     int fd = *(const int *)arg;
     const unsigned char hole[BLOCK] = {0};
@@ -274,13 +306,15 @@ int main(int argc, char **argv) {
     int direct_one = !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
     int minority_write = !strcmp(argv[1], "minority-write");
-    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !direct_one && !direct_sweep &&
+    int minority_read = !strcmp(argv[1], "minority-reader");
+    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read && !direct_one && !direct_sweep &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
+    if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
     if (direct_one || direct_sweep) {
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         if (fd < 0) fail("open direct Linux reader", FIRST);

@@ -425,7 +425,7 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
-                    if self.opts.source_return and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                    if (self.opts.source_return or self.opts.minority_read) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     for dest, wire in self.wire.items():
@@ -474,7 +474,7 @@ class Lab:
                             self.traffic[slot, dest] += 1
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if self.opts.issue_cut or self.opts.handoff or self.opts.source_return:
+                            if self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.minority_read:
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -625,7 +625,7 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
-        if (opts.leader_cut or opts.rxe_source_kill or opts.source_return or
+        if (opts.leader_cut or opts.rxe_source_kill or opts.source_return or opts.minority_read or
                 opts.reader_host_ram.startswith('fuse-')):
             # Elect with the two voters that do not host the source. Keep
             # a non-source majority for either kernel cut.
@@ -720,7 +720,7 @@ def run(opts, tmp):
             lab.wait('exact cold read on the original direct descriptor', lambda: lab.has(6, 'CUT-CONNECT-EXACT'), 30)
             require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
                     'the recovered cold block did not use cross-kernel RXE')
-        if opts.leader_cut or opts.minority_read:
+        if opts.leader_cut:
             lab.wait('live reader before leader cut', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
             require(lab.has(6, 'CUT-EXACT read-one 1') and lab.roce[source, 6] and lab.roce[6, source],
                     'the original reader did not fetch its first block over RXE')
@@ -840,7 +840,39 @@ def run(opts, tmp):
             require(lab.roce == before and lab.has(6, f'CUT-EXACT read-one {opts.blocks}') and
                     sum(lab.traffic[s, 6] - controls[s, 6] for s in votes) > 0 and
                     not lab.has(6, 'reader grant returned'), 'no fresh witness on the same warm attachment')
-        if opts.minority_read or opts.warm_minority_read:
+        if opts.minority_read:
+            lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-MINORITY-ARM'), 60)
+            before, controls, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+            require(before[source, 6] and before[6, source] and connects, 'no warm guard over RXE')
+            peers = [s for s in votes if s != source]
+            require(not lab.has(source, 'confirmed a fresh majority'), 'source logged readiness before the cut')
+            for s in peers:
+                lab.take_down(s, cut=True)
+            require(set(lab.vm) == {source, 6}, 'test did not leave exactly one voter')
+            commands = lab.vm[6].stdin
+            commands.write(b'READ-IN-MINORITY\n')
+            commands.flush()
+            lab.wait('cold and warm unchanged refusals in minority',
+                     lambda: lab.has(6, 'CUT-MINORITY-DIRECT-REFUSED'), 60)
+            require(lab.roce == before and lab.frame_connects == connects and
+                    lab.traffic[6, source] > controls[6, source] and
+                    lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal before peer I/O')
+            require(not lab.has(source, 'grant returned at committed index'), 'lone source committed return')
+            for s in peers:
+                lab.spawn(s, 'reopen-minority')
+            lab.wait('fresh majority and reopened holder listeners', lambda: leader() and
+                     all(lab.has(s, 'holder service on') for s in peers), 90)
+            commands.write(b'READ-AFTER-MAJORITY\n')
+            commands.flush()
+            lab.wait('warm data and hole on the original direct reader', lambda: lab.has(6, 'CUT-MINORITY-WARM-EXACT'), 60)
+            require(lab.roce == before and lab.frame_connects == connects, 'the restored warm read fetched payload')
+            with commands:
+                commands.write(b'READ-COLD-AGAIN\n')
+            lab.wait('exact restored cold read on the original direct reader',
+                     lambda: lab.has(6, 'CUT-MINORITY-COLD-EXACT'), 60)
+            require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                    'the restored cold block did not use cross-kernel RXE')
+        if opts.warm_minority_read:
             for s in votes:
                 if s != source:
                     lab.take_down(s, cut=True)
@@ -962,10 +994,11 @@ def run(opts, tmp):
             lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
             require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
             check_successor(lab, 7, 'handoff', opts.blocks)
-        elif opts.handoff:
-            lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
-            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
-                    lab.roce[source, 6] and lab.roce[6, source], 'no exact cold RXE read')
+        elif opts.handoff or opts.minority_read:
+            if opts.handoff:
+                lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
+                require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
+                        lab.roce[source, 6] and lab.roce[6, source], 'no exact cold RXE read')
             lab.spawn(7, 'handoff')
             lab.wait('recalled reader and source return', lambda: 6 not in lab.vm and
                      lab.has(source, 'cluster frame source: grant returned at committed index'), 90, holders=(6, 7))
@@ -987,14 +1020,16 @@ def run(opts, tmp):
                 lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holders=(source,))
                 require(lab.has(source, 'cluster frame source: grant returned at committed index') and
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
-        require(len(lab.boot_ids) == opts.guests + 3, f'missing independent Linux boots: {lab.boot_ids}')
+        require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
+                f'missing independent Linux boots: {lab.boot_ids}')
         if opts.leader_cut:
             print('PASS: live reader recovered exact cold RXE bytes after elected voter kernel loss', flush=True)
         elif opts.writer_leader_cut:
             print('PASS: same direct writer read and flushed after voter loss; both blocks recovered after restart',
                   flush=True)
         elif opts.minority_read:
-            print('PASS: live reader refused a cold read without RoCEv2 while one voter survived', flush=True)
+            print('PASS: same direct reader refused warm and cold reads in minority, recovered and drained before handoff',
+                  flush=True)
         elif opts.warm_minority_read:
             if opts.reader_host_ram != 'none':
                 print(f'PASS: host RAM {opts.reader_host_ram} routed exact reads and refused in minority', flush=True)
@@ -1131,7 +1166,7 @@ def main():
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
-                   7 if opts.handoff or opts.source_return or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.handoff or opts.source_return or opts.minority_read or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, three fully populated members, and staging.

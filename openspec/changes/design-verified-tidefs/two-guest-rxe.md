@@ -161,18 +161,13 @@ SEND racing the flush, a failed completion queue, or physical hardware.
 
 ### Lose the majority while the reader stays attached
 
-Run `process_trio::two_guest::transfer::minority_source` on A and
-`remote_reader::minority_sink` on B with the same block-device setup. After
-B has verified block 5, A pauses two of its three voter processes and confirms
-both stops. The frame source remains live. Twice, B reads block 1, which
-still needs frame 2. Each read returns `EIO` and leaves all 4,096 destination
-bytes unchanged. Between failures the same `O_DIRECT` descriptor serves block
-5 and a sparse block. A accepts no frame request during the cut.
-
-A resumes the voters and checks that a majority answers for its open grant.
-B then reads block 1 over the same descriptor, this time receiving the missing
-frame over RXE. A writer can take over after both readers return. This tests
-loss of a majority of voter processes, not loss of two physical machines.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with `--minority-read --blocks 2` and `--rxe-root`. Two voter kernels stop
+while the source stays live. Warm and cold direct reads return `EIO` without
+changing the destination or dialing the source. After voter restart the same
+open descriptor verifies the warm block and hole without a peer fill, then
+verifies the previously cold block over RXE. A queued writer waits for the
+separate source and sink returns before taking over.
 
 ### Recall during a direct block read
 

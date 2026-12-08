@@ -204,11 +204,13 @@ when Linux `TRY_STOP_DEV` times out on the retained opener. The writer must
 withdraw without serving a socket or device. The guest closes the test
 opener only after that refusal; the test does not recover the reader grant.
 
-With `--rxe-root`, add `--minority-read` to kill both non-source voters
-between two reads on one live device. The first read must be exact over RXE;
-the second must refuse a different, uncached block while the source voter
-is still reachable. No new RoCEv2 datagrams or committed returns are allowed
-in minority. The test stops the guest only after observing refusal.
+With `--rxe-root`, use `--minority-read --blocks 2` to stop both non-source
+voters while a reader holds an open `O_DIRECT` descriptor. In minority, two
+cold reads and one warm read must return `EIO` without changing the
+buffer or opening a peer connection. After the other voters restart, the
+reader verifies the warm block and hole without new payload traffic, then
+recovers the cold block over RXE on the same descriptor. A queued writer
+verifies the old data and writes a new block after both reader grants return.
 
 Use `--warm-minority-read --blocks 8` with `--rxe-root` to read the same
 blocks twice over one managed ublk attachment. The cold pass must exchange
@@ -327,7 +329,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Full restart | None (1,024 blocks and 1,536 MiB members) |
 | Elected voter loss with a live reader | `--blocks 8 --member-mib 192 --leader-cut` |
 | Elected voter loss between direct writes | `--blocks 2 --member-mib 192 --writer-leader-cut` |
-| Cold read in minority | `--blocks 8 --member-mib 192 --minority-read` |
+| Direct read refusal and recovery across minority | `--blocks 2 --member-mib 192 --minority-read` |
 | Direct write in minority | `--blocks 1 --member-mib 192 --minority-write` |
 | Warm read and control-route recovery | `--blocks 8 --member-mib 192 --warm-minority-read --reader-control-cut` |
 | Warm read and fresh voter recheck | `--blocks 8 --member-mib 192 --warm-minority-read --read-probe-cut` |
