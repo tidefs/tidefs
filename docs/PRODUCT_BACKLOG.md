@@ -2493,6 +2493,17 @@ requested 133,722 bytes for buffered content and its manifest, against
 121,414 placeable bytes. This was an admission refusal before publication,
 not a failure to recover the reservation.
 
+The competing file need not grow after the grant. On `4979c489`, each of
+three fresh 96 MiB members already held a synced, incompressible 64 MiB
+file when `fallocate` granted another file 16 MiB. All three used the same
+page contents. With 4 KiB direct writes, syncing every 1 MiB converted the
+entire grant; syncing every 4 KiB returned `ENOSPC` on the next write after
+3,784,704 bytes. The 1 MiB write and sync control also completed. After
+mount-owner `SIGKILL`, each reopened read-only with the acknowledged bytes,
+zero tail and competing file intact. The failed run still reported exactly
+12,992,512 reserved bytes. The shared allocator must fund repeated durable
+conversions even when no other writer spends space after the grant.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
