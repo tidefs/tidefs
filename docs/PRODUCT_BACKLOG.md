@@ -455,6 +455,19 @@ placements for eligible closes at the existing Pool boundary, then keep
 per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
+**Serial extraction waits on the Pool close barrier.** In an instrumented
+repeat of the early 8,192-file Linux archive slice, extraction took 41.187 s.
+Its 8,192 `FLUSH` callbacks occupied 26.091 s, including 18.212 s in the Pool
+prepublication durability barrier. The same Pool calls spent 1.197 s on
+append, 0.301 s closing the append tail, and 0.681 s loading and verifying
+readback. The measured file predecessor reads took 0.101 s. These phases
+are within the callback time, not additional to it. File and directory
+fsync completed at 48.676 s from extraction start. Both exact post-kill
+passes and a third clean-reopen pass matched all 8,597 paths, file bytes,
+and the symlink. This is diagnostic timing, not a speedup or an OpenZFS
+comparison. Reducing predecessor reads or gathering only concurrent closes
+cannot remove the serial wait. Serial close phase-log SHA-256: `32d5d97712087379ebed8a4a1f514ed8d888e70dc1b0afd87da24ea8c127c4ca`.
+
 **Retire Pool payload claims with verified write buffers.** Grouped writeback
 kept reservations after retiring its overlays, withholding usable capacity
 from the next write. The same finalization step now releases each verified
