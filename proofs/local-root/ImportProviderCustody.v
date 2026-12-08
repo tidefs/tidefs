@@ -1,0 +1,26 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool.
+
+(* The provider retains the lock on the exact published import inode until
+   its I/O ends. Both clean removal and stale replacement require the
+   conflicting exclusive lock. PID/claim eligibility is a separate input. *)
+Definition may_replace (eligible : bool) (holders : nat) :=
+  eligible && (holders =? 0).
+Definition may_export (same_record : bool) (holders : nat) :=
+  same_record && (holders =? 0).
+
+Theorem no_takeover_with_live_provider eligible others :
+  may_replace eligible (S others) = false.
+Proof. unfold may_replace. now rewrite andb_false_r. Qed.
+
+Theorem clean_export_requires_the_same_drained_record exact holders :
+  may_export exact holders = true -> exact = true /\ holders = 0.
+Proof. unfold may_export. rewrite andb_true_iff, Nat.eqb_eq. auto. Qed.
+
+Theorem releasing_one_provider_cannot_rearm_takeover eligible remaining :
+  remaining <> 0 -> may_replace eligible remaining = false.
+Proof. destruct remaining; [contradiction | intros _; apply no_takeover_with_live_provider]. Qed.
+
+Theorem a_dead_owner_with_drained_io_can_be_replaced :
+  may_replace true 0 = true.
+Proof. reflexivity. Qed.
