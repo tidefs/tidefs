@@ -4965,6 +4965,20 @@ verified selection, clean refusal, and uncertainty. Session five owns the
 fresh claim under the selected root and the actual publication bound;
 session three owns workspace geometry, row accounting and selector cuts.
 
+On VM 105, an independent build of `ef5fe4b5f` passed both full-copy
+profiles and the writable recovery check. Replaying the same prototype
+changes on `bb55773`, which includes extent-map reuse, also passed both.
+With that base and geometry held fixed, replacing the early write trigger
+with the exact buffered-claim refusal left 59 previously populated files
+short in each profile. The rejected request was repriced after the prefix
+commit, but the new write window often had less than a single request's
+credit. Keep fresh pricing for readmission; begin the handoff while the
+current prefix can still close and leave a usable next checkpoint. The
+prototype does not yet enforce the numeric minimum passed to the allocator.
+The pinned upstream row on the rebased prototype matched stdout in both
+lab-adapted profiles, but the second copy still logged 982 `ENOSPC` lines
+in strict mode and 751 in writeback. Neither is a passing copy verdict.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
