@@ -115,7 +115,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + 55
+        deadline = time.monotonic() + (220 if opts.ordinary_fuse_pressure else 55)
         pending = b''
         try:
             while (remaining := deadline - time.monotonic()) > 0:
@@ -393,6 +393,8 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-fuse-pressure', type=int, choices=(64, 96),
+                       help='exercise clean refusal, export and cold reopen on 64 MiB plus the selected member size')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
     p.add_argument('--standalone-export', choices=('busy', 'unsupported', 'retired'),
@@ -411,7 +413,7 @@ def main():
         p.error('mixed receipt and erasure options require --mixed-mirror')
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
-    opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication
+    opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication or bool(opts.ordinary_fuse_pressure)
     if not opts.ordinary_fuse and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
@@ -420,6 +422,26 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.ordinary_fuse_pressure:
+        disks = [dst / f'member-{n}.raw' for n in range(2)]
+        for disk, size in zip(disks, (64, opts.ordinary_fuse_pressure)):
+            with disk.open('xb') as image:
+                image.truncate(size << 20)
+        fill = boot(opts, 'fuse-pressure-fill', disks[0], members=disks[1:],
+                    expect=('M2:fuse-pressure-refused ', 'M2:fuse-pressure-exact ',
+                            'M2:fuse-pressure-exported'))
+        reopen = boot(opts, 'fuse-pressure-reopen', disks[0], members=disks[1:],
+                      expect=('M2:fuse-pressure-exact ', 'M2:fuse-pressure-reopened'))
+        def count(lines, prefix):
+            return int(next(line for line in lines if line.startswith(prefix)).split()[-2])
+
+        admitted = count(fill, 'M2:fuse-pressure-refused ')
+        floor = 100 if opts.ordinary_fuse_pressure == 64 else 120
+        if admitted < floor:
+            raise RuntimeError(f'member pair stranded space: accepted only {admitted} MiB')
+        if admitted != count(fill, 'M2:fuse-pressure-exact ') or admitted != count(reopen, 'M2:fuse-pressure-exact '):
+            raise RuntimeError('the acknowledged prefix changed on reopen')
+        return
     if opts.ordinary_ublk_prefix:
         ordinary_ublk_prefix(opts)
         return

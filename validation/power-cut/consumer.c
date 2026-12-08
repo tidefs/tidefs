@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -272,11 +273,92 @@ static void volume_fence(const char *phase, const char *path)
     CHECK(close(fd) == 0);
 }
 
+#define PRESSURE_FILE_BYTES (1U << 20)
+#define PRESSURE_LIMIT 170U
+
+static void pressure_bytes(unsigned int file, unsigned char *buf)
+{
+    uint64_t word = file + 1U;
+    for (size_t pos = 0; pos < PRESSURE_FILE_BYTES; pos += sizeof(word)) {
+        word ^= word << 13;
+        word ^= word >> 7;
+        word ^= word << 17;
+        memcpy(buf + pos, &word, sizeof(word));
+    }
+}
+
+static void pressure(const char *phase, const char *path)
+{
+    int parent = open(path, O_RDONLY | O_DIRECTORY);
+    CHECK(parent >= 0);
+    unsigned char *expected = malloc(PRESSURE_FILE_BYTES);
+    unsigned char *actual = malloc(PRESSURE_FILE_BYTES);
+    CHECK(expected && actual);
+    unsigned int acknowledged = 0;
+    char name[32];
+    if (!strcmp(phase, "fuse-pressure-fill")) {
+        for (unsigned int i = 0; i < PRESSURE_LIMIT; ++i) {
+            snprintf(name, sizeof(name), "data-%04u", i);
+            int fd = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            CHECK(fd >= 0);
+            pressure_bytes(i, expected);
+            ssize_t n = write(fd, expected, PRESSURE_FILE_BYTES);
+            if (n < 0 && errno == ENOSPC) {
+                CHECK(close(fd) == 0);
+                CHECK(unlinkat(parent, name, 0) == 0);
+                CHECK(fsync(parent) == 0);
+                printf("M2:fuse-pressure-refused %u MiB\n", acknowledged);
+                break;
+            }
+            CHECK(n == PRESSURE_FILE_BYTES);
+            if (fsync(fd) < 0) {
+                perror("fuse-pressure: accepted write lost its sync");
+                fprintf(stderr, "M2:fuse-pressure-late-refusal %u MiB\n", acknowledged);
+                exit(1);
+            }
+            CHECK(close(fd) == 0);
+            CHECK(fsync(parent) == 0);
+            ++acknowledged;
+            if (acknowledged % 16 == 0) {
+                printf("M2:fuse-pressure-progress %u MiB\n", acknowledged);
+                fflush(stdout);
+            }
+        }
+        CHECK(acknowledged > 0 && acknowledged < PRESSURE_LIMIT);
+    }
+    for (unsigned int i = 0; i < PRESSURE_LIMIT; ++i) {
+        snprintf(name, sizeof(name), "data-%04u", i);
+        int fd = openat(parent, name, O_RDONLY);
+        if (fd < 0 && errno == ENOENT) {
+            CHECK(!acknowledged || i == acknowledged);
+            printf("M2:fuse-pressure-exact %u MiB\n", i);
+            CHECK(i > 0);
+            break;
+        }
+        CHECK(fd >= 0);
+        pressure_bytes(i, expected);
+        size_t pos = 0;
+        while (pos < PRESSURE_FILE_BYTES) {
+            ssize_t n = read(fd, actual + pos, PRESSURE_FILE_BYTES - pos);
+            CHECK(n > 0);
+            pos += (size_t)n;
+        }
+        CHECK(memcmp(expected, actual, PRESSURE_FILE_BYTES) == 0);
+        CHECK(read(fd, actual, 1) == 0);
+        CHECK(close(fd) == 0);
+    }
+    CHECK(close(parent) == 0);
+    free(actual);
+    free(expected);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
     int record = strcmp(argv[1], "write") == 0;
-    if (strcmp(argv[1], "owner-loss-fuse") == 0 && argc == 3)
+    if (strncmp(argv[1], "fuse-pressure-", 14) == 0 && argc == 3)
+        pressure(argv[1], argv[2]);
+    else if (strcmp(argv[1], "owner-loss-fuse") == 0 && argc == 3)
         owner_loss(argv[2], 0);
     else if (strcmp(argv[1], "owner-loss-ublk") == 0 && argc == 3)
         owner_loss(argv[2], 1);
