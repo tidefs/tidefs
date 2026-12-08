@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import struct
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+if len(sys.argv) != 3:
+    raise SystemExit(f"usage: {sys.argv[0]} CLI SCRATCH")
+cli = Path(sys.argv[1]).resolve(strict=True)
+root = Path(sys.argv[2]).resolve(strict=True)
+if not root.is_dir() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077 or any(root.iterdir()):
+    raise SystemExit("scratch directory must be empty, private, and owned by the caller")
+
+MEMBER = 96 * 2**20
+LABEL = 256 * 2**10
+payload = hashlib.shake_256(b'overlapping-member-range').digest(131072 + 313)
+env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
+env.pop('LD_PRELOAD', None)
+
+
+def settle():
+    sp.run(['udevadm', 'settle'], check=True, timeout=30)
+
+
+def test(row):
+    pool = 's4alias' + secrets.token_hex(5)
+    separate, shared, mnt = (row / n for n in ('separate.img', 'shared.img', 'mnt'))
+    mnt.mkdir(mode=0o700)
+    for path, size in ((separate, MEMBER), (shared, 2 * MEMBER)):
+        with path.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, size)
+    loops, owner = [], None
+
+    def loop(path, offset):
+        dev = sp.check_output(['losetup', '--offset', str(offset), '--sizelimit', str(MEMBER),
+                               '--show', '--find', path], text=True, timeout=20).strip()
+        assert re.fullmatch(r'/dev/loop[0-9]+', dev)
+        loops.append(dev)
+        with open(dev, 'rb', buffering=0) as f:
+            status = bytearray(232)
+            fcntl.ioctl(f, 0x4c05, status, True)
+        geometry = struct.unpack_from('=5Q', status)
+        st = path.stat()
+        assert geometry == (st.st_dev, st.st_ino, 0, offset, MEMBER), geometry
+        assert int(sp.check_output(['blockdev', '--getsize64', dev], timeout=15)) == MEMBER
+        print(f'{dev}: backing={st.st_dev}:{st.st_ino} offset={offset} length={MEMBER}', flush=True)
+        return dev
+
+    def ctl(*a):
+        p = sp.run([cli, *map(str, a)], text=True, capture_output=True, env=env, timeout=60)
+        print('CTL', a[:3], p.returncode, p.stdout.strip(), p.stderr.strip(), flush=True)
+        assert p.returncode == 0, p
+        return p
+
+    def mount(phase, paths, *flags, refuse_overlap=False):
+        nonlocal owner
+        assert owner is None and not os.path.ismount(mnt)
+        log = row / (phase + '.log')
+        with log.open('xb') as f:
+            owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, *flags, '--devices', *paths],
+                             stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=env)
+        stop = time.monotonic() + 15
+        while not os.path.ismount(mnt) and owner.poll() is None and time.monotonic() < stop:
+            time.sleep(.025)
+        if refuse_overlap:
+            status = owner.poll()
+            assert status == 1 and not os.path.ismount(mnt), (phase, status, log.read_text())
+            owner = None
+            output = log.read_text()
+            assert 'pool import failed: overlapping Pool member media ranges' in output, output
+            assert all(p in output for p in paths), output
+            print(f'{phase}: {output.strip()}', flush=True)
+            return
+        assert os.path.ismount(mnt) and owner.poll() is None, (phase, log.read_text())
+        typ, opts = sp.check_output(['findmnt','-n','-o','FSTYPE,OPTIONS','-M',mnt],text=True,timeout=6).split()
+        assert typ == 'fuse' and ('ro' if '--read-only' in flags else 'rw') in opts.split(',')
+
+    def export():
+        nonlocal owner
+        ctl('pool', 'export', pool)
+        assert owner.wait(timeout=12) == 0 and not os.path.ismount(mnt)
+        owner = None
+
+    def roster():
+        data = json.loads(ctl('device', 'status', pool, '--json').stdout)
+        members = {d['runtime_locator']: d['device_guid'] for d in data['members'] if d['present']}
+        return members, data['replacement']
+
+    def digest(path):
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    def detach(dev):
+        sp.run(['losetup', '--detach', dev], check=True, timeout=20)
+        loops.remove(dev)
+        settle()
+
+
+    try:
+        old = loop(separate, 0)
+        survivor = loop(shared, MEMBER)
+        settle()
+        ctl('pool', 'create', pool, '--no-mount', '--zero', '--redundancy', 'replicated=2', '--devices', old, survivor)
+        mount('initial', (old, survivor))
+        path = mnt / 'payload'
+        with path.open('xb') as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        d = os.open(mnt, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(d)
+        finally:
+            os.close(d)
+        initial, evidence = roster()
+        assert set(initial) == {old, survivor} and evidence is None
+        export()
+        detach(survivor)
+        detach(old)
+        merged = row / 'merged.img'
+        overlap = 2 * 2**20
+        # Place both complete exported members into one file with 2 MiB of
+        # overlap. Restore member 0's backup label after copying member 1;
+        # the latter's primary label and committed payload are below that slot.
+        with merged.open('x+b') as out, separate.open('rb') as a, shared.open('rb') as b:
+            def copy(src, start, dst, offset, length):
+                src.seek(start)
+                dst.seek(offset)
+                while length:
+                    chunk = src.read(min(length, 1024**2))
+                    assert chunk
+                    dst.write(chunk)
+                    length -= len(chunk)
+            os.posix_fallocate(out.fileno(), 0, 2 * MEMBER)
+            copy(a, 0, out, 0, MEMBER)
+            copy(b, MEMBER, out, MEMBER-overlap, MEMBER)
+            copy(a, MEMBER-LABEL, out, MEMBER-LABEL, LABEL)
+            # The next disjoint control uses the untouched original devices.
+            out.flush()
+            os.fsync(out.fileno())
+        first = loop(merged, 0)
+        second = loop(merged, MEMBER-overlap)
+        settle()
+        labels = json.loads(ctl('pool', 'scan', '--devices', first, second, '--json').stdout)['devices']
+        assert len(labels) == 2
+        assert all(label['label_valid'] and label['pool_state'] == 'EXPORTED'
+                   and label['device_count'] == 2 and label['device_health'] == 'ONLINE'
+                   for label in labels), labels
+        assert set(label['device_guid'].replace('-', '') for label in labels) == set(initial.values())
+        pool_guid, = set(label['pool_guid'].replace('-', '') for label in labels)
+        claim = Path('/run/tidefs/import') / pool_guid
+        assert not claim.exists(), claim
+        before = digest(merged)
+        for phase, paths, flags in (
+            ('writable-overlap', (first, second), ()),
+            ('read-only-overlap', (second, first), ('--read-only',)),
+        ):
+            mount(phase, paths, *flags, refuse_overlap=True)
+            assert not claim.exists(), claim
+            after = digest(merged)
+            assert after == before, (phase, before, after)
+            print(f'{phase}: unchanged SHA-256 {after}', flush=True)
+        detach(second)
+        detach(first)
+
+        # Put the original, unmodified members next to each other on that
+        # same backing inode. Both distinct identities must be admitted.
+        with merged.open('r+b') as out, separate.open('rb') as a, shared.open('rb') as b:
+            copy(a, 0, out, 0, MEMBER)
+            copy(b, MEMBER, out, MEMBER, MEMBER)
+            out.flush()
+            os.fsync(out.fileno())
+        first, second = loop(merged, 0), loop(merged, MEMBER)
+        settle()
+        for phase, flags in (('adjacent', ()), ('cold-adjacent', ('--read-only',))):
+            mount(phase, (first, second), *flags)
+            assert path.read_bytes() == payload
+            assert set(roster()[0].values()) == set(initial.values())
+            export()
+            assert not claim.exists(), claim
+        print('ADJACENT-EXACT', flush=True)
+    finally:
+        if owner is not None and owner.poll() is None:
+            try:
+                if os.path.ismount(mnt):
+                    export()
+                else:
+                    owner.kill()
+                    owner.wait(timeout=10)
+            except Exception as e:
+                print('CLEANUP-EXPORT-ERROR', repr(e), flush=True)
+                owner.kill()
+                owner.wait(timeout=10)
+        if os.path.ismount(mnt):
+            sp.run(['fusermount3', '-u', mnt], check=True, timeout=8)
+        for dev in reversed(loops):
+            sp.run(['losetup', '--detach', dev], check=True, timeout=20)
+        settle()
+        for img in row.glob('*.img'):
+            assert not sp.check_output(['losetup', '-j', img], text=True, timeout=8).strip(), img
+        print('IMPORT-MEDIA-CLEAN', flush=True)
+
+
+test(root)
+print('LOOP-IMPORT-OVERLAP-PASS', flush=True)

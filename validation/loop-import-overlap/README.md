@@ -1,0 +1,22 @@
+# Refuse overlapping Pool members on Linux import
+
+Run on a disposable Linux host with FUSE, `losetup`, and Python 3 as root.
+Use the installed default `tidefsctl` and a private empty scratch directory:
+
+```sh
+scratch=$(mktemp -d)
+python3 -I validation/loop-import-overlap/run.py /path/to/installed/tidefsctl "$scratch"
+```
+
+The fixture creates a two-member 96 MiB mirror, acknowledges a file and its
+directory with `fsync`, and exports. It copies the members into two windows
+of one backing file. The windows overlap by 2 MiB, but both members' labels
+are valid and preserve distinct identities. Discovery must report both
+labels. Ordinary writable mount, then read-only mount with reversed inputs,
+must refuse the overlap without mounting, publishing an import claim, or
+changing the whole backing image. Adjacent windows containing the original
+members must mount, return the exact acknowledged bytes, and export. A second
+read-only mount checks the same bytes and member identities.
+
+The test uses disposable file-backed loops with independently checked kernel
+geometry. It does not simulate physical power loss or stacked block devices.
