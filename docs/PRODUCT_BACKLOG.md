@@ -2394,6 +2394,15 @@ sectors with 2 flushes. In the cut arms, native throughput/p95 were
 SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
 The throughput gate still fails. This is not physical-power evidence.
 
+### M3/M7: run the bounded native replay workload from the installed package
+
+**Taken — release integration agent:** build and install the locked package
+and native modules from one revision. Verify native acknowledgment, cut
+recovery and clean reopen against the pinned kernel, then retest matched
+native replay performance using that installed CLI. This is the canonical
+native file-backed volume, not ordinary named ublk or xfstests. Keep
+whole-release acceptance separate.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
