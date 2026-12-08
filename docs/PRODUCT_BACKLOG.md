@@ -858,6 +858,10 @@ unchanged member bytes, and normal unencrypted mount and export. Offline
 import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
 still gates a mounted crypto worker lane.
 
+**Taken — bounded Zstd context reuse (snajpagent):** compare reusable
+decode state for verified manifest-sized chunks in mounted reads and scrub.
+Keep acceptance, publication and worker placement unchanged.
+
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
 LZ4 must declare and produce the exact length. Receipt, encoded checksum,
