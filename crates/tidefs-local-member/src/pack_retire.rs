@@ -58,6 +58,9 @@ impl PackDirectory {
     pub(super) fn owns_pin(&self, pin: &PackPin) -> bool {
         self.pid == std::process::id() && pin.queue.ptr_eq(&Arc::downgrade(&self.pending))
     }
+    pub(crate) fn pending_retirements(&self) -> Result<usize, Error> {
+        Ok(self.pending.0.lock().map_err(|_| Error::WriterFenced)?.len())
+    }
     /// Consider at most one object. No foreground lock is held for inspection,
     /// unlink or directory sync. Retry after an uncertain sync never unlinks
     /// again. A conflicting name is left intact and no free-space credit issued.

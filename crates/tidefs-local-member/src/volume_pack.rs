@@ -137,6 +137,13 @@ impl AttachedVolume {
         self.packed = Some(copy);
         Ok(())
     }
+    pub(crate) fn take_pack_copy(&mut self, store: &Arc<PackDirectory>) -> Option<PackedVolume> {
+        if self.packed.as_ref().is_some_and(|p| Arc::ptr_eq(store, &p.store)) {
+            self.packed.take()
+        } else {
+            None
+        }
+    }
     pub fn packed_root(&self) -> Option<RootStamp> {
         self.packed.as_ref().map(PackedVolume::stamp)
     }
