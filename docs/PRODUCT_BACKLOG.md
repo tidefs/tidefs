@@ -3909,16 +3909,26 @@ p95 224.126, 223.948 and 222.400 ms. OpenZFS reached 477.271, 448.896 and
 569.061 MiB/s at p95 5.184, 5.399 and 4.347 ms. The throughput gap is
 still about 34 times and the p95 gap about 43 times on the medians.
 
-**Taken — session three, singleton raw filesystem deletion handoff:**
-A separate traced `fbca77b7d` run measured 251 fast writes (median 25.07 ms)
-at roughly 16 member sync calls per write. For the 36 writes above 200 ms,
-the reclaimer used a median 50.82 ms and issued a total of 1,242 individual
-pending-deletion phase updates; the trace includes other distinct costs as
-well. Batch only the already nominated, unheld direct pairs on a healthy
-single raw member. Verify the same exact receipts, persist the existing
-handoff before removing either member of a pair, and retain every unsettled
-obligation on failure or reopen. This is separate from changing the raw
-selector, the filesystem queue encoding or the named intent write path.
+`c346ab6b9` batches Prepared records, Committed records and checked
+retirements for already nominated, unheld direct pairs on a healthy
+single raw member. The exact Pool receipt checks, recovery format and
+other carriers are unchanged. `82d96cb15` checks every replayable prefix
+of a two-pair handoff through real Pool opens. The Rocq model checks only
+prefix ordering, not Rust, the retained-root walk, or member durability.
+The 256 MiB installed mounted owner-cut test passed after the rebase. The
+pre-rebase binary also passed a whole-guest cut after 512 acknowledged
+1 MiB overwrites on the half-live 512 MiB geometry, with exact guard,
+live and snapshot recovery and clean export. A broad reclaim filter
+had the same six failures on both the unmodified parent and candidate;
+the focused raw handoff, checkpoint and pending-deletion tests passed.
+
+The pre-rebase candidate (SHA-256
+`ab3aee3956d39bd023ef5091d3270a4735c5f9d1fe94344c214c9050494f8ddf`)
+did three fresh alternating 512 MiB comparisons. All arms recovered exact
+bytes. TideFS reached 17.388, 17.439 and 17.965 MiB/s at p95 178.525,
+178.741 and 161.760 ms. OpenZFS reached 485.831, 500.848 and 473.639 MiB/s
+at p95 5.058, 4.952 and 5.183 ms. The candidate improved over the prior
+13.925 MiB/s and 223.948 ms medians, but still missed the required baseline.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
