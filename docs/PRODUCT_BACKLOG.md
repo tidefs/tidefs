@@ -1364,11 +1364,45 @@ not a matched OpenZFS result, a representative benchmark, or physical-power evid
 
 ### M3: separate native publication verification from media barriers
 
-**Taken — release integration agent:** use the indexed native VM-cut
-fixture to measure time spent in the prospective and observed retained
-graph checks, media barriers, and other work. Start with a diagnostic
-kernel module; do not ship instrumentation or relax validation. Scope:
-clean native append-only writer, not ordinary Pool or clustered ublk.
+Timed both retained-graph walks, every lower `vfs_fsync`, and native
+write execution in a private diagnostic module. Used the installed CLI
+from `8652e3279871dd22e063bad5deb1c4200a10beb0` for both the unmodified
+and diagnostic modules. Each arm ran the 48-write workload with three
+alternating trials at each index size. The diagnostic took timestamps
+immediately around `inspect_member` (prospective), `inspect` (observed),
+and lower `vfs_fsync` using the guest monotonic raw clock. Counters were
+sampled at idle, outside the timed interval. No check or write changed.
+
+| Seed pages | Prospective ms/op | Observed ms/op | All lower fsync ms/op | Caller ms/op | Share spent in graph walks |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 80 | 4.619 | 4.628 | 3.905 | 13.595 | 68.3% |
+| 240 | 13.423 | 13.407 | 4.168 | 31.412 | 85.3% |
+
+Times are medians of the three per-run means; percentages are medians of
+per-run fractions. Both sizes made 193 lower `vfs_fsync` calls per 48
+writes (including the final consumer sync); those calls are not the same
+as the device-level flush counter. Unmodified-module p95 was 14.523 and
+31.588 ms; diagnostic p95 was 14.626 and 32.108 ms. All twelve cuts
+recovered every block. This isolates graph validation as the main source
+of the warm-cache scaling cost; it does not time hashing separately or
+compare TideFS with OpenZFS.
+
+SHA-256: installed CLI `ccd788f788a818ab079f62dd945982385821341b031730ba54d5ec8452e586b6`,
+clean module `38091adfddb05014e175e8a1a13c1e2267dfbe5098ce21b8575e942b548e8d7e`,
+diagnostic module `4ddf9bbfaed62fe0becaad2995e5e5d58e6e96db7692dda003ebacb910c2926e`,
+clean run log `1f0205cafcab4d5e804e0d5c4cba3e771b9663c0e8eb3266011c681cba5c2e76`,
+diagnostic run log `44fc25b44b4e046c1bbc1362d510f7ae7e90d05e96dc39d7a8b0ac0eb286c767`.
+The diagnostic module is not a release artifact.
+
+**Taken — release integration agent:** test whether the native writer can
+avoid verifying the same data placement more than once *within* each
+retained-graph walk. Model equivalence for an already authenticated,
+complete binding under the writer's locked append-only profile. Keep the
+prospective and physical post-publication walks independent; do not carry
+any proof of bytes across them or across writes. Keep descriptor checks,
+range and lifetime checks, and same-root alias rejection. Add a corruption
+regression as well as comparable VM cuts and latency. This does not claim
+ordinary Pool or clustered ublk optimization.
 
 ### M5: integrate clustered vhost-user-blk on master
 
