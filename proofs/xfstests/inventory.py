@@ -84,6 +84,7 @@ MODELS = {
     "generic/076": "MemberRead.v",
     "generic/078": "Rename.v",
     "generic/079": "InodeFlags.v",
+    "generic/080": "MappedTime.v",
     "generic/486": "Xattr.v",
 }
 

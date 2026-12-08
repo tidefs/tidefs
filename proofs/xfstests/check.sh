@@ -29,7 +29,7 @@ cp "$src/FillSpace.v" "$src/SparseTruncate.v" "$src/observe_truncate.ml" "$work/
 cp "$src/Rename.v" "$src/InodeFlags.v" "$src/observe_flags.ml" "$src/flags_syscall.c" "$src/observe_rename.ml" "$src/rename_syscall.c" "$work/"
 cp "$src/Xattr.v" "$src/observe_xattr.ml" "$src/xattr_syscall.c" "$work/"
 cp "$src/CwdStable.v" "$src/observe_cwd.ml" "$work/"
-cp "$src/MmapTruncate.v" "$src/check_mmap_image.ml" "$work/"
+cp "$src/MmapTruncate.v" "$src/check_mmap_image.ml" "$src/MappedTime.v" "$src/check_mapped_time.ml" "$work/"
 cp "$src/ByteRanges.v" "$src/check_byte_ranges.ml" "$work/"
 cp "$src/DirRecovery.v" "$src/check_namespace.ml" "$work/"
 cp "$src/AliasReplay.v" "$src/check_alias_replay.ml" "$work/"
@@ -66,6 +66,7 @@ rocq c -q InodeFlags.v
 rocq c -q Xattr.v
 rocq c -q CwdStable.v
 rocq c -q MmapTruncate.v
+rocq c -q MappedTime.v
 rocq c -q ByteRanges.v
 rocq c -q DirRecovery.v
 rocq c -q AliasReplay.v
@@ -83,9 +84,11 @@ rocq c -q XattrDirsync.v
 rocq c -q ExtentAccounting.v
 rocq c -q SparseRace.v
 rocq c -q MemberRead.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename InodeFlags Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting SparseRace MemberRead > audit 2>&1 || { cat audit >&2; exit 1; }
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename InodeFlags Xattr CwdStable MmapTruncate MappedTime ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting SparseRace MemberRead > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
+ocamlopt -o check-mapped-time mapped_time.mli mapped_time.ml check_mapped_time.ml
+./check-mapped-time
 ocamlopt -o check-sparse-race sparse_race.mli sparse_race.ml check_sparse_race.ml
 ./check-sparse-race
 ocamlopt -o check-member-read member_read.mli member_read.ml check_member_read.ml

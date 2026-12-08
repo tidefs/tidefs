@@ -54,7 +54,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **71 rows to partial models** and leaves **1,819 unmapped**.
+The TSV maps **72 rows to partial models** and leaves **1,818 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1625,3 +1625,27 @@ guards do not expose this ioctl interface. Full mounted support requires
 an authorized, durable flag-setting path and enforcement after reopen
 across all mutation paths. Neither FUSE row passes its prerequisite;
 native K7 remains unqualified.
+
+
+## Mapped-write timestamps: generic/080
+
+`MappedTime.v` checks a read and a subsequent store through one shared
+writable mapping on an otherwise idle file. The read preserves the bytes,
+EOF, inode identity, `mtime`, and `ctime`. The store must replace the exact
+4 KiB image and advance both timestamps across an integral-second boundary
+without changing EOF or identity. A refused mapping preserves the same
+observations. The checks do not model real-time clock changes, timestamp
+updates from concurrent actors, or persistence after a crash.
+
+The unmodified pinned `generic/080` row passed on writeback FUSE. Strict
+FUSE ran the row and failed both timestamp assertions because it refused
+the shared writable mapping with `ENODEV`. The generic FUSE exclusion
+remains in place for runs that do not select a profile. This is not a
+native K7 result.
+
+To check the operations independently, run `capture_mapped_time.py` with
+`strict`, `writeback`, or `ext4`, a disposable mount, and the extracted
+`check-mapped-time` binary. The companion checks all bytes and timestamps
+after the mapped read and again immediately after unmapping, without
+another sync to generate timestamp work. Writeback and ext4 passed the
+positive check; strict passed the unchanged refusal check.

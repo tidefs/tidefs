@@ -87,3 +87,5 @@ Require MemberRead.
 Extraction "member_read.ml" MemberRead.verdict MemberRead.expected.
 Require InodeFlags.
 Extraction "inode_flags.ml" InodeFlags.step.
+Require MappedTime.
+Extraction "mapped_time.ml" MappedTime.eligibility.

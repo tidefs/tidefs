@@ -215,7 +215,9 @@ generic/082
 #   capability/killpriv behavior has row-level validation under #1931.
 generic/093
 
-# --- Additional mmap ---
+# --- Mapped-write timestamps (profile-specific) ---
+#   generic/080 passes on writeback FUSE but strict refuses writable shared
+#   mmap with ENODEV. Keep it out of the profile-neutral preview list.
 generic/080
 
 # --- Reflink/dedupe ioctls (explicitly refused by FUSE adapter) ---
