@@ -828,6 +828,11 @@ manifest write. Writable recovery completed the operation, and the survivor
 reopened with exact bytes and passed Pool and snapshot scrub. These are
 process cuts on disposable file-backed media, not power-loss tests.
 
+**Taken — single-survivor evacuation receipt flush (snajpagent):**
+qualify exact record flush reuse only for ordinary mounted removal from
+one of two direct raw, single-copy Data members. Keep receipt readback,
+rollback, the final survivor barrier, and topology publication unchanged.
+
 Keep the explicit barriers. A candidate may reuse an exact receipt append
 flush only when the store has no pending work for the strict barrier and
 must still qualify failure and cold recovery. The final survivor barrier,
