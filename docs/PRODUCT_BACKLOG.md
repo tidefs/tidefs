@@ -464,6 +464,11 @@ placements for eligible closes at the existing Pool boundary, then keep
 per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
+**Taken — adaptive storage, serial last-write-to-close window:** measure
+whether background work on the final accepted version can earn enough time
+to hide its placement barrier before the existing close reply. No change
+to close batching, worker admission, or durability.
+
 **Serial extraction waits on the Pool close barrier.** In an instrumented
 repeat of the early 8,192-file Linux archive slice, extraction took 41.187 s.
 Its 8,192 `FLUSH` callbacks occupied 26.091 s, including 18.212 s in the Pool
