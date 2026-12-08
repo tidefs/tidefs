@@ -54,8 +54,24 @@ Theorem clean_label_requires_both_close_results carriers_drained filesystem_clos
   carriers_drained = true /\ filesystem_closed = true.
 Proof. apply andb_true_iff. Qed.
 
+(* This is teardown after admission has closed, not a busy export
+   request. A failed secondary close cannot waive disposing block custody. *)
+Definition drain_after_shutdown (secondary_ok block_ok : bool) :=
+  (true, secondary_ok && block_ok).
+
+Theorem failed_secondary_still_attempts_block_drain block_ok :
+  drain_after_shutdown false block_ok = (true, false).
+Proof. reflexivity. Qed.
+
+Theorem either_drain_failure_forbids_clean_labels secondary_ok block_ok fs_ok :
+  secondary_ok = false \/ block_ok = false ->
+  may_export_labels (snd (drain_after_shutdown secondary_ok block_ok)) fs_ok = false.
+Proof. unfold drain_after_shutdown, may_export_labels; intros [-> | ->]; auto using andb_false_r; now destruct secondary_ok. Qed.
+
 Print Assumptions block_custody_refuses_before_unmount.
 Print Assumptions a_concurrent_attach_either_blocks_export_or_is_excluded.
 Print Assumptions failed_unmount_does_not_close_admission.
 Print Assumptions failed_carrier_drain_preserves_recovery_requirement.
 Print Assumptions clean_label_requires_both_close_results.
+Print Assumptions failed_secondary_still_attempts_block_drain.
+Print Assumptions either_drain_failure_forbids_clean_labels.
