@@ -5630,6 +5630,10 @@ transaction and canonical member as the local carrier. Scope the first
 history to one writable attachment, one supported durable mutation, and
 refusal while a replacement lacks fence evidence. Do not change clustered
 block or RDMA routes.
+First qualify `cluster filesystem-seed` on the canonical read-only member
+path: identical namespace and file bytes yield one logical identity across
+independent physical placements; changed or unverified data never reports
+that identity. This report grants no mount or storage authority.
 
 The locked Nix package from `e340fff1a0f6add12d2eb4e605fbdd781e36f1a2`
 installed into a fresh profile. On Linux `7.0.0-44-generic`, the installed
