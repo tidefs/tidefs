@@ -48,6 +48,23 @@ fn require_root(stream: &UnixStream) -> io::Result<()> {
     }
 }
 
+fn check_directory(meta: &std::fs::Metadata) -> io::Result<()> {
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+        return Err(invalid("host I/O directory must be private and root-owned"));
+    }
+    Ok(())
+}
+
+fn connect_lane(directory: &Path, lane: Lane, nonblocking: bool) -> io::Result<UnixStream> {
+    let mut flags = SocketFlags::CLOEXEC;
+    if nonblocking {
+        flags |= SocketFlags::NONBLOCK;
+    }
+    let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+    connect(&fd, &SocketAddrUnix::new(directory.join(lane.name()))?)?;
+    Ok(UnixStream::from(fd))
+}
+
 fn range_header(offset: u64, len: usize) -> io::Result<[u8; HEADER]> {
     if len == 0 || len > MAX_BYTES || offset > i64::MAX as u64 - len as u64 {
         return Err(invalid("positioned I/O is outside the request bound"));
@@ -68,21 +85,28 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(directory: PathBuf, fence: File) -> Self {
-        Self { directory, fence: std::sync::Arc::new(fence) }
+    /// Discover a configured host service before serving a mounted Pool.
+    /// A configured but unavailable service must not select local I/O instead.
+    pub fn discover(directory: &Path, fence: impl FnOnce() -> io::Result<File>) -> io::Result<Option<Self>> {
+        let meta = match directory.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        check_directory(&meta)?;
+        for lane in [Lane::Read, Lane::Write] {
+            // No I/O frame or member descriptor is delegated during startup.
+            let probe = connect_lane(directory, lane, true)?;
+            require_root(&probe)?;
+        }
+        Ok(Some(Self { directory: directory.to_path_buf(), fence: fence()?.into() }))
     }
 
     fn start(
         &self, lane: Lane, file: &File, other: &File, offset: u64, len: usize, deferred: bool,
     ) -> io::Result<UnixStream> {
         let header = range_header(offset, len)?;
-        let mut flags = SocketFlags::CLOEXEC;
-        if deferred {
-            flags |= SocketFlags::NONBLOCK;
-        }
-        let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
-        connect(&fd, &SocketAddrUnix::new(self.directory.join(lane.name()))?)?;
-        let mut stream = UnixStream::from(fd);
+        let mut stream = connect_lane(&self.directory, lane, deferred)?;
         require_root(&stream)?;
         let descriptors = [file.as_fd(), other.as_fd()];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
@@ -255,10 +279,10 @@ fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
 /// The listeners are shared; a waiting connection belongs to neither a
 /// mount nor a worker. Each worker accepts and completes one bounded job.
 pub fn run(directory: &Path, read_workers: usize, write_workers: usize) -> io::Result<()> {
-    let meta = directory.symlink_metadata()?;
-    if rustix::process::geteuid().as_raw() != 0 || !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-        return Err(invalid("host I/O directory must be private and root-owned"));
+    if rustix::process::geteuid().as_raw() != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "host I/O requires root"));
     }
+    check_directory(&directory.symlink_metadata()?)?;
     if !(1..=16).contains(&read_workers) || !(1..=16).contains(&write_workers) {
         return Err(invalid("host I/O worker limits must be 1..=16"));
     }

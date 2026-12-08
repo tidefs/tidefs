@@ -360,8 +360,6 @@ pub struct MountRuntimeOptions {
     pub active_worker_limit: Option<u8>,
     pub node_write_workers: Option<u8>,
     pub node_parity_workers: Option<u8>,
-    #[cfg(target_os = "linux")]
-    pub host_foreground_io: Option<tidefs_local_object_store::host_foreground_io::Client>,
     /// Optional per-object compression configuration.
     pub compression: Option<tidefs_local_object_store::CompressionConfig>,
     /// Enable the mounted dataset's dedup feature.
@@ -395,8 +393,6 @@ impl Default for MountRuntimeOptions {
             active_worker_limit: None,
             node_write_workers: None,
             node_parity_workers: None,
-            #[cfg(target_os = "linux")]
-            host_foreground_io: None,
             compression: None,
             enable_dedup: false,
             enable_reclaim: false,
@@ -1670,7 +1666,10 @@ struct StartedMount {
     cluster_vfs_rpc_owner: Option<cluster_vfs_rpc_owner::ClusterVfsRpcOwnerHandle>,
 }
 
-fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
+fn start_mount(
+    config: &MountConfig,
+    #[cfg(target_os = "linux")] import_owner: Option<&tidefs_pool_import::PoolImportOwner>,
+) -> Result<StartedMount, String> {
     use std::fs;
 
     use tidefs_dataset_lifecycle::DatasetId;
@@ -1678,6 +1677,17 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
     use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
     use tidefs_local_filesystem::PoolDatasetOwner;
 
+    #[cfg(target_os = "linux")]
+    let host_foreground_io = if config.rebuild_only || config.mount_authority.is_cluster_authorized() {
+        None
+    } else if let Some(owner) = import_owner {
+        tidefs_local_object_store::host_foreground_io::Client::discover(
+            std::path::Path::new("/run/tidefs/foreground-io"),
+            || owner.clone_import_record(),
+        ).map_err(|error| format!("host foreground I/O: {error}"))?
+    } else {
+        None
+    };
     let snapshot_export = config.snapshot_name.is_some();
     let mut effective_mode = effective_mount_mode(config, false);
     validate_rebuild_only_config(config)?;
@@ -1810,7 +1820,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         let store_options_for_mode = |mode: EffectiveMountMode| StoreOptions {
             worker_budget: worker_budget.clone(),
             #[cfg(target_os = "linux")]
-            host_foreground_io: config.runtime.host_foreground_io.clone(),
+            host_foreground_io: host_foreground_io.clone(),
             background_scrub_interval_secs: mode.background_scrub_interval_secs,
             reclaim_enabled: !mode.read_only && config.runtime.enable_reclaim,
             fault_injection_config: if mode.read_only {
@@ -2071,7 +2081,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         adapter = adapter.with_writeback_cache_disabled();
     }
     #[cfg(target_os = "linux")]
-    if config.runtime.host_foreground_io.is_some() {
+    if host_foreground_io.is_some() {
         adapter.enable_host_foreground_reads();
     }
     if effective_mode.read_only {
@@ -2440,20 +2450,6 @@ pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
 fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    if let Some(owner) = &config.import_owner {
-        // This is a node policy, not a per-mount executor selector. A missing
-        // policy keeps old deployments unchanged during the opt-in rollout.
-        let directory = PathBuf::from("/run/tidefs/foreground-io");
-        if !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
-            && directory.try_exists().map_err(|error| error.to_string())?
-        {
-            let fence = owner.clone_import_record().map_err(|error| error.to_string())?;
-            config.runtime.host_foreground_io = Some(
-                tidefs_local_object_store::host_foreground_io::Client::new(directory, fence),
-            );
-        }
-    }
     let import_owner = config.import_owner.take();
     let _pid_guard = match PidFileGuard::from_environment() {
         Ok(guard) => guard,
@@ -2487,7 +2483,11 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
         shared_pool_owner,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config) {
+    } = match start_mount(
+        &config,
+        #[cfg(target_os = "linux")]
+        import_owner.as_ref(),
+    ) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];
