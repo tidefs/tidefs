@@ -234,9 +234,14 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     if [ "$mode" = read-ram-contention ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'no host RAM reservation'
-        outcome=bypassed
-        [ "$slot" = 7 ] || outcome=allowed
-        grep -Fxq "cluster block attach-reader: cache cluster admission $outcome" /holder.log || fail 'wrong cluster RAM allowance'
+        if [ "$peer_cache_slots" = unset ]; then
+            outcome=uncapped
+            ! grep -Fq 'cache cluster admission' /holder.log || fail 'unexpected cluster RAM admission'
+        else
+            outcome=bypassed
+            [ "$slot" = 7 ] || outcome=allowed
+            grep -Fxq "cluster block attach-reader: cache cluster admission $outcome" /holder.log || fail 'wrong cluster RAM allowance'
+        fi
         disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)
         endpoint=$(stat -Lc '%d:%i' "$socket")
         echo "CUT-RAM-READY $outcome"

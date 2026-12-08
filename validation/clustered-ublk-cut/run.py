@@ -573,6 +573,7 @@ def check_successor(lab, slot, mode, blocks):
 
 
 def ram_contention(lab):
+    capped = lab.opts.peer_cache_slots == 1
     def command(slot, text):
         serial = lab.vm[slot].stdin
         serial.write(text.encode() + b'\n')
@@ -581,7 +582,8 @@ def ram_contention(lab):
     def start(src, dst, disposition):
         lab.wait(f'source {src} grant', lambda: lab.has(src, 'cluster frame source: grant '), 60)
         lab.spawn(dst, 'read-ram-contention', src)
-        lab.wait(f'reader {dst} {disposition}', lambda: lab.has(dst, f'CUT-RAM-READY {disposition}'), 90)
+        expected = disposition if capped else 'uncapped'
+        lab.wait(f'reader {dst} {expected}', lambda: lab.has(dst, f'CUT-RAM-READY {expected}'), 90)
 
     def probe(src, dst, action, hit):
         rx, tcp = lab.roce.copy(), lab.traffic.copy()
@@ -606,15 +608,15 @@ def ram_contention(lab):
     start(3, 7, 'bypassed')
     probe(3, 7, 'READ-COLD', False)
     probe(2, 6, 'READ-WARM', True)
-    probe(3, 7, 'READ-WARM', False)
+    probe(3, 7, 'READ-WARM', not capped)
     heard = lambda s: lab.has(s, 'confirmed a fresh majority')
     require({s for s in (1, 2, 3) if heard(s)} == {1}, 'leader is not the independent voter')
     lab.take_down(1, cut=True)
     lab.wait('new leader while both readers remain live', lambda: heard(2) or heard(3), 90)
     probe(2, 6, 'READ-ELECTED', True)
-    probe(3, 7, 'READ-ELECTED', False)
+    probe(3, 7, 'READ-ELECTED', not capped)
     finish(6)
-    probe(3, 7, 'READ-AFTER-RETURN', False)
+    probe(3, 7, 'READ-AFTER-RETURN', not capped)
     # Reopen the old voter as a third, provisioned source without disturbing
     # the live bypassed reader on its independent route.
     lab.spawn(1, 'source')
@@ -633,7 +635,9 @@ def ram_contention(lab):
         if src != 3:
             lab.spawn(src, 'reopen-after-source')
             lab.wait(f'voter {src} reopened', lambda: lab.has(src, 'holder service on'), 90)
-    print('PASS: contended peer RAM survived election and was reused only after return', flush=True)
+    message = ('contended peer RAM survived election and was reused only after return' if capped else
+               'uncapped readers kept exact reads through election and the new attachment')
+    print(f'PASS: {message}', flush=True)
 
 
 def run(opts, tmp):
@@ -1129,6 +1133,8 @@ def main():
                         help='compare hard zero or one dataset RAM allowance with a free host slot')
     parser.add_argument('--ram-contention', action='store_true',
                         help='test one peer RAM allowance with two live readers and voter failover')
+    parser.add_argument('--ram-contention-uncapped', action='store_true',
+                        help='run the same schedule with no ordered allowance in any domain')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
@@ -1136,13 +1142,16 @@ def main():
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut)),
             '--source-connect-cut requires RXE and --blocks 2 without another fault or handoff')
+    require(not (opts.ram_contention and opts.ram_contention_uncapped), 'choose one RAM contention mode')
+    opts.ram_contention |= opts.ram_contention_uncapped
     if opts.ram_contention:
         require(opts.rxe_root and 2 <= opts.blocks <= 16 and not any((
             opts.minority_write, opts.rxe_cut, opts.leader_cut, opts.minority_read, opts.warm_minority_read,
             opts.write_cut, opts.return_cut, opts.issue_cut, opts.handoff, opts.failed_drain,
             opts.fragment_control_cut, opts.source_connect_cut, opts.writer_leader_cut, opts.reader_cache_frames is not None, opts.reader_host_ram != 'none',
             opts.peer_cache_slots is not None)), '--ram-contention requires healthy RXE and 2–16 blocks')
-        opts.reader_cache_frames, opts.reader_host_ram, opts.peer_cache_slots = 2, 'free', 1
+        opts.reader_cache_frames, opts.reader_host_ram = 2, 'free'
+        opts.peer_cache_slots = None if opts.ram_contention_uncapped else 1
         opts.cache_return_check = True
     require(not opts.rxe_cut or opts.rxe_root, '--rxe-cut requires --rxe-root')
     require(not opts.rxe_source_kill or (opts.rxe_cut and not (
