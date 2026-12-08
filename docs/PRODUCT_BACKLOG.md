@@ -6287,6 +6287,30 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+The filesystem holder endpoint now commits a rename over mutually
+authenticated TLS. The client supplies names and a predecessor, never
+a successor root. The voter derives the successor from its verified
+member; committed apply rechecks the grant and reads back the new root
+before reporting success. An exact historical reply also needs a fresh
+majority. A three-voter socket fixture confirmed success, exact retry
+after cold reopen, refusal for an unenrolled leaf or a different holder
+without the grant, refusal of a conflicting retry, and no success on
+a minority. The replacement holder remained blocked. The fixture used
+three real journals and members inside one Linux guest, not three host
+failure domains. This is not a mounted workflow.
+
+The locked package from `b055f6b8add1c14acff25c2a12456d7a465a0598` passed the installed voter restart
+fixture with dedicated holder endpoints on Linux `7.0.0-44-generic`.
+A missing journal won over a deliberately occupied holder address;
+filesystem sockets now bind only after recovery. The focused member,
+pool-log, and cluster-delegation Rocq suites passed. Readback over
+TLS, mount integration, and tested holder return remain required;
+there is no local fallback for an enrolled member.
+
+- Installed CLI SHA-256: `c2b002a2d8918e69f1211863a66f3378e1dd2e53d529af8c91e2e21068121c5c`.
+- Installed voter test log SHA-256: `3d25db2ed15064d41c96a13f60dd30c08c34c869c0ed026cf4cfa36a4e15a4f3`.
+- Pool-log socket test log SHA-256: `0ef5f4488bd1cc147ddfd85117d5590a4b48d00cafd58947d9b4cade411447ce`.
+
 Filesystem voters now replay the committed rename projection before
 listening. They reconstruct the exact member cursor from committed
 reservations and rename stamps, then apply only the missing suffix. An
@@ -6299,8 +6323,7 @@ it did not submit the mutation through a running network voter.
 
 The locked package from `0e29e4db03648ef37062a48b9cc086d015ffdb55` passed the installed three-voter startup
 and cold-election check on Linux `7.0.0-44-generic`. The Rocq and pool-log
-suites also passed. No filesystem holder RPC is enabled. Next qualify the
-real TLS-authenticated holder path and use it for the first mounted rename.
+suites also passed. At that earlier check no filesystem holder RPC was enabled.
 
 - Installed CLI SHA-256: `f9da510181535f59ca88bff8ec6c9e3340b3ea664328baab31cceeea736f7eb8`.
 - Installed voter test log SHA-256: `255c91c6a947a2af952c07ebd2d807da6d91edde77d3c99a2522052d14a05a45`.
