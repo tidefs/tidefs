@@ -781,6 +781,24 @@ fn require_pool_identity(config: &PoolConfig, expected: [u8; 16]) -> Result<(), 
     Ok(())
 }
 
+// Called with exclusion for `pool_uuid`. Re-select the roster under that
+// exclusion, and retain the admitted handles for every label effect.
+fn open_label_admin_devices(
+    device_paths: &[PathBuf],
+    pool_uuid: [u8; 16],
+) -> Result<Vec<DeviceHandle>, ImportError> {
+    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
+        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    // Refresh label selection while holding authority for this exact Pool.
+    let entries = tidefs_pool_scan::scan_labels(device_paths)
+        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+
+    require_pool_identity(&config, pool_uuid)?;
+    open_admitted_members(&config.device_tree, &label_offsets, false)
+}
+
 fn rollback_export_labels(devices: &mut [DeviceHandle], prior_labels: &[(u32, u64, Vec<u8>)]) {
     for (written_index, label_offset, prior_label) in prior_labels.iter().rev() {
         if let Some(rollback_device) = devices
@@ -827,26 +845,9 @@ fn export_pool_labels(
     pool_uuid: [u8; 16],
     force: bool,
 ) -> Result<(), ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    // Refresh label selection while holding authority for this exact Pool.
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    let mut devices = open_label_admin_devices(device_paths, pool_uuid)?;
 
-    require_pool_identity(&config, pool_uuid)?;
-
-    // 2. Open devices for read/write.
-    let mut devices: Vec<DeviceHandle> = Vec::new();
-    let leaves = collect_leaves(&config.device_tree);
-    for leaf in &leaves {
-        let handle = DeviceHandle::open_rw(&leaf.device_path, leaf.device_index)?
-            .with_label_offset(label_offsets.get(&leaf.device_path).copied().unwrap_or(0));
-        devices.push(handle);
-    }
-
-    // 3. Derive one Exported successor from each selected label. Include every
+    // Derive one Exported successor from each selected label. Include every
     // redundant copy whose encoded authority is byte-identical to the selected
     // authority. A completed mounted topology publication has matching primary
     // and backup families, while an interrupted promotion leaves a different
@@ -978,20 +979,8 @@ fn destroy_pool_labels(
     pool_uuid: [u8; 16],
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-
-    require_pool_identity(&config, pool_uuid)?;
-
     let mut devices: Vec<PreparedDestroyDevice> = Vec::new();
-    let leaves = collect_leaves(&config.device_tree);
-    for leaf in &leaves {
-        let mut handle = DeviceHandle::open_rw(&leaf.device_path, leaf.device_index)?
-            .with_label_offset(label_offsets.get(&leaf.device_path).copied().unwrap_or(0));
+    for mut handle in open_label_admin_devices(device_paths, pool_uuid)? {
         let copy_offsets = handle.redundant_label_copy_offsets()?;
         let old_buf = handle.read_label_bytes()?;
         let old_label =
@@ -1116,7 +1105,35 @@ fn sync_destroy_label_family(
 // DeviceHandle — an open leaf device
 // ---------------------------------------------------------------------------
 
-/// The same descriptors are retained for superblock checks and activation.
+/// Open the selected present members and admit their physical ranges. The
+/// caller keeps these handles for the operation that follows the check.
+fn open_admitted_members(
+    tree: &DeviceType,
+    label_offsets: &BTreeMap<PathBuf, u64>,
+    read_only: bool,
+) -> Result<Vec<DeviceHandle>, ImportError> {
+    let open = if read_only {
+        DeviceHandle::open_ro
+    } else {
+        DeviceHandle::open_rw
+    };
+    let devices = collect_leaves(tree)
+        .into_iter()
+        .map(|leaf| {
+            let offset = label_offsets.get(&leaf.device_path).copied().unwrap_or(0);
+            let handle = open(&leaf.device_path, leaf.device_index)?;
+            Ok(handle.with_label_offset(offset))
+        })
+        .collect::<Result<Vec<_>, ImportError>>()?;
+    #[cfg(target_os = "linux")]
+    let devices = {
+        let mut devices = devices;
+        verify_disjoint_member_ranges(&mut devices)?;
+        devices
+    };
+    Ok(devices)
+}
+
 /// Compare full member ranges, not just label slots or their device numbers.
 #[cfg(target_os = "linux")]
 fn verify_disjoint_member_ranges(devices: &mut [DeviceHandle]) -> Result<(), ImportError> {
@@ -2315,31 +2332,11 @@ impl PoolImport {
     /// Open and admit the present leaves. Missing leaves are not invented
     /// here; the existing label and topology checks decide degraded import.
     fn open_devices(&mut self, read_only: bool) -> Result<(), ImportError> {
-        let open = if read_only {
-            DeviceHandle::open_ro
-        } else {
-            DeviceHandle::open_rw
-        };
-        let leaves = collect_leaves(&self.pool_config.device_tree);
-        let devices = leaves
-            .iter()
-            .map(|leaf| {
-                open(&leaf.device_path, leaf.device_index).map(|handle| {
-                    handle.with_label_offset(
-                        self.label_offsets
-                            .get(&leaf.device_path)
-                            .copied()
-                            .unwrap_or(0),
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        #[cfg(target_os = "linux")]
-        let devices = {
-            let mut devices = devices;
-            verify_disjoint_member_ranges(&mut devices)?;
-            devices
-        };
+        let devices = open_admitted_members(
+            &self.pool_config.device_tree,
+            &self.label_offsets,
+            read_only,
+        )?;
         self.stats.devices_opened = devices.len();
         self.devices = devices;
         Ok(())
