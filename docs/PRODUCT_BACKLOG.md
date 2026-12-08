@@ -738,10 +738,14 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
-**Taken — adaptive storage, opened label identity for export and destroy:**
-check the opened administrative member roster against label assembly before
-writing. Preserve existing selected label copies, mounted close, and
-lifecycle behavior. No scan reuse or named-carrier changes.
+**Opened label identity for export and destroy.** Export and destroy now
+compare each opened member's selected label with the assembled roster
+before writing any labels. They use the checked bytes from those handles.
+A focused test refused mismatched Pool and member GUIDs without changing
+the images. On Linux, overlapping loop ranges still refused without
+modifying the backing image. Adjacent ranges supported exact mounted
+readback, export, and destroy. This does not pin the original mount
+handles through export or remove any scans.
 
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
