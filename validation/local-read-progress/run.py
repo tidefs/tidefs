@@ -55,6 +55,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         f.truncate(256 << 20)
     arm, ready, release = (row / key for key in ("arm", "ready", "release"))
     os.mkfifo(release, 0o600)
+    dual_cut = read_first and second_child
+    sync_arm, sync_ready, sync_release = (row / key for key in ("sync-arm", "sync-ready", "sync-release"))
+    if dual_cut:
+        os.mkfifo(sync_release, 0o600)
     interposer = row / "stall.so"
     sp.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
@@ -104,6 +108,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     other_dir = mnt / "other" if second_child else mnt
     writer_path = write_dir / "writer"
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK) if dual_cut else None
     try:
         ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
         owner = mount("initial", env)
@@ -137,6 +142,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
+        if dual_cut:
+            child_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm), TIDEFS_TEST_SYNC_READY=str(sync_ready),
+                             TIDEFS_TEST_SYNC_RELEASE=str(sync_release))
         owner = mount("cold", child_env)
         wait_ready(owner)
         if active_worker_limit is not None:
@@ -195,9 +203,18 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     else:
                         assert not stdout and "retry pool status" in stderr, (stdout, stderr)
                     pending_status.remove(process)
+        if dual_cut:
+            sync_arm.touch(exist_ok=False)
         second.stdin.write(b"g")
         second.stdin.flush()
-        completed = bool(select([second.stdout], [], [], 1.5)[0])
+        if dual_cut:
+            deadline = time.monotonic() + 5
+            while not sync_ready.exists() and time.monotonic() < deadline and writer.poll() is None:
+                time.sleep(.01)
+            assert sync_ready.exists(), "writer did not reach its member barrier with the reader held"
+            completed = False
+        else:
+            completed = bool(select([second.stdout], [], [], 1.5)[0])
         if completed:
             assert second.stdout.readline() == b"verified\n"
         if other_reader:
@@ -211,6 +228,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert len(worker_threads("tidefs-read-")) == expected
             assert not worker_threads(("tidefs-write-", "tidefs-csum-"))
         assert first.poll() is None, "held operation returned before release"
+        if dual_cut:
+            assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
+            os.write(sync_gate, b"g")
         os.write(gate, b"g")
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
         if not completed:
@@ -247,12 +267,14 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             print(f"second child: read {'completed during stall' if other_completed else 'blocked until release'}")
             if require_overlap:
                 assert other_completed, "second child did not complete before member release"
-        if require_overlap and not replace_child:
+        if require_overlap and not (replace_child or dual_cut):
             assert completed, f"independent {observer} did not complete before member release"
         if replace_child and (not offset or sibling_writer or other_reader):
             assert not completed, "a rewritten child must not use its withdrawn view"
     finally:
         os.close(gate)
+        if sync_gate is not None:
+            os.close(sync_gate)
         for process in (*pending_status, other_reader, reader, writer, owner):
             if process and process.poll() is None:
                 process.kill()
@@ -299,8 +321,8 @@ if __name__ == "__main__":
             parser.error("--status-during-barrier requires same write-first")
         if args.observe_capacity and (args.mode != "child" or args.read_first or args.replace_child_before_write):
             parser.error("--observe-capacity requires child write-first without --replace-child-before-write")
-        if args.second_child and (args.mode != "child" or args.read_first or not args.nonzero_offset):
-            parser.error("--second-child requires child write-first with --nonzero-offset")
+        if args.second_child and (args.mode != "child" or not args.nonzero_offset or args.active_worker_limit is not None):
+            parser.error("--second-child requires child --nonzero-offset without --active-worker-limit")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")

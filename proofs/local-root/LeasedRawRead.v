@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import Lia List.
 
 (* The owner admits the physical record before releasing the lock. A lease
    rules out reuse while held; a valid disjoint append preserves the bytes
@@ -22,3 +22,36 @@ Section Lease.
     inversion move; subst. unfold unchanged in *. congruence.
   Qed.
 End Lease.
+
+(* One atomic word selects the pin state and the physical generation. An
+   owner-selected lease is exclusive; detached readers share at most two
+   slots. A reuse step requires an empty pin state. *)
+Inductive pin_state := Free | One | Two | Exclusive.
+
+Definition acquire_detached (state : pin_state) : option pin_state :=
+  match state with Free => Some One | One => Some Two | _ => None end.
+
+Inductive pin_step : (nat * pin_state) -> (nat * pin_state) -> Prop :=
+| pin_detached g before after : acquire_detached before = Some after ->
+    pin_step (g, before) (g, after)
+| pin_exclusive g : pin_step (g, Free) (g, Exclusive)
+| drop_one g : pin_step (g, One) (g, Free)
+| drop_of_two g : pin_step (g, Two) (g, One)
+| drop_exclusive g : pin_step (g, Exclusive) (g, Free)
+| advance_generation g : pin_step (g, Free) (S g, Free).
+
+Theorem live_pins_exclude_generation_advance before after :
+  pin_step before after -> snd before <> Free -> fst before = fst after.
+Proof. destruct 1; simpl; congruence. Qed.
+
+Theorem release_of_one_does_not_allow_reuse g :
+  ~ pin_step (g, One) (S g, Free).
+Proof.
+  intro H. assert (One <> Free) as Occupied by discriminate.
+  pose proof (live_pins_exclude_generation_advance _ _ H Occupied) as E.
+  simpl in E. lia.
+Qed.
+
+Theorem detached_cannot_join_exclusive_or_exceed_two :
+  acquire_detached Exclusive = None /\ acquire_detached Two = None.
+Proof. now split. Qed.

@@ -1989,7 +1989,7 @@ pub struct DetachedMemberRead {
 impl DetachedMemberSource {
     /// Attempt acquisition without the Pool owner; fail after raw reuse.
     pub fn pin(self: &Arc<Self>) -> Option<DetachedMemberRead> {
-        Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin()? })
+        Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin_shared()? })
     }
 }
 

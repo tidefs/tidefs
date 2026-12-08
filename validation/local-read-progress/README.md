@@ -62,10 +62,15 @@ unrelated writer.
 
 Run `child --nonzero-offset --second-child --require-overlap` for two exact
 reads on separately attached children during one held primary member
-barrier. The fixture asks for the reads sequentially; only one physical read
-pin is allowed at a time. Add `--replace-child-before-write` to require the
+barrier. In that case the fixture asks for the reads sequentially. Add
+`--replace-child-before-write` to require the
 rewritten first child to wait and see its replacement, while the other child
 still overlaps.
+
+Add `--read-first` instead to hold the first child's member read, then also
+hold the primary writer's member barrier. The second child's exact read must
+complete before either gate is released. Omit `--require-overlap` for the
+baseline: the second child cannot take a pin and waits for the Pool owner.
 
 Run `same --status-during-barrier busy` to check text and JSON `pool status`
 while the member write barrier is held. The live owner must return a

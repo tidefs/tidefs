@@ -14,12 +14,12 @@
 
 /* A test-only gate before the real member sync. Do not stop the process:
  * requests on other FUSE sessions and the owner workers stay runnable. */
-static void stall_member(int fd) {
-    static atomic_flag taken = ATOMIC_FLAG_INIT;
+static void stall_member(int fd, int second_gate) {
+    static atomic_flag taken[2] = {ATOMIC_FLAG_INIT, ATOMIC_FLAG_INIT};
     const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
-    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
-    const char *ready = getenv("TIDEFS_TEST_STALL_READY");
-    const char *release = getenv("TIDEFS_TEST_STALL_RELEASE");
+    const char *arm = getenv(second_gate ? "TIDEFS_TEST_SYNC_ARM" : "TIDEFS_TEST_STALL_ARM");
+    const char *ready = getenv(second_gate ? "TIDEFS_TEST_SYNC_READY" : "TIDEFS_TEST_STALL_READY");
+    const char *release = getenv(second_gate ? "TIDEFS_TEST_SYNC_RELEASE" : "TIDEFS_TEST_STALL_RELEASE");
     if (!member || !arm || !ready || !release || access(arm, F_OK)) return;
     const char *worker = getenv("TIDEFS_TEST_STALL_WORKER");
     if (worker) {
@@ -32,7 +32,7 @@ static void stall_member(int fd) {
     ssize_t n = readlink(link, actual, sizeof actual - 1);
     if (n < 0) return;
     actual[n] = '\0';
-    if (strcmp(member, actual) || atomic_flag_test_and_set(&taken)) return;
+    if (strcmp(member, actual) || atomic_flag_test_and_set(&taken[second_gate])) return;
 
     int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -49,20 +49,20 @@ static void stall_member(int fd) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(195);
-    if (getenv("TIDEFS_TEST_STALL_READ") && count >= 128 * 1024) stall_member(fd);
+    if (getenv("TIDEFS_TEST_STALL_READ") && count >= 128 * 1024) stall_member(fd, 0);
     return real(fd, buf, count, offset);
 }
 
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
-    if (!getenv("TIDEFS_TEST_STALL_READ")) stall_member(fd);
+    stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL);
     return real(fd);
 }
 
 int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
-    if (!getenv("TIDEFS_TEST_STALL_READ")) stall_member(fd);
+    stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL);
     return real(fd);
 }
