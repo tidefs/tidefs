@@ -12727,11 +12727,6 @@ impl PoolDatasetOwner {
         } else {
             self.rewrite_content_with_overlay(inode_id, record, 0, &[], size, true)?
         };
-        let result = if size == 0 {
-            self.clear_xattrs_after_zero_truncate(inode_id, result, target)?
-        } else {
-            result
-        };
         if !has_pending_content {
             self.truncate_dirty_write_buffer_for_inode(inode_id, size);
         }
@@ -14519,35 +14514,6 @@ impl PoolDatasetOwner {
                 path: target.to_string(),
             }),
         }
-    }
-
-    fn clear_xattrs_after_zero_truncate(
-        &mut self,
-        inode_id: InodeId,
-        mut record: InodeRecord,
-        target: &str,
-    ) -> Result<InodeRecord> {
-        if record.xattrs.is_empty() {
-            return Ok(record);
-        }
-
-        let owner_generation = record.generation;
-        self.begin_mutation("clear xattrs after truncate")?;
-        if let Err(err) = self.ensure_xattr_owner_generation(inode_id, owner_generation, target) {
-            self.rollback_mutation_delta();
-            return Err(err);
-        }
-        let tick = self.bump_generation();
-        record.xattrs.clear();
-        record.posix_time.ctime_ns = Self::next_metadata_ctime_ns(record.posix_time.ctime_ns);
-        record.metadata_version = tick;
-        self.mark_inode_metadata_dirty(inode_id);
-        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        self.commit_mutation(record)
     }
 
     fn set_xattr_by_inode_with_target(

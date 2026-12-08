@@ -26,6 +26,11 @@ let () =
         assert (not (accept_listing true [[0;2;97]; [1;2;98]] [[0;2;97]; [1;2;99]]));
         assert (not (accept_listing false [] []));
         assert (not (accept_empty_cleanup true [[0;2;97]]));
+        let xattrs = [[1; 438]; inherited_copy_acl 65534 6 6 2; [1; 2; 3]] in
+        assert (zero_truncate_accepts 0 xattrs xattrs xattrs);
+        assert (not (zero_truncate_accepts 1 xattrs xattrs xattrs));
+        assert (not (zero_truncate_accepts 0 xattrs [[1; 438]; []; [1; 2; 3]] xattrs));
+        assert (not (zero_truncate_accepts 0 xattrs xattrs [[1; 438]; List.nth xattrs 1; []]));
         print_endline "metadata recovery: rejected missing names, mismatched ACLs, incomplete listings and residue";
         true
     | [_; "hundred"] -> accept_hundred true (numbers (read_line ()))
@@ -37,6 +42,19 @@ let () =
         let before = records (count ()) in
         let after = records (count ()) in
         accept_listing true before after
+    | [_; "copy-acl"; qualifier; directory] ->
+        let qualifier = int_of_string qualifier in
+        let dir = bool_of_string directory in
+        let owner, group, other = if dir then 7, 7, 1 else 6, 6, 2 in
+        let access = numbers (read_line ()) in
+        let defaults = numbers (read_line ()) in
+        access = inherited_copy_acl qualifier owner group other &&
+        defaults = copy_default_acl qualifier dir
+    | [_; "zero-truncate"; eof] ->
+        let initial = records 3 in
+        let live = records 3 in
+        let recovered = records 3 in
+        zero_truncate_accepts (int_of_string eof) initial live recovered
     | [_; "cleanup"] -> accept_empty_cleanup true (records (count ()))
     | _ -> invalid_arg "metadata recovery observation mode"
   in

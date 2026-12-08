@@ -18444,13 +18444,25 @@ mod tests {
     }
 
     #[test]
-    fn open_trunc_zeroes_existing_file_content() {
+    fn open_trunc_zeroes_content_without_removing_xattrs() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
         let (attr, create_fh) = engine
             .create(root, b"truncate-open.txt", 0o644, O_RDWR, &ctx())
             .unwrap();
+        let acl =
+            tidefs_posix_acl::encode_posix_acl_xattr(&default_acl_for_inheritance_regression());
+        for (name, value) in [
+            (b"user.keep".as_slice(), b"metadata".as_slice()),
+            (b"system.posix_acl_access".as_slice(), acl.as_slice()),
+        ] {
+            engine
+                .setxattr(attr.inode_id, name, value, 0, &ctx())
+                .unwrap();
+        }
+        let before = engine.getattr(attr.inode_id, None, &ctx()).unwrap();
         engine.write(&create_fh, 0, b"remove this", &ctx()).unwrap();
+        engine.fsync(&create_fh, false, &ctx()).unwrap();
         engine.release(&create_fh).unwrap();
 
         let truncated = engine
@@ -18462,6 +18474,21 @@ mod tests {
 
         assert_eq!(truncated_attr.posix.size, 0);
         assert!(engine.read(&truncated, 0, 16, &ctx()).unwrap().is_empty());
+        assert_eq!(truncated_attr.inode_id, before.inode_id);
+        assert_eq!(truncated_attr.posix.mode, before.posix.mode);
+        assert_eq!(
+            engine
+                .getxattr(attr.inode_id, b"user.keep", &ctx())
+                .unwrap(),
+            b"metadata"
+        );
+        assert_eq!(
+            engine
+                .getxattr(attr.inode_id, b"system.posix_acl_access", &ctx())
+                .unwrap(),
+            acl
+        );
+        engine.release(&truncated).unwrap();
     }
 
     #[test]

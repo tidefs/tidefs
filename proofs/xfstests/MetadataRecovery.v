@@ -91,3 +91,35 @@ Theorem cleanup_051_exact enumerated remaining :
   accept_empty_cleanup enumerated remaining = true <->
   enumerated = true /\ remaining = [].
 Proof. unfold accept_empty_cleanup. now rewrite andb_true_iff, records_eqb_exact. Qed.
+
+(* 077's two copy passes use a directory with a named-user default ACL.
+   The access ACL limits owner, mask and other to the requested mode;
+   the named entry and owning-group entry are themselves not rewritten.
+   A directory also inherits the unmodified default ACL. *)
+Definition copy_acl qualifier owner mask other : list nat :=
+  [1;0;owner; 2;qualifier;7; 4;0;7; 16;0;mask; 32;0;other].
+Definition inherited_copy_acl qualifier owner group other :=
+  copy_acl qualifier (Nat.land owner 7) (Nat.land group 7) (Nat.land other 5).
+Definition copy_default_acl qualifier is_dir :=
+  if is_dir : bool then copy_acl qualifier 7 7 5 else [].
+
+Example inherited_copy_file qualifier :
+  inherited_copy_acl qualifier 6 6 2 = copy_acl qualifier 6 6 0 /\
+  copy_default_acl qualifier false = [].
+Proof. simpl; auto. Qed.
+
+Example inherited_copy_directory qualifier :
+  inherited_copy_acl qualifier 7 7 1 = copy_acl qualifier 7 7 1 /\
+  copy_default_acl qualifier true = copy_acl qualifier 7 7 5.
+Proof. simpl; auto. Qed.
+
+(* Zero truncate changes EOF, not the identity/mode, user xattr or ACL.
+   These rows are metadata images (including complete normalized xattr
+   bytes), not a claim about reclaim timing or privilege stripping. *)
+Definition zero_truncate_accepts (eof : nat) before live recovered :=
+  (eof =? 0) && records_eqb before live && records_eqb before recovered.
+
+Theorem zero_truncate_preserves_metadata eof before live recovered :
+  zero_truncate_accepts eof before live recovered = true <->
+  eof = 0 /\ live = before /\ recovered = before.
+Proof. unfold zero_truncate_accepts. rewrite !andb_true_iff, Nat.eqb_eq, !records_eqb_exact; intuition. Qed.

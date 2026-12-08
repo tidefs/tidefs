@@ -59,7 +59,9 @@ Extraction "sync_recovery.ml" SyncRecovery.optional_extent SyncRecovery.required
   SyncRecovery.pattern_bytes SyncRecovery.volume_receipt.
 Require MetadataRecovery.
 Extraction "metadata_recovery.ml" MetadataRecovery.accept_hundred MetadataRecovery.accept_acls
-  MetadataRecovery.accept_listing MetadataRecovery.accept_empty_cleanup.
+  MetadataRecovery.accept_listing MetadataRecovery.accept_empty_cleanup
+  MetadataRecovery.inherited_copy_acl MetadataRecovery.copy_default_acl
+  MetadataRecovery.zero_truncate_accepts.
 Require DataRecovery.
 Extraction "data_recovery.ml" DataRecovery.expected DataRecovery.image_at.
 Require InsertRange.
