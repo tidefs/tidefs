@@ -487,6 +487,40 @@ count both copies, refused attempts, publication, and retirement through
 actual reuse, as well as foreground tail latency. A move whose source is
 still pinned has not reclaimed space.
 
+#### Count reuse only after a fresh allocation
+
+Treat a selected rebake replacement, a retired predecessor, and a reusable
+range as separate outcomes. An obsolete-root row or a queued delete names
+work; it is not free space. Retire only the exact old member, range, and birth.
+Resolve uncertain selection first. Check the current and retained roots,
+snapshots, and replay edges. Close new admission to the old birth under the
+owner, then wait for admitted reads, outstanding provider I/O, and trim to
+be terminal. Cancellation or an owner restart does not establish that release.
+
+Even after durable retirement, wait for the allocator to select geometry
+that exposes the range and to reserve it. If checkpoint or publication
+credit is insufficient, leave the range unavailable and report the refusal.
+The raw typed-root retirement test at `tidefs/tidefs@1cef30ca7` verified
+omission of obsolete metadata after reopen. Its separate mounted pressure
+run returned `ENOSPC` before observing a checkpoint. Neither result proves
+that a moved payload's old range can be allocated again on the mount.
+
+[RebakeReuse.v](../../proofs/local-root/RebakeReuse.v) checks the first reuse
+witness: a committed retirement for the exact prior allocation, no remaining
+reference or live I/O, selected allocator geometry, and a reservation for
+that same range with a fresh birth. It assumes the owner can establish those
+facts. The recovery test must show that an ordinary new write actually uses
+that range, then recover its exact bytes and birth as well as the unchanged
+rebake destination and retained data. An allocation elsewhere or a rise in
+reported free bytes is not this witness. Hold a retained reference and an
+admitted read in separate controls, and check refusal until each releases.
+
+On inexpensive hosts, keep one bounded move and do not spend foreground or
+repair reserves on retirement. At checkpoint scale, queue only funded work
+and pause new moves if the current batch cannot drain. Count copy, metadata,
+barrier, and retirement work through the observed reuse in matched comparisons.
+This design does not change discard, checkpoint, or allocator behavior.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted

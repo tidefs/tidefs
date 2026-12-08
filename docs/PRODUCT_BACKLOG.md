@@ -2047,9 +2047,11 @@ The model checks exact source, policy, roster, and post-barrier destination
 evidence. It distinguishes proposing a replacement from selecting it or
 releasing its predecessor. No relocation or allocator behavior changed.
 
-**Taken — adaptive storage, rebake retirement and reuse:** distinguish
-retiring the old reference from admitting an exact replacement allocation.
-Design only; no changes to raw custody, reclaim, or allocation.
+The [rebake reuse model](design/foreground-storage-redesign.md#count-reuse-only-after-a-fresh-allocation)
+requires exact durable retirement, drained custody, selected allocator
+geometry, and a fresh reservation at the old range. The first carrier
+witness must recover the replacement allocation at that range. Omitted
+metadata and reported free bytes do not establish reuse. No runtime change.
 
 [Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
 remains open. The mounted scrub bridge records blocked rebake evidence, but
