@@ -2521,6 +2521,15 @@ empty in the clone and after snapshot rollback. The selected inventory had
 feature and quota records. This is progress on one leak, not steady-state
 reuse. The throughput and p95 gate above remains open.
 
+The rebased, still-unmerged `4ac0e0ddc` passed whole-guest crash cuts before,
+between, and after the raw selector writes. The mixed FUSE/ublk run cut at
+the fifth inventory selection with 959 synced block and 119 synced file
+writes and all three descriptors open. The untouched images held selector
+epochs 4/4, 4/5, and 5/5 respectively. Independent boots recovered the exact
+file, source, clone, and restored snapshot in every case. The first mixed
+selection and a separate block-only selection passed the same three cuts.
+This verifies those cuts, not steady-state space use or throughput parity.
+
 A separate fixed-working-set VM run reached 9,421 unpaced block overwrites
 with the scheduler alone, 11,758 with obsolete filesystem descriptors also
 retired, and 14,855 with superseded raw commit-group anchors also retired.
