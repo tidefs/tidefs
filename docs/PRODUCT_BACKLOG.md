@@ -2455,10 +2455,25 @@ not the default Nix package. CLI SHA-256:
 Rerun after canonical Pool/journal improvements without weakening any
 acknowledgement or media ordering guarantee.
 
-**Taken — session nine:** rerun the matched clustered ublk/OpenZFS gate
-after the canonical receipt flush change. Use only CLI seed provisioning,
-keep the same durable workload and exact readback, and retain reproduction
-instructions. This owns the comparison, not Pool or journal optimization.
+The matched rerun on release Cargo build `857ee45b4` included canonical
+receipt flush reuse and used `cluster volume-seed` instead of a test seed
+executable. The same host, ext4 backing, OpenZFS versions and QD1 workload
+were used, with fresh 64 MiB devices and three 768 MiB members per trial.
+All six runs verified all 1,024 blocks; all three TideFS holders returned
+at index 1028. The OpenZFS performance gate still failed.
+
+| Trial | TideFS MiB/s | TideFS p95 ms | OpenZFS MiB/s | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.050425 | 106.966 | 1.830474 | 3.086 |
+| 2 | 0.046098 | 112.081 | 1.438534 | 5.020 |
+| 3 | 0.042359 | 145.976 | 1.486460 | 5.095 |
+| Median | 0.046098 | 112.081 | 1.486460 | 5.020 |
+
+Median TideFS throughput was 32.2× lower and p95 was 22.3× higher. This
+compares the two products in alternating trials, not the isolated effect
+of the flush change against a contemporaneous TideFS baseline. CLI
+SHA-256 `d649b65d44f50bffed3f9ff6e2c3c98aefdff94583c144a3913f6acc364459f9`;
+evidence archive `b0eed045a117008a34f9ebaf84e2fa1995baaf21b9d9c25f9602f1bdc7d1c826`.
 
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
