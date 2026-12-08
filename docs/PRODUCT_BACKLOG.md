@@ -4250,12 +4250,26 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
-**Taken — session six, export of a FUSE-owned Pool serving local ublk:**
-Check shutdown with a delegated volume and an open Linux block descriptor.
-Refuse before unmounting FUSE or signalling any carrier if the block
-attachment has not returned custody. After the block attachment stops, a
-normal Pool export must complete and both carriers must reopen exact.
-Keep standalone safe-stop and raw-space reuse in their existing scopes.
+With a delegated ublk disk held open on Linux `7.0.0-44-generic`,
+`bd73b3310` unmounted the ordinary FUSE filesystem and started block shutdown
+before the export client timed out. `ec25a9105` makes a mounted owner check
+that all delegated attachments have returned custody before it unmounts;
+it shares the attachment admission lock from that check through unmount.
+This includes an attach still starting and a disk still draining. Close all
+block users, stop the foreground attach process and retry. The standalone
+ublk safe-stop path is unchanged.
+
+The exact default Nix install from `694d2787181e348b85b797c7b836b9fffe2aa532`
+(CLI SHA-256 `f32457ebcddedfc086a8d74f0db9df2c20c2127cf2b7146a2e182fe568c1e2a4`)
+returned busy promptly without changing either carrier. FUSE and the same
+ublk disk then acknowledged another write. After the block descriptor and
+attach closed, export succeeded. A second boot checked both changed pages
+and the untouched bytes, then exported cleanly. The same build passed the
+ordinary FUSE and mixed singleton checkpoint cuts. The
+[model](../proofs/mount-admission/MixedCarrierExport.v) checks the admission
+order; the [guest check](../validation/power-cut/README.md#fuse-owned-pool-refuse-export-with-a-delegated-ublk-attachment)
+exercises the Linux lifetime and reopen. Mixed check log SHA-256:
+`0c2b9e4d8f78db71a7ea8086e618b6e263e51b4b4b7441be0fa46f13e90e69b1`.
 
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
