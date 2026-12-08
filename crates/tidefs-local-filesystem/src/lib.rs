@@ -538,6 +538,22 @@ fn persist_latest_filesystem_table(pool: &mut Pool, key: ObjectKey, bytes: &[u8]
     {
         return Ok(());
     }
+    // A cached shape or one good copy is not enough: the current receipt
+    // must verify both targets at this topology before we skip the write.
+    if matches!(
+        pool.raw_protection_identity(DeviceIoClass::Data, key),
+        Some(tidefs_local_object_store::pool::RawProtectionIdentity::Mirror(_))
+    )
+        && pool
+            .get_with_current_receipt(DeviceIoClass::Data, key)?
+            .is_some_and(|(current, receipt)| {
+                current == bytes
+                    && receipt.epoch == pool.placement_epoch()
+                    && receipt.policy == PoolRedundancyPolicy::replicated(2)
+            })
+    {
+        return Ok(());
+    }
     pool.put(DeviceIoClass::Data, key, bytes)?;
     Ok(())
 }

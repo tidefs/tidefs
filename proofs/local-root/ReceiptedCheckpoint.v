@@ -225,6 +225,19 @@ Proof.
   intros Different. destruct (may_reuse_table existing wanted) eqn:Decision; auto.
   exfalso. apply Different. now apply reuse_requires_exact_published_table.
 Qed.
+(* The mirror path first establishes a complete roster with indexed slots
+   at the current topology. The strict read must still verify both copies. *)
+Definition may_reuse_mirror_table complete_roster existing wanted :=
+  complete_roster && may_reuse_table existing wanted.
+
+Theorem mirror_reuse_requires_complete_and_exact roster existing wanted :
+  may_reuse_mirror_table roster existing wanted = true ->
+  roster = true /\ existing = Some wanted.
+Proof.
+  unfold may_reuse_mirror_table. rewrite andb_true_iff. intros [R E].
+  split; [exact R | now apply reuse_requires_exact_published_table].
+Qed.
+
 End TablePublication.
 
 (* Each observed copy has already been checked against the member identity.
