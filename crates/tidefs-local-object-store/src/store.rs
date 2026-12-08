@@ -3871,6 +3871,12 @@ impl LocalObjectStore {
         self.replica_healthy.iter().any(|&h| !h)
     }
 
+    /// The open whole-member handle and its admitted size, including labels.
+    pub(crate) fn retained_byte_member(&self) -> Option<(&File, u64)> {
+        self.block_device_capacity
+            .map(|capacity| (&self.current_file, capacity))
+    }
+
     /// Total raw storage capacity in bytes (segment_count * max_segment_bytes).
     ///
     /// This is the configured capacity ceiling, not the current live-byte

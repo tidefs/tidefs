@@ -3136,6 +3136,7 @@ dependencies = [
  "tidefs-membership-epoch",
  "tidefs-placement-planner",
  "tidefs-pool-allocator",
+ "tidefs-pool-scan",
  "tidefs-reclaim",
  "tidefs-reclaim-queue-core",
  "tidefs-replication-model",

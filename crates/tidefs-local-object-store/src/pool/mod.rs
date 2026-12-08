@@ -12251,6 +12251,80 @@ impl Pool {
         Ok(evidence.result(false))
     }
 
+    #[cfg(target_os = "linux")]
+    fn require_disjoint_lifecycle_candidate(
+        &self,
+        path: &Path,
+        file: &fs::File,
+        capacity: u64,
+        loaded_index: Option<usize>,
+    ) -> Result<()> {
+        let range = |path: &Path, file, capacity| {
+            tidefs_pool_scan::linux_member_range(file, capacity).map_err(|source| StoreError::Io {
+                operation: "verify_lifecycle_member_range",
+                path: path.to_path_buf(),
+                source,
+            })
+        };
+        let (backing, start, end) = range(path, file, capacity)?;
+        // Protect the entire byte member, including labels outside the Store
+        // bootstrap scan. In a live retry skip only the already-held candidate.
+        for (index, present) in self.devices.iter().enumerate() {
+            if Some(index) == loaded_index {
+                continue;
+            }
+            let (present_file, present_capacity) = retained_byte_member(present)?;
+            let (other, other_start, other_end) =
+                range(present.root(), present_file, present_capacity)?;
+            if backing == other && start < other_end && other_start < end {
+                return Err(StoreError::InvalidOptions {
+                    reason:
+                        "replacement candidate has overlapping media ranges with a present member",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn open_lifecycle_candidate(
+        &self,
+        config: &DeviceConfig,
+        minimum_raw_capacity: u64,
+    ) -> Result<Option<(fs::File, u64)>> {
+        let DeviceKind::Block { path } = &config.kind else {
+            return Ok(None);
+        };
+        if !config.backing.is_byte_addressable_pool_member() {
+            return Err(StoreError::InvalidOptions {
+                reason: "DeviceKind::Block requires block-device or regular-file backing",
+            });
+        }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|source| StoreError::Io {
+                operation: "preflight_replacement_candidate_open",
+                path: path.clone(),
+                source,
+            })?;
+        let capacity = file
+            .seek(SeekFrom::End(0))
+            .map_err(|source| StoreError::Io {
+                operation: "preflight_replacement_candidate_capacity",
+                path: path.clone(),
+                source,
+            })?;
+        if capacity < minimum_raw_capacity {
+            return Err(StoreError::InvalidOptions {
+                reason: "replacement device capacity is smaller than the present member",
+            });
+        }
+        #[cfg(target_os = "linux")]
+        self.require_disjoint_lifecycle_candidate(path, &file, capacity, None)?;
+        Ok(Some((file, capacity)))
+    }
+
     /// Rebuild one absent member from the exact authenticated survivor.
     pub fn rebuild_missing_member(
         &mut self,
@@ -12363,34 +12437,34 @@ impl Pool {
             pool_guid: self.pool_guid,
             device_guid: evidence.new_device_guid,
         };
-        let minimum_raw_capacity = byte_addressable_device_raw_capacity(&survivor_config)?;
-        let preflighted_candidate = if resuming {
-            None
+        let (_, minimum_raw_capacity) = retained_byte_member(&self.devices[0])?;
+        let (mut file, capacity) = self
+            .open_lifecycle_candidate(&new_config, minimum_raw_capacity)?
+            .ok_or(StoreError::InvalidOptions {
+                reason: "missing-member rebuild requires a byte-addressable candidate",
+            })?;
+        let mut new_device = if resuming {
+            open_replacement_resume_candidate(
+                &new_config,
+                options,
+                replacement_identity,
+                file,
+                capacity,
+            )?
         } else {
-            preflight_blank_block_candidate(&new_config, minimum_raw_capacity)?
-        };
-        if preflighted_candidate.is_some() {
+            let inspection = inspect_blank_block_candidate(&mut file, &new_config, capacity)?;
             self.persist_replacement_evidence_in_labels(&evidence)?;
             self.replacement_evidence = Some(evidence.clone());
             self.set_receipt_generation_authority_state(
                 ReceiptGenerationAuthorityState::ReplacementResumeRequired,
             );
-        }
-        let mut new_device = match preflighted_candidate {
-            Some((file, inspection)) => open_preflighted_block_candidate(
+            open_preflighted_block_candidate(
                 &new_config,
                 options,
                 replacement_identity,
                 file,
                 &inspection,
-            )?,
-            None => open_replacement_resume_candidate(
-                &new_config,
-                options,
-                options.is_test_fast_harness_fixture(),
-                replacement_identity,
-                minimum_raw_capacity,
-            )?,
+            )?
         };
         new_device.install_pool_raw_mutation_guard(Arc::clone(&self.raw_store_mutation_allowed));
         if new_device.store().capacity_bytes() < self.devices[0].store().capacity_bytes() {
@@ -12593,6 +12667,16 @@ impl Pool {
                         "active device replacement paths do not resolve to its durable identities",
                 });
             }
+            #[cfg(target_os = "linux")]
+            if new_config.backing.is_byte_addressable_pool_member() {
+                let (file, capacity) = retained_byte_member(&self.devices[evidence.device_index])?;
+                self.require_disjoint_lifecycle_candidate(
+                    &new_config.path,
+                    file,
+                    capacity,
+                    Some(evidence.device_index),
+                )?;
+            }
             evidence.old_path = old_path.to_path_buf();
             evidence.new_path = new_config.path.clone();
             return self.rebuild_replacement_receipts(evidence, old_runtime_idx);
@@ -12625,6 +12709,16 @@ impl Pool {
                     return Err(StoreError::InvalidOptions {
                         reason: "replacement topology is committed without stable rebuild evidence",
                     });
+                }
+                #[cfg(target_os = "linux")]
+                if new_config.backing.is_byte_addressable_pool_member() {
+                    let (file, capacity) = retained_byte_member(&self.devices[evidence.device_index])?;
+                    self.require_disjoint_lifecycle_candidate(
+                        &new_config.path,
+                        file,
+                        capacity,
+                        Some(evidence.device_index),
+                    )?;
                 }
                 self.set_receipt_generation_authority_state(
                     ReceiptGenerationAuthorityState::RecoveryRequired,
@@ -12763,40 +12857,36 @@ impl Pool {
             device_guid: replacement_evidence.new_device_guid,
         };
         let minimum_raw_capacity = if new_config.backing.is_byte_addressable_pool_member() {
-            byte_addressable_device_raw_capacity(&old_config)?
+            retained_byte_member(&self.devices[idx])?.1
         } else {
             0
         };
-        let preflighted_candidate = if resuming {
-            None
-        } else {
-            preflight_blank_block_candidate(&new_config, minimum_raw_capacity)?
-        };
-        let evidence_persisted_before_candidate = preflighted_candidate.is_some();
-        if evidence_persisted_before_candidate {
-            self.persist_replacement_evidence_in_labels(&replacement_evidence)?;
-            self.replacement_evidence = Some(replacement_evidence.clone());
-            self.set_receipt_generation_authority_state(
-                ReceiptGenerationAuthorityState::ReplacementResumeRequired,
-            );
-            self.allocation_fenced_device_guid = Some(old_device_guid);
-        }
-
-        let mut new_device = match preflighted_candidate {
-            Some((file, inspection)) => open_preflighted_block_candidate(
+        let candidate = self.open_lifecycle_candidate(&new_config, minimum_raw_capacity)?;
+        let evidence_persisted_before_candidate = candidate.is_some() && !resuming;
+        let mut new_device = match candidate {
+            Some((file, capacity)) if resuming => open_replacement_resume_candidate(
                 &new_config,
                 options,
                 replacement_identity,
                 file,
-                &inspection,
+                capacity,
             )?,
-            None if resuming => open_replacement_resume_candidate(
-                &new_config,
-                options,
-                options.is_test_fast_harness_fixture(),
-                replacement_identity,
-                minimum_raw_capacity,
-            )?,
+            Some((mut file, capacity)) => {
+                let inspection = inspect_blank_block_candidate(&mut file, &new_config, capacity)?;
+                self.persist_replacement_evidence_in_labels(&replacement_evidence)?;
+                self.replacement_evidence = Some(replacement_evidence.clone());
+                self.set_receipt_generation_authority_state(
+                    ReceiptGenerationAuthorityState::ReplacementResumeRequired,
+                );
+                self.allocation_fenced_device_guid = Some(old_device_guid);
+                open_preflighted_block_candidate(
+                    &new_config,
+                    options,
+                    replacement_identity,
+                    file,
+                    &inspection,
+                )?
+            }
             None => open_candidate_device(
                 &new_config,
                 options,
@@ -15143,47 +15233,28 @@ fn byte_addressable_path_raw_capacity(device_root: &Path) -> Result<u64> {
         })
 }
 
-fn preflight_blank_block_candidate(
+fn retained_byte_member(device: &Device) -> Result<(&fs::File, u64)> {
+    device
+        .store()
+        .retained_byte_member()
+        .ok_or(StoreError::InvalidOptions {
+            reason: "replacement requires a retained byte-addressable member handle",
+        })
+}
+
+fn inspect_blank_block_candidate(
+    file: &mut fs::File,
     config: &DeviceConfig,
-    minimum_raw_capacity: u64,
-) -> Result<Option<(fs::File, crate::store::BlockStoreBootstrapInspection)>> {
-    let DeviceKind::Block { path } = &config.kind else {
-        return Ok(None);
-    };
-    if !config.backing.is_byte_addressable_pool_member() {
-        return Err(StoreError::InvalidOptions {
-            reason: "DeviceKind::Block requires block-device or regular-file backing",
-        });
-    }
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|source| StoreError::Io {
-            operation: "preflight_replacement_candidate_open",
-            path: path.clone(),
-            source,
-        })?;
-    let capacity = file
-        .seek(SeekFrom::End(0))
-        .map_err(|source| StoreError::Io {
-            operation: "preflight_replacement_candidate_capacity",
-            path: path.clone(),
-            source,
-        })?;
-    if capacity < minimum_raw_capacity {
-        return Err(StoreError::InvalidOptions {
-            reason: "replacement device capacity is smaller than the present member",
-        });
-    }
+    capacity: u64,
+) -> Result<crate::store::BlockStoreBootstrapInspection> {
     let inspection =
-        LocalObjectStore::inspect_open_block_device_bootstrap(&mut file, path, capacity)?;
+        LocalObjectStore::inspect_open_block_device_bootstrap(file, &config.path, capacity)?;
     if inspection.identity.is_some() || inspection.record.is_some() {
         return Err(StoreError::InvalidOptions {
             reason: "replacement candidate is not blank",
         });
     }
-    Ok(Some((file, inspection)))
+    Ok(inspection)
 }
 
 fn open_preflighted_block_candidate(
@@ -15222,33 +15293,33 @@ fn open_preflighted_block_candidate(
 fn open_replacement_resume_candidate(
     config: &DeviceConfig,
     options: &StoreOptions,
-    allow_legacy_directory_shims: bool,
     identity: BlockStoreIdentity,
-    minimum_raw_capacity: u64,
+    mut file: fs::File,
+    capacity: u64,
 ) -> Result<Device> {
-    let DeviceKind::Block { path } = &config.kind else {
-        return open_candidate_device(config, options, allow_legacy_directory_shims, identity);
-    };
-    if !config.backing.is_byte_addressable_pool_member() {
-        return Err(StoreError::InvalidOptions {
-            reason: "DeviceKind::Block requires block-device or regular-file backing",
-        });
-    }
+    let path = &config.path;
 
     // A resumed candidate normally contains the receipts already rebuilt
     // before interruption, so reopen its complete append-only store instead
     // of applying the blank/bootstrap-only admission scan. If evidence became
     // durable before candidate initialization, admit only an exactly blank
     // candidate through the retained-handle preflight path.
-    let device = match Device::open_single_block_writable_existing(path, options.clone(), identity)
-    {
+    // Both attempts use the same open media. The bootstrap check seeks afresh
+    // if the existing Store open fails; a duplicated descriptor shares offsets.
+    let existing = file.try_clone().map_err(|source| StoreError::Io {
+        operation: "retain_replacement_candidate",
+        path: path.clone(),
+        source,
+    })?;
+    let device = match Device::open_single_block_writable_existing_file(
+        existing,
+        path.clone(),
+        options.clone(),
+        identity,
+    ) {
         Ok(device) => device,
         Err(existing_error) => {
-            let preflight = match preflight_blank_block_candidate(config, minimum_raw_capacity) {
-                Ok(preflight) => preflight,
-                Err(_) => return Err(existing_error),
-            };
-            let Some((file, inspection)) = preflight else {
+            let Ok(inspection) = inspect_blank_block_candidate(&mut file, config, capacity) else {
                 return Err(existing_error);
             };
             return open_preflighted_block_candidate(config, options, identity, file, &inspection);
@@ -16970,11 +17041,13 @@ mod tests {
         let minimum_raw_capacity =
             byte_addressable_device_raw_capacity(&survivor_config.devices[0])
                 .expect("read survivor capacity");
-        let (preflight_file, _inspection) =
-            preflight_blank_block_candidate(&replacement_config, minimum_raw_capacity)
-                .expect("preflight repaired blank candidate")
-                .expect("byte-addressable candidate preflight");
-        drop(preflight_file);
+        let (mut file, capacity) = recovery
+            .open_lifecycle_candidate(&replacement_config, minimum_raw_capacity)
+            .expect("open repaired candidate on separate media")
+            .expect("byte-addressable candidate");
+        inspect_blank_block_candidate(&mut file, &replacement_config, capacity)
+            .expect("preflight repaired blank candidate");
+        drop(file);
         let candidate_before_evidence =
             std::fs::read(&replacement_path).expect("snapshot preflighted candidate");
         let missing_index = 1usize.saturating_sub(recovery.device_label_indices[0] as usize);

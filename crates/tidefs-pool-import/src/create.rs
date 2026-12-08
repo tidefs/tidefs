@@ -324,26 +324,15 @@ fn validate_creation_ranges(handles: &[CreationDevice]) -> Result<(), CreateErro
     {
         return Ok(());
     }
-    use tidefs_pool_scan::{linux_block_member_range, LinuxRangeBacking};
     let mut ranges = Vec::with_capacity(handles.len());
     for member in handles {
-        if member.backing == PoolDeviceBacking::RegularFileDev {
-            let (_, dev, ino) = member.media_identity;
-            ranges.push((
-                LinuxRangeBacking::File(dev, ino),
-                0,
-                member.capacity_bytes,
-                &member.device_path,
-            ));
-            continue;
-        }
         let ambiguous = |reason| CreateError::AmbiguousMedia {
             device_path: member.device_path.clone(),
             reason,
         };
         let (backing, start, end) =
-            linux_block_member_range(&member.file, member.capacity_bytes)
-                .map_err(|error| ambiguous(format!("cannot verify block geometry: {error}")))?;
+            tidefs_pool_scan::linux_member_range(&member.file, member.capacity_bytes)
+                .map_err(|error| ambiguous(format!("cannot verify member geometry: {error}")))?;
         ranges.push((backing, start, end, &member.device_path));
     }
     ranges.sort_unstable();

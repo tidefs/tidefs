@@ -1637,11 +1637,11 @@ pub enum LinuxRangeBacking {
     File(u64, u64),
 }
 
-/// Resolve the byte range of a retained Linux block member, checking the
-/// kernel geometry against the admitted capacity. File-backed loops share
-/// coordinates with other mappings of the same backing inode.
+/// Resolve the byte range of a retained Linux member, checking its size
+/// against the admitted capacity. File-backed loops share coordinates with
+/// other mappings of the same backing inode.
 #[cfg(target_os = "linux")]
-pub fn linux_block_member_range(
+pub fn linux_member_range(
     file: &fs::File,
     capacity_bytes: u64,
 ) -> std::io::Result<(LinuxRangeBacking, u64, u64)> {
@@ -1649,8 +1649,18 @@ pub fn linux_block_member_range(
 
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
     let metadata = file.metadata()?;
+    if metadata.is_file() {
+        if metadata.len() != capacity_bytes {
+            return Err(invalid("file size does not match the open member"));
+        }
+        return Ok((
+            LinuxRangeBacking::File(metadata.dev(), metadata.ino()),
+            0,
+            capacity_bytes,
+        ));
+    }
     if !metadata.file_type().is_block_device() {
-        return Err(invalid("not an open block device"));
+        return Err(invalid("not an open byte-addressable member"));
     }
     let dev = metadata.rdev();
     let number = format!("{}:{}", rustix::fs::major(dev), rustix::fs::minor(dev));
