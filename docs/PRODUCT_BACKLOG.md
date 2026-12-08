@@ -2786,6 +2786,12 @@ during the cold sweep, and the one-slot run stopped at the lone-voter
 probe before any reader attached. Leave the runtime unmerged; the port
 does not validate successful live reuse or competitive performance.
 
+**Taken — Pool cache delivery, ordered reader RAM replay:** bring the
+experimental fixed allowance onto the current canonical cluster baseline
+and test replay and bounded grants independently of provider transport.
+No changes to source pairing, RDMA, or filesystem authority; no runtime
+promotion without the existing carrier and performance gates.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
