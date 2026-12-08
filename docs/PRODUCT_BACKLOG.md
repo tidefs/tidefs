@@ -2448,10 +2448,21 @@ check. The shutdown fix passed a separate RBD run. With incomplete pairs,
 variable latency, and different backing-disk sizes, these data do not
 establish parity. Leave the cap unmerged. No runtime path changed.
 
-**Taken — Pool cache delivery, canonical voter Pool-read cost:** separate
-selected volume open and immutable map/payload reads from warm ublk wall
-time in the nested carrier. Measure the Pool projection only; this does
-not claim witness or pair RPCs, quorum scheduling, or writer apply.
+The canonical voter Pool-read diagnostic (`7ce8b9a46`, runner `72104ca3a`)
+completed three batches of 32 exact 4 KiB direct ublk reads, each with a
+conditioning read. In every batch the holder used RAM for the payload,
+received voter responses, and sent no RXE payload. The voter's selected
+volume open plus block read had batch medians of 0.52–0.55 ms and p95 of
+1.59–2.89 ms, including conditioning operations. Median direct-read
+latencies were 51–92 ms, with p95 of 193–321 ms. These measurements do
+not include the quorum barrier or time waiting to enter the Pool read;
+they do not locate the remaining delay. A Pool-open cache would not
+address most of the warm latency observed here.
+
+The same reader passed the exact warm follow-up but returned EIO on the
+first eviction refill, before the minority test. This is diagnostic
+evidence, not a carrier or performance pass. The instrumentation and
+the ordered RAM cap remain off master.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
