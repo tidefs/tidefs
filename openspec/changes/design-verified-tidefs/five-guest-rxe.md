@@ -1,106 +1,20 @@
-# One peer-backed block read across a voter leader stop
+# Peer-backed canonical block reads and outstanding receives
 
-A 4 KiB `ReaderQueue::read` needs two frames from a cold source. The first
-frame completes, the leader VM stops, and the second frame comes from the same
-source under grants checked against the surviving majority. The sink verifies
-the whole block against a provisioned digest even when its cache retains only
-one frame.
+The installed [clustered ublk procedure](../../../validation/clustered-ublk-cut/README.md)
+provisions the canonical volume, voter roster, holder identities and fabric
+routes. A cold read obtains a witness from quorum and gets payload only from
+its configured peer over RDMA. The source stages bytes from its local voter
+member. Local completion is not a committed return and does not fence a lost
+owner.
 
-## Which owner starts a peer read?
-
-There is no `tidefsctl` command to start this pair. In `block attach`,
-`--cluster` asks a lease authority for ownership of a pool on the supplied
-media. `--canonical-member --read-only` opens a local canonical volume
-without taking over its writer. These are separate attach paths; neither
-starts a frame source or grants another node read access.
-
-The fixture's three voters serve a 32 KiB inline volume. Each data guest
-has its own enrolled holder identity, private incarnation directory, read
-grant and verified frame map. The harness supplies the voter roster and
-fabric routes. The source owner accepts a sink connection pinned to its
-certificate; `FrameSource::start_send` checks the current reader pair again,
-even for a cache hit. The sink owner drives the device and confirms consumer
-teardown. Only the voters commit returns; a local completion is not a return.
-
-To serve a named operator volume this way, its owner would need to bind the
-actual volume and committed root to the reservation authority, provision the
-two enrolled endpoints, and supervise their recalls and outstanding I/O.
-A pool lease, matching volume IDs or a reachable fabric address cannot stand
-in for that binding. The fixture does not establish a fence for a lost owner.
-
-## What the five guests check
-
-- Guests 1–3 each run one voter with a private store. Guest 4 owns the writer
-  and a separate source reader. Guest 5 owns the sink reader. Neither data
-  guest has voter keys; the sink receives no copy of the input block.
-- The writer commits a random block and returns its grant. Both readers acquire
-  read grants and obtain the verified map, without asking for payloads. Each
-  endpoint independently looks up the read pair. On a frame miss, the source
-  gets exactly that frame from a voter under its own grant and sends it over
-  software RDMA (RXE). The sink checks it against its own map.
-- After both endpoints complete frame 0, guest 4 identifies the leader from the
-  lookup that authorized that frame. The private switch reaps that VM before acknowledging
-  the stop. Each endpoint makes a fresh lookup for frame 1. The source starts
-  with the stopped slot and obtains a complete answer from a survivor. No one
-  retries an uncertain RDMA post or copies a block from the test channel.
-- With one frame slot each, source and sink evict frame 0 on arrival of frame
-  1. The sink repeats the read: it copies the resident tail first and fetches
-  only frame 0. After growing to two slots it fetches frame 1 once, then
-  verifies another whole block without calling the fetcher.
-- The sink holds that cached read, shrinks to one slot, checks that only frame
-  0 is missing, and fetches it for a second private read. A queued writer
-  recalls both readers before either read publishes. Neither changes the
-  destination's sentinel bytes. The sink cannot rediscover
-  the recalled pair either. The writer still waits after the sink's committed
-  return, and again after the source drains locally. It writes only after the
-  source's return commits. The sink's serial milestone merely schedules the
-  ticket check; it cannot change the reservation table.
-- Before either local reader polls for that recall, the sink sends a request
-  using its previously valid pair. Guest 4 authenticates the request before
-  queuing the writer. Frame 0 is still resident. With the writer waiting, the
-  source receives a checked negative from a surviving voter and refuses the
-  request before setup replies or verbs posts. The test distinguishes that
-  negative from EOF or timeout. The sink needs no receive drain. In the comparison
-  run that reused the earlier pair, the source recorded a matched send and the
-  sink accepted frame 0. No run granted the writer early.
-
-The host checks five boot IDs, both endpoint test results, and bidirectional
-traffic on the surviving voter links. On four fresh runs, it observed UDP
-port 4791 traffic in both directions between guests 4 and 5 before and after
-the stop. Packet counts establish the route, not the contents or authority of
-a frame. The endpoints check the selector, pinned TLS peer identity, canonical
-frame, and completion; the sink checks the final block digest.
-
-## Run the fixture
-
-Use the kernel, private virtio network and local scratch filesystem described
-in the [four-guest quorum procedure](four-guest-quorum.md). Build the Linux
-`socket_quorum` test binary with `--features native-peer-tests`. Provision into
-a new private directory on the trusted host:
-
-```sh
-export TIDEFS_TEST_PROVISION_DIR=$(mktemp -d)
-cargo test --locked -p tidefs-pool-log --features native-peer-tests \
-  --test socket_quorum -- --ignored --exact process_trio::four_guest::rxe::provision
-```
-
-Put only `guestN.bundle` in guest N. Configure `192.0.2.N/24`, bring loopback
-up, and set `TIDEFS_TEST_GUEST_BUNDLE` to the local path. Use `guest1.gz`
-through `guest5.gz`. Voters run `process_trio::four_guest::voter`. Install the
-Linux RXE and userspace verbs components on guests 4 and 5 as in the
-[two-guest procedure](two-guest-rxe.md); provision their reciprocal, nonzero
-GIDs rather than accepting a GID from a peer. Their exact test names are:
-
-```text
-process_trio::four_guest::rxe::transfer::source::serve
-process_trio::four_guest::rxe::transfer::sink::read
-```
-
-Both endpoints need bidirectional serial consoles. Use the same boot ID and
-`S9-QUORUM-EXIT` markers as the four-guest fixture. Run `private_link.py --rxe
-BOOT KERNEL IMAGE_DIR NEW_LOG_DIR`. Guests 4 and 5 use port 19302 for peer
-setup and 19301 for fixture sequencing. Only the peer connection authenticates
-frame setup; only the holder services can issue or return a grant.
+Build `socket_quorum` with `--features delegated-frame-source,delegated-frame-sink`.
+In a private Linux kernel with local software RXE, set
+`TIDEFS_TEST_LOCAL_RC_GID` to the port's GID and run the ignored test
+`canonical::canonical_block_crosses_native_rdma`. It verifies exact reads, SEND completion
+on the same flight after an expired wait, and an authenticated stale-pair
+request refused before the receive post while both local gates are still open.
+The staged warm read cannot publish after recall. The queued writer waits for
+both committed returns. The installed tests below cover independent kernels.
 
 ## Stop the leader during a Linux direct read
 
@@ -130,10 +44,20 @@ This bounded case does not promise that every election finishes in time.
 
 ## Stop the leader with a receive outstanding
 
-Use the same five-guest roster and credentials. Replace the guest 4 and 5 test
-names with `process_trio::four_guest::rxe::transfer::flight::source` and
-`process_trio::four_guest::rxe::transfer::flight::sink`. Pass `--rxe-flight`
-instead of `--rxe` to `private_link.py`.
+Use the kernel and private network in the [four-guest quorum procedure](four-guest-quorum.md).
+Build `socket_quorum` with `--features native-peer-tests` and run the ignored
+`process_trio::four_guest::rxe::provision` test with `TIDEFS_TEST_PROVISION_DIR`
+set to a fresh private directory. Give each guest only its own bundle, use
+`192.0.2.N/24` and the local loopback, and point `TIDEFS_TEST_GUEST_BUNDLE` to
+that guest's bundle. Guests 1–3 run `process_trio::four_guest::voter`. Install
+RXE on guests 4 and 5 and provision their reciprocal GIDs as in the
+[two-guest procedure](two-guest-rxe.md). Run
+`process_trio::four_guest::rxe::transfer::flight::source` and
+`process_trio::four_guest::rxe::transfer::flight::sink` on guests 4 and 5, with
+bidirectional serial consoles and the quorum fixture's boot and exit markers.
+Run `private_link.py --rxe-flight BOOT KERNEL IMAGE_DIR NEW_LOG_DIR` with
+`guest1.gz` through `guest5.gz`. The outstanding-flight fixture still seeds
+an inline test volume; it is not the installed canonical carrier.
 
 1. The source loads frame 0 under its read grant. The sink posts one receive
    and polls it: pending. The source has the matching encrypted frame and the

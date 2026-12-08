@@ -506,10 +506,10 @@ carries only setup; a send still requires the receive-ready transcript.
 The optional pool-log `delegated-frame-source` feature serves a request without
 an owner-supplied payload callback. `IncomingDemand::accept` checks the
 provisioned sink leaf, reads the bounded selector and route header, and
-retains that TLS connection. `FrameSource::start_send` then looks up the current
-pair, even if the frame is already in the source cache. The request must match
-both leaves and the route context of that pair. Only a verified cache miss can
-load the selected frame from the voter that supplied the pair. `NoPair { voter }`
+retains that TLS connection. `CanonicalFrameSource::start_send` then looks up
+the current pair and obtains the selected block's canonical witness. The request
+must match both leaves and the route context of that pair. The source verifies
+the fragment from its local voter member against the witness. `NoPair { voter }`
 identifies the voter whose authenticated reply found no matching pair.
 `Lookup` instead reports a failed check or an inconclusive round, including
 a timeout. Neither path attempts a frame transfer or releases a grant.
@@ -544,10 +544,9 @@ decoding error ends the pass. `locate_read_pair_outcome` returns the answering
 slot with `Some(pair)` or `None`. Both are final for that call; an interrupted
 round is neither. `locate_read_pair` maps checked absence to `PermissionDenied`
 for callers that require a pair. This API never submits or
-retries a verbs operation. The [five-guest check](five-guest-rxe.md) exercises
-it during a single block read interrupted between frame transfers. The
-[Linux block-device variant](five-guest-rxe.md#stop-the-leader-during-a-linux-direct-read)
-checks the same cut through `O_DIRECT` on the canonical volume. Separate
+retries a verbs operation. The installed
+[Linux block-device check](five-guest-rxe.md#stop-the-leader-during-a-linux-direct-read)
+stops a voter between transfers of one canonical `O_DIRECT` read. Separate
 canonical tests check the retained opener and consumer boundaries. Another
 [ordering](five-guest-rxe.md#stop-the-leader-with-a-receive-outstanding) stops
 the leader after the sink posts a receive but before the matching source send.

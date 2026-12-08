@@ -13,7 +13,7 @@ pub use frame_sink::{FrameSink, PeerSource};
 #[cfg(feature = "delegated-frame-source")]
 mod frame_source;
 #[cfg(feature = "delegated-frame-source")]
-pub use frame_source::{CanonicalFrameSource, FrameSource, FrameSourceError, PostedFrame};
+pub use frame_source::{CanonicalFrameSource, FrameSourceError, PostedFrame};
 mod ingress;
 pub use ingress::SplitLimits;
 mod recall_worker;

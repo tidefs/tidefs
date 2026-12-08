@@ -440,8 +440,9 @@ async fn canonical_journey(_native: bool) {
         // the surviving follower, using its own applied Pool under its owner.
         // Metadata authority is still routed through the elected leader.
         use std::{net::Ipv6Addr, time::Instant};
-        use tidefs_pool_log::write_rpc::{CanonicalFrameSource, PeerSource};
-        use tidefs_rdma_stage::peer::{Identity, IncomingDemand};
+        use tidefs_pool_log::write_rpc::{CanonicalFrameSource, FrameSourceError, PeerSource, QueueResult};
+        use tidefs_delegation_rpc::authority::pairing::Lookup;
+        use tidefs_rdma_stage::peer::{DemandEndpoint, Identity, IncomingDemand, Role};
         let gid: Ipv6Addr = std::env::var("TIDEFS_TEST_LOCAL_RC_GID")
             .unwrap()
             .parse()
@@ -527,7 +528,10 @@ async fn canonical_journey(_native: bool) {
                             }
                             let mut sent = src.start_send(&rt, new, demand).unwrap();
                             assert_eq!(sent.ordinal, want.key.ordinal);
-                            assert!(!sent.loaded_from_voter);
+                            if n == 0 && interrupt_tail {
+                                assert_eq!(sent.flight.wait_send_until(Instant::now()).unwrap_err().kind(),
+                                    std::io::ErrorKind::TimedOut);
+                            }
                             sent.flight.wait_send_until(Instant::now() + Duration::from_secs(3)).unwrap();
                             println!("canonical block {block} fragment {n}: SEND completion at ordinal {}", sent.ordinal);
                         }
@@ -573,7 +577,84 @@ async fn canonical_journey(_native: bool) {
             drop(held);
             println!("canonical RXE: exhausted slots refused cold without dialing, warm bytes intact, same sink restored with exact zero fragments");
             println!("canonical block {block}: cold and warm exact 4096 bytes");
+
+            // Use the exact pair while it is valid, then keep it only in the
+            // sink. Queue the successor after the source authenticates demand.
+            let (_, early) = bg.block_on(b.locate_read_pair(new, Lookup {
+                own: rb, other: ra.scope, side: Role::Sink,
+            })).unwrap();
+            let staged = sink.prepare_block(&bg, block).unwrap().unwrap();
+            let source_pin = readers[0].begin(ra.serial, Access::Read).unwrap();
+            let seq = Nz::new(2).unwrap();
+            let ticket = std::thread::scope(|t| {
+                let worker = t.spawn(|| {
+                    let end = Instant::now() + Duration::from_secs(8);
+                    let socket = loop {
+                        match listen.accept() {
+                            Ok((s, _)) => break s,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
+                                std::thread::sleep(Duration::from_millis(1)),
+                            Err(e) => panic!("recalled demand missing: {e}"),
+                        }
+                    };
+                    let demand = IncomingDemand::accept(&src_id, socket, &creds[5].cert).unwrap();
+                    assert_eq!(demand.ordinal(), refs[0].key.ordinal);
+                    let QueueResult::Waiting(ticket) = rt.block_on(client.queue_writer(new, &h, seq)).unwrap() else {
+                        panic!("writer bypassed both readers")
+                    };
+                    // Neither holder has consumed a recall. Local admission
+                    // alone must not replace the source's fresh quorum check.
+                    readers[0].begin(ra.serial, Access::Read).unwrap().complete().unwrap();
+                    readers[1].begin(rb.serial, Access::Read).unwrap().complete().unwrap();
+                    let src = CanonicalFrameSource {
+                        client: &a, holder: &readers[0], offer: ra, sink: rb.scope,
+                        voter: &replica, identity: &src_id, gids,
+                    };
+                    assert!(matches!(src.start_send(&rt, new, demand),
+                        Err(FrameSourceError::NoPair { voter }) if voter == new));
+                    ticket
+                });
+                let mut out = [0x55; MAX_PAYLOAD];
+                let (_, drain) = DemandEndpoint {
+                    holder: &readers[1], pair: &early, identity: &dst_id, gids,
+                }.try_receive_witnessed(
+                    || std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)),
+                    "localhost".try_into().unwrap(), refs[0], &mut out,
+                ).expect_err("recalled request must not submit a receive").into_parts();
+                assert!(drain.is_none(), "source refused only after the receive post");
+                assert_eq!(out, [0x55; MAX_PAYLOAD]);
+                worker.join().unwrap()
+            });
+            bg.block_on(async {
+                assert!(matches!(b.poll_recall(new, &readers[1], rb.serial).await.unwrap(), RecallPoll::Draining));
+                let mut out = [0x55; 4096];
+                assert!(matches!(staged.publish(&mut out), Err(CacheReadError::Gate(_))));
+                assert_eq!(out, [0x55; 4096]);
+                let RecallPoll::Ready(permit) = b.poll_recall(new, &readers[1], rb.serial).await.unwrap() else {
+                    panic!("sink has no pending receive")
+                };
+                let sink_return = b.finish_return(new, &permit).await.unwrap();
+                assert!(matches!(a.poll_recall(new, &readers[0], ra.serial).await.unwrap(), RecallPoll::Draining));
+                assert_eq!(client.queue_writer(new, &h, seq).await.unwrap(), QueueResult::Waiting(ticket));
+                source_pin.complete().unwrap();
+                let RecallPoll::Ready(permit) = a.poll_recall(new, &readers[0], ra.serial).await.unwrap() else {
+                    panic!("source did not drain")
+                };
+                assert_eq!(client.queue_writer(new, &h, seq).await.unwrap(), QueueResult::Waiting(ticket));
+                let source_return = a.finish_return(new, &permit).await.unwrap();
+                let QueueResult::Granted(next) = client.queue_writer(new, &h, seq).await.unwrap() else {
+                    panic!("writer not granted after both returns")
+                };
+                assert!(ticket < sink_return && sink_return < source_return);
+                assert!(source_return < next.view.applied_index);
+                assert_eq!(next.view.root_digest, rb.view.root_digest);
+                let permit = client.prepare_return(new, &h, next.serial).await.unwrap().unwrap();
+                client.finish_return(new, &permit).await.unwrap();
+                println!("canonical RXE: authenticated stale pair refused before receive; unchanged cached read; writer followed both returns");
+            });
         });
+        stop(nodes, tasks).await;
+        return;
     }
     // Stage both authenticated fragments. The sibling's clean close must
     // close this local publication gate even while quorum has no recall.

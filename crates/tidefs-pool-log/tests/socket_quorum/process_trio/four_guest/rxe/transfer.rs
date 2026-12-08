@@ -112,11 +112,6 @@ fn socket(s: TcpStream) -> std::net::TcpStream {
     s.set_nonblocking(false).unwrap();
     s
 }
-#[path = "sink.rs"]
-mod sink;
-#[path = "source.rs"]
-mod source;
-
 async fn seed(w: &Node, block: &[u8]) -> [u8; 32] {
     let (_, TryGrant::Granted(g)) = live(&ALL, async |id| {
         w.c.try_acquire(id, &w.h, Access::Write, Nz::MIN).await

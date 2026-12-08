@@ -78,8 +78,9 @@ successor waiting for a retained Linux opener before handoff.
 ### Read with no free sink endpoints
 
 Run `canonical::canonical_block_crosses_native_rdma` from the Linux
-`socket_quorum` test binary with the `native-peer-tests` feature, in a
-private software RXE environment. Set `TIDEFS_TEST_LOCAL_RC_GID` to the
+`socket_quorum` test binary built with
+`--features delegated-frame-source,delegated-frame-sink`, in a private
+software RXE environment. Set `TIDEFS_TEST_LOCAL_RC_GID` to the
 local port's configured GID. The test fills all 16 process-local endpoint
 slots with idle queue pairs. The canonical sink refuses a cold hole
 before opening any peer connection, and still returns exact warm bytes.
