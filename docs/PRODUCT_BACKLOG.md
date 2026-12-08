@@ -573,6 +573,18 @@ controlled regression against the earlier single pair. Session four owns the
 comparison; session eight owns healthy FUSE close batching. Keep the final
 drain and export in the next run using the [paired row runner](../validation/mirrored-generic001/README.md).
 
+On the replacement Linux `7.0.0-44-generic` guest, the default package from
+`fbb129d4` passed the same six row runs, including the independent copy
+witness, final `sync -f`, and clean close. `tidefsctl` SHA-256:
+`73e3e8bc373d2133abe9dedf004cf3cb1d8790af8f00823199945a5b1b8d66ac`.
+Runner plus drain took 164.61, 261.21, 245.18 s on TideFS and 6.59, 6.42, 12.38 s
+on ext4 RAID1, in alternating pairs. The median was 245.18 s versus 6.59 s
+(**37.18× against the 1.25× limit**). The separate median close was 11.54 s
+versus 0.018 s. No benchmark or build overlapped on that guest, but I/O
+pressure varied on the shared machine. This rejects the row on this package;
+it does not establish a regression against the series on the previous guest,
+or qualify newer source or the OpenZFS workload.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
