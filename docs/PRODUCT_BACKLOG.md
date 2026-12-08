@@ -2049,6 +2049,17 @@ protected set, exact Pool evidence and durable selector I/O. It does not
 prove the Rust path or physical-drive power loss. Steady-state reuse, the
 1% free-space recovery check, and matched OpenZFS performance remain open.
 
+**Taken — session three, raw append geometry after fill:** after the pair
+retirement change, ordinary FUSE on a private 256 MiB member synced and
+read back 255,852,544 bytes before a clean write refusal. At 120 seconds
+after unlink and directory sync, only 8,671,232 of the initial 259,510,272
+bytes were available. A second fill accepted 8 MiB; both exports and exact
+cold readback passed. The post-unlink selected inventory contained no file
+chunks, but its append window was only 17,043,456 bytes. Improve actual
+member geometry after a release, not just logical free-space accounting.
+Session five retains the mounted admission path; named-volume owners retain
+their reachability and queue policy.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
