@@ -4642,6 +4642,20 @@ request placement after the truncate publication, before admitting any
 unfunded replacement prefix. The stock placement still falls short, so
 neither mounted diagnostic is a candidate for release.
 
+On `3fba13195`, the unchanged 256 MiB companion again wrote 257,687,552
+bytes on pass one and zero on pass two, in both mount modes. Trying several
+predecessor-free ranges for checkpoint copies, without changing when the
+truncate is published, did not change that result. A private build that also
+published the truncate and ran bounded reclaim before ingress accepted
+250,609,664 replacement bytes in both modes, but left 14 files short.
+Credit from a separate staging gap did not cure this: the corresponding
+build wrote 250,216,448 bytes and left 18 short. Neither an earlier trigger
+nor selecting a shorter window solely to retire entries passed. Keep these
+heuristics off `master`. Session three owns the concrete choice of writable
+member ranges and checkpoint workspace; session five retains truncate
+publication and admission. Total free bytes, accepted second-pass bytes, and
+model checks do not substitute for matching each file and reopening cold.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
@@ -4967,6 +4981,19 @@ remains open. Three dedup reclaim fault fixtures fail at the same setup
 assertion (four unrelated queue rows, expected zero) on the candidate and
 its unmodified control with the test accessor fixed. That run does not
 qualify the feature-enabled redirect fault path.
+
+The exact `3fba13195` build (including `af55cef9c`, CLI SHA-256
+`48aab5a2726a4bb405e886914111d1269bce64bee10258e00594e1e0eb2ad3cc`)
+repeated the 15 focused checkpoint tests, the encoded deletion prefixes,
+and both crash checks. Its three matched 512-write rounds reopened with
+exact bytes: TideFS 29.834 MiB/s and 53.927 ms p95, OpenZFS 499.923 MiB/s
+and 4.989 ms p95. Neither the append-tail scheduling threshold nor the
+single-carrier Committed-only deletion prototype materially improved that
+result; neither was shipped. `74608cff0` restores the three focused dedup
+fault checks after publishing the unlink of the exact redirect. All three
+pass, including exactly one refcount decrement on retry. The broader
+feature-enabled reclaim filter is not green and is not qualified by those
+three tests.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
