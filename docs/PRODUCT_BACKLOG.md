@@ -1441,12 +1441,20 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, delegated cache lifetime:** tie the managed
-Linux peer reader's bounded RAM cache to one outstanding ordered read grant.
-Drop all retained frames before the grant can return, including during
-recall. Keep existing admission, voter wire records, and provider drain
-rules. This covers managed canonical block reader RAM, not other tiers,
-writers, or the inline-volume migration.
+Managed canonical block readers now hold a separate grant pin for retained
+RAM. After the device and provider drain, the reader drops its frames and
+host reservation before releasing that pin and requesting committed return.
+The ordered grant and voter format are unchanged. A failed drain still
+leaves the grant outstanding. This establishes the return boundary for
+managed reader RAM, not a configurable cluster budget or flash reclamation.
+
+In nested Linux ublk/RXE, the recalled reader drained its cache before
+committed return. The successor verified the original three blocks, wrote
+the fourth, verified all four and returned its own grant. With a held Linux
+opener, the reader reported a failed drain and no return; the queued writer
+withdrew without attaching. Other attempts failed at initial writer setup
+or successor readback after the reader's committed return. These checks do
+not establish an availability rate or performance result.
 
 A disposable direct-I/O frame cache for read-only canonical ublk passed
 the Linux carrier fault checks but did not land. A warm, independently
