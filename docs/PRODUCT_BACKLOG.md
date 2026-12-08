@@ -3497,14 +3497,24 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
-**Taken — session six, same-boot standalone ublk custody:** keep an orphaned
-named ublk disk from losing Pool custody to FUSE mount, offline Pool changes,
-or another ordinary import. Enforce this at the existing boot-local import
-lock, with exact named ublk recovery as the authorized successor. Exercise a
-held Linux block opener, refused takeover without touching the old disk,
-exact same-boot recovery, then clean FUSE import after close. Keep direct
-cold `block attach` and persistent Pool recovery unchanged. This does not
-own clustered/network custody, durable intent, or raw member geometry.
+Same-boot standalone ublk custody landed in `f3d769d86`. A dead PID no
+longer lets an ordinary importer or offline Pool change take a marked
+carrier's lock. Recovery atomically replaces only the observed dead carrier
+claim; the block adapter still verifies the exact disk before serving it.
+The [custody model](../proofs/host-device/PoolUblkRecovery.v) checks the
+admission and replacement rule; 126 Pool-import tests passed, including
+unchanged media and lock on refused mount, export, and destroy.
+
+The default Nix install from `f3d769d86` (CLI SHA-256
+`6e86ed11c2b2c0fe4950ce315e9fe7c6130619b461710f97ae48253014ef28b2`)
+passed the [installed custody gate](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+on Linux 7.0.0-44: after owner `SIGKILL`, FUSE refused while an opener held
+the ublk disk. Named recovery preserved the disk sequence and returned both
+acknowledged pages through that same descriptor. Clean close then allowed
+FUSE mount and export. The earlier installed `f02fc2ebd` mounted and exported
+with the opener still present. The same landed install passed direct cold
+attach, error fencing, and ordinary FUSE crash recovery. This changes only
+boot-local lock records, not on-disk Pool data or clustered custody.
 
 Standalone named block recovery after reboot landed in `f02fc2ebd`. The
 ordinary `block attach --devices` command can start a new disk from an
