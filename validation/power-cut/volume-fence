@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /mount.log /owner.log /resize.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -13,18 +13,6 @@ if [ "$phase" = inject ]; then
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     tidefsctl volume create "$pool/sibling" --size 8388608 --devices /dev/vda
     export LD_PRELOAD=/checkpoint-cut.so
-elif [ "$phase" = recover ]; then
-    # The previous kernel's ublk incarnation is gone. Take over the Pool
-    # with its ordinary mounted owner and export before creating a new disk.
-    tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1 & mount_owner=$!
-    tries=0
-    until $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo &&
-          tidefsctl pool status "$pool" >/dev/null 2>&1; do
-        kill -0 "$mount_owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
-    done
-    tidefsctl pool export "$pool"
-    wait "$mount_owner"
-    echo M2:ublk-owner-fence-cold-takeover
 fi
 tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
 unset LD_PRELOAD
@@ -47,6 +35,7 @@ inject)
     while :; do $bb sleep 30; done
     ;;
 recover|verify)
+    if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then exit 1; fi
     m2-consumer "volume-fence-$phase" /dev/ublkb0
     kill -TERM "$owner"; wait "$owner"
     [ ! -e /dev/ublkb0 ]
