@@ -163,4 +163,18 @@ file for overwrite and resize. Both runs verify
 readback after restarting all voters on their original disks, committed grant
 return, and replacement writer readback. The offline check uses copies of
 the disks to verify each member/journal pair contains exactly one committed
-mutation. This is a VM cut on a shared physical host, not a physical power cut.
+mutation. These are VM cuts on a shared physical host, not physical power cuts.
+
+Use `--raw-members --replay-cut` for a second crash during recovery. The
+first cut stops one follower before the catalog-changing backup descriptor
+write. Its original journal already contains the committed edit, while the
+other two voters acknowledge the mounted edit and sync. The second cut
+restarts that follower on its original disks and stops it during cold
+replay, after the new backup has synced and read back but before the
+primary is written. The VM-only preload shim checks the device and catalog
+placement so it does not stop at an allocator-only takeover. The runner
+compares the committed edit across both cuts and checks the exact backup
+sector survives and is mirrored on the final restart. It also checks the
+surviving and cold quorums, clean grant return, fresh mounted readback and
+each member's apply cursor. This option runs separately from `--reply-cut`
+and `--measure-raw-frontier`.

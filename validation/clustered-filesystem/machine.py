@@ -202,6 +202,9 @@ def stage(opts):
     shutil.copyfile(HERE / 'machine_init', base / 'init')
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             HERE / 'machine_consumer.c', '-o', base / 'bin/consumer'], check=True)
+    if opts.replay_cut:
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                HERE / 'hold-root-copy.c', '-o', base / 'bin/hold-root-copy.so', '-ldl'], check=True)
     for executable in ('init', 'bin/tidefsctl', 'bin/busybox'):
         (base / executable).chmod(0o755)
     for name in ('sh', 'mount', 'umount', 'ip', 'cat', 'mkdir', 'chmod', 'grep', 'sleep', 'poweroff'):
@@ -248,7 +251,7 @@ class Machines:
         self.media = {p: (p.stat().st_dev, p.stat().st_ino) for p in
                       opts.output.glob('*.raw')}
 
-    def start(self, slot, round_name, mode='voter'):
+    def start(self, slot, round_name, mode='voter', root_cut='none'):
         require(slot not in self.active, f'disk already active: {slot}')
         out = self.opts.output
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -260,7 +263,7 @@ class Machines:
                     '-initrd', str(out / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)} '
-                    f'tfs_measure={int(self.opts.measure_raw_frontier)}',
+                    f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -403,22 +406,49 @@ class Machines:
             self.heard(slot, 'confirmed a fresh majority') for slot in votes)
 
 
+def committed_edit(journal):
+    image = (journal / 'image').read_bytes()
+    require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
+    bound = json.loads(image[40:])
+    entries = (journal / 'entries').read_bytes()
+    at = 0
+    edits = []
+    while at < bound['end']:
+        length = int.from_bytes(entries[at:at+4], 'little')
+        record = entries[at+36:at+36+length]
+        require(len(record) == length and length >= 17, 'invalid journal record extent')
+        index = int.from_bytes(record[8:16], 'little')
+        if record[16] == 2 and index <= bound['committed']['index']:
+            payload = record[21:]
+            require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
+            if payload.startswith((b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
+                edits.append((index, payload))
+        at += (36 + length + 4095) // 4096 * 4096
+    require(at == bound['end'] and len(edits) == 1, f'{journal}: did not commit exactly one edit')
+    return edits[0]
+
+
+def cold_journal(opts, slot, name):
+    # ext4 recovery may write, so operate on a copy of the stopped VM's state disk.
+    scratch = opts.output / name
+    scratch.mkdir(mode=0o700)
+    state = scratch / 'disk.raw'
+    shutil.copyfile(opts.output / f'state-{slot}.raw', state)
+    proc = sp.run(['e2fsck', '-p', state], capture_output=True)
+    require(proc.returncode in (0, 1, 2), f'ext4 recovery for {slot}: {proc.stderr!r}')
+    sp.run(['debugfs', '-R', 'rdump /journal .', state], cwd=scratch,
+           stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True)
+    return scratch
+
+
 def check_sealed_records(opts, root):
     # The ext4 journal may still require replay after SIGKILL. Work only on
     # copies; neither the original media nor the TideFS journal is repaired.
     checked = []
     for i in VOTERS:
-        scratch = opts.output / f'verify-{i}'
-        scratch.mkdir(mode=0o700)
-        state = scratch / 'disk.raw'
-        shutil.copyfile(opts.output / f'state-{i}.raw', state)
-        proc = sp.run(['e2fsck', '-p', state], capture_output=True)
-        require(proc.returncode in (0, 1, 2), f'ext4 recovery for {i}: {proc.stderr!r}')
-        operations = ['rdump /journal .']
+        scratch = cold_journal(opts, i, f'verify-{i}')
         if not opts.raw_members:
-            operations.append('dump /member member')
-        for operation in operations:
-            sp.run(['debugfs', '-R', operation, state], cwd=scratch,
+            sp.run(['debugfs', '-R', 'dump /member member', scratch / 'disk.raw'], cwd=scratch,
                    stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True)
         verify = Seed(opts.cli, scratch)
 
@@ -440,27 +470,9 @@ def check_sealed_records(opts, root):
                 closed_member(device)
         else:
             closed_member(scratch / 'member')
-        # The installed verifier checks the journal's hashes/binding and the
-        # exact member apply cursor. Count only normal records marked committed.
-        image = (scratch / 'journal/image').read_bytes()
-        require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
-        bound = json.loads(image[40:])
-        entries = (scratch / 'journal/entries').read_bytes()
-        at = 0
-        edits = []
-        while at < bound['end']:
-            length = int.from_bytes(entries[at:at+4], 'little')
-            record = entries[at+36:at+36+length]
-            require(len(record) == length and length >= 17, 'invalid journal record extent')
-            index = int.from_bytes(record[8:16], 'little')
-            if record[16] == 2 and index <= bound['committed']['index']:
-                payload = record[21:]
-                require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-                if payload.startswith((b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
-                    edits.append((index, payload))
-            at += (36 + length + 4095) // 4096 * 4096
-        require(at == bound['end'] and len(edits) == 1, f'voter {i} did not commit exactly one edit')
-        payload = edits[0][1]
+        # The installed verifier above checks the exact member apply cursor.
+        edit = committed_edit(scratch / 'journal')
+        payload = edit[1]
         if opts.operation == 'resize':
             require(payload.startswith(b'TFSSIZE1') and payload[184:] == (len(DATA) + 33).to_bytes(8, 'little'),
                     f'wrong committed size on voter {i}')
@@ -470,9 +482,59 @@ def check_sealed_records(opts, root):
         else:
             require(payload.startswith(b'TFSRENA1') and payload.endswith(b'sourcedestination'),
                     f'wrong committed names on voter {i}')
-        checked.append(edits[0])
+        checked.append(edit)
     require(len(set(checked)) == 1, 'voters disagree on the committed edit record')
     print(f'all three reopened members verified exactly one committed {opts.operation} at index {checked[0][0]}')
+    return checked[0]
+
+
+def root_slots(path):
+    # Assert raw sectors, not whether an unchecked descriptor can open the member.
+    with path.open('rb', buffering=0) as f:
+        backup = path.stat().st_size - LABEL_AREA
+        sectors = [os.pread(f.fileno(), BLOCK, start + rel)
+                   for start in (0, backup) for rel in (BLOCK, 2 * BLOCK)]
+    require(all(len(s) == BLOCK and s[:8] == b'TIDEROOT' for s in sectors),
+            'missing enrolled root slot')
+    return sectors
+
+
+def root_generation(sector):
+    return int.from_bytes(sector[56:64], 'little')
+
+
+def interrupted_replay(opts, m, slot, member, before):
+    m.wait('follower paused before its backup root write', lambda: m.heard(slot, 'FS-HOLD-ROOT backup '))
+    m.stop(slot, cut=True)
+    first_slots = root_slots(member)
+    require(first_slots[:2] == first_slots[2:], 'first cut left an unmatched root copy')
+    seed_catalog = max(before, key=root_generation)[136:200]
+    stable = max(first_slots, key=root_generation)
+    require(stable[136:200] == seed_catalog, 'first cut already selected an edited catalog')
+    m.wait('FUSE mutation and fsync from the surviving quorum', lambda: m.heard(4, 'FS-ACKED-EDIT'))
+    first = committed_edit(cold_journal(opts, slot, 'before-replay') / 'journal')
+    print(f'voter {slot} cut before backup root; exact committed edit at index {first[0]}', flush=True)
+
+    m.start(slot, 'replay-cut', root_cut='primary')
+    m.wait('cold replay paused before its primary root write', lambda: m.heard(slot, 'FS-HOLD-ROOT primary '))
+    require(not m.heard(slot, 'listening on') and not m.heard(slot, 'holder service on'),
+            'replay exposed a service before confirming its root')
+    m.stop(slot, cut=True)
+    after = root_slots(member)
+    primary = max(after[:2], key=root_generation)
+    backup = max(after[2:], key=root_generation)
+    parity = root_generation(backup) % 2
+    require(primary[136:200] == seed_catalog and backup[136:200] != seed_catalog
+            and root_generation(backup) == root_generation(primary) + 1
+            and backup[72:104] == primary[-32:]
+            and after[1 - parity] == after[3 - parity],
+            'second cut did not leave exactly one new, linked catalog in the backup')
+    require(committed_edit(cold_journal(opts, slot, 'after-replay-cut') / 'journal') == first,
+            'cold replay changed the exact committed edit')
+    print(f'voter {slot} cut during cold replay; catalog edit in backup generation {root_generation(backup)} only',
+          flush=True)
+    (opts.output / 'replay-backup.sector').write_bytes(backup)
+    return first, parity, backup
 
 
 def workload(opts):
@@ -480,7 +542,8 @@ def workload(opts):
     with ExitStack() as stack:
         m = Machines(opts, stack, helpers)
         for slot in (2, 3, 1):
-            m.start(slot, 'initial', 'bootstrap' if slot == 1 else 'voter')
+            m.start(slot, 'initial', 'bootstrap' if slot == 1 else 'voter',
+                    root_cut='backup' if opts.replay_cut else 'none')
         m.wait('initial majority', lambda: m.quorum(VOTERS), 45)
         leader = next(i for i in VOTERS if m.heard(i, 'confirmed a fresh majority'))
         m.start(4, 'consumer', 'lost' if opts.reply_cut else 'first')
@@ -496,9 +559,19 @@ def workload(opts):
                 minimum = (opts.member_mib // (2 if opts.abandoned_frame else 1)) - 3
                 require(all(512 * sectors >= (minimum << 20) for sectors in before.values()),
                         'a raw voter served before scanning its append suffix')
+        replay_witness = None
+        if opts.replay_cut:
+            follower = next(i for i in VOTERS if i != leader)
+            member = opts.output / f'member-{follower}.raw'
+            before = root_slots(member)
+            m.send(follower, 'ARM-ROOT-CUT')
+            m.wait('armed follower', lambda: m.heard(follower, 'FS-ROOT-CUT-ARMED'))
         m.drop_edit = opts.reply_cut
         m.send(4, 'MUTATE')
-        if opts.reply_cut:
+        if opts.replay_cut:
+            replay_witness = interrupted_replay(opts, m, follower, member, before)
+            leader = follower  # the only stopped voter, not the elected leader
+        elif opts.reply_cut:
             m.wait('committed reply dropped and leader stopped', lambda: m.leader_at_cut is not None)
             leader = m.leader_at_cut
             m.wait('kernel reports EIO and keeps the write pending', lambda: m.heard(4, 'FS-EDIT-REPLY-LOST'))
@@ -533,8 +606,15 @@ def workload(opts):
         require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
         for slot in VOTERS:
             m.stop(slot, cut=True)
-        require(len(m.boots) == 8, f'wrong independent boot count: {len(m.boots)}')
-    check_sealed_records(opts, root)
+        require(len(m.boots) == 8 + opts.replay_cut, f'wrong independent boot count: {len(m.boots)}')
+    final = check_sealed_records(opts, root)
+    if replay_witness is not None:
+        edit, parity, descriptor = replay_witness
+        slots = root_slots(member)
+        require(final == edit and slots[parity] == slots[parity + 2] == descriptor,
+                'final recovery did not retain and mirror the exact replayed descriptor')
+        print(f'recovered both exact copies of replayed descriptor: {hashlib.sha256(descriptor).hexdigest()}',
+              flush=True)
     print(f'independent Linux VM cut, cold readback and grant handback passed: {root}')
 
 
@@ -549,6 +629,8 @@ def main():
     p.set_defaults(operation='rename')
     p.add_argument('--reply-cut', action='store_true',
                    help='drop the protected edit reply and kill that voter before its delivery')
+    p.add_argument('--replay-cut', action='store_true',
+                   help='cut before the raw follower backup root, then before the primary during cold replay')
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
     p.add_argument('--seed-install-cut', action='store_true', help='also kill the raw installer while it writes payload')
@@ -568,6 +650,8 @@ def main():
         p.error('--expect-prepared requires --measure-raw-frontier')
     if args.measure_raw_frontier and args.reply_cut:
         p.error('counter sampling requires the acknowledgement before the leader cut')
+    if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
+        p.error('--replay-cut requires raw members and its own cut/counter scenario')
     if args.seed_install_cut and not args.raw_members:
         p.error('--seed-install-cut requires --raw-members')
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),

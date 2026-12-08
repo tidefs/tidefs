@@ -16,8 +16,9 @@ mode=voter
 operation=rename
 raw=0
 measure=0
+root_cut=none
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -52,7 +53,21 @@ if [ "$slot" -le 3 ]; then
         --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
         --writer-incarnation 1 1 --writer-certificate /cert/w1.der /cert/w2.der
     if [ "$mode" = bootstrap ]; then set -- "$@" --bootstrap-filesystem; fi
-    tidefsctl cluster voter "$@" || fail voter
+    case "$root_cut" in
+        backup)
+            # Use a separate open of the serial port, not ash's background-job /dev/null.
+            (read -r arm </dev/ttyS0 && [ "$arm" = 'ARM-ROOT-CUT' ] || fail 'arm root cut';
+             : >/run/hold-root-copy; echo 'FS-ROOT-CUT-ARMED') &
+            ;;
+        primary|none) ;;
+        *) fail 'invalid root cut' ;;
+    esac
+    if [ "$root_cut" = none ]; then
+        tidefsctl cluster voter "$@" || fail voter
+    else
+        LD_PRELOAD=/bin/hold-root-copy.so TIDEFS_TEST_ROOT_COPY="$root_cut" \
+            tidefsctl cluster voter "$@" || fail voter
+    fi
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
