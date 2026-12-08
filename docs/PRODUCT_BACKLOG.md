@@ -4394,12 +4394,28 @@ independent guard after reopen. Log SHA-256:
 Timing varies by arm; the flush reduction is repeatable and OpenZFS parity
 remains unmet. This change does not implement replayable intent.
 
-**Taken — session six, ordinary named block owner fence:** a canonical
-publication requiring reopen must not let a local volume accept another
-buffered write, zero/discard, or flush because its own dirty map is empty.
-Reproduce a failed final root barrier with a second named export on the
-same Pool, then verify the exact acknowledged bytes and new writes under a
-fresh owner. No change to ordinary barriers, replayable intent or capacity.
+The ordinary named block owner fence landed in `0817174f1`. The Pool Runtime
+now checks its existing reopen fence before accepting a buffered volume edit,
+zero/discard, or even a clean flush. Both mounted and standalone block error
+translation preserve an uncertain publication as `EIO`, not an invalid range.
+The [owner-fence model](../proofs/local-root/VolumeOwnerFence.v) proves three
+closed properties about admission, not which root reaches disk. The affected
+source passed 56 fault-enabled Runtime tests and 16 named backend tests.
+
+The [installed gate](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+failed the final member sync of a live resize on a sibling volume while the
+standalone export was clean. The old `81116e91d` build returned success on
+both `fsync` and the next direct 4 KiB write; the exact installed `0817174f1`
+build (CLI SHA-256
+`ec752127c79d775097321cd0009519d403b31319b77fdaabf66d5599c08404c3`)
+returned `EIO` for both. After the guest cut, an ordinary mount and export
+recovered and released the Pool. A new named attachment recovered both
+acknowledged pages, synced a replacement, and cleanly detached. A third
+boot verified the replacement and independent guard. On Linux 7.0.0-44 the
+same package passed the ordinary FUSE cut and byte-exact reopen, and the
+named ext4 check: a wrong member was refused unchanged, `e2fsck` was clean,
+and both fsynced files reopened exactly. There is no on-disk change or claim
+about the failed resize's final outcome or physical power loss.
 
 **Taken — ordinary named ublk intent acknowledgment:** test one bounded
 aligned-write intent window under the existing Pool Runtime on a direct raw

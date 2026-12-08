@@ -267,7 +267,11 @@ queue/tag slots without `SET_PARAMS`, and supplies its PID to
 `END_USER_RECOVERY`. A refusal does not allocate a replacement or export the
 Pool. Successful detach removes the device, exports the Pool, and removes the
 record. Same-device reconnect does not apply across a Linux reboot or to a
-carrier that never published its identity.
+carrier that never published its identity. If the reboot leaves the Pool
+label `ACTIVE` with no live owner, recover it with ordinary `tidefsctl pool
+mount <pool> <mountpoint> --devices <device>...`, then `tidefsctl pool export
+<pool>`. After export, a named block attach with the same members starts a
+new ublk device; it does not reconnect the previous kernel's device.
 
 The logical block size may have a documented default, but capacity is required
 and exact; neither may be synthesized by the adapter. A pool may own mounted
