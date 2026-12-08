@@ -14,10 +14,17 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
-**Taken — adaptive storage, optional mirror whole-object readback:** hold an
-S3 verification reply and verify whether canonical ublk serves exact member
-bytes while the local auxiliary pack map waits. No runtime or authority change;
-this is separate from ranged-read and split-allocation work.
+**Optional S3 mirror and local pack installation.** On isolated Linux
+ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full
+verification GET after both local pack files existed. In three runs, each
+of three 12 KiB direct reads returned exact member bytes without opening
+either pack or making a range GET. The same open device used a verified
+pack after the full reply arrived. Clean detach and fresh member reopen
+returned the exact bytes. One earlier attempt returned `EIO` during the
+hold; its cause is unknown and the final runs did not reproduce it. The
+separate stalled-range control passed all three final runs. The test
+shows that full remote readback delays local pack use; it does not qualify
+foreground latency or guarantee progress during an outage.
 
 The infallible scheduler adapter now charges the difference between
 cumulative progress counters instead of charging the entire checkpoint on

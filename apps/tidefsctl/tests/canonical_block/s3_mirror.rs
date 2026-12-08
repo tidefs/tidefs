@@ -211,6 +211,16 @@ fn gateway_outage_and_repair_on_one_open_device() {
 #[test]
 #[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
 fn stalled_range_prefers_member_on_subsequent_direct_reads() {
+    read_with_held_s3_reply(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn held_full_mirror_readback_delays_local_pack_install_not_member_reads() {
+    read_with_held_s3_reply(true);
+}
+
+fn read_with_held_s3_reply(hold_last_full_get: bool) {
     use std::{
         io::{BufRead, BufReader},
         sync::{
@@ -254,6 +264,8 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
     let ranges = Arc::new(AtomicUsize::new(0));
     let counted = ranges.clone();
     let (end, stopped) = std::sync::mpsc::channel::<()>();
+    let (held, holding) = std::sync::mpsc::sync_channel(0);
+    let (release, released) = std::sync::mpsc::sync_channel(0);
     let proxy = thread::spawn(move || {
         let mut objects = std::collections::BTreeMap::new();
         // Keep the first connection open without sending any response, even
@@ -334,6 +346,10 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
                     socket.write_all(&bytes[lo..=hi]).unwrap();
                 } else {
+                    if hold_last_full_get && objects.len() == 2 {
+                        held.send(()).unwrap();
+                        released.recv_timeout(Duration::from_secs(8)).unwrap();
+                    }
                     write!(
                         socket,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -346,8 +362,6 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
         }
     });
 
-    #[repr(align(4096))]
-    struct Page([u8; 4096]);
     let expected: [u8; 12288] = std::array::from_fn(|i| (i % 251) as u8);
     let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
     pool.create_volume(VOL, 16384).unwrap();
@@ -360,6 +374,7 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
     let log = d.path().join("attach.log");
     let server = Server(
         export_command(&member, VOL, floor, None)
+            .args(["--units", "raw"])
             .arg("--pack-copy-dir")
             .arg(&local)
             .args([
@@ -383,6 +398,9 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
         .custom_flags(libc::O_DIRECT)
         .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
         .unwrap();
+    if hold_last_full_get {
+        holding.recv_timeout(Duration::from_secs(8)).unwrap();
+    }
     let until = Instant::now() + Duration::from_secs(10);
     let packs = loop {
         let paths: Vec<_> = fs::read_dir(&local)
@@ -403,53 +421,87 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
         );
         thread::sleep(Duration::from_millis(10));
     };
-    let mut got = Page([0; 4096]);
-    let mut check = || {
-        got.0.fill(0);
-        direct.read_exact_at(&mut got.0, 0).unwrap();
-        assert_eq!(got.0, expected[..4096]);
-    };
-    // A read spanning both packs lets us witness installation without
-    // consulting unauthenticated pack headers or relying on name order.
     #[repr(align(4096))]
     struct Pages([u8; 12288]);
     let mut all = Pages([0; 12288]);
-    wait_for_pack_read(&packs[0], || {
-        direct.read_exact_at(&mut all.0, 0).unwrap();
+    let mut read_all = || {
+        all.0.fill(0);
+        direct.read_exact_at(&mut all.0, 0).unwrap_or_else(|error| {
+            panic!("direct read: {error}; attach log: {}", fs::read_to_string(&log).unwrap())
+        });
         assert_eq!(all.0, expected);
-    });
-    for path in packs {
-        fs::remove_file(path).unwrap();
+    };
+    if hold_last_full_get {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        for path in &packs {
+            inotify::add_watch(&watch, path, WatchFlags::OPEN).unwrap();
+        }
+        let mut buf = [std::mem::MaybeUninit::uninit(); 512];
+        let mut events = inotify::Reader::new(&watch, &mut buf);
+        // Both sealed files exist and the packer has already opened its
+        // upload descriptors. A foreground read still opens neither file.
+        let start = Instant::now();
+        for _ in 0..3 {
+            read_all();
+        }
+        let during = start.elapsed();
+        assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)));
+        assert_eq!(ranges.load(Ordering::SeqCst), 0);
+        release.send(()).unwrap();
+        eprintln!("three exact direct reads while full mirror GET held: {during:?}");
     }
-    let start = Instant::now();
-    check();
-    let first = start.elapsed();
-    assert!(
-        first >= Duration::from_millis(1800),
-        "first read: {first:?}"
-    );
-    assert_eq!(ranges.load(Ordering::SeqCst), 1);
-    let start = Instant::now();
-    for _ in 0..3 {
+    // The same descriptor now opens a pack, proving the map became usable.
+    wait_for_pack_read(&packs[0], &mut read_all);
+    if hold_last_full_get {
+        assert_eq!(ranges.load(Ordering::SeqCst), 0);
+    } else {
+        #[repr(align(4096))]
+        struct Page([u8; 4096]);
+        let mut got = Page([0; 4096]);
+        let mut check = || {
+            got.0.fill(0);
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, expected[..4096]);
+        };
+        for path in packs {
+            fs::remove_file(path).unwrap();
+        }
+        let start = Instant::now();
         check();
+        let first = start.elapsed();
+        assert!(
+            first >= Duration::from_millis(1800),
+            "first read: {first:?}"
+        );
+        assert_eq!(ranges.load(Ordering::SeqCst), 1);
+        let start = Instant::now();
+        for _ in 0..3 {
+            check();
+        }
+        let following = start.elapsed();
+        assert_eq!(ranges.load(Ordering::SeqCst), 1);
+        eprintln!(
+            "direct_first_us={} direct_next_three_us={}",
+            first.as_micros(),
+            following.as_micros()
+        );
     }
-    let following = start.elapsed();
-    assert_eq!(ranges.load(Ordering::SeqCst), 1);
-    eprintln!(
-        "direct_first_us={} direct_next_three_us={}",
-        first.as_micros(),
-        following.as_micros()
-    );
     drop(direct);
     drop(dev);
     stop_export(server);
     end.send(()).unwrap();
     proxy.join().unwrap();
     let text = fs::read_to_string(log).unwrap();
-    assert!(
-        text.contains("s3_frame_reads=0 s3_read_fallbacks=1"),
-        "{text}"
-    );
+    if hold_last_full_get {
+        assert!(text.contains("s3_frame_reads=0 s3_read_fallbacks=0"), "{text}");
+        assert!(
+            text.contains("remote_verified_bytes=24576 remote_failures=0"),
+            "{text}"
+        );
+    } else {
+        assert!(text.contains("s3_frame_reads=0 s3_read_fallbacks=1"), "{text}");
+    }
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     assert_eq!(
         reader
