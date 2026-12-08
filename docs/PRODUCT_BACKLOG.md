@@ -2132,6 +2132,16 @@ same-member checkpoint publication and recovery, and remeasure the
 write and checkpoint intervals. Do not elide the standalone flush that
 reports backing-device errors.
 
+### M3/M7: share replayable checkpoint sealing under held member custody
+
+**Taken — release integration agent:** move the existing replayable
+checkpoint receipt (mirrored redo package, sync, exact readback) behind a
+bounded portable port reusable by native block without a second publisher.
+Exercise the live ublk writer with a real durability cut in checkpoint
+publication, then cold-recover on the same member. Keep native replayable
+writes disabled in this slice. Scope: canonical replayable root redo and
+its Linux fixture; not ordinary named raw authority or reuse policy.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
