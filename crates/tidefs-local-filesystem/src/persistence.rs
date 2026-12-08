@@ -55,6 +55,13 @@ const PAGED_MANIFEST_MAGIC: &[u8; 8] = b"VLFSMPG1";
 const MANIFEST_PAGE_BYTES: usize = 1024 * 1024;
 const INLINE_MANIFEST_BYTES: usize = 3 * MANIFEST_PAGE_BYTES;
 
+const MANIFEST_HEADER_BYTES: usize = 36;
+const MANIFEST_ENTRY_BYTES: usize = 44;
+
+pub(crate) fn manifest_requires_pages(entry_count: u64) -> bool {
+    entry_count > ((INLINE_MANIFEST_BYTES - MANIFEST_HEADER_BYTES) / MANIFEST_ENTRY_BYTES) as u64
+}
+
 fn manifest_page_key(manifest_key: ObjectKey, index: usize) -> ObjectKey {
     let mut name = [0; 48];
     name[..8].copy_from_slice(PAGED_MANIFEST_MAGIC);
@@ -89,10 +96,11 @@ pub(crate) fn manifest_page_keys(
         usize::try_from(u64::from_le_bytes(length)).map_err(|_| FileSystemError::CorruptState {
             reason: "filesystem transaction manifest length exceeds address space",
         })?;
-    // The logical encoding is exactly a 36-byte header and 44 bytes per entry.
     if len <= INLINE_MANIFEST_BYTES
-        || (len - 36) % 44 != 0
-        || expected_entries.is_some_and(|count| count != ((len - 36) / 44) as u64)
+        || (len - MANIFEST_HEADER_BYTES) % MANIFEST_ENTRY_BYTES != 0
+        || expected_entries.is_some_and(|count| {
+            count != ((len - MANIFEST_HEADER_BYTES) / MANIFEST_ENTRY_BYTES) as u64
+        })
     {
         return Err(FileSystemError::CorruptState {
             reason:
@@ -355,7 +363,7 @@ fn load_authenticated_runtime_manifest(
     runtime: &PoolRuntime,
     dataset_id: DatasetId,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<(TransactionManifestRecord, Vec<ObjectKey>, bool)> {
+) -> Result<(TransactionManifestRecord, Vec<ObjectKey>)> {
     let root_bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
     let root = decode_root_commit(&root_bytes)?;
     let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
@@ -395,7 +403,7 @@ fn load_authenticated_runtime_manifest(
             reason: "canonical filesystem transaction manifest does not match its root",
         });
     }
-    Ok((manifest, objects, authentication.policy_epoch == IMMUTABLE_EXTENT_MAP_POLICY_EPOCH))
+    Ok((manifest, objects))
 }
 
 // Check exactly the bytes to be submitted, not arbitrary pre-existing objects.
@@ -634,17 +642,20 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
-    let (prior_manifest, mut obsolete, prior_is_bound) =
+    let (prior_manifest, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
-    let PreparedFilesystemTransaction { signed, manifest, extent_map_write_ids } =
-        prepare_state_with_pool_at_transaction_inner(
-            runtime.pool_mut(),
-            state,
-            identity,
-            root_authentication_key,
-            Some((&prior_manifest, prior_is_bound)),
-            chunk_evidence,
-        )?;
+    let PreparedFilesystemTransaction {
+        signed,
+        manifest,
+        extent_map_write_ids,
+    } = prepare_state_with_pool_at_transaction_inner(
+        runtime.pool_mut(),
+        state,
+        identity,
+        root_authentication_key,
+        Some(&prior_manifest),
+        chunk_evidence,
+    )?;
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
@@ -825,7 +836,7 @@ fn prepare_state_with_pool_at_transaction_inner(
     state: &FileSystemState,
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
-    prior_manifest: Option<(&TransactionManifestRecord, bool)>,
+    prior_manifest: Option<&TransactionManifestRecord>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
 ) -> Result<PreparedFilesystemTransaction> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
@@ -840,7 +851,7 @@ fn prepare_state_with_pool_at_transaction_inner(
     }
     let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
     let prior_index = prior_manifest
-        .map(|(manifest, _)| TransactionManifestIndex::new(manifest))
+        .map(TransactionManifestIndex::new)
         .transpose()?;
     let content_entries = pool_content_manifest_entries_for_state(
         pool,
@@ -858,7 +869,7 @@ fn prepare_state_with_pool_at_transaction_inner(
             &content_entries,
             keyspace,
             prior_index.as_ref(),
-            prior_manifest.is_some_and(|(_, bound)| bound),
+            false,
             &mut extent_map_write_ids,
         )?;
         // Probe the exact staged batch, including any independently
@@ -1310,19 +1321,14 @@ pub(crate) fn persist_transaction_objects(
 }
 
 /// Re-sign received roots in the receiver key domain while preserving the
-/// authenticated extent format used to identify a later incremental base.
+/// exact immutable extent identities used by a later incremental base.
 #[cfg(feature = "replication-io")]
 pub(crate) fn persist_received_transaction_objects(
     store: &mut LocalObjectStore,
     state: &FileSystemState,
     source: &CommittedRootSummary,
 ) -> Result<RootCommitRecord> {
-    persist_raw_transaction_objects(
-        store,
-        state,
-        source.transaction_id,
-        source.root_authentication_policy_epoch == Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH),
-    )
+    persist_raw_transaction_objects(store, state, source.transaction_id, true)
 }
 
 #[cfg(any(test, feature = "replication-io"))]
@@ -1330,7 +1336,7 @@ fn persist_raw_transaction_objects(
     store: &mut LocalObjectStore,
     state: &FileSystemState,
     transaction_id: u64,
-    receive_bound_extent_maps: bool,
+    receive_extent_maps: bool,
 ) -> Result<RootCommitRecord> {
     let content_entries = raw_content_manifest_entries_for_state(store, state)?;
     persist_transaction_objects_impl(
@@ -1340,7 +1346,7 @@ fn persist_raw_transaction_objects(
         &content_entries,
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         None,
-        receive_bound_extent_maps,
+        receive_extent_maps,
         &mut Vec::new(),
     )
 }
@@ -1372,7 +1378,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     content_entries: &BTreeMap<InodeId, Vec<TransactionManifestEntry>>,
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&TransactionManifestIndex<'_>>,
-    keep_bound_extent_epoch: bool,
+    receive_extent_maps: bool,
     extent_map_write_ids: &mut Vec<InodeId>,
 ) -> Result<RootCommitRecord> {
     let mut manifest_entries = Vec::new();
@@ -1524,16 +1530,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         let idx = (inode_id.get() - 1) as usize;
         inode_allocation_bitmap[idx / 64] |= 1u64 << (idx % 64);
     }
-    // Current recovery reconstructs allocator state from these maps, even
-    // when an inode has no new write in this transaction. Cold publication
-    // emits legacy maps; a mounted successor may instead retain immutable
-    // references from its exact authenticated predecessor.
+    // Cold publication binds each map to this transaction; a mounted
+    // successor may retain the exact map from its authenticated predecessor.
     let extent_maps = state.extent_maps.lock().unwrap();
-    let mut has_bound_extent_maps = keep_bound_extent_epoch
-        || state.snapshots.values().any(|snapshot| {
-            snapshot.root.root_authentication_policy_epoch == Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH)
-        });
-    let receive_bound_extent_maps = prior_manifest.is_none() && keep_bound_extent_epoch;
     for (&inode_id, extent_map) in extent_maps.iter() {
         let Some(inode) = state.inodes.get(&inode_id) else {
             continue;
@@ -1543,8 +1542,10 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         }
         let role = TransactionManifestObjectRole::TransactionExtentMap;
         let (ext_key, ext_bytes) = if let Some(prior) = prior_manifest {
-            has_bound_extent_maps = true;
-            let birth = state.last_extent_map_write_tx.get(&inode_id).copied()
+            let birth = state
+                .last_extent_map_write_tx
+                .get(&inode_id)
+                .copied()
                 .filter(|&birth| birth != 0 && birth <= prior.manifest.transaction_id);
             let mut bytes = crate::transaction_extent_map::encode(
                 inode_id, birth.unwrap_or(transaction_id), extent_map,
@@ -1562,21 +1563,29 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 }
                 crate::transaction_extent_map::set_birth(&mut bytes, transaction_id);
             }
-            (crate::transaction_extent_map::object_key(keyspace, &bytes), bytes)
-        } else if receive_bound_extent_maps {
-            let birth = state.last_extent_map_write_tx.get(&inode_id).copied().ok_or(
-                FileSystemError::CorruptState { reason: "received immutable extent map has no birth" },
-            )?;
+            (
+                crate::transaction_extent_map::object_key(keyspace, &bytes),
+                bytes,
+            )
+        } else if receive_extent_maps {
+            let birth = state
+                .last_extent_map_write_tx
+                .get(&inode_id)
+                .copied()
+                .ok_or(FileSystemError::CorruptState {
+                    reason: "received immutable extent map has no birth",
+                })?;
             let bytes = crate::transaction_extent_map::encode(inode_id, birth, extent_map)?;
             (crate::transaction_extent_map::object_key(keyspace, &bytes), bytes)
         } else {
-            let mut bytes = Vec::new();
-            extent_map.serialize(&mut bytes).map_err(|_| FileSystemError::CorruptState {
-                reason: "extent map serialization failed",
-            })?;
-            (keyspace.transaction_extent_map(transaction_id, inode_id), bytes)
+            let bytes =
+                crate::transaction_extent_map::encode(inode_id, transaction_id, extent_map)?;
+            (
+                crate::transaction_extent_map::object_key(keyspace, &bytes),
+                bytes,
+            )
         };
-        if receive_bound_extent_maps {
+        if receive_extent_maps {
             // Exact retained records can already have been staged by an
             // imported snapshot or an interrupted receive into this target.
             match store.get_transaction_metadata(ext_key)? {
@@ -1642,13 +1651,8 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         &manifest_bytes,
     )?;
 
-    let mut authentication =
+    let authentication =
         root_authentication_record_for_bytes(&superblock_bytes, Some(&manifest_bytes));
-    if has_bound_extent_maps {
-        authentication.policy_epoch = IMMUTABLE_EXTENT_MAP_POLICY_EPOCH;
-    } else if manifest_bytes.len() > INLINE_MANIFEST_BYTES {
-        authentication.policy_epoch = PAGED_MANIFEST_POLICY_EPOCH;
-    }
     Ok(RootCommitRecord {
         slot: root_slot_for_transaction(transaction_id),
         transaction_id,
@@ -1993,8 +1997,7 @@ mod prior_manifest_tests {
         };
         assert_eq!(reread(&store).unwrap().entries, manifest.entries);
         let auth_key = RootAuthenticationKey::demo_key();
-        let mut authentication = root_authentication_record_for_bytes(b"superblock", Some(&bytes));
-        authentication.policy_epoch = PAGED_MANIFEST_POLICY_EPOCH;
+        let authentication = root_authentication_record_for_bytes(b"superblock", Some(&bytes));
         let root = sign_root_commit(
             &RootCommitRecord {
                 slot: root_slot_for_transaction(7),

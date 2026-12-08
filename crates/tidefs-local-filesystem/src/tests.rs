@@ -12783,16 +12783,14 @@ fn immutable_extent_map_survives_reopen_retains_snapshot_and_replaces_changed_ma
                     .get_with_current_receipt(DeviceIoClass::Metadata, entry.object_key)
                     .unwrap()
                     .unwrap();
-                let (binding, _) = crate::transaction_extent_map::decode(&payload).unwrap();
-                if let Some((owner, birth)) = binding {
-                    if owner == inode {
-                        assert_eq!(
-                            root.summary().root_authentication_policy_epoch,
-                            Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH)
-                        );
-                        assert!(birth <= root.transaction_id);
-                        return (birth, entry.object_key, payload);
-                    }
+                let ((owner, birth), _) = crate::transaction_extent_map::decode(&payload).unwrap();
+                if owner == inode {
+                    assert_eq!(
+                        root.summary().root_authentication_policy_epoch,
+                        Some(ROOT_AUTHENTICATION_POLICY_EPOCH)
+                    );
+                    assert!(birth <= root.transaction_id);
+                    return (birth, entry.object_key, payload);
                 }
             }
         }
@@ -12867,8 +12865,10 @@ fn immutable_extent_map_survives_reopen_retains_snapshot_and_replaces_changed_ma
     fs.fsync_directory("/").unwrap();
     assert!(fs.filesystem.state.extent_maps.lock().unwrap().is_empty());
     assert_eq!(
-        fs.selected_current_root_summary().unwrap().root_authentication_policy_epoch,
-        Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH),
+        fs.selected_current_root_summary()
+            .unwrap()
+            .root_authentication_policy_epoch,
+        Some(ROOT_AUTHENTICATION_POLICY_EPOCH),
     );
     drop(fs);
     cleanup(&path);

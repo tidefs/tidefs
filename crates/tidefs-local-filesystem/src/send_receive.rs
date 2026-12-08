@@ -876,9 +876,6 @@ pub(crate) fn prepare_changed_record_root(
                 });
             }
         };
-        if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
-            crate::transaction_extent_map::verify_epoch(&root_commit, &record.payload)?;
-        }
         if record.role.to_manifest_role() != Some(entry.role) || record.checksum != entry.checksum {
             return Err(FileSystemError::Decode {
                 object: "local filesystem send/receive root",
@@ -941,6 +938,15 @@ pub(crate) fn load_state_from_changed_records(
         object: "local filesystem send/receive root",
         reason: "root authentication record is missing",
     })?;
+    if root_authentication.record_version != ROOT_AUTHENTICATION_RECORD_VERSION
+        || root_authentication.algorithm_suite_id != ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID
+        || root_authentication.policy_epoch != ROOT_AUTHENTICATION_POLICY_EPOCH
+    {
+        return Err(FileSystemError::Decode {
+            object: "local filesystem send/receive root",
+            reason: "unsupported root authentication parameters",
+        });
+    }
     let actual_superblock_digest =
         root_authentication_digest(ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, superblock_bytes);
     if Some(actual_superblock_digest) != root.summary().superblock_digest {
@@ -1039,7 +1045,6 @@ pub(crate) fn load_state_from_superblock_changed_records(
     let mut directories = BTreeMap::new();
     let mut extent_maps = BTreeMap::new();
     let mut last_extent_map_write_tx = BTreeMap::new();
-    let mut legacy_extent_owners = None;
     for (word_idx, word) in superblock.inode_allocation_bitmap.iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -1100,7 +1105,6 @@ pub(crate) fn load_state_from_superblock_changed_records(
             transaction_id,
             crate::object_keys::FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
             &inodes,
-            &mut legacy_extent_owners,
         )?;
         if extent_maps.insert(inode_id, extent_map).is_some() {
             return Err(FileSystemError::Decode {
@@ -3082,7 +3086,10 @@ mod tests {
             source.export_changed_records().unwrap()
         };
         let source = &export.current_root;
-        assert_eq!(source.root_authentication_policy_epoch, Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH));
+        assert_eq!(
+            source.root_authentication_policy_epoch,
+            Some(ROOT_AUTHENTICATION_POLICY_EPOCH)
+        );
         LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
             &target_root, options.clone(), &export, target_key, [0; 16], [0; 16], None,
         ).unwrap();

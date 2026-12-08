@@ -358,9 +358,16 @@ fn check_extent_reference_integrity(
         }
     }
 
-    for &inode_id in extent_maps.keys() {
-        let ext_key = transaction_extent_map_object_key(state.generation, inode_id);
-        if !store.contains_key(ext_key) {
+    let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
+    for (&inode_id, map) in extent_maps.iter() {
+        let ext_key = state
+            .last_extent_map_write_tx
+            .get(&inode_id)
+            .copied()
+            .map(|birth| crate::transaction_extent_map::encode(inode_id, birth, map))
+            .transpose()?
+            .map(|bytes| crate::transaction_extent_map::object_key(keyspace, &bytes));
+        if ext_key.is_none_or(|key| !store.contains_key(key)) {
             report.add_finding(FsckFinding {
                 category: FsckCategory::ExtentReferenceIntegrity,
                 severity: FsckSeverity::Error,

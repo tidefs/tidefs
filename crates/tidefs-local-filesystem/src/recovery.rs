@@ -32,7 +32,7 @@ use crate::object_keys::*;
 #[cfg(test)]
 use crate::persistence::persist_state_with_pool_at_transaction;
 use crate::persistence::{
-    manifest_page_keys, next_mounted_commit_transaction_id,
+    manifest_page_keys, manifest_requires_pages, next_mounted_commit_transaction_id,
     persist_state_with_runtime_at_vacant_successor, read_transaction_manifest_payload,
     root_slot_for_transaction,
 };
@@ -2670,7 +2670,7 @@ fn decode_quorum_root_candidate(physical_slot: u64, bytes: &[u8]) -> Result<Root
     if bytes.get(..ROOT_COMMIT_MAGIC.len()) == Some(ROOT_COMMIT_MAGIC.as_slice()) {
         if let Some(version_bytes) = bytes.get(ENCODED_VERSION_OFFSET..ENCODED_VERSION_END) {
             let version = u16::from_le_bytes([version_bytes[0], version_bytes[1]]);
-            if version > IMMUTABLE_EXTENT_MAP_ROOT_VERSION {
+            if version > FILESYSTEM_FORMAT_VERSION {
                 const RESERVED_END: usize = ENCODED_VERSION_END + 2;
                 const SLOT_END: usize = RESERVED_END + 8;
                 const TRANSACTION_END: usize = SLOT_END + 8;
@@ -2700,7 +2700,7 @@ fn decode_quorum_root_candidate(physical_slot: u64, bytes: &[u8]) -> Result<Root
                     });
                 }
                 return Err(FileSystemError::FormatVersionIncompatible {
-                    running_version: IMMUTABLE_EXTENT_MAP_ROOT_VERSION,
+                    running_version: FILESYSTEM_FORMAT_VERSION,
                     filesystem_min: version,
                     filesystem_max: version,
                 });
@@ -4369,9 +4369,6 @@ fn validate_pool_transaction_metadata_entry(
                     reason: "canonical manifest metadata object checksum mismatch",
                 });
             }
-            if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
-                crate::transaction_extent_map::verify_epoch(root, &bytes)?;
-            }
             Ok(Some(bytes))
         }
         TransactionManifestObjectRole::VersionedContent
@@ -4447,10 +4444,8 @@ fn read_candidate_transaction_manifest(
     root: &RootCommitRecord,
     authentication: &RootAuthenticationRecord,
 ) -> Result<TransactionManifestRecord> {
-    if authentication.policy_epoch != PAGED_MANIFEST_POLICY_EPOCH {
-        // Pre-fence compatible roots can have an inline manifest or (for
-        // a test/upgrade image) the same authenticated bytes in pages.
-        match read_candidate_object_by_checksum(
+    if !manifest_requires_pages(root.manifest_entry_count) {
+        let bytes = read_candidate_object_by_checksum(
             store,
             supporting_store_indices,
             key,
@@ -4460,13 +4455,8 @@ fn read_candidate_transaction_manifest(
                 authentication.manifest_digest,
             )),
             "root candidate has no authenticated transaction manifest on its supporting stores",
-        ) {
-            Ok(bytes) => {
-                return validate_root_transaction_manifest_bytes(root, authentication, &bytes)
-            }
-            Err(error) if !is_skippable_recovery_error(&error) => return Err(error),
-            Err(_) => {}
-        }
+        )?;
+        return validate_root_transaction_manifest_bytes(root, authentication, &bytes);
     }
     let mut first_io = None;
     let locations = store.version_locations_across_stores(key);
@@ -4576,9 +4566,6 @@ fn read_transaction_candidate_objects(
                     None,
                     "candidate manifest object is absent from its supporting stores",
                 )?;
-                if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
-                    crate::transaction_extent_map::verify_epoch(root, &bytes)?;
-                }
                 if objects.insert(entry.object_key, bytes).is_some() {
                     return Err(FileSystemError::CorruptState {
                         reason: "candidate manifest repeats a transaction metadata object key",
@@ -5025,7 +5012,6 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
             if let Some(ext_bytes) =
                 recovery_object_bytes(store, candidate_objects, entry.object_key)?
             {
-                crate::transaction_extent_map::verify_epoch(root, &ext_bytes)?;
                 expected.push(TransactionManifestEntry {
                     role: TransactionManifestObjectRole::TransactionExtentMap,
                     object_key: entry.object_key,
@@ -5210,7 +5196,6 @@ fn manifest_extent_maps(
         return Ok((extent_maps, last_extent_map_write_tx));
     }
 
-    let mut legacy_owners = None;
     for entry in entries {
         let bytes = recovery_object_bytes(store, candidate_objects, entry.object_key)?.ok_or(
             FileSystemError::CorruptState {
@@ -5223,7 +5208,11 @@ fn manifest_extent_maps(
             });
         }
         let (inode_id, birth, extent_map) = crate::transaction_extent_map::decode_owned(
-            &bytes, entry.object_key, transaction_id, keyspace, inodes, &mut legacy_owners,
+            &bytes,
+            entry.object_key,
+            transaction_id,
+            keyspace,
+            inodes,
         )?;
         if extent_maps.insert(inode_id, extent_map).is_some() {
             return Err(FileSystemError::CorruptState {
@@ -6300,40 +6289,42 @@ mod selection_authority_tests {
     }
 
     #[test]
-    fn paged_transaction_manifest_root_has_a_fenced_wire_version() {
+    fn one_filesystem_root_version_and_current_transcript_are_required() {
         let key = RootAuthenticationKey::demo_key();
-        let legacy = root_for_transaction(2, 2);
-        let mut paged = root_for_transaction(3, 3);
-        paged.root_authentication = Some(root_authentication_record_for_bytes(
+        let mut root = root_for_transaction(3, 3);
+        root.root_authentication = Some(root_authentication_record_for_bytes(
             b"superblock",
             Some(b"manifest"),
         ));
-        paged.root_authentication.as_mut().unwrap().policy_epoch = PAGED_MANIFEST_POLICY_EPOCH;
-        let paged = sign_root_commit(&paged, key).unwrap();
-        let mut bytes = encode_root_commit(&paged);
+        let root = sign_root_commit(&root, key).unwrap();
+        let bytes = encode_root_commit(&root);
         let version_range = ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2;
         assert_eq!(
             &bytes[version_range.clone()],
-            &PAGED_MANIFEST_ROOT_VERSION.to_le_bytes()
-        );
-        assert_eq!(
-            decode_quorum_root_candidate(paged.slot, &bytes).unwrap(),
-            paged
-        );
-        let summary_roundtrip = root_commit_from_summary(&paged.summary());
-        assert_eq!(encode_root_commit(&summary_roundtrip), bytes);
-        validate_root_authentication_record(&summary_roundtrip, key).unwrap();
-        bytes[version_range.clone()].copy_from_slice(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
-        assert!(decode_quorum_root_candidate(paged.slot, &bytes).is_err());
-        let legacy_bytes = encode_root_commit(&legacy);
-        assert_eq!(
-            &legacy_bytes[version_range],
             &FILESYSTEM_FORMAT_VERSION.to_le_bytes()
         );
         assert_eq!(
-            decode_quorum_root_candidate(legacy.slot, &legacy_bytes).unwrap(),
-            legacy
+            decode_quorum_root_candidate(root.slot, &bytes).unwrap(),
+            root
         );
+        let summary_roundtrip = root_commit_from_summary(&root.summary());
+        assert_eq!(encode_root_commit(&summary_roundtrip), bytes);
+        validate_root_authentication_record(&summary_roundtrip, key).unwrap();
+        for obsolete in [FILESYSTEM_FORMAT_VERSION + 1, FILESYSTEM_FORMAT_VERSION + 2] {
+            let mut obsolete_bytes = bytes.clone();
+            obsolete_bytes[version_range.clone()].copy_from_slice(&obsolete.to_le_bytes());
+            assert!(
+                matches!(decode_quorum_root_candidate(root.slot, &obsolete_bytes),
+                Err(FileSystemError::FormatVersionIncompatible { filesystem_min, .. }) if filesystem_min == obsolete)
+            );
+        }
+        let mut stale = root;
+        stale
+            .root_authentication
+            .as_mut()
+            .unwrap()
+            .authentication_code = RootAuthenticationCode::ZERO;
+        assert!(validate_root_authentication_record(&stale, key).is_err());
     }
 
     #[test]
@@ -6343,7 +6334,7 @@ mod selection_authority_tests {
         let future = root_for_transaction(3, 3);
         append_root_bytes(&mut source, older.slot, &encode_root_commit(&older));
         let mut future_bytes = encode_root_commit(&future);
-        let future_version = IMMUTABLE_EXTENT_MAP_ROOT_VERSION.checked_add(1).unwrap();
+        let future_version = FILESYSTEM_FORMAT_VERSION.checked_add(1).unwrap();
         future_bytes[ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2]
             .copy_from_slice(&future_version.to_le_bytes());
         append_root_bytes(&mut source, future.slot, &future_bytes);
@@ -6354,7 +6345,7 @@ mod selection_authority_tests {
                 RootAuthenticationKey::demo_key()
             ),
             Err(FileSystemError::FormatVersionIncompatible {
-                running_version: IMMUTABLE_EXTENT_MAP_ROOT_VERSION,
+                running_version: FILESYSTEM_FORMAT_VERSION,
                 filesystem_min,
                 filesystem_max,
             }) if filesystem_min == future_version && filesystem_max == future_version
@@ -6398,7 +6389,7 @@ mod selection_authority_tests {
         let mut inadmissible = root_for_transaction(0, 3);
         inadmissible.slot = root_slot_for_transaction(0);
         let mut inadmissible_bytes = encode_root_commit(&inadmissible);
-        let future_version = IMMUTABLE_EXTENT_MAP_ROOT_VERSION.checked_add(1).unwrap();
+        let future_version = FILESYSTEM_FORMAT_VERSION.checked_add(1).unwrap();
         inadmissible_bytes[ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2]
             .copy_from_slice(&future_version.to_le_bytes());
         append_root_bytes(&mut source, inadmissible.slot, &inadmissible_bytes);
@@ -7229,75 +7220,8 @@ mod receipt_validation_tests {
     }
 
     #[test]
-    fn transaction_extent_map_owners_are_checked_before_state_is_exposed() {
-        let root = temp_dir("extent-map-owners");
-        let store = make_store(&root);
-        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
-        let tx = 52;
-        let mut inodes = (*initial_state().inodes).clone();
-        let file = InodeId(7);
-        inodes.insert(file, make_file_inode(file.get(), 1, 0));
-        let mut bytes = Vec::new();
-        tidefs_extent_map::ExtentMap::new()
-            .serialize(&mut bytes)
-            .unwrap();
-        let entry = |id, bytes: &[u8]| TransactionManifestEntry {
-            role: TransactionManifestObjectRole::TransactionExtentMap,
-            object_key: keyspace.transaction_extent_map(tx, id),
-            checksum: checksum64(bytes),
-        };
-        let valid = entry(file, &bytes);
-        let mut objects = BTreeMap::from([(valid.object_key, bytes.clone())]);
-        let decode = |entries: &[TransactionManifestEntry],
-                      objects: &BTreeMap<ObjectKey, Vec<u8>>| {
-            manifest_extent_maps(&store, entries, Some(objects), tx, &inodes, keyspace)
-        };
-        let (maps, provenance) = decode(std::slice::from_ref(&valid), &objects).unwrap();
-        assert_eq!(maps.keys().copied().collect::<Vec<_>>(), vec![file]);
-        assert_eq!(provenance, BTreeMap::from([(file, tx)]));
-        for (invalid, expected) in [
-            (
-                vec![entry(InodeId(88), &bytes)],
-                "transaction extent-map key does not match a committed inode",
-            ),
-            (
-                vec![entry(ROOT_INODE_ID, &bytes)],
-                "transaction extent map belongs to a non-file inode",
-            ),
-            (
-                vec![valid.clone(), valid.clone()],
-                "transaction manifest contains duplicate extent maps for an inode",
-            ),
-        ] {
-            let mut rows = objects.clone();
-            for entry in &invalid {
-                rows.insert(entry.object_key, bytes.clone());
-            }
-            assert!(
-                matches!(decode(&invalid, &rows), Err(FileSystemError::CorruptState { reason }) if reason == expected)
-            );
-        }
-        bytes.push(0);
-        objects.insert(valid.object_key, bytes.clone());
-        assert!(matches!(
-            decode(std::slice::from_ref(&valid), &objects),
-            Err(FileSystemError::CorruptState {
-                reason: "transaction extent-map checksum mismatch"
-            })
-        ));
-        assert!(matches!(
-            decode(&[entry(file, &bytes)], &objects),
-            Err(FileSystemError::CorruptState {
-                reason: "transaction extent map has trailing bytes"
-            })
-        ));
-        drop(store);
-        cleanup(&root);
-    }
-
-    #[test]
     fn immutable_extent_map_owner_birth_and_payload_are_bound() {
-        use crate::transaction_extent_map::{encode, object_key, verify_epoch};
+        use crate::transaction_extent_map::{encode, object_key};
 
         let path = temp_dir("bound-extent-map-owners");
         let store = make_store(&path);
@@ -7325,34 +7249,6 @@ mod receipt_validation_tests {
             decode(&[(entry(&exact), exact.clone())]).unwrap().1,
             BTreeMap::from([(file, tx - 3)])
         );
-        let legacy = RootCommitRecord {
-            slot: root_slot_for_transaction(tx),
-            transaction_id: tx,
-            generation: tx,
-            next_inode_id: 8,
-            inode_count: 2,
-            superblock_checksum: IntegrityDigest64::ZERO,
-            manifest_checksum: IntegrityDigest64::ZERO,
-            manifest_entry_count: 0,
-            root_authentication: None,
-        };
-        assert!(verify_epoch(&legacy, &exact).is_err());
-        let mut bound = legacy;
-        let mut authentication =
-            root_authentication_record_for_bytes(b"superblock", Some(b"manifest"));
-        authentication.policy_epoch = IMMUTABLE_EXTENT_MAP_POLICY_EPOCH;
-        bound.root_authentication = Some(authentication);
-        let secret = RootAuthenticationKey::demo_key();
-        let bound = sign_root_commit(&bound, secret).unwrap();
-        let bytes = encode_root_commit(&bound);
-        assert_eq!(
-            &bytes[ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2],
-            &IMMUTABLE_EXTENT_MAP_ROOT_VERSION.to_le_bytes()
-        );
-        let bound = decode_quorum_root_candidate(bound.slot, &bytes).unwrap();
-        validate_root_authentication_record(&bound, secret).unwrap();
-        verify_epoch(&bound, &exact).unwrap();
-
         for (owner, birth) in [
             (file, tx + 1),
             (file, 0),
@@ -7371,8 +7267,14 @@ mod receipt_validation_tests {
             .is_err()
         );
         let mut wrong_key = entry(&exact);
-        wrong_key.object_key = keyspace.transaction_extent_map(tx, file);
+        wrong_key.object_key = ObjectKey::from_name("wrong extent-map key");
         assert!(decode(&[(wrong_key, exact.clone())]).is_err());
+        let mut unbound = Vec::new();
+        map.serialize(&mut unbound).unwrap();
+        assert!(decode(&[(entry(&unbound), unbound)]).is_err());
+        let mut wrong_checksum = entry(&exact);
+        wrong_checksum.checksum = IntegrityDigest64::ZERO;
+        assert!(decode(&[(wrong_checksum, exact.clone())]).is_err());
         let mut trailing = exact;
         trailing.push(0);
         assert!(decode(&[(entry(&trailing), trailing)]).is_err());
