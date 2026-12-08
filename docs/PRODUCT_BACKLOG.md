@@ -6826,12 +6826,30 @@ named ext4 check: a wrong member was refused unchanged, `e2fsck` was clean,
 and both fsynced files reopened exactly. There is no on-disk change or claim
 about the failed resize's final outcome or physical power loss.
 
-**Taken — session six, ordinary named-volume fragmented reads.**
-Within one range read, authenticate an immutable payload only once when
-separated logical spans refer to it. Do not retain bytes or skip integrity
-checks across requests. Keep the existing Pool owner, span encoding,
-write acknowledgement and publication paths. Measure the actual Linux ublk
-carrier against the installed predecessor with the same synced history.
+**Avoid repeated payload reads in a fragmented named volume.** `c543c15d9`
+groups overlapping spans within each leaf by exact object key and digest.
+It checks every span's payload length, keeps at most one authenticated
+payload at a time, and drops it before the next request. No format,
+write acknowledgement, or publication change. The
+[`VolumeRanges` model](../proofs/local-root/VolumeRanges.v) checks that
+reordering disjoint spans preserves the mapping and that each referenced
+identity is needed once. All 55 Pool Runtime unit tests passed.
+
+On Linux `7.0.0-44-generic` in KVM, the
+[direct ublk check](../validation/power-cut/README.md#named-ublk-read-a-fragmented-range)
+counted eight reads of the same 64 KiB backing payload on installed
+`3bace35c5` and one on the exact default Nix install from `7a034cb7a`
+(CLI SHA-256 `a68f4d07582a3771cfec26954aa63a6833118291d4dbfa1fa2630ed043154d7f`).
+Both packages recovered the synced range, the discarded block as zeroes,
+and the independent guard after a fresh boot, then exported cleanly. The
+same landed binary passed the named-volume resize/snapshot guest-cut and
+mixed busy export/reopen checks on rerun with a longer host timeout; the
+original runs did not reach their final assertions. First log SHA-256
+`d9d5387b3cc12da28283cf737a14f8d376d49364458ee642a52b91097d34d5df`;
+rerun log SHA-256
+`7c99044e11f82d02924c6f60d62949a5dbef1e34d2a1a3aa598bd58d434c4310`.
+This counts one payload, not every backing I/O, and does not establish a
+throughput gain or OpenZFS-class performance.
 
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one

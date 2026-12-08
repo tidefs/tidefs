@@ -140,6 +140,23 @@ Pool root and its unselected receipt. Verify the prior data, perform a
 new acknowledged write, and check both surfaces after a clean reopen.
 This gate exercises guest interruption; it is not a physical power cut.
 
+## Named ublk: read a fragmented range
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --volume-fragment-reads single
+```
+
+A KVM guest writes and syncs a 64 KiB range to a named ublk volume, then
+alternates small overwrites within it, discards the last 4 KiB, and syncs
+again. It detaches and exports. A fresh guest reads the whole fragmented
+range with direct I/O and checks the synced data, zeroes in the discarded
+block, and a guard in the next leaf. The observer counts only raw member
+reads containing a marker in the original payload during that request.
+Use `--volume-fragment-reads repeated` against a pre-fix package to expect
+eight such reads. Both modes require clean export. The short timing sample
+is diagnostic only; this gate neither counts all I/O nor compares with
+OpenZFS.
+
 ## FUSE-owned Pool: refuse export with a delegated ublk attachment
 
 ```sh
