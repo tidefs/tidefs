@@ -75,12 +75,13 @@ Proof. intro L. unfold publish_block. now apply late_block_refuses. Qed.
    The next block begins with a fresh witness, not saved authorization. *)
 Inductive refusal := RefuseBlock | StopReader.
 Inductive fill_event :=
- | Settled | LookupInterrupted | LookupRejected | ReceiveNotStarted | ReceiveFailed.
+ | Settled | LookupInterrupted | PairAbsent | LookupRejected
+ | ReceiveNotStarted | ReceiveFailed.
 Fixpoint capture_block remaining trace : (refusal + unit)%type :=
  match remaining, trace with
  | 0, _ => inr tt
  | S n, Settled :: tail => capture_block n tail
- | _, (LookupInterrupted | ReceiveNotStarted) :: _ => inl RefuseBlock
+ | _, (LookupInterrupted | PairAbsent | ReceiveNotStarted) :: _ => inl RefuseBlock
  | _, _ => inl StopReader
  end.
 Theorem interrupted_lookup_after_settled_fragment :
@@ -102,6 +103,13 @@ Definition finish_capture remaining trace h live q expected captured :=
 Theorem interrupted_lookup_cannot_publish h live q expected captured :
  finish_capture 2 [LookupInterrupted] h live q expected captured = None /\
  finish_capture 2 [Settled; LookupInterrupted] h live q expected captured = None.
+Proof. auto. Qed.
+
+Theorem checked_pair_absence_refuses_only_this_block h live q expected captured :
+ capture_block 2 [PairAbsent] = inl RefuseBlock /\
+ capture_block 2 [Settled; PairAbsent] = inl RefuseBlock /\
+ finish_capture 2 [PairAbsent] h live q expected captured = None /\
+ finish_capture 2 [Settled; PairAbsent] h live q expected captured = None.
 Proof. auto. Qed.
 
 Theorem receive_not_started_cannot_publish h live q expected captured :

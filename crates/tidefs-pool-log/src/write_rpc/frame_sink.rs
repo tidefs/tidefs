@@ -188,12 +188,19 @@ impl<'a> FrameSink<'a> {
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
                 // Every earlier callback returned only after a verified
                 // receive completed. This lookup is before the next post.
-                let (slot, pair) = match rt.block_on(client.locate_read_pair(self.slot, self.lookup)) {
-                    Ok(pair) => pair,
+                let (slot, pair) = match rt
+                    .block_on(client.locate_read_pair_outcome(self.slot, self.lookup))
+                {
+                    Ok(decision) => decision,
                     Err(e) if interrupted(&e) => return Err(FillError::Unavailable),
                     Err(e) => return Err(FillError::Stop(e)),
                 };
                 self.slot = slot;
+                // A checked absence authorizes no peer post. It says nothing
+                // about the local grant, which still gates every publication.
+                let Some(pair) = pair else {
+                    return Err(FillError::Unavailable);
+                };
                 let received = DemandEndpoint {
                     holder,
                     pair: &pair,

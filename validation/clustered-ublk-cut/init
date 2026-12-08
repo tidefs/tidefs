@@ -130,7 +130,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -425,16 +425,21 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         exec 3<&-
         poweroff -f
     fi
-    if [ "$mode" = read-handoff ] || [ "$mode" = read-issue-cut ]; then
-        consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
-        if [ "$mode" = read-issue-cut ]; then
-            exec 3</dev/ublkb0
-            echo 'CUT-HANDOFF-READY'
-            IFS= read -r action </dev/ttyS0 || fail 'missing opener release command'
-            [ "$action" = CLOSE-OPENER ] || fail 'invalid opener release command'
-            exec 3<&-
+    if [ "$mode" = read-handoff ] || [ "$mode" = read-issue-cut ] || [ "$mode" = read-source-return ]; then
+        if [ "$mode" = read-source-return ]; then
+            [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+            consumer source-returned /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'read after committed source return'; }
         else
-            echo 'CUT-HANDOFF-READY'
+            consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
+            if [ "$mode" = read-issue-cut ]; then
+                exec 3</dev/ublkb0
+                echo 'CUT-HANDOFF-READY'
+                IFS= read -r action </dev/ttyS0 || fail 'missing opener release command'
+                [ "$action" = CLOSE-OPENER ] || fail 'invalid opener release command'
+                exec 3<&-
+            else
+                echo 'CUT-HANDOFF-READY'
+            fi
         fi
         wait "$pid" || { cat /holder.log; fail 'reader did not drain on writer recall'; }
         cat /holder.log

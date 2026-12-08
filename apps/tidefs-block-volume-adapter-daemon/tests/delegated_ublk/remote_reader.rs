@@ -85,16 +85,14 @@ fn direct_consumer() {
     }
     let minority = std::env::var_os("TIDEFS_TEST_MINORITY").is_some();
     let disconnect = std::env::var_os("TIDEFS_TEST_PEER_DISCONNECT").is_some();
-    if disconnect || minority || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
+    if disconnect || minority {
         let expected = fs::read("expected").unwrap();
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
         let cut = if disconnect {
             5
-        } else if minority {
-            3
         } else {
-            2
+            3
         };
         assert_eq!(control(cut).unwrap(), cut);
         b.0.fill(0x55);
@@ -165,11 +163,6 @@ async fn mid_read_sink() {
     run_block_sink(Profile::MidRead).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "two private guests: read after only the source relinquishes its grant"]
-async fn retired_source_sink() {
-    run_block_sink(Profile::Retired).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: read through temporary loss of the voter majority"]
 async fn minority_sink() {
     run_block_sink(Profile::Minority).await
@@ -207,7 +200,6 @@ enum Profile {
     Ordinary,
     FullSlots,
     MidRead,
-    Retired,
     Minority,
     Disconnect,
     Unsent,
@@ -219,7 +211,6 @@ async fn run_block_sink(profile: Profile) {
         profile,
         Profile::Disconnect | Profile::Unsent | Profile::Resume
     );
-    let retire = profile == Profile::Retired;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
@@ -441,7 +432,6 @@ async fn run_block_sink(profile: Profile) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .env_remove("TIDEFS_TEST_RECALL_MID_BLOCK")
-        .env_remove("TIDEFS_TEST_RETIRED_SOURCE")
         .env_remove("TIDEFS_TEST_MINORITY")
         .env_remove("TIDEFS_TEST_PEER_DISCONNECT");
     if peer_failure {
@@ -449,9 +439,6 @@ async fn run_block_sink(profile: Profile) {
     }
     if profile == Profile::Minority {
         command.env("TIDEFS_TEST_MINORITY", "1");
-    }
-    if retire {
-        command.env("TIDEFS_TEST_RETIRED_SOURCE", "1");
     }
     if mid_read {
         command.env("TIDEFS_TEST_RECALL_MID_BLOCK", "1");
@@ -595,10 +582,6 @@ async fn run_block_sink(profile: Profile) {
     }
     if profile == Profile::Minority {
         println!("two kernels: original reader survived quorum loss, filled the cold block after recovery, and returned at {slot}");
-        return;
-    }
-    if retire {
-        println!("two kernels: retired source refused on a cold miss; cached direct read still worked; committed sink return {slot}");
         return;
     }
     if mid_read {

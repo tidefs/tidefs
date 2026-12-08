@@ -154,6 +154,15 @@ without changing the destination, then reads the warm block. After restoring
 the route it verifies the cold block and a hole over RXE on the same
 descriptor. This is a pre-receive refusal, not recovery of a posted receive.
 
+With `--rxe-root` and `--blocks 2`, use `--source-return` to stop the
+source cleanly while the sink is still attached and the other two voters
+retain quorum. On the original `O_DIRECT` descriptor, two cold reads must
+return `EIO` without changing the destination, while a warm data block and
+a warm hole must still read exactly. A new writer then queues, waits for
+the sink to drain and return its grant, and verifies the old data before
+writing and verifying a new block. This checks an orderly source return,
+not recovery of a lost source or an unsettled SEND.
+
 ## Request an orderly writer handoff
 
 ```sh

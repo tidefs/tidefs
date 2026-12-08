@@ -82,11 +82,6 @@ async fn mid_read_source() {
     run_source(Mode::MidRead).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "return the live source's reader grant before a cold device read"]
-async fn retired_source() {
-    run_source(Mode::Retire).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests: pause two owned voters while the frame source remains live"]
 async fn minority_source() {
     run_source(Mode::Minority).await;
@@ -106,7 +101,6 @@ enum Mode {
     Scheduled,
     Block,
     MidRead,
-    Retire,
     Minority,
     Disconnect,
     Unsent,
@@ -117,7 +111,6 @@ async fn run_source(mode: Mode) {
         mode,
         Mode::Block
             | Mode::MidRead
-            | Mode::Retire
             | Mode::Minority
             | Mode::Disconnect
             | Mode::Unsent
@@ -209,7 +202,6 @@ async fn run_source(mode: Mode) {
     let l = TcpListener::bind(ADDR).await.unwrap();
     let mut observed = vec![];
     let mut scheduled = 0;
-    let mut retired = false;
     let mut dropped_demands = None;
     let mut sent_before_failure = 0;
     // Keep the source QP live and idle until B has finished the failed read.
@@ -240,15 +232,6 @@ async fn run_source(mode: Mode) {
             match ctl.read_u8().await.unwrap() {
                 0 => ctl.write_u8(0).await.unwrap(), // Fixture is ready; not a pair or a payload.
                 1 => break,
-                2 if mode == Mode::Retire && !retired => {
-                    assert!(observed.ends_with(&[5, 6]));
-                    let (_, p) = retry(async |id| c.prepare_return(id, &h, o.serial).await).await;
-                    let (_, idx) =
-                        retry(async |id| c.finish_return(id, p.as_ref().unwrap()).await).await;
-                    retired = true;
-                    println!("two kernels: source return committed at {idx}; listener still live");
-                    ctl.write_u8(2).await.unwrap();
-                }
                 3 if mode == Mode::Minority && paused.is_empty() && !restored => {
                     use rustix::process::{kill_process, waitpid, Pid, Signal, WaitOptions};
                     // Linux may probe block 0 when adding the disk, warming
@@ -298,7 +281,6 @@ async fn run_source(mode: Mode) {
             paused.is_empty(),
             "sink dialed the source without a majority"
         );
-        assert!(!retired, "sink contacted a retired source on a new miss");
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
         sock.set_nonblocking(false).unwrap();
@@ -448,16 +430,13 @@ async fn run_source(mode: Mode) {
         println!(
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
-        if !retired && !matches!(mode, Mode::Disconnect | Mode::Unsent) {
+        if !matches!(mode, Mode::Disconnect | Mode::Unsent) {
             assert!(observed.windows(2).any(|w| w[0] > w[1]));
         }
         if matches!(mode, Mode::Disconnect | Mode::Unsent) {
             assert_eq!(unsent.is_some(), mode == Mode::Unsent);
             assert_eq!(dropped_demands, Some(1));
             assert_eq!(observed.len(), sent_before_failure);
-        } else if mode == Mode::Retire {
-            assert!(retired);
-            assert!(!observed.contains(&2));
         } else if mode == Mode::Minority {
             assert!(restored);
             assert_eq!(observed.last(), Some(&2));
@@ -475,14 +454,12 @@ async fn run_source(mode: Mode) {
     else {
         panic!("missing ticket")
     };
-    if !retired {
-        let (_, RecallPoll::Ready(p)) =
-            retry(async |id| c.poll_recall(id, &h, o.serial).await).await
-        else {
-            panic!("source did not drain")
-        };
-        retry(async |id| c.finish_return(id, &p).await).await;
-    }
+    let (_, RecallPoll::Ready(p)) =
+        retry(async |id| c.poll_recall(id, &h, o.serial).await).await
+    else {
+        panic!("source did not drain")
+    };
+    retry(async |id| c.finish_return(id, &p).await).await;
     let o = timeout(Duration::from_secs(20), async {
         loop {
             match retry(async |id| wc.queue_writer(id, &wh, inc(2)).await)

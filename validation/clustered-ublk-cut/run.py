@@ -239,6 +239,7 @@ class Lab:
         self.fragment_cut = False
         self.fragment_before = 0
         self.fragment_demands = set()
+        self.frame_connects = 0
         self.fragment_pairs_dropped = set()
         self.read_probe_flows = {}
         self.read_probe_calls = set()
@@ -285,7 +286,8 @@ class Lab:
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
-                                    'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut')
+                                    'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
+                                    'read-source-return')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -423,6 +425,8 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
+                    if self.opts.source_return and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                        self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
@@ -470,7 +474,7 @@ class Lab:
                             self.traffic[slot, dest] += 1
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if self.opts.issue_cut or self.opts.handoff:
+                            if self.opts.issue_cut or self.opts.handoff or self.opts.source_return:
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -621,7 +625,8 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
-        if opts.leader_cut or opts.rxe_source_kill or opts.reader_host_ram.startswith('fuse-'):
+        if (opts.leader_cut or opts.rxe_source_kill or opts.source_return or
+                opts.reader_host_ram.startswith('fuse-')):
             # Elect with the two voters that do not host the source. Keep
             # a non-source majority for either kernel cut.
             other = next(s for s in votes if s not in (first, source))
@@ -655,9 +660,28 @@ def run(opts, tmp):
             mode = 'read-handoff'
         elif opts.fragment_control_cut:
             mode = 'read-fragment-cut'
+        elif opts.source_return:
+            mode = 'read-source-return'
         elif opts.source_connect_cut:
             mode = 'read-connect-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
+        if opts.source_return:
+            lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-SOURCE-RETURN-ARM'), 60)
+            before = lab.roce.copy()
+            require(before[source, 6] and before[6, source], 'the warm guard did not use cross-kernel RXE')
+            with lab.vm[source].stdin as commands:
+                commands.write(b'STOP-SOURCE\n')
+            lab.wait('source return before the cold miss', lambda: source not in lab.vm, 90, holders=(source,))
+            require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+                    lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
+            connects = lab.frame_connects
+            require(connects, 'no frame connection during warmup')
+            with lab.vm[6].stdin as commands:
+                commands.write(b'READ-AFTER-RETURN\n')
+            lab.wait('two cold refusals and exact warm data on the original direct reader',
+                     lambda: lab.has(6, 'CUT-SOURCE-RETURN-EXACT'), 30)
+            require(lab.roce == before and lab.frame_connects == connects,
+                    'the reader used the retired peer after a checked absence')
         if opts.fragment_control_cut:
             lab.wait('cold reader before its first read', lambda: lab.has(6, 'CUT-FRAGMENT-ARM'), 60)
             lab.fragment_demands.clear()
@@ -931,6 +955,13 @@ def run(opts, tmp):
                     commands.write(b'VERIFY-SUCCESSOR\n')
             lab.wait('distinct successor write and return', lambda: 8 not in lab.vm, 120, holders=(8,))
             check_successor(lab, 8, 'after-issue-cut', opts.blocks)
+        elif opts.source_return:
+            lab.spawn(7, 'handoff')
+            lab.wait('drained sink return after source retirement', lambda: 6 not in lab.vm, 90, holders=(6, 7))
+            require(lab.has(6, 'CUT-SINK-DONE'), 'missing drained sink return')
+            lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
+            require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
+            check_successor(lab, 7, 'handoff', opts.blocks)
         elif opts.handoff:
             lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
@@ -977,6 +1008,9 @@ def run(opts, tmp):
             print('PASS: previously issued grant returned after reply loss; distinct writer verified exact I/O', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
+        elif opts.source_return:
+            print('PASS: retired source refused only cold I/O; sink drained and returned before writer takeover',
+                  flush=True)
         elif opts.source_connect_cut:
             print('PASS: refused source connections left the same Linux reader usable for warm and restored cold I/O',
                   flush=True)
@@ -1021,6 +1055,8 @@ def main():
     parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
     parser.add_argument('--successor-read-probe-cut', action='store_true',
                         help='withhold one voter confirmation round on the distinct successor writer’s first ublk read')
+    parser.add_argument('--source-return', action='store_true',
+                        help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--source-connect-cut', action='store_true',
                         help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
     parser.add_argument('--fragment-control-cut', action='store_true',
@@ -1031,6 +1067,11 @@ def main():
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    require(not opts.source_return or (opts.rxe_root and opts.blocks == 2 and not (
+            opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
+            opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
+            opts.source_connect_cut or opts.writer_leader_cut or opts.minority_write)),
+            '--source-return requires RXE and --blocks 2 without another fault or handoff')
     require(not opts.source_connect_cut or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut)),
@@ -1090,7 +1131,7 @@ def main():
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
-                   7 if opts.handoff or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.handoff or opts.source_return or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, three fully populated members, and staging.

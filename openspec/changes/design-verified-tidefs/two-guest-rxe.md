@@ -123,16 +123,12 @@ physical RNIC memory exhaustion.
 
 ### Return the source while the sink is still reading
 
-With the same bundles and feature flags, run
-`process_trio::two_guest::transfer::retired_source` on A and
-`remote_reader::retired_source_sink` on B. The source keeps its listener
-open after its voluntary return commits. No writer has queued yet. Block 1 still needs a
-frame from A; block 5 is already verified in B’s cache. When B reads block 1,
-the voter confirms that no pair exists. Linux returns `EIO` without changing
-any of the 4,096 destination bytes. On the **same open descriptor**, B then
-reads and verifies block 5 and a sparse block. A accepts no new data
-connection. The writer subsequently waits for B’s return before writing. This checks an orderly
-source return, not source death, timeout fencing, or an RDMA hardware fault.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with `--source-return --blocks 2` and `--rxe-root`. Once the source returns
+through quorum, two cold misses return `EIO` without posting a receive or
+changing the destination. A warm block and a warm hole still read exactly on
+the original descriptor. A new writer takes over only after the sink drains
+and returns its own grant.
 
 ### Disconnect a peer after it accepts a demand
 

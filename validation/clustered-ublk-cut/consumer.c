@@ -158,6 +158,26 @@ static int source_connect_refused(const char *disk) {
     puts("CUT-CONNECT-EXACT");
     return 0;
 }
+static int source_returned(const char *disk) {
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", FIRST);
+    const unsigned char hole[BLOCK] = {0};
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    puts("CUT-SOURCE-RETURN-ARM");
+    if (fflush(stdout)) fail("publish source return marker", FIRST);
+    char command[24];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-RETURN\n"))
+        return 2;
+    refuse_direct_read(fd, FIRST + 1);
+    refuse_direct_read(fd, FIRST + 1);
+    direct_block(fd, FIRST, 0, expected);
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    if (close(fd)) fail("close direct Linux reader", FIRST);
+    puts("CUT-SOURCE-RETURN-EXACT");
+    return 0;
+}
 static void *read_after_election(void *arg) {
     int fd = *(const int *)arg;
     const unsigned char hole[BLOCK] = {0};
@@ -243,6 +263,8 @@ int main(int argc, char **argv) {
         puts("CUT-MINORITY-WRITER-READ-EIO");
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "source-returned"))
+        return source_returned(argv[2]);
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");
