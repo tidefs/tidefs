@@ -6139,6 +6139,20 @@ pages removed that large-frame refusal, but both profiles still left
 The allocator and retry must fund the actual complete batch and its
 publication, not just the largest Data frame or reported free bytes.
 
+The default 128 KiB variant is `787d2d4353e4079f65b0c3bdf92b8390a60ac8d6`,
+VM ref `session3/refill-multirun-default-evidence` and bundle of the same
+name in that directory. With the larger inventory and 48 KiB manifest
+pages, both profiles preserved all initial file lengths on copy two
+(257,294,336 then 258,998,272 bytes). Separate two-pass runs verified exact
+bytes and metadata after owner loss, a synced guard update after writable
+import, and exact read-only reopen. The six-pass attempt stopped on copy
+three: `blob-000` and `blob-001` each stopped at 3,932,160 bytes. In that run
+one write requested 133,602 bytes, with no sibling claim and 40,371 bytes
+of usable credit. Keep this prototype off `master`; use it to test the
+joint retry after a verified shrink, paying the continuation and the next
+publication, not just the first append. Two-pass recovery summary SHA-256:
+`04728714239963daee6acabec05332ff4413298bb763cf8e82b16a6c4a534b20`.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
