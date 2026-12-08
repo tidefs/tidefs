@@ -2174,6 +2174,35 @@ full 99,132-path tree. It does not compare revisions across guests. Retest a
 combined revision once local write, sync, and close fixes are ready. Keep the
 full-tree run gated. Session four owns the installed comparison.
 
+
+The same 5,198-path slice was run three times per backend, alternating
+OpenZFS and TideFS on the same host, with the exact default package from
+`tidefs/tidefs@acec9007`. Each trial used fresh 2 × 1 GiB loop members and
+explicit file and directory `fsync`. Both read passes matched every name,
+mode, link target and all 25,128,021 file bytes after clean reopen. Linux,
+OpenZFS, and the archive and oracle were the same as in the bracket above.
+
+| Phase (seconds) | TideFS, in run order | OpenZFS, in run order |
+| --- | ---: | ---: |
+| Extract | 67.415 / 44.039 / 31.517 | 2.063 / 1.074 / 1.072 |
+| Explicit sync | 6.261 / 6.475 / 6.104 | 1.404 / 0.600 / 0.575 |
+| Extract + sync | 73.675 / 50.514 / 37.621 | 3.467 / 1.674 / 1.647 |
+| First clean export | 3.915 / 4.140 / 2.795 | 0.457 / 0.144 / 0.121 |
+| Reopen | 6.630 / 6.715 / 6.065 | 0.380 / 0.196 / 0.166 |
+| First exact verify | 6.993 / 5.525 / 5.969 | 4.412 / 2.807 / 2.697 |
+| Warm exact verify | 7.480 / 5.573 / 5.266 | 2.390 / 1.721 / 1.718 |
+| Final clean export | 3.770 / 2.843 / 2.691 | 0.316 / 0.146 / 0.117 |
+
+Median extract and sync took 50.51 s versus
+1.674 s (30.2× as long, or
+0.474 versus 14.32 MiB/s).
+The elapsed ranges were 71.4% and 108.7% of the medians,
+above the 5% noise limit. Even the fastest TideFS arm took more than ten
+times as long as the slowest OpenZFS arm. This is a fixed-slice diagnosis,
+not a causal estimate of the raw read change or a full-tree result. Keep
+the full archive gated; the exact package here predates the new raw
+checkpoint selector. CLI SHA-256 `f58ab6a98fee1246c17c973e95f601f39519e44a8d8745bce6db84bd434e7d13`.
+
 On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
 byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE
 owner, before either mapping or descriptor closed. An independently mapped
