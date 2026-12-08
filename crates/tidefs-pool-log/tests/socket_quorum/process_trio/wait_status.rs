@@ -8,7 +8,8 @@ async fn only_the_owner_can_inspect_a_wait_and_inspection_never_activates() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let open = |s, i: usize| {
         (
             trio.client(&roots, &c[i]),
@@ -22,9 +23,9 @@ async fn only_the_owner_can_inspect_a_wait_and_inspection_never_activates() {
             .unwrap(),
         )
     };
-    let (wc, w) = open(scope(), 6);
-    let (rc, r) = open(reader_scope(), 7);
-    let (other, h) = open(second_scope(), 8);
+    let (wc, w) = open(scope_for(&d), 6);
+    let (rc, r) = open(reader_scope_for(&d), 7);
+    let (other, h) = open(second_scope_for(&d), 8);
     let (_, TryGrant::Granted(g)) =
         retry(async |id| rc.try_acquire(id, &r, Access::Read, Nz::MIN).await).await
     else {

@@ -61,6 +61,7 @@ fn reader_scope_for(d: &Domain) -> Scope {
         ..scope_for(d)
     }
 }
+#[cfg(feature = "native-peer-tests")]
 fn second_scope() -> Scope {
     second_scope_for(&domain())
 }
@@ -119,17 +120,9 @@ struct Trio {
     domain: Domain,
 }
 impl Trio {
+    #[cfg(all(target_os = "linux", feature = "native-peer-tests"))]
     fn start(dir: &Path, epoch: u64, ca: &CertificateDer<'static>, creds: &[Cred; 11]) -> Self {
-        Self::start_mode(dir, epoch, ca, creds, false)
-    }
-    fn start_mode(
-        dir: &Path,
-        epoch: u64,
-        ca: &CertificateDer<'static>,
-        creds: &[Cred; 11],
-        split: bool,
-    ) -> Self {
-        Self::start_fixture(dir, epoch, ca, creds, split, None)
+        Self::start_fixture(dir, epoch, ca, creds, false, None)
     }
     fn start_fixture(
         dir: &Path,
