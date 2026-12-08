@@ -2391,7 +2391,10 @@ a 64 MiB image, followed by a whole-QEMU-guest cut and exact recovery of the
 last synced file, guard and snapshot. Nine focused store tests, the mounted
 orphan test, and three ordinary named ublk recovery cases passed. Rocq checked
 staging isolation and the selected-window invariant; the tests check actual
-I/O. The 1% singleton refill check passes, not upstream `generic/015`, the
+I/O. The same integrated CLI then completed 1,024 MiB on the 64 MiB image
+with paced mounted writes. A separate boot after SIGKILL of the whole guest
+verified the last synced file, guard and snapshot, and export succeeded.
+The 1% singleton refill check passes, not upstream `generic/015`, the
 mixed FUSE/ublk stress workload below, or the OpenZFS performance baseline.
 
 The unmerged shared file/named checkpoint candidate `8a8bf18f6` exposed a
@@ -2422,9 +2425,10 @@ and 90 file overwrites on one 16 MiB member, with the live file, source,
 clone, and file snapshot still exact after owner loss and import. At the
 pressure checkpoint the authenticated projection had 2.85 MiB of retained
 records, only about 508 KiB of predecessor-free staging, and no direct
-window above the current tail. Work on moving only the retained records
-that obstruct a useful successor interval. Named-retirement authority and
-mounted reclaim scheduling remain with their current owners.
+window above the current tail. Moving only the obstructing records delayed
+refusal but did not solve it. Session three owns raw commit-group anchor
+retention and unchanged filesystem quota/feature table publication. The
+named-writer scheduler and canonical dataset graph stay with their owners.
 
 A disposable probe on `d4e590f23` saw one idle planning slice and no file
 protection walk complete before the 632-write refusal. At refusal, 479
@@ -2456,6 +2460,14 @@ empty in the clone and after snapshot rollback. The selected inventory had
 4.52 MB of framed records, including a separate, growing history of file
 feature and quota records. This is progress on one leak, not steady-state
 reuse. The throughput and p95 gate above remains open.
+
+A separate fixed-working-set VM run reached 9,421 unpaced block overwrites
+with the scheduler alone, 11,758 with obsolete filesystem descriptors also
+retired, and 14,855 with superseded raw commit-group anchors also retired.
+Each refusal preserved acknowledged bytes and both pins after owner loss.
+Raw reopen uses the current commit-group anchor, not its append history.
+The remaining growth was mostly replacement receipts, payloads and physical
+reclaim rows from unchanged quota and feature tables.
 
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
