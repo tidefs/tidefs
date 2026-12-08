@@ -2272,12 +2272,22 @@ return. The other run stopped before reader attachment: the writer's
 readback returned EIO after its flush. This is not a stable latency baseline,
 grant recovery, packaged acceptance, or physical RNIC coverage.
 
-**Taken — Pool cache delivery:** isolate a transient canonical reader
-control lookup failure before any peer receive is posted. A startup scan
-failed with TLS EOF and retired the read-only ublk device on a diagnostic
-run. Preserve fresh quorum and the exact grant on every attempt. Keep the
-existing refusal and drain behavior after a provider post, and prove that
-the same attachment can read exactly after a transient pre-I/O refusal.
+An interrupted canonical witness lookup, or an interrupted pair lookup
+before the first receive attempt, now fails the current block without
+retiring the attachment. The next request obtains its own fresh witness.
+Invalid results and failures after entering the receive path still stop the
+reader and preserve the existing drain rules. Rocq checked
+`interrupted_lookup_requires_no_receive` and `interrupted_lookup_cannot_publish`.
+The [reader control cut](../validation/clustered-ublk-cut/README.md) closed
+the previous build's managed socket without a status after a verified warm
+read. On the changed build, two runs with working sets of eight and three
+4 KiB blocks returned EIO without payload, then read the same block exactly
+through the same attachment after restoring control. Both refused again
+in minority; neither used RoCEv2 during the control outage or recovery.
+A separate cold RXE cut still refused data, drained the reader, and refused
+a competing writer while the source retained its grant. Some runs on both
+builds failed earlier at writer readback or a cold reader request. This
+change does not resolve those failures or establish an availability rate.
 
 The paired durable-write comparison on release build `afd3a1521` missed
 the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote

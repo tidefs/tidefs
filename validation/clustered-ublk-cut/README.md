@@ -168,6 +168,12 @@ refusal without payload or a committed return. The workload is limited to
 slots. The reported sweep times diagnose this path; they are not a matched
 OpenZFS or RNIC hardware benchmark.
 
+Add `--reader-control-cut` to the warm case to drop only the reader's TCP
+routes to the voters before the final kernel cut. The read must return
+EIO without payload, leaving the same managed socket, process, and Linux
+block device in place. Restoring those routes must allow an exact read of
+the same block through that attachment with no new RoCEv2 traffic.
+
 Use `--issue-cut --blocks 8 --member-mib 192` with `--rxe-root` to lose the
 leader's reply to a queued writer. The test holds a real reader opener until
 the writer queues, then closes it and waits for both reader grants to return.
