@@ -2955,6 +2955,25 @@ not explain the earlier healthy EIO, establish OpenZFS parity, or qualify
 physical RNICs. The write-reply fault does not kill the leader while the
 write is in flight.
 
+The same installed CLI missed the matched OpenZFS gate. Both paths used
+Linux `7.0.0-44-generic`, fresh 64 MiB volumes on three ext4-backed member
+files, and the same 1,024 shuffled 4 KiB direct synchronous writes at queue
+depth one followed by a timed sync and exact readback. TideFS used a real
+ublk device and three TLS loopback voters; OpenZFS used a local three-way
+mirror zvol (userspace 2.2.2, kernel module 2.4.1). All six runs verified
+all 1,024 blocks.
+
+| Trial | TideFS MiB/s | TideFS p95 ms | OpenZFS MiB/s | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.050351 | 103.232 | 1.567890 | 5.043 |
+| 2 | 0.052346 | 106.321 | 1.802938 | 4.209 |
+| 3 | 0.062271 | 81.655 | 2.112825 | 2.884 |
+
+Median throughput was 34.4× lower and median p95 was 24.5× higher on
+TideFS. This is a package baseline, not a comparison of individual patch
+effects. Run log SHA-256
+`41c39020d5d379e6c5946468a9f6e30da719c6f2fa433b3aa43ed3c9b755d92f`.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
