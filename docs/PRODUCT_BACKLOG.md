@@ -719,6 +719,11 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
+**Taken — adaptive storage, opened label identity for export and destroy:**
+check the opened administrative member roster against label assembly before
+writing. Preserve existing selected label copies, mounted close, and
+lifecycle behavior. No scan reuse or named-carrier changes.
+
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
 Pool, topology, and member roster. The import test checks that a Pool or
