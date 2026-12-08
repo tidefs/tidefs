@@ -195,15 +195,15 @@ impl Filesystem for Adapter<'_, '_> {
         if self.handles.get(&fh) != Some(&node) {
             return reply.error(libc::EBADF);
         }
-        match self.barrier() {
+        match self.runtime.block_on(self.queue.sync()) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(e),
+            Err(_) => reply.error(libc::EIO),
         }
     }
     fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
-        match self.barrier() {
+        match self.runtime.block_on(self.queue.sync()) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(e),
+            Err(_) => reply.error(libc::EIO),
         }
     }
 }

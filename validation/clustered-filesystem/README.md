@@ -49,5 +49,15 @@ exercises process restart, not a VM or physical power cut.
 For an enrolled filesystem, invoke `cluster voter` with
 `--filesystem-member PATH --filesystem-member-id ID` instead of a volume.
 Use `--bootstrap-filesystem` on pristine slot 1 only. Resume all other
-starts without that option. This initial service only commits membership
-and election entries; it does not serve holders or mount filesystems.
+starts without that option. With dedicated holder listeners and an enrolled
+writer, `cluster filesystem-mount` serves the canonical FUSE profile for
+lookup, reads and rename to a vacant name. It does not open a local member.
+
+Pass `--mounted` to `voter.py` to run actual FUSE rename with an open file
+descriptor, minority refusal, cold readback and committed grant return. Add
+`--reply-cut retry` to withhold the encrypted rename reply, then use `fsync`
+on a retained descriptor to retry the exact pending request. It must not
+append or republish the already committed rename. `--reply-cut abandon`
+unmounts without resolving it; the replacement holder must still be refused.
+Use a new empty work directory for each run. These controls are only for the
+isolated test namespace, not service configuration.

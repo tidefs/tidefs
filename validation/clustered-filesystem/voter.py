@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exercise installed three-voter admission and cold restart on real members."""
 import argparse
+from contextlib import ExitStack
 import errno
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import runpy
 import socket
 import subprocess as sp
 import time
+from threading import Event
 
+from reply_cut import relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -29,7 +33,11 @@ def main():
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('work', type=lambda path: Path(path).resolve())
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
+    p.add_argument('--reply-cut', choices=('retry', 'abandon'),
+                   help='drop encrypted rename replies; retry exactly or refuse unmount return')
     args = p.parse_args()
+    if args.reply_cut and not args.mounted:
+        p.error('--reply-cut requires --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
             'run only in an isolated network namespace')
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
@@ -39,7 +47,8 @@ def main():
     certs = args.work / 'certs'
     certs.mkdir()
     fixtures = Path(__file__).resolve().parents[1] / 'clustered-ublk-cut' / 'run.py'
-    runpy.run_path(str(fixtures))['certificates'](certs)
+    helpers = runpy.run_path(str(fixtures))
+    helpers['certificates'](certs)
 
     def journal(i):
         return args.work / f'journal-{i}'
@@ -161,6 +170,17 @@ def main():
     if not args.mounted:
         return
 
+    cutting = Event()
+    dropped = Queue()
+    port = 17670 if args.reply_cut else 17660
+    def fail_with(err, action, failure):
+        try:
+            action()
+        except OSError as exc:
+            require(exc.errno == err, f'{failure}: {exc}')
+        else:
+            raise RuntimeError(failure)
+
     def mount_cmd(number):
         target = args.work / f'cluster-mount-{number}'
         state = args.work / f'holder-{number}'
@@ -170,7 +190,7 @@ def main():
                         '--dataset-id', FS, '--root', root, '--holder-id', ('aa' if number == 1 else 'bb') * 16,
                         '--holder-incarnation', '1', '--state-dir', state, '--ca', certificate('ca.der'),
                         '--holder-certificate', certificate(f'w{number}.der'), '--holder-key', certificate(f'w{number}.key'),
-                        '--service-address', *[f'127.0.0.1:{17660 + slot}' for slot in SLOTS],
+                        '--service-address', *[f'127.0.0.1:{port + slot}' for slot in SLOTS],
                         '--service-name', 's1', 's2', 's3', '--service-incarnation', '1', '1', '1',
                         '--service-certificate', *[certificate(f's{slot}.der') for slot in SLOTS]]
 
@@ -191,7 +211,10 @@ def main():
         return target, proc, log
 
     mounted = []
+    stack = ExitStack()
     try:
+        if args.reply_cut:
+            stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         for i in SLOTS:
             start('mounted', i)
@@ -201,7 +224,57 @@ def main():
         with (mount / 'source').open('rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
-            os.rename(mount / 'source', mount / 'destination')
+            def rename():
+                os.rename(mount / 'source', mount / 'destination')
+
+            if args.reply_cut:
+                previous = max(boundary(i)['committed']['index'] for i in SLOTS)
+                cutting.set()
+                fail_with(errno.EIO, rename, 'a dropped rename reply reached FUSE')
+                cutting.clear()
+                # The holder is still pending. Observe neither local bytes
+                # nor a fresh mutation, even though its network is restored.
+                fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(DATA), 0),
+                          'pending holder served an existing FD')
+                fail_with(errno.EIO, lambda: os.rename(mount / 'source', mount / 'other'),
+                          'pending holder admitted different operands')
+                wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
+                         'the dropped rename did not commit exactly one log entry')
+                exchanges = []
+                while True:
+                    try:
+                        exchanges.append(dropped.get_nowait())
+                    except Empty:
+                        break
+                require(any(n > 68 for _, n in exchanges), f'no protected reply discarded: {exchanges}')
+                require(all(fingerprint(seeded[i][1][0]) != seeded[i][1][1] for i in SLOTS),
+                        'committed rename was not published by all members')
+                fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                if args.reply_cut == 'abandon':
+                    opened.close()
+                    sp.run(['umount', mount], timeout=10, check=True)
+                    require(client.wait(timeout=15) != 0 and 'operation would block' in log.read_text(),
+                            f'unresolved mount returned its grant: {log.read_text()}')
+                    require(all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
+                            'unmount started a return while the write outcome was unknown')
+                    target, argv = mount_cmd(2)
+                    refused = lab.run(*argv, check=False)
+                    require(refused.returncode == 1 and not target.is_mount()
+                            and b'filesystem writer is blocked' in refused.stderr,
+                            f'replacement grant was not blocked: {refused.stderr!r}')
+                    # The authority may commit a Busy attempt; that is not
+                    # a return or a mutation of the selected filesystem.
+                    require(all(fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
+                            'replacement attempt rewrote the sealed filesystem')
+                    print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
+                    return
+                os.fsync(opened.fileno())
+                require(all(boundary(i)['committed']['index'] == previous + 1
+                            and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
+                        'exact retry appended or republished the rename')
+                print(f'lost reply {exchanges}: exact mounted retry did not republish', flush=True)
+            else:
+                rename()
             require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / 'destination').stat().st_ino == ino, 'rename changed inode identity')
             require((mount / 'destination').read_bytes() == DATA, 'new clustered name has wrong data')
@@ -243,6 +316,7 @@ def main():
                 client.kill()
                 client.wait(timeout=5)
         stop()
+        stack.close()
     for i in SLOTS:
         member, common = lab.member(i)
         require(fingerprint(member) != seeded[i][1][1], 'committed mutation missing on member')

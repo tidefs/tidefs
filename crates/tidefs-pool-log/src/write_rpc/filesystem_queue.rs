@@ -104,6 +104,19 @@ impl FilesystemQueue<'_> {
                 to: to.to_vec(),
             });
         }
+        self.resolve_pending().await
+    }
+
+    /// Recover only an already selected request. A sync may complete an
+    /// ambiguous earlier rename, but it does not allocate an operation ID.
+    pub async fn sync(&mut self) -> io::Result<()> {
+        if self.pending.is_some() {
+            self.resolve_pending().await?;
+        }
+        self.observe(FilesystemObservation::Barrier, |_| ()).await
+    }
+
+    async fn resolve_pending(&mut self) -> io::Result<()> {
         let p = self.pending.as_ref().unwrap();
         let mut err = denied();
         for id in voter_slots(self.voter)? {
