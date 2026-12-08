@@ -43,7 +43,117 @@ and sync preserve that plan on success, but those operations still take the
 same owner mutex via `lock_selected`. General mutable access withdraws the
 parked plan. Reads that still need the owner can still wait behind a write.
 This does not establish same-session dispatch concurrency. Plan invalidation and
-lease lifetimes belong in the next FUSE source pass.
+lease lifetimes remain open for the cache and maintenance passes.
+
+## Local ublk: queue depth is not backend concurrency
+
+Source pass at `9bb266863`. The [standalone named attach](../../apps/tidefsctl/src/commands/block.rs)
+supplies `PoolVolumeBackend::open_shared`; the [mounted attach](../../apps/tidefs-posix-filesystem-adapter-daemon/src/live_owner.rs)
+supplies `open_mounted`. Both pass `false` for the optional backing-file
+io_uring dispatcher. They still use io_uring to communicate with Linux ublk.
+Neither the backing-file dispatcher nor the acceptance harness is evidence
+about parallelism in these named Pool paths.
+
+1. **Fetch, execute, return.** The [live queue loop](../../apps/tidefs-block-volume-adapter-daemon/src/ublk_control_open/data_queue_io_loop.rs)
+   posts a FETCH per `(queue, tag)`. It collects ready CQEs and walks the
+   resulting vector in order using one mutable backend. Each iteration reads
+   the descriptor, copies a write payload from the tag's kernel buffer (or
+   returns read data to it), waits for `process_one_with_buffers`, then
+   submits COMMIT_AND_FETCH for that tag. It does not hand storage work to a
+   pool of workers. In the [Linux 7.0 ublk contract](https://docs.kernel.org/7.0/block/ublk.html#traditional-per-i-o-commands),
+   that command returns the old result and arms the tag for another request;
+   its successful CQE can deliver the *next* request. A tag denotes a buffer
+   slot, not a persistent mutation ID. A bounded worker design can return
+   the result to the task that owns the kernel commands; it need not transfer
+   command ownership to each storage worker. Do not equate ring capacity, fetched
+   tags, or configured queues with backend operations executing in parallel.
+2. **Plain write, overlap, discard.** The [worker](../../apps/tidefs-block-volume-adapter-daemon/src/ublk_control_open/data_queue_worker.rs)
+   projects the descriptor to a volume range. Under the owner, [`PoolVolume::edit_block_range`](../../crates/tidefs-pool-runtime/src/lib.rs)
+   can read and authenticate the committed map/leaf for a cold range before
+   charging capacity and applying its dirty edits in memory. An overlapping
+   edit uses the already-dirty leaf; the serial loop orders all edits, not just
+   overlaps. Whole-request admission precedes the visible edit. Discard and
+   write-zeroes reach the same range-edit mechanism through `zero_blocks`;
+   their completion is not a selecting receipt or proof of physical reuse.
+   The plain-write path likewise does not guarantee durable success. Separate
+   the logical conflict (overlapping blocks, lifetime/geometry) from leaf
+   merging and capacity accounting; two disjoint edits to one leaf need to
+   merge without a lost update, not necessarily queue behind each other's I/O.
+3. **FLUSH and FUA.** `dispatch_flush` validates an empty barrier descriptor.
+   On a successful FUA WRITE, the worker calls `flush_barrier` before making
+   the write completion ready; a recognized empty FUA write goes straight
+   to the barrier. WRITE and FLUSH take separate owner guards, but the live
+   loop cannot admit another tag on that backend between the calls. FLUSH
+   publishes the dirty volume state, not just one FUA range. Under the
+   [Linux block cache contract](https://docs.kernel.org/6.17/block/writeback_cache_control.html),
+   a preflush covers earlier completed writes, while FUA must make its own
+   write durable before completion. A concurrent backend needs an explicit
+   finite frontier for those obligations; compare against the kernel's
+   ordering, not CQE arrival order or numeric tag order. Neither promise
+   requires an independent read to wait for the barrier.
+4. **Clean stop, forced removal, and loss are different.** The mounted
+   owner reserves one active export per volume name; different volumes can
+   have separate loops, but take the same mounted Pool mutex. Stop closes
+   admission for new exports, sets shutdown flags, and waits on a condition
+   variable that releases the export-state mutex while waiting. The storage
+   loop observes the flag at a loop boundary; a synchronous call already in
+   progress does not become cancellable. The drain deadline does not bound
+   time inside that call or the final backend flush. The writable clean-close
+   report requires completed teardown and final flush; the mounted route
+   drops the backend pin before notifying waiters. Numeric `block detach`
+   instead issues guarded `DEL_DEV` after refusing delegated slots; do not
+   count it as a serving-owner flush or as proof of clean export.
+5. **Same-boot reconnect is not cold recovery.** The ordinary profile asks
+   for `USER_RECOVERY_REISSUE`. The named reconnect path checks the recorded
+   disk incarnation, kernel quiescence and geometry before ending user
+   recovery. Linux can reissue a request that had reached the former server;
+   a mutation may have succeeded before its reply was lost. Persistent
+   Pool recovery still selects an authenticated checkpoint under import
+   authority; it cannot be inferred from tag reuse or that kernel state.
+   What needs verification before parallel dispatch is replay of an
+   uncertain range edit versus a later overlapping durable edit and an
+   intervening barrier. Do not treat safe duplicate application of a lone
+   identical overwrite as a proof of that ordering.
+
+The obvious scheduling gaps are the single inline dispatch lane and a shared
+owner that encloses cold range lookup and synchronous publication. A second
+queue or a per-volume interval tree alone does not remove either wait. Verify a
+held barrier on volume A against cold read and admission on volume B and on a
+disjoint range of A. Separately verify same-range overlap, FLUSH/FUA frontiers,
+tags closed with work in flight, and exact recovery before and after the
+selecting receipt, including lost completion and a reissued request. Measure
+queue wait, owner wait, barrier wait, and any forced error separately. Existing
+[named-volume recovery evidence](../PRODUCT_BACKLOG.md#local-block-volume-and-shared-transaction-owner)
+does not establish these concurrency claims. The later
+[owner-loss regression](../../validation/power-cut/README.md) at `f12ec3742`
+shows pending work failing on live FUSE and ublk descriptors, with acknowledged
+data retained. That covers fail-in-place, not transparent reissue of a
+possibly applied mutation. No new carrier test was run for this source pass.
+
+## Local FUSE: adapter lock nesting
+
+At the same pin, [`FuseVfsAdapter`](../../apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs)
+holds an adapter engine mutex across ordinary cold `read` and actual engine
+`write` calls. Even a read that can bypass the Pool owner with a parked plan
+still enters the engine from inside that adapter guard. The default FUSE
+session dispatch remains inline. These are separate serialization points;
+neither is the cross-dataset Pool owner.
+
+| Route | Observed acquisition order and blocking work |
+| --- | --- |
+| Write and append | `dispatch_write_with_request_flags` takes the write-cache reconciliation stripe for the inode and enters the engine under its mutex. The local VFS takes the owner for the mutation. Append keeps EOF selection and write together; ordinary nonappend now goes through `root_file_change`, still under the owner. The adapter stripe is whole-inode (256 stripes, modulo inode number): it also serializes unrelated inodes that collide. It is not a byte-range lock. |
+| File FLUSH and fsync | `dispatch_flush` and `dispatch_fsync_file_handle` enter the engine with the reconciliation stripe held. File fsync retries its final engine `try_lock` while holding the stripe; the retry supplies neither fairness nor a bound on storage work after acquisition. A dirty local inode can hold the owner over intent and member synchronization. The VFS's later `wait_for_sync_guarantee` is outside the owner, but still inside the FUSE call's adapter engine guard. |
+| Directory and mount sync | `dispatch_fsyncdir` takes the directory stripe. `dispatch_syncfs`, when called, takes **all 256 stripes** before collecting writeback state and later calling `engine.syncfs`. This is a mount-wide cache-ordering stop, distinct from Pool publication. The existence of the method is not evidence that every host kernel's `syncfs` reaches it. |
+| Copy and rename | FUSE copies resolve the handle table first, then hold the engine mutex over `copy_file_range`; the local VFS takes the owner in separate scopes for intent, range selection, and data changes. FUSE drops the engine before post-copy dirty-mirror reconciliation. Rename holds the engine across preflight and dispatch; the local VFS separately borrows the owner for namespace mutation and its mounted acknowledgement, which can publish. Replacing the enclosing engine mutex without an equivalent lifetime/atomicity rule for those gaps is not justified by this trace. |
+
+This establishes `stripe → adapter engine → Pool owner` on the listed
+ordinary write/sync routes, not a complete lock-order graph. The optional
+block-backed adapter branch also takes `block_volume → engine` during dirty
+copy-out in file fsync, but that adapter setting is not the mounted named-ublk
+export. Before changing either layer, trace the reverse edges through admin,
+cache notification, reclamation and disconnect. Preserve stale handle and
+cache-generation checks, atomic append, cross-directory rename and overlapping
+copy semantics. A source-order edge alone is not evidence of a lock cycle.
 
 ## Boundary to test, not a decision to implement
 
@@ -130,18 +240,18 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Next: local ublk queue/tag lifetime and FUSE engine-lock nesting.** Start at
-[`storage_backend.rs`](../../apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs)
-and trace backwards to the Linux queue loop and forward through `PoolVolume`.
-Include plain write, overlapping write, FUA, FLUSH, discard, detach, and owner
-loss. In parallel within the source pass, finish the corresponding FUSE
-read/write/append/flush/copy and namespace paths. Record every guard held when
-waiting for a queue, worker, member, or another guard. No new carrier run is
-needed to inventory these paths.
+**Next: clustered POSIX runtime and authority.** Start from the mounted
+adapter and follow a real read, write, rename, and advisory `setlk` into
+cluster routing. Identify which operations reach a writer grant, which check
+its epoch at application/receipt time, and which might wait on a network or
+revocation while still holding an adapter lock. Keep orphan cleanup, parked
+read pin lifetime, and native local entry paths open for the later cache,
+maintenance, and native passes. No new carrier run is needed to inventory
+these paths.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |
-| Local FUSE and named ublk | First pass recorded above | Finish ingress, engine and owner lock nesting, queue order, durability and cancellation. Cover root/child and independent mounted volumes, plus native local entry paths separately. |
+| Local FUSE and named ublk | Dispatch and main lock paths traced at `9bb266863` | Validate range/frontier and reissue ordering before parallelizing. Close reverse admin/cache edges and parked-plan pin lifetime in later passes. Trace native local entry paths separately. |
 | Clustered POSIX | Not traced | Find actual dispatch for advisory locks versus ordinary reads/writes; map vnode/inode authority, revocation, retries, and actual supported carriers. |
 | Canonical clustered block and native | Not traced | Trace per-range handoff to placement, voter logging, fresh-majority reads, membership change, old-writer fences, lost replies, and recovery. Separate real carrier evidence from models. |
 | Caches, allocator, and members | Not traced | Inventory cache guards and invalidation, allocator/shard lock scopes, pin/unpin, placement I/O queues and per-member serialization. Trace saturation, ENOSPC and stalled devices. |
