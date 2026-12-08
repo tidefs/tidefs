@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! ## Authority Classification (per docs/cache-authority-model.md)
 //!
-//! This is a **Derived** daemon-local whole-file LRU over authoritative
+//! This is a **Derived** daemon-local whole-file cache over authoritative
 //! filesystem content. It remains a separate dispatch path from
 //! `tidefs-cache-core::PageCache`; removing the local filesystem's former
 //! whole-file cache does not implicitly route adapter reads through cache-core.
@@ -20,14 +20,14 @@ use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 /// 25 GB and risk OOM.
 pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// Bounded non-authoritative LRU read cache keyed by inode ID.
+/// Bounded non-authoritative second-chance read cache keyed by inode ID.
 ///
 /// The cache stores complete file contents for recently read inodes.
 /// Writes, truncates, and other content-modifying operations invalidate
 /// the corresponding cache entries via `invalidate`.
 ///
 /// The cache enforces a byte-size limit (`max_bytes`) on total cached data,
-/// evicting LRU entries when necessary.  An individual entry larger than the
+/// evicting older entries that have not been reused. An entry larger than the
 /// byte limit is not cached at all — it would displace all other entries.
 ///
 /// The cache is non-authoritative: the backing filesystem is the source of
@@ -54,6 +54,7 @@ impl fmt::Debug for ReadCacheBudget {
 struct ReadCacheEntry {
     bytes: Box<[u8]>,
     generation: u64,
+    referenced: bool,
 }
 
 impl ReadCache {
@@ -109,16 +110,12 @@ impl ReadCache {
     }
 
     /// Look up cached data for `ino`. Returns `None` on miss.
-    /// On hit, promotes the entry to the back of the LRU queue.
+    /// On hit, gives the entry a second chance at eviction.
     #[allow(dead_code)]
     pub fn get(&mut self, ino: u64) -> Option<&[u8]> {
-        if self.data.contains_key(&ino) {
-            self.order.retain(|&i| i != ino);
-            self.order.push_back(ino);
-            self.data.get(&ino).map(|entry| entry.bytes.as_ref())
-        } else {
-            None
-        }
+        let entry = self.data.get_mut(&ino)?;
+        entry.referenced = true;
+        Some(entry.bytes.as_ref())
     }
 
     /// Look up a byte range from the cache. Returns the sub-slice on full
@@ -128,19 +125,21 @@ impl ReadCache {
     /// file contents known at the last fill, and `get_range` serves only
     /// when the requested range is fully contained in the cached data.
     pub fn get_range(
-        &self,
+        &mut self,
         ino: u64,
         offset: u64,
         size: u32,
         minimum_generation: u64,
     ) -> Option<Vec<u8>> {
-        let entry = self.data.get(&ino)?;
+        let entry = self.data.get_mut(&ino)?;
         if entry.generation < minimum_generation {
             return None;
         }
         let start = usize::try_from(offset).ok()?;
         let end = start.checked_add(size as usize)?;
-        entry.bytes.get(start..end).map(<[u8]>::to_vec)
+        let bytes = entry.bytes.get(start..end)?;
+        entry.referenced |= !bytes.is_empty();
+        Some(bytes.to_vec())
     }
 
     /// Insert `data` for `ino` into the cache.  Enforces both entry-count
@@ -150,7 +149,7 @@ impl ReadCache {
     /// would force all other entries out, rendering the cache useless for
     /// normal-sized files.
     ///
-    /// Otherwise, LRU entries are evicted until both the entry-count bound
+    /// Otherwise, entries are evicted until both the entry-count bound
     /// and `max_bytes` are satisfied.
     pub fn insert(&mut self, ino: u64, data: impl AsRef<[u8]>, generation: u64) {
         let data = data.as_ref();
@@ -162,8 +161,7 @@ impl ReadCache {
             self.order.retain(|&i| i != ino);
         }
         while self.data.len() >= self.bound || self.current_bytes > self.max_bytes - entry_len {
-            let evicted = self.order.pop_front().expect("occupied cache has an eviction candidate");
-            self.remove(evicted);
+            self.evict();
         }
         // A pool-full miss never evicts another dataset's bytes. Do not copy
         // the reply into cache memory until the space has been charged.
@@ -181,10 +179,27 @@ impl ReadCache {
             ReadCacheEntry {
                 bytes: data.into(),
                 generation,
+                referenced: false,
             },
         );
         self.current_bytes += entry_len;
         self.order.push_back(ino);
+    }
+
+    fn evict(&mut self) {
+        // Hits only set a bit. The eviction path examines at most one full
+        // revolution, without allocating or moving the retained payloads.
+        for _ in 0..self.order.len() {
+            let oldest = self.order.pop_front().expect("occupied cache has a victim");
+            let entry = self.data.get_mut(&oldest).expect("queue tracks resident entries");
+            if !std::mem::take(&mut entry.referenced) {
+                self.remove(oldest);
+                return;
+            }
+            self.order.push_back(oldest);
+        }
+        let oldest = self.order.pop_front().expect("occupied cache has a victim");
+        self.remove(oldest);
     }
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
@@ -285,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn evicts_lru_on_entry_capacity() {
+    fn evicts_unreferenced_entry_at_capacity() {
         let mut cache = ReadCache::new(2);
         cache.insert(1, b"a".to_vec(), 0);
         cache.insert(2, b"b".to_vec(), 0);
@@ -338,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn lru_order_respected_under_churn() {
+    fn second_chance_preserves_reused_entries_during_churn() {
         let mut cache = ReadCache::new(3);
         cache.insert(1, b"1".to_vec(), 0);
         cache.insert(2, b"2".to_vec(), 0);
@@ -353,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_limit_evicts_lru_entries() {
+    fn byte_limit_evicts_oldest_unreferenced_entry() {
         let mut cache = ReadCache::with_byte_limit(10, 30);
         cache.insert(1, vec![0u8; 10], 0);
         cache.insert(2, vec![0u8; 10], 0);
@@ -445,6 +460,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_current_nonempty_range_hit_earns_a_second_chance() {
+        let mut cache = ReadCache::with_byte_limit(3, 8);
+        cache.insert(1, b"even", 4);
+        cache.insert(2, b"odd!", 4);
+        assert_eq!(cache.get_range(1, 0, 4, 5), None);
+        assert_eq!(cache.get_range(1, 3, 2, 4), None);
+        assert_eq!(cache.get_range(1, 4, 0, 4), Some(vec![]));
+        assert_eq!(cache.get_range(2, 1, 3, 4), Some(b"dd!".to_vec()));
+        cache.insert(3, b"next", 4);
+        assert_eq!(cache.get_range(1, 0, 4, 4), None);
+        cache.insert(4, b"last", 4);
+        assert_eq!(cache.get_range(2, 0, 4, 4), None);
+        assert_eq!(cache.used_bytes(), 8);
+    }
+
+    #[test]
+    fn all_referenced_entries_still_make_space() {
+        let mut cache = ReadCache::new(2);
+        cache.insert(1, b"first", 0);
+        cache.insert(2, b"second", 0);
+        assert!(cache.get_range(1, 0, 5, 0).is_some());
+        assert!(cache.get_range(2, 0, 6, 0).is_some());
+        cache.insert(3, b"third", 0);
+        assert!(cache.get_range(1, 0, 5, 0).is_none());
+        assert_eq!(cache.used_bytes(), 11);
+    }
+
+    #[test]
     fn get_range_partial_coverage_returns_none() {
         let mut cache = ReadCache::new(4);
         cache.insert(1, b"short".to_vec(), 0);
@@ -469,7 +512,7 @@ mod tests {
 
     #[test]
     fn get_range_miss_returns_none() {
-        let cache = ReadCache::new(4);
+        let mut cache = ReadCache::new(4);
         assert_eq!(cache.get_range(99, 0, 5, 0), None);
     }
 
