@@ -615,6 +615,12 @@ held. After killing the held owner, both Pools reopened with their exact
 committed bytes. This tests local FUSE, not a clustered mount or a
 node-wide limit.
 
+**Taken — local mounted node worker admission (snajpagent):** close the
+measured cross-process admission gap for local FUSE owners enrolled in the
+same host policy. Verify inline fallback and worker slot return on join
+and owner loss. Keep defaults, Pool publication, and clustered imports
+unchanged.
+
 The [shared node budget design](design/local-fuse-concurrency.md#shared-node-worker-budget)
 keeps one host policy across participating owners. First test contention,
 inline fallback and slot recovery through the two-owner local FUSE
