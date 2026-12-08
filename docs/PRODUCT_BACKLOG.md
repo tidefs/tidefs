@@ -286,6 +286,23 @@ export and reopen. Eight focused persistence tests passed. Installed CLI
 SHA-256 `599f61bdd37128a4a453a01955acb0cfb082ada3ef329f98a40f0fad4af81c35`.
 The full unpack remains gated at ten minutes.
 
+**Not shipped — borrowing the complete single-chunk writeback patch.**
+Candidate `f4f900d2` encoded an already-accepted offset-zero patch directly
+for an empty chunked predecessor. It kept the strict predecessor check,
+placement and receipt generation, member barrier, and readback. The model
+proved the same bytes and hole decision under those assumptions. Six
+focused tests passed, including refusal of a receiptless predecessor.
+
+On the 16,384-file archive slice, extraction through all file and directory
+fsyncs took 112.40 s on `1a394485` versus 81.87 s on the candidate, then
+77.18 s on the candidate versus 70.40 s on the baseline. All four runs
+recovered 17,314 paths, five symlink targets and 88,510,127 file bytes on
+both fresh-mount passes after immediate owner kill and a third after clean
+export and reopen. The timing advantage did not repeat with the order
+reversed. Keep the existing serial close path; this result does not cover
+session three's separate work on avoiding old payload reads for fully
+covered, previously allocated chunks.
+
 **Deferred — dense small-file content:** do not enable the legacy inline
 encoding for normal mounted writes. It removes one chunk and receipt on the
 first close of a dense file (11,163 of 16,384 files in the slice), but extending
