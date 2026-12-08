@@ -1059,11 +1059,6 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — bounded trim-reservation diagnostic (snajpagent):** test whether
-ordinary single-member FUSE can keep appending in the selected window
-while a held trim candidate excludes checkpoint reuse. No discard, format,
-or checkpoint geometry changes; mixed checkpoint remains with session three.
-
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
@@ -1112,6 +1107,23 @@ checkpoint can stage records or metadata there or select the range for
 appends. An off-owner discard needs a bounded reservation tied to the exact
 member and selected epoch that excludes the range from those paths until
 completion. Do not retain or replay unreserved requests after owner loss.
+
+A separate diagnostic (`tidefs/tidefs@5ab0d60a9`) held one aligned gap
+outside the selected append window and deferred raw checkpoints for that
+member while the hold was active. In three disposable 96 MiB FUSE runs,
+44 to 64 further 1 MiB overwrites synced after the hold appeared while the
+held bytes stayed unchanged and a checkpoint attempt was deferred. Releasing
+the hold let later checkpoints select new windows. Killing the owner while
+it held the range preserved the old selected epoch and the last synced file,
+guard, and snapshot. One writable reopen then synced 48 more overwrites and
+verified those bytes and the retained snapshot after a second owner kill.
+
+This tested an in-process hold, not a discard syscall. Blocking a whole
+checkpoint is not a production trim policy: if the append window fills
+before discard settles, foreground writes can run out of space. A production
+reservation must protect the exact interval without unnecessarily blocking
+checkpoint progress, and prevent a replacement owner from reusing it while
+any previously issued discard can still reach the device.
 
 On the exact default package at `tidefs/tidefs@8568c8f2` on Linux
 `7.0.0-44-generic`, a separate shutdown check did not reproduce the
