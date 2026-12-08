@@ -1537,6 +1537,11 @@ charge left a second reader uncached, and that only exact committed return
 let a later grant acquire it. The runtime remains on the candidate branch:
 this is not competitive performance evidence or a live-resize mode.
 
+**Taken — Pool cache delivery, peer RAM contention:** exercise the ordered
+RAM candidate with two managed ublk readers on distinct Linux guests and a
+voter election while both are attached. Use separate configured RXE source
+routes; do not change production routing, quorum apply, or the inline cutover.
+
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
 host reservation before releasing that pin and requesting committed return.
