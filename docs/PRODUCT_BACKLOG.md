@@ -434,11 +434,20 @@ vs. 2.45 s. The runs varied too much to claim a speedup. This does not
 establish foreground progress during repair. The separate writer-first
 stall during idle reclaim planning is tracked under locking and concurrency.
 
-**Taken — mounted evacuation workers (snajpagent):** move bounded exact
-receipt-inventory reads for `device remove` onto a separate relocation
-lane. Preserve ordered authority selection, resume and topology publication.
-This does not claim named-volume retirement, erasure read admission, or a
-standalone rebake command.
+**Mounted evacuation workers are not merged.** The two-worker candidate
+read bounded receipt inventories during live `device remove`. Across five
+alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
+worker medians were 5.08 and 5.24 s. Both builds reopened on the survivor
+with all 5 MiB intact and a clean retained snapshot. The timings do not
+establish a performance benefit.
+
+An owner cut during inventory left the removal intent on both original
+members. Both builds then refused ordinary `pool mount`: the read-only
+`access.readonly` preflight rejects pending removal before the writable
+owner can resume it. The before/after removal marker payloads matched on
+both members. Qualify normal remount and survivor recovery, without
+allowing a read-only mount to mutate storage, before delivering workers.
+This does not cover named-volume retirement or standalone rebake.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
