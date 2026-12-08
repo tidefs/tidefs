@@ -82,10 +82,10 @@ async fn serve_generation(epoch: u64) {
     }
     let raft = TcpListener::bind(addr(id, RAFT)).await.unwrap();
     let data = TcpListener::bind(addr(id, SERVICE)).await.unwrap();
-    let services = fixture_services(id, epoch, raft.local_addr().unwrap(), &mut f);
+    let services = fixture_services(&domain(), id, epoch, raft.local_addr().unwrap(), &mut f);
     assert_eq!(f.read(&mut [0]).unwrap(), 0);
     println!("S9-VOTER-LISTEN {id}");
-    serve_fixture(id, epoch, services, raft, data, None).await;
+    serve_fixture(id, epoch, services, raft, data, None, None).await;
 }
 #[path = "four_guest/client.rs"]
 mod client;

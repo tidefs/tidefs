@@ -42,7 +42,9 @@ fn domain() -> Domain {
     Domain::empty_volume([41; 16], [42; 16])
 }
 fn scope() -> Scope {
-    let d = domain();
+    scope_for(&domain())
+}
+fn scope_for(d: &Domain) -> Scope {
     Scope {
         pool: d.pool,
         dataset: d.dataset,
@@ -108,6 +110,7 @@ struct Trio {
     workers: [Worker; 3],
     service: [Peer; 3],
     recall: Option<[SocketAddr; 3]>,
+    domain: Domain,
 }
 impl Trio {
     fn start(dir: &Path, epoch: u64, ca: &CertificateDer<'static>, creds: &[Cred; 11]) -> Self {
@@ -120,6 +123,16 @@ impl Trio {
         creds: &[Cred; 11],
         split: bool,
     ) -> Self {
+        Self::start_fixture(dir, epoch, ca, creds, split, None)
+    }
+    fn start_fixture(
+        dir: &Path,
+        epoch: u64,
+        ca: &CertificateDer<'static>,
+        creds: &[Cred; 11],
+        split: bool,
+        canonical: Option<&Domain>,
+    ) -> Self {
         Self::launch(
             dir,
             epoch,
@@ -128,6 +141,7 @@ impl Trio {
             std::array::from_fn(|i| &creds[6 + i].cert),
             split,
             ["127.0.0.1:0".parse().unwrap(); 3],
+            canonical,
         )
     }
     fn launch(
@@ -138,11 +152,15 @@ impl Trio {
         holders: [&CertificateDer<'static>; 3],
         split: bool,
         data: [SocketAddr; 3],
+        canonical: Option<&Domain>,
     ) -> Self {
         let mut workers: [Worker; 3] = std::array::from_fn(|i| {
             let path = dir.join(format!("slot-{}", i + 1));
             if epoch == 1 {
-                fs::create_dir(&path).unwrap()
+                fs::create_dir(&path).unwrap();
+                if canonical.is_some() {
+                    canonical::copy_member(&dir.join("seed"), &path.join("member"));
+                }
             }
             Worker(Some(
                 Command::new(std::env::current_exe().unwrap())
@@ -185,8 +203,10 @@ impl Trio {
             }
         });
         let service = std::array::from_fn(|i| peer(bound[i].1, epoch, creds[3 + i].cert.clone()));
+        let binding = serde_json::to_vec(&canonical).unwrap();
         for (i, w) in workers.iter_mut().enumerate() {
             let stdin = w.0.as_mut().unwrap().stdin.as_mut().unwrap();
+            put(stdin, &binding);
             put(stdin, ca);
             for (j, (addr, _, _)) in bound.iter().enumerate() {
                 put(stdin, addr.to_string().as_bytes());
@@ -204,11 +224,12 @@ impl Trio {
             workers,
             service,
             recall: split.then(|| bound.map(|(_, _, r)| r.unwrap())),
+            domain: canonical.cloned().unwrap_or_else(domain),
         }
     }
     fn client(&self, roots: &RootCertStore, me: &Cred) -> Client {
         let client = Client::new(
-            domain(),
+            self.domain.clone(),
             self.service.clone(),
             roots.clone(),
             vec![me.cert.clone()],
@@ -281,20 +302,31 @@ async fn run_voter(id: usize, epoch: u64) {
     }
     fs::write("ports.tmp", ports).unwrap();
     fs::rename("ports.tmp", format!("ports-{epoch}")).unwrap();
-    let services = fixture_services(
-        id,
-        epoch,
-        net_sock.local_addr().unwrap(),
-        &mut std::io::stdin().lock(),
-    );
+    let (canonical, services) = {
+        let mut input = std::io::stdin().lock();
+        let canonical: Option<Domain> = serde_json::from_slice(&get(&mut input)).unwrap();
+        let d = canonical.clone().unwrap_or_else(domain);
+        let services = fixture_services(&d, id, epoch, net_sock.local_addr().unwrap(), &mut input);
+        (canonical, services)
+    };
     // Parent holds the pipe until death. No test RPC to inspect/manipulate Raft.
     std::thread::spawn(|| {
         let _ = std::io::stdin().read(&mut [0]);
         std::process::exit(81)
     });
-    serve_fixture(id, epoch, services, net_sock, data_sock, recall_sock).await;
+    serve_fixture(
+        id,
+        epoch,
+        services,
+        net_sock,
+        data_sock,
+        recall_sock,
+        canonical,
+    )
+    .await;
 }
 fn fixture_services(
+    d: &Domain,
     id: usize,
     epoch: u64,
     addr: SocketAddr,
@@ -312,8 +344,9 @@ fn fixture_services(
     assert_eq!(roster[id - 1].addr, addr);
     let local = roster[id - 1].leaf.clone();
     let key = PrivatePkcs8KeyDer::from(get(input)).into();
+    let writer = scope_for(d);
     let svc = Server::new(
-        domain(),
+        d.clone(),
         id as u64,
         inc(epoch),
         roots.clone(),
@@ -324,28 +357,34 @@ fn fixture_services(
     .with_enrollment(vec![
         Enrollment {
             holder: EnrolledHolder {
-                scope: scope(),
+                scope: writer,
                 leaf: get(input).into(),
             },
             maximum: Access::Write,
         },
         Enrollment {
             holder: EnrolledHolder {
-                scope: reader_scope(),
+                scope: Scope {
+                    holder: [44; 16],
+                    ..writer
+                },
                 leaf: get(input).into(),
             },
             maximum: Access::Read,
         },
         Enrollment {
             holder: EnrolledHolder {
-                scope: second_scope(),
+                scope: Scope {
+                    holder: [45; 16],
+                    ..writer
+                },
                 leaf: get(input).into(),
             },
             maximum: Access::Write,
         },
     ])
     .unwrap();
-    let net = VoterNet::new(domain(), id as u64, roster, roots, vec![local], key).unwrap();
+    let net = VoterNet::new(d.clone(), id as u64, roster, roots, vec![local], key).unwrap();
     (net, svc)
 }
 async fn serve_fixture(
@@ -355,9 +394,21 @@ async fn serve_fixture(
     net_sock: TcpListener,
     data_sock: TcpListener,
     recall_sock: Option<TcpListener>,
+    canonical: Option<Domain>,
 ) {
     let path = Path::new("./store");
-    let v = if epoch == 1 {
+    let v = if let Some(d) = canonical {
+        Voter::open_canonical(
+            path,
+            d,
+            id as u64,
+            net.clone(),
+            canonical::owner(Path::new("."), Path::new("member")),
+            "vol".to_owned(),
+            epoch == 1,
+        )
+        .await
+    } else if epoch == 1 {
         Voter::create(path, domain(), id as u64, net.clone()).await
     } else {
         Voter::reopen(path, domain(), id as u64, net.clone()).await
@@ -385,12 +436,12 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(temp.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(temp.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(temp.path(), 1, &ca, &c, false, Some(&d));
     let client = trio.client(&roots, &c[6]);
-    let d = domain();
     let h = Holder::start(
         temp.path(),
-        scope(),
+        scope_for(&d),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
@@ -398,8 +449,8 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     .unwrap();
     use reader_process::retry;
     let (_, offer) = trio.writer(&client, &h).await;
-    let data = b"span both chunks";
-    let at = tidefs_canonical_frame::MAX_PAYLOAD as u64 - 3;
+    let data = &holder_process::expected_block();
+    let at = holder_process::BLOCK * 4096;
     let mut w = d
         .prepare_write(&h, offer.serial, Nz::MIN, offer.view.root_digest, at, data)
         .unwrap();
@@ -412,7 +463,7 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     assert_ne!(first.root, d.root);
     // A follower may replay the write receipt. Select the voter to kill by
     // a fresh quorum-checked read, not by the earlier offer or receipt.
-    let mut verified = [0x55; 16];
+    let mut verified = [0x55; 4096];
     let (serving, ()) = retry(async |id| {
         client
             .read_writer(id, &h, offer.serial, first.root, at, &mut verified)
@@ -430,12 +481,12 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
         client.write(id, w.request()).await.unwrap().outcome(),
         first
     );
-    let mut dst = [0x55; 16];
+    let mut dst = [0x55; 4096];
     assert!(client
         .read_writer(id, &h, offer.serial, d.root, at, &mut dst)
         .await
         .is_err());
-    assert_eq!(dst, [0x55; 16]);
+    assert_eq!(dst, [0x55; 4096]);
     client
         .read_writer(id, &h, offer.serial, first.root, at, &mut dst)
         .await
@@ -445,8 +496,10 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     // store an uncommitted suffix, and report a *historical* receipt.
     let third = 3 - old - new;
     trio.workers[third].kill();
+    let mut expected = *data;
+    expected[238..241].copy_from_slice(b"XYZ");
     let mut next = d
-        .prepare_write(&h, offer.serial, inc(2), first.root, at + 3, b"XYZ")
+        .prepare_write(&h, offer.serial, inc(2), first.root, at, &expected)
         .unwrap();
     assert!(
         client.write(id, next.request()).await.is_err(),
@@ -464,11 +517,11 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
             .is_err(),
         "unknown write must hold the local writer pin"
     );
-    assert_eq!(dst, [0x55; 16]);
+    assert_eq!(dst, [0x55; 4096]);
     trio.workers[new].kill();
     drop(trio);
     // New listeners and service incarnations, same locked stores and credentials.
-    let cold = Trio::start(temp.path(), 2, &ca, &c);
+    let cold = Trio::start_fixture(temp.path(), 2, &ca, &c, false, Some(&d));
     let client = cold.client(&roots, &c[6]);
     let (slot, o) = cold.writer(&client, &h).await;
     assert_eq!(o, offer);
@@ -479,14 +532,12 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
     );
     let ack = client.write(id, next.request()).await.unwrap();
     let second = next.resolve(&ack).unwrap();
-    assert_eq!((second.status, second.count), (WriteStatus::Written, 3));
+    assert_eq!((second.status, second.count), (WriteStatus::Written, 4096));
     assert!(second.index > first.index);
     assert_eq!(
         client.write(id, next.request()).await.unwrap().outcome(),
         second
     );
-    let mut expected = *data;
-    expected[3..6].copy_from_slice(b"XYZ");
     client
         .read_writer(id, &h, offer.serial, second.root, at, &mut dst)
         .await

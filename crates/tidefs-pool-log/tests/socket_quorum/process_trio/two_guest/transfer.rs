@@ -147,6 +147,7 @@ async fn run_source(mode: Mode) {
         [&w.cert, &sink_leaf, &me.cert],
         false,
         routes(),
+        None,
     );
     let wh = holder(dir.path(), scope(), &roots, w);
     let wc = trio.client(&roots, w);
