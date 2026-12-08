@@ -91,3 +91,11 @@ Proof.
   unfold manifest_is_current in E. apply andb_true_iff in E as [V S].
   apply Nat.eqb_eq in V, S. tauto.
 Qed.
+
+(* Loss of successful completion is sticky within one import. A later
+   completion cannot authorize another write under that same custody. *)
+Definition write_fence uncertain completed := uncertain || negb completed.
+
+Theorem no_further_delegation_after_uncertain_write later :
+  write_fence (write_fence false false) later = true.
+Proof. reflexivity. Qed.

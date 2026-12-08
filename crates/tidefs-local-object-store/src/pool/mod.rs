@@ -4924,9 +4924,9 @@ impl Pool {
     }
 
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
-        if self.canonical_root_selection_uncertain {
+        if self.canonical_root_selection_uncertain || self.requires_receipt_authority_recovery() {
             return Err(StoreError::InvalidOptions {
-                reason: "canonical root selection requires reopening the Pool",
+                reason: "uncertain Pool mutation requires reopening the Pool",
             });
         }
         if self.read_only && !self.missing_member_rebuild_active {
@@ -5889,6 +5889,7 @@ impl Pool {
     /// in memory; no subsequent mutation may rely on those receipts.
     pub fn requires_receipt_authority_recovery(&self) -> bool {
         self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::RecoveryRequired
+            || self.devices.iter().any(|device| device.store().host_writes_uncertain())
     }
 
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {

@@ -8,6 +8,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use std::time::Duration;
 
 use rustix::fs::{memfd_create, MemfdFlags};
@@ -87,7 +88,8 @@ fn range_batch_len(ranges: &[(u64, usize)]) -> io::Result<usize> {
 #[derive(Clone, Debug)]
 pub struct Client {
     directory: PathBuf,
-    fence: std::sync::Arc<File>,
+    fence: Arc<File>,
+    write_uncertain: Arc<AtomicBool>,
 }
 
 impl Client {
@@ -105,7 +107,10 @@ impl Client {
             let probe = connect_lane(directory, lane, true)?;
             require_root(&probe)?;
         }
-        Ok(Some(Self { directory: directory.to_path_buf(), fence: fence()?.into() }))
+        Ok(Some(Self {
+            directory: directory.to_path_buf(), fence: fence()?.into(),
+            write_uncertain: Arc::new(AtomicBool::new(false)),
+        }))
     }
 
     fn start(
@@ -165,34 +170,72 @@ impl Client {
         Ok(())
     }
 
+    pub(crate) fn write_uncertain(&self) -> bool {
+        self.write_uncertain.load(Ordering::Acquire)
+    }
+
+    fn write_allowed(&self) -> io::Result<()> {
+        if self.write_uncertain() {
+            return Err(io::Error::other("delegated member write requires reopening the Pool"));
+        }
+        Ok(())
+    }
+
+    fn start_write(
+        &self, file: &File, input: Option<&File>, offset: u64, len: usize,
+    ) -> io::Result<PendingWrite> {
+        self.write_allowed()?;
+        let descriptors = [file.as_fd(), self.fence.as_fd(), input.unwrap_or(file).as_fd()];
+        // A transport failure may happen after a worker received all of the
+        // frame or while its syscall is still running. Fence the entire Pool,
+        // not just this descriptor. Only reopen plus the OFD fence can retry.
+        let stream = self.start(Lane::Write, &descriptors[..2 + usize::from(input.is_some())],
+            &[(offset, len)]).inspect_err(|_| self.write_uncertain.store(true, Ordering::Release))?;
+        Ok(PendingWrite { stream, write_uncertain: Arc::clone(&self.write_uncertain), joined: false })
+    }
+
     pub(crate) fn begin_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
+        self.write_allowed()?;
         let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
         input.write_all_at(bytes, 0)?;
-        let stream = self.start(Lane::Write, &[file.as_fd(), self.fence.as_fd(), input.as_fd()],
-            &[(offset, bytes.len())])?;
-        Ok(PendingWrite(stream))
+        self.start_write(file, Some(&input), offset, bytes.len())
     }
 
     /// `fence` is an open description with a Pool import lock held, not a
     /// pathname. SCM_RIGHTS retains the lock beyond the submitting PID.
-    pub fn write_all_at(&self, file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
+    pub(crate) fn write_all_at(&self, file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
         for (index, chunk) in bytes.chunks(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned write offset overflow"))?;
-            let mut stream = self.start(Lane::Write, &[file.as_fd(), self.fence.as_fd()], &[(start, chunk.len())])?;
-            stream.write_all(chunk)?;
-            status(&mut stream)?;
+            let mut pending = self.start_write(file, None, start, chunk.len())?;
+            pending.stream.write_all(chunk)?;
+            pending.wait()?;
         }
         Ok(())
     }
 }
 
 #[must_use = "a submitted member write must be joined before retiring its batch"]
-pub(crate) struct PendingWrite(UnixStream);
+pub(crate) struct PendingWrite {
+    stream: UnixStream,
+    write_uncertain: Arc<AtomicBool>,
+    joined: bool,
+}
 
 impl PendingWrite {
     pub(crate) fn wait(mut self) -> io::Result<()> {
-        status(&mut self.0)
+        status(&mut self.stream)?;
+        self.joined = true;
+        Ok(())
+    }
+}
+
+impl Drop for PendingWrite {
+    fn drop(&mut self) {
+        if !self.joined {
+            // Even a reported write error may have installed a partial prefix.
+            self.write_uncertain.store(true, Ordering::Release);
+        }
     }
 }
 

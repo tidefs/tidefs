@@ -6517,8 +6517,16 @@ impl LocalObjectStore {
         }
     }
 
+    pub(crate) fn host_writes_uncertain(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.options.host_foreground_io {
+            return client.write_uncertain();
+        }
+        false
+    }
+
     fn ensure_pool_raw_mutation_allowed(&self) -> Result<()> {
-        if self
+        if self.host_writes_uncertain() || self
             .pool_raw_mutation_allowed
             .as_ref()
             .is_some_and(|allowed| !allowed.load(Ordering::Acquire))
@@ -7099,6 +7107,7 @@ impl LocalObjectStore {
             self.prepublication_append_start = None;
             return Ok(false);
         }
+        self.ensure_pool_raw_mutation_allowed()?;
         let (start, readback_len, includes_current_tail) = self.prepublication_append_geometry()?;
         self.write_positioned(&self.prepublication_append_bytes, start)
             .map_err(|source| {
