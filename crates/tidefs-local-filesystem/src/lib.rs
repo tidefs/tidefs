@@ -14827,13 +14827,16 @@ impl PoolDatasetOwner {
             let end = inode.saturating_add(RESERVATION_SIZE);
             let key = prepared_inode_reservation_key(self.object_keyspace());
             let pool = self.store.pool_mut();
+            let mut preflight_refused = false;
             if let Err(error) = pool
-                .put(DeviceIoClass::Metadata, key, &end.to_le_bytes())
+                .put_metadata_with_preflight(key, &end.to_le_bytes(), &mut preflight_refused)
                 .and_then(|_| pool.sync_all())
             {
-                // A failed barrier may still have installed the new floor.
-                // Do not publish content until reopen selects actual authority.
-                self.arm_mutation_reopen_fence();
+                // Only a read-only placement refusal preserves authority.
+                // A failed write or barrier may have installed the new floor.
+                if !preflight_refused {
+                    self.arm_mutation_reopen_fence();
+                }
                 return Err(error.into());
             }
             self.filesystem.prepared_inode_reservation_end = end;

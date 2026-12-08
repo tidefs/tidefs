@@ -6852,6 +6852,20 @@ impl Pool {
         old_receipt_policy: OldReceiptPolicy<'_>,
         durability: ReceiptPublicationDurability,
     ) -> Result<(StoredObject, PlacementReceipt)> {
+        self.put_pool_wide_with_preflight(class, key, payload, indices, old_receipt_policy, durability, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_pool_wide_with_preflight(
+        &mut self,
+        class: IoClass,
+        key: ObjectKey,
+        payload: &[u8],
+        indices: &[usize],
+        old_receipt_policy: OldReceiptPolicy<'_>,
+        durability: ReceiptPublicationDurability,
+        preflight_refused: Option<&mut bool>,
+    ) -> Result<(StoredObject, PlacementReceipt)> {
         self.validate_receipt_generation_high_water()?;
         if crate::is_pool_placement_scan_internal_key(key)
             || crate::store::is_pool_pending_deletion_key(key)
@@ -6897,8 +6911,17 @@ impl Pool {
                 Some(receipt.clone())
             }
         };
-        let receipt =
-            self.plan_pool_wide_placement(class, key, payload.len(), &authority_indices)?;
+        let receipt = if let Some(refused) = preflight_refused {
+            match self.plan_raw_metadata_replacement(key, payload.len(), old_receipt.as_ref(), &authority_indices) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    *refused = matches!(error, StoreError::NoSpace);
+                    return Err(error);
+                }
+            }
+        } else {
+            self.plan_pool_wide_placement(class, key, payload.len(), &authority_indices)?
+        };
         self.put_planned_pool_wide(
             class,
             key,
@@ -8997,6 +9020,89 @@ impl Pool {
             && self.devices.iter().all(|member| member.store().has_unselected_raw_genesis())
     }
 
+    fn charge_replacement_retirement(
+        &self,
+        old: &PlacementReceipt,
+        credit: &mut BTreeMap<usize, u64>,
+    ) -> Result<()> {
+        for previous in self.obsolete_physical_placements(old)? {
+            let Some(free) = credit.get_mut(&previous.device_index) else {
+                continue;
+            };
+            let store = self.devices[previous.device_index].store();
+            let entry =
+                DeadObjectEntry::new(previous.reclaim_object_id, self.pool_guid, 1, true, 1);
+            // Fixed-width fields: the predecessor is a size witness for
+            // the later replacement receipt, not retirement authority.
+            let replacement = dead_object_replacement_receipt_for_object(
+                previous.object_key,
+                previous.reclaim_object_id,
+                old,
+            )?;
+            let before = store.dead_object_reclaim_entry_record_bytes(entry)?;
+            let after = store.dead_object_reclaim_entry_record_bytes(
+                entry.with_replacement_receipt(replacement),
+            )?;
+            *free = free
+                .checked_sub(before)
+                .and_then(|b| b.checked_sub(after))
+                .ok_or(StoreError::NoSpace)?;
+        }
+        Ok(())
+    }
+
+    fn plan_raw_metadata_replacement(
+        &self,
+        key: ObjectKey,
+        len: usize,
+        old: Option<&PlacementReceipt>,
+        authority: &[usize],
+    ) -> Result<PlacementReceipt> {
+        let mut credit = self.batch_member_credit(IoClass::Metadata, authority, 1, false)?;
+        let store = self.devices[0].store();
+        let remaining = credit.get_mut(&0).ok_or(StoreError::InvalidOptions {
+            reason: "raw metadata replacement has no append limit",
+        })?;
+        // Existing queue delta, authority state, barriers and a spare stop
+        // header. Placement payload and the two retirement rows are separate.
+        *remaining = remaining.checked_sub(store.root_publication_sync_cost()?)
+            .and_then(|b| b.checked_sub(LocalObjectStore::checked_record_total_len_u64(0)))
+            .ok_or(StoreError::NoSpace)?;
+        if let Some(old) = old {
+            self.charge_replacement_retirement(old, &mut credit)?;
+        }
+        self.plan_pool_wide_placement_with_credit(IoClass::Metadata, key, len, authority, &credit, false)
+    }
+
+    /// Put mutable metadata under the normal receipt protocol. On a raw
+    /// singleton, plan space for retirement and sync before modifying the
+    /// Pool. `preflight_refused` is set only for a no-space result from that
+    /// read-only plan; even a `NoSpace` from later work may require reopen.
+    pub fn put_metadata_with_preflight(
+        &mut self,
+        key: ObjectKey,
+        bytes: &[u8],
+        preflight_refused: &mut bool,
+    ) -> Result<()> {
+        *preflight_refused = false;
+        if !self.has_single_raw_checkpoint_inventory() {
+            self.put(IoClass::Metadata, key, bytes)?;
+            return Ok(());
+        }
+        self.ensure_writable("put preflighted metadata")?;
+        if self.pending_deletion_for_subject(IoClass::Metadata, key).is_some()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+        {
+            self.put(IoClass::Metadata, key, bytes)?;
+            return Ok(());
+        }
+        self.put_pool_wide_with_preflight(
+            IoClass::Metadata, key, bytes, &[0], OldReceiptPolicy::RequireValid,
+            ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
+            Some(preflight_refused),
+        ).map(|_| ())
+    }
+
     fn reserve_root_append(
         &self,
         plan: &mut RootAppendPlan,
@@ -9042,34 +9148,10 @@ impl Pool {
             }
             credit.insert(idx, remaining.checked_sub(cost).ok_or(StoreError::NoSpace)?);
         }
-        if let Some(old) = plan
-            .predecessor
-            .as_ref()
+        if let Some(old) = plan.predecessor.as_ref()
             .filter(|_| !self.has_single_raw_checkpoint_inventory())
         {
-            for previous in self.obsolete_physical_placements(old)? {
-                let Some(free) = credit.get_mut(&previous.device_index) else {
-                    continue;
-                };
-                let store = self.devices[previous.device_index].store();
-                let entry =
-                    DeadObjectEntry::new(previous.reclaim_object_id, self.pool_guid, 1, true, 1);
-                // Fixed-width fields: the predecessor is a size witness for
-                // the later replacement receipt, not retirement authority.
-                let replacement = dead_object_replacement_receipt_for_object(
-                    previous.object_key,
-                    previous.reclaim_object_id,
-                    old,
-                )?;
-                let before = store.dead_object_reclaim_entry_record_bytes(entry)?;
-                let after = store.dead_object_reclaim_entry_record_bytes(
-                    entry.with_replacement_receipt(replacement),
-                )?;
-                *free = free
-                    .checked_sub(before)
-                    .and_then(|b| b.checked_sub(after))
-                    .ok_or(StoreError::NoSpace)?;
-            }
+            self.charge_replacement_retirement(old, credit)?;
         }
         let placement = self.plan_pool_wide_placement_with_credit(
             IoClass::Data,
@@ -27212,6 +27294,42 @@ mod tests {
         let pool = Pool::open(config, properties, &options).unwrap();
         assert_invalid_options_reason_contains(pool.get_with_current_receipt(IoClass::Data, root),
             "receiptless raw payload");
+    }
+
+    #[test]
+    fn raw_metadata_preflight_refusal_leaves_append_and_prior_receipt_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "metadata-refusal", 16 * 1024 * 1024);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        assert!(pool.has_single_raw_checkpoint_inventory());
+        let key = ObjectKey::from_name(b"prepared inode floor");
+        let prior = 65_u64.to_le_bytes();
+        let mut refused = true;
+        pool.put_metadata_with_preflight(key, &prior, &mut refused).unwrap();
+        assert!(!refused);
+        pool.sync_all().unwrap();
+        let selected = pool.get_with_current_receipt(IoClass::Metadata, key).unwrap().unwrap();
+        let before = pool.raw_primary_store().raw_member_next_record();
+        let generation = pool.next_placement_receipt_generation;
+        let (_, tail) = pool.raw_primary_store().pool_member_append_capacity().unwrap();
+        let oversized = vec![0x4a; tail as usize];
+        assert!(matches!(pool.put_metadata_with_preflight(key, &oversized, &mut refused), Err(StoreError::NoSpace)));
+        assert!(refused);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), before);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(pool.get_with_current_receipt(IoClass::Metadata, key).unwrap().as_ref(), Some(&selected));
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Metadata, key).unwrap().as_ref(), Some(&selected));
+        let next = 129_u64.to_le_bytes();
+        pool.put_metadata_with_preflight(key, &next, &mut refused).unwrap();
+        assert!(!refused);
+        pool.sync_all().unwrap();
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Metadata, key).unwrap().unwrap().0, next);
     }
 
     #[test]
