@@ -397,11 +397,13 @@ it waited. Both files reopened with exact bytes, and `SEEK_HOLE` and
 `SEEK_DATA` confirmed the leading hole. The two credits, placement and
 ordered publication are unchanged.
 
-**Taken — keep unrelated cold views through POSIX append (snajpagent):**
-ordinary mounted `O_APPEND` must still choose EOF and accept the write under
-one owner guard, but must not withdraw another dataset's admitted read.
-Check append bytes and a cold child read during the append writer's held sync.
-This does not change raw member append allocation or replay.
+**POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
+EOF and stages the write under one owner guard, without withdrawing another
+dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
+the child returned its exact cold range while either a primary or a sibling
+append writer held member sync. Both cases waited on `9f59c4dfd`. The old
+prefix and the appended bytes matched after reopen. Raw append allocation and
+replay are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
