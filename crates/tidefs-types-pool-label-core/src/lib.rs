@@ -1398,6 +1398,9 @@ pub fn seal_label_with_all_extensions(
     }
     let mut buf = [0u8; POOL_LABEL_V1_EXT_WIRE_SIZE];
     label.checksum = [0u8; 32];
+    // The encoder below always writes both extensions. Verification of the
+    // returned label must select the same checksum field as that encoding.
+    label.features_compat |= features::DEVICE_HEALTH_STATE | features::POOL_REDUNDANCY_POLICY;
     if device_layout_v1.is_some() {
         label.features_compat |= features::DEVICE_LAYOUT_V1;
     } else {
@@ -1835,7 +1838,8 @@ mod tests {
         assert_eq!(decoded.device_guid, [0xBBu8; 16]);
         assert_eq!(decoded.pool_name_str(), "testpool");
         assert_eq!(decoded.pool_state, PoolState::Active);
-        assert_eq!(decoded.checksum, sealed.checksum);
+        assert_eq!(decoded, sealed);
+        assert!(verify_label_checksum(&sealed));
     }
 
     #[test]
