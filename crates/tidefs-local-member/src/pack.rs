@@ -64,6 +64,42 @@ pub struct PackDirectory {
     reaper: Mutex<()>,
     pid: u32,
 }
+/// Keep one verified pack header and descriptor for the current range.
+/// The receipt pin remains live until the descriptor is dropped.
+pub(super) struct PackRead<'a> {
+    dir: &'a PackDirectory,
+    opened: Option<CheckedPack<'a>>,
+}
+struct CheckedPack<'a> {
+    pin: &'a PackPin,
+    id: PackId,
+    file: File,
+    count: u32,
+}
+impl<'a> PackRead<'a> {
+    pub(super) fn read(&mut self, p: &'a PackedFrame) -> Result<Vec<u8>, Error> {
+        if self
+            .opened
+            .as_ref()
+            .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
+        {
+            self.opened = None;
+            if !self.dir.owns_pin(&p.pin) {
+                return Err(Error::WriterFenced);
+            }
+            let (file, count) = self.dir.checked(p.id)?;
+            self.opened = Some(CheckedPack {
+                pin: &p.pin,
+                id: p.id,
+                file,
+                count,
+            });
+        }
+        let opened = self.opened.as_ref().unwrap();
+        let bytes = PackDirectory::raw(&opened.file, opened.count, p)?;
+        Ok(bytes[tidefs_canonical_frame::HEADER_BYTES..][..p.frame.payload_len as usize].to_vec())
+    }
+}
 impl PackDirectory {
     pub fn open(path: &Path) -> Result<Self, Error> {
         let f = Self::lock_directory(path, true)?;
@@ -219,6 +255,12 @@ impl PackDirectory {
         }
         let (f, count) = self.checked(p.id)?;
         Self::raw(&f, count, p)
+    }
+    pub(super) fn reader(&self) -> PackRead<'_> {
+        PackRead {
+            dir: self,
+            opened: None,
+        }
     }
     pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
         let b = self.read_raw(p)?;

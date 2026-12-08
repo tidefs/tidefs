@@ -23,6 +23,23 @@ Definition choose current_frame (entry:option (nat*nat)) (verify:nat->nat->bool)
   match entry with Some (expected,bytes) => if (expected =? current_frame) && verify expected bytes then Some bytes else None | None=>None end.
 Theorem copy_read_sound f e ok b : choose f e ok=Some b -> ok f b=true.
 Proof. destruct e as [[r x]|];simpl;try discriminate;destruct ((r =? f) && ok r x) eqn:E;try discriminate;intro H;inversion H;subst. apply andb_true_iff in E as [R B];apply Nat.eqb_eq in R;now subst. Qed.
+
+(* Reuse one checked descriptor only within a request. The pin denotes
+   the exact pack receipt and its owning directory, not just a pathname.
+   A selected row still has its own slot bound and frame verifier. *)
+Definition read_checked pin pack (opened : nat * nat * nat) slot body expected verify :=
+  let '(opened_pin, opened_pack, count) := opened in
+  if (pin =? opened_pin) && (pack =? opened_pack) && body_slot count slot
+  then choose expected body verify else None.
+Theorem checked_pack_read_exact pin pack p id count slot body expected verify bytes :
+  read_checked pin pack (p,id,count) slot body expected verify = Some bytes ->
+  pin=p /\ pack=id /\ slot<count /\ verify expected bytes=true.
+Proof.
+  unfold read_checked. destruct ((pin =? p) && (pack =? id) && body_slot count slot) eqn:H;
+    [|discriminate]. unfold body_slot in H.
+  rewrite !andb_true_iff, !Nat.eqb_eq, Nat.ltb_lt in H.
+  intro R. apply copy_read_sound in R. tauto.
+Qed.
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

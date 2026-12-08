@@ -88,15 +88,19 @@ pub struct PackedVolume {
     store: Arc<PackDirectory>,
 }
 impl PackedVolume {
-    pub(super) fn read_matching(
-        &self,
+    pub(super) fn reader(&self) -> crate::pack::PackRead<'_> {
+        self.store.reader()
+    }
+    pub(super) fn read_matching<'a>(
+        &'a self,
+        reader: &mut crate::pack::PackRead<'a>,
         ord: u64,
         expected: &FrameRef,
     ) -> Option<Result<Vec<u8>, Error>> {
         self.rows
             .get(&ord)
             .filter(|p| &p.frame == expected)
-            .map(|p| self.store.read(p))
+            .map(|p| reader.read(p))
     }
     pub(crate) fn set_read_mirror(&mut self, mirror: Option<Arc<crate::S3Mirror>>) {
         self.remote = mirror;
@@ -111,8 +115,9 @@ impl PackedVolume {
         self.rows.iter().map(|(q, p)| (*q, p.clone()))
     }
     pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        let mut reader = self.reader();
         read_data(self.capacity(), offset, len, |q| {
-            self.rows.get(&q).map(|p| self.store.read(p)).transpose()
+            self.rows.get(&q).map(|p| reader.read(p)).transpose()
         })
     }
 }
