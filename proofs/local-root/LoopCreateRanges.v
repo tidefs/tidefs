@@ -54,3 +54,76 @@ Proof. reflexivity. Qed.
 
 Print Assumptions one_loop_preserves_order.
 Print Assumptions admission_excludes_overlap.
+
+(* Before durable lifecycle evidence or initialization, check the candidate
+   against every present member, including the predecessor being replaced.
+   During exact resume the runtime may already hold the candidate; check all
+   other retained members, not the candidate against itself. Exact durable
+   identity and the existence/absence of a predecessor are separate checks. *)
+Record member_span := span { backing : nat; start : nat; stop : nat }.
+
+Definition separate (a b : member_span) : bool :=
+  if Nat.eqb (backing a) (backing b) then
+    if Nat.leb (stop a) (start b) then true else Nat.leb (stop b) (start a)
+  else true.
+
+Fixpoint all_separate (a : member_span) (present : list member_span) : bool :=
+  match present with
+  | nil => true
+  | cons b rest => if separate a b then all_separate a rest else false
+  end.
+
+Inductive retained (b : member_span) : list member_span -> Prop :=
+| here rest : retained b (cons b rest)
+| later other rest : retained b rest -> retained b (cons other rest).
+
+Lemma backing_eqb_reflexive n : Nat.eqb n n = true.
+Proof. induction n as [|n IH]; simpl; [reflexivity | exact IH]. Qed.
+
+Lemma same_backing_separation a b :
+  backing a = backing b -> separate a b = true ->
+  stop a <= start b \/ stop b <= start a.
+Proof.
+  intros H E. unfold separate in E. rewrite H in E.
+  rewrite backing_eqb_reflexive in E. destruct (Nat.leb (stop a) (start b)) eqn:L.
+  - left. exact (leb_sound _ _ L).
+  - right. exact (leb_sound _ _ E).
+Qed.
+
+Theorem no_lifecycle_admission_over_retained_bytes a b present :
+  backing a = backing b -> retained b present -> all_separate a present = true ->
+  stop a <= start b \/ stop b <= start a.
+Proof.
+  intros H M. induction M as [rest | other rest M IH]; simpl.
+  - destruct (separate a b) eqn:E; [intros _; exact (same_backing_separation _ _ H E) | discriminate].
+  - destruct (separate a other); [exact IH | discriminate].
+Qed.
+
+(* Only the accepted transition can authorize lifecycle writes. The separate
+   evidence/blankness gate models an already authenticated resume or fresh
+   candidate passing the existing Store scan; neither can bypass separation. *)
+Definition authorize_lifecycle (existing_gate : bool) a present :=
+  if all_separate a present then existing_gate else false.
+
+Theorem overlapping_candidate_cannot_authorize_lifecycle a b present gate :
+  backing a = backing b -> retained b present ->
+  ~ stop a <= start b -> ~ stop b <= start a ->
+  authorize_lifecycle gate a present = false.
+Proof.
+  intros H M L R. unfold authorize_lifecycle.
+  destruct (all_separate a present) eqn:E; [| reflexivity].
+  destruct (no_lifecycle_admission_over_retained_bytes _ _ _ H M E) as [F|F].
+  - contradiction.
+  - contradiction.
+Qed.
+
+Example overlap_at_a_reserved_window_blocks_even_with_identity :
+  authorize_lifecycle true (span 1 1 5) (cons (span 2 0 4) (cons (span 1 4 8) nil)) = false.
+Proof. reflexivity. Qed.
+
+Example adjacent_candidate_can_pass_fresh_or_resume_gate :
+  authorize_lifecycle true (span 1 0 4) (cons (span 1 4 8) nil) = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_lifecycle_admission_over_retained_bytes.
+Print Assumptions overlapping_candidate_cannot_authorize_lifecycle.
