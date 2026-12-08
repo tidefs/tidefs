@@ -418,7 +418,7 @@ def main():
         with disk.open('xb') as image:
             image.truncate(128 << 20)
         boot(opts, 'mixed-owner-loss:volume-first', disk,
-             expect=('M2:mixed-old-disk-eio', 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+             expect=('M2:mixed-old-disk-rejects-io', 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
         boot(opts, 'mixed-final:volume-first', disk,
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return

@@ -47,11 +47,15 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "old-disk")) {
         errno = 0;
         ssize_t n = pread(9, got, PAGE, 3 * PAGE);
-        if (n != -1 || errno != EIO) {
-            fprintf(stderr, "old disk read: result=%zd errno=%d\n", n, errno);
-            return 1;
-        }
-        return 0;
+        const int error = errno;
+        if (n == -1 && error == EIO) return 0;
+        // If Linux removed the gendisk before the read, its retained fd
+        // can report EOF. Require that the old fd now has zero capacity.
+        uint64_t size = UINT64_MAX;
+        if (n == 0 && !ioctl(9, BLKGETSIZE64, &size) && size == 0) return 0;
+        fprintf(stderr, "old disk read: result=%zd errno=%d capacity=%llu\n",
+                n, error, (unsigned long long)size);
+        return 1;
     }
     const int busy = !strcmp(argv[1], "busy-seed");
     const int seed = busy || !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");

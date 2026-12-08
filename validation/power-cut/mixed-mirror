@@ -88,12 +88,12 @@ if [ "$mode" = owner-loss ]; then
     rc=0
     # The helper inherits the original fd. SIGKILL bounds a hung old I/O.
     $bb timeout -s KILL 3 m2-consumer old-disk "$order" || rc=$?
-    [ "$rc" = 0 ] || { echo "M2:mixed-old-disk-no-eio rc=$rc"; exit 1; }
+    [ "$rc" = 0 ] || { echo "M2:mixed-old-disk-did-not-retire-io rc=$rc"; exit 1; }
     exec 9<&-
     # Normal unmount of the now-disconnected FUSE mount is only local cleanup.
     $bb umount /mnt
     # Linux may keep a dead control slot even though the old disk rejects I/O.
-    echo M2:mixed-old-disk-eio
+    echo M2:mixed-old-disk-rejects-io
     if [ -e "/sys/class/ublk-char/ublkc$id" ]; then
         echo M2:mixed-dead-control-slot-retained
     fi
