@@ -429,6 +429,13 @@ published while the earlier hash was still paused. Both volumes and the
 FUSE file reopened byte-for-byte. A third preparation uses the guarded path,
 and the single Pool publisher, standalone attachments and intents are unchanged.
 
+**Taken — keep the Pool owner free when mounted ublk preparation is full
+(snajpagent):** when two bounded leaves are already preparing, keep a third
+eligible flush in the credit queue rather than hashing it under the owner.
+Check FUSE `fsync` while the first two hashes are held, no premature block
+reply, and all exact data after reopen. Ineligible flushes keep their
+current path; no standalone, intent or on-disk change.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
