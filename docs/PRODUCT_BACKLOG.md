@@ -4022,14 +4022,18 @@ live and snapshot bytes. TideFS median was 17.377 MiB/s and 179.082 ms
 p95; OpenZFS median was 477.260 MiB/s and 5.198 ms p95. Performance
 still fails the release gate.
 
-**Taken — session three, raw checkpoint decision before deletion verification:**
-The traced landed build spent a median 75.8 ms checking nominated pairs
-on writes over 150 ms. In the same sample the inventory step took 5.9 ms
-median. Make the append-window decision before reading hundreds of
-proposed deletions; require exact Pool receipt checks for every omission
-actually selected and keep the predecessor authoritative on refusal. The
-filesystem still nominates only unheld pairs; this change does not take
-mounted admission, queue publication or device evacuation.
+`4a5f2e5c6` decides whether a singleton checkpoint can improve append
+space before reading the proposed deletions. A usable plan still verifies
+each omitted pair under the same Pool owner; an unverified pair stays in
+the inventory or the checkpoint is refused. `04c4d6f1a` tests damaged
+receipt refusal without a media change and exact cold reopen once the
+receipt is restored. The Rocq model checks install premises and subset
+retry, not Rust or I/O. The rebased runtime passed the mounted owner kill
+and whole-guest cut after 512 acknowledged overwrites, with exact guard,
+live and snapshot recovery. On that same runtime all three matched runs
+recovered exact bytes. TideFS median was 20.733 MiB/s and 109.512 ms p95,
+versus 508.589 MiB/s and 4.960 ms p95 for OpenZFS. The performance
+baseline still fails.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
