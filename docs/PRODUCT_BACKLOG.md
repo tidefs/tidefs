@@ -2243,6 +2243,16 @@ to epoch 4, and recovered the file, volume, clone and snapshot exactly. The
 idle interval is a diagnostic: timing changes the outcome, but this run does
 not isolate the cause or pass the sustained workload.
 
+**Taken — session three, mixed raw checkpoint geometry:** the integrated
+`33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
+and 90 file overwrites on one 16 MiB member, with the live file, source,
+clone, and file snapshot still exact after owner loss and import. At the
+pressure checkpoint the authenticated projection had 2.85 MiB of retained
+records, only about 508 KiB of predecessor-free staging, and no direct
+window above the current tail. Work on moving only the retained records
+that obstruct a useful successor interval. Named-retirement authority and
+mounted reclaim scheduling remain with their current owners.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
