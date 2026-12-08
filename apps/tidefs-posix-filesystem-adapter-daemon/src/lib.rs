@@ -1975,7 +1975,17 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         };
 
         // The PoolDatasetOwner already owns the exact typed dataset root.
-        let mut engine = VfsLocalFileSystem::new(lfs)
+        #[cfg(target_os = "linux")]
+        let engine = if config.mount_authority.is_cluster_authorized() || config.rebuild_only {
+            VfsLocalFileSystem::new(lfs)
+        } else {
+            VfsLocalFileSystem::from_shared_filesystem(
+                tidefs_local_filesystem::SharedPoolDatasetOwner::new_with_host_read_cache(lfs),
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let engine = VfsLocalFileSystem::new(lfs);
+        let mut engine = engine
             .with_sync_guarantee(sync_guarantee)
             .with_live_mountpoint(config.mountpoint.display().to_string());
         if effective_mode.read_only {

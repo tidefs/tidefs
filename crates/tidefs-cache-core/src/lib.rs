@@ -72,6 +72,8 @@
 
 pub mod governor;
 pub mod l2arc;
+#[cfg(target_os = "linux")]
+mod mounted_ram;
 pub mod page_cache;
 pub mod path_lookup_cache;
 pub mod weighted_arc;

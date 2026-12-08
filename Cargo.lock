@@ -2431,6 +2431,7 @@ version = "0.421.0"
 dependencies = [
  "blake3",
  "proptest",
+ "rustix",
  "tidefs-background-scheduler",
  "tidefs-cache-coherency",
  "tidefs-incremental-job-core",

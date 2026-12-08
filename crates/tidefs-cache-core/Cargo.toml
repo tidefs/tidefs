@@ -19,6 +19,9 @@ tidefs-incremental-job-core = { workspace = true }
 tidefs-types-cache-lattice-core = { workspace = true }
 tidefs-cache-coherency = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 tidefs-types-cache-lattice-core = { workspace = true }
 tidefs-cache-coherency = { workspace = true }

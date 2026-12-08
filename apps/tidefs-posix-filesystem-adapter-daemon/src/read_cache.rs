@@ -105,7 +105,7 @@ impl ReadCache {
 
     /// Whether an entry of `len` bytes can be admitted without bypass.
     pub fn can_admit_len(&self, len: usize) -> bool {
-        len <= self.max_bytes
+        self.max_bytes != 0 && len <= self.max_bytes
     }
 
     /// Look up cached data for `ino`. Returns `None` on miss.

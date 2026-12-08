@@ -851,6 +851,8 @@ struct GovernorInner {
     partitions: HashMap<BudgetPartitionKey, PartitionState>,
     /// Total bytes currently allocated across all categories.
     total_used: u64,
+    #[cfg(target_os = "linux")]
+    mounted_ram_slot: Option<crate::mounted_ram::Reservation>,
 }
 
 impl Governor {
@@ -900,8 +902,75 @@ impl Governor {
                 category_configs,
                 partitions: HashMap::new(),
                 total_used: 0,
+                #[cfg(target_os = "linux")]
+                mounted_ram_slot: None,
             })),
         })
+    }
+
+    const MOUNTED_READ_RAM_BYTES: u64 = 40 * 1024 * 1024;
+
+    /// Fixed clean-cache reservations shared by the mounts of one Pool.
+    #[must_use]
+    pub fn mounted_read_cache() -> Self {
+        Self::mounted_read_cache_with_limit(Self::MOUNTED_READ_RAM_BYTES)
+    }
+
+    fn mounted_read_cache_with_limit(total_budget_bytes: u64) -> Self {
+        Self::new(GovernorConfig {
+            total_budget_bytes,
+            data_cache_fraction: 0.8,
+            meta_cache_fraction: 0.0,
+            dirty_bytes_fraction: 0.0,
+            inode_state_fraction: 0.2,
+            cluster_queues_fraction: 0.0,
+            misc_fraction: 0.0,
+            auto_tune: false,
+        })
+        .expect("fixed mounted read cache budget")
+    }
+
+    /// Join the administrator's cross-process RAM policy for ordinary mounts.
+    /// Exhaustion or an invalid configured policy disables retention only.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn mounted_read_cache_on_host() -> Self {
+        Self::mounted_read_cache_in(std::path::Path::new("/run/tidefs"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mounted_read_cache_in(runtime: &std::path::Path) -> Self {
+        use crate::mounted_ram::Admission;
+        match crate::mounted_ram::reserve(runtime) {
+            Ok(Admission::Unconfigured) => Self::mounted_read_cache(),
+            Ok(Admission::Full) => Self::mounted_read_cache_with_limit(0),
+            Ok(Admission::Reserved(slot)) => {
+                let governor = Self::mounted_read_cache();
+                governor.inner.lock().unwrap().mounted_ram_slot = Some(slot);
+                governor
+            }
+            Err(error) => {
+                eprintln!(
+                    "mounted read cache: {}: {error}; retention disabled",
+                    runtime.join("cache-ram").display()
+                );
+                Self::mounted_read_cache_with_limit(0)
+            }
+        }
+    }
+
+    /// Whether this mounted governor holds a host reservation or bypasses it.
+    #[must_use]
+    pub fn mounted_read_cache_host_status(&self) -> &'static str {
+        let inner = self.inner.lock().unwrap();
+        if inner.config.total_budget_bytes == 0 {
+            return "bypassed";
+        }
+        #[cfg(target_os = "linux")]
+        if inner.mounted_ram_slot.is_some() {
+            return "reserved";
+        }
+        "not_configured"
     }
 
     /// Request admission of `size` bytes into `category`.

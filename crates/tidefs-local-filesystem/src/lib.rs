@@ -2440,27 +2440,24 @@ pub struct SharedPoolDatasetOwner {
 impl SharedPoolDatasetOwner {
     #[must_use]
     pub fn new(owner: PoolDatasetOwner) -> Self {
-        let dataset = owner.mounted_dataset_id();
-        // Bound both clean copies, not the kernel page cache or namespace
-        // authority. Give the ARC its own reservation without shrinking data.
-        let read_cache_budget = tidefs_cache_core::Governor::new_with_partition_config(
-            tidefs_cache_core::GovernorConfig {
-                total_budget_bytes: 40 * 1024 * 1024,
-                data_cache_fraction: 0.8,
-                meta_cache_fraction: 0.0,
-                dirty_bytes_fraction: 0.0,
-                inode_state_fraction: 0.2,
-                cluster_queues_fraction: 0.0,
-                misc_fraction: 0.0,
-                auto_tune: false,
-            },
-            tidefs_cache_core::GovernorPartitionConfig {
-                policy: tidefs_cache_core::BudgetPartitionPolicy::Strict,
-                category_fraction: 0.5,
-                soft_fraction: 0.7,
-            },
+        Self::with_read_cache_budget(owner, tidefs_cache_core::Governor::mounted_read_cache())
+    }
+
+    /// Open an ordinary Linux mount's cache envelope before serving any requests.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn new_with_host_read_cache(owner: PoolDatasetOwner) -> Self {
+        Self::with_read_cache_budget(
+            owner,
+            tidefs_cache_core::Governor::mounted_read_cache_on_host(),
         )
-        .expect("fixed mounted read cache budget");
+    }
+
+    fn with_read_cache_budget(
+        owner: PoolDatasetOwner,
+        read_cache_budget: tidefs_cache_core::Governor,
+    ) -> Self {
+        let dataset = owner.mounted_dataset_id();
         owner.filesystem.inode_cache.borrow_mut().set_governor(
             read_cache_budget.clone(),
             dataset.into(),

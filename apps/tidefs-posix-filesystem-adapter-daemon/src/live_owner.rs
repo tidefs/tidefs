@@ -2480,6 +2480,9 @@ fn pool_status(
     });
     if request.output.wants_json() {
         let mut status = pool_status_json(manifest, carrier_statfs, physical_capacity, &topology);
+        if let Some(budget) = &read_cache_budget {
+            status["mounted_cache_host_admission"] = json!(budget.mounted_read_cache_host_status());
+        }
         for (name, category) in [("mounted_read_cache", DataCache), ("mounted_inode_cache", InodeState)] {
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             let datasets: Vec<_> = rows.iter().map(|row| json!({
@@ -2499,6 +2502,10 @@ fn pool_status(
             physical_capacity,
             &topology,
         );
+        if let Some(budget) = &read_cache_budget {
+            use std::fmt::Write;
+            let _ = write!(text, "\n  mounted cache host admission: {}", budget.mounted_read_cache_host_status());
+        }
         for (name, category) in [("mounted read cache", DataCache), ("mounted inode cache", InodeState)] {
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             use std::fmt::Write;
