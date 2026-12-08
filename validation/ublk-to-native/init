@@ -25,8 +25,14 @@ mode=flat
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
 case "$mode" in
     flat|native-rw|native-cut|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
+    cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
+esac
+case "$mode" in
+    cost-small-*) cost=small ;;
+    cost-large-*) cost=large ;;
+    *) cost= ;;
 esac
 pool=07070707070707070707070707070707
 member=08080808080808080808080808080808
@@ -63,11 +69,13 @@ block_exists() {
     $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /block-carrier.log &&
         [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = "$sectors" ]
 }
-if [ "$mode" = ublk-recovery ] || [ "$mode" = indexed-recovery ]; then
+if [ "${mode##*-}" = recovery ]; then
     [ -f "$v" ]
     run_block & srv=$!
     wait_for block_exists
-    if [ "$mode" = indexed-recovery ]; then
+    if [ -n "$cost" ]; then
+        indexed-cost verify /dev/ublkb0 "$cost"
+    elif [ "$mode" = indexed-recovery ]; then
         check_volume verify-change /dev/ublkb0
     else
         check_volume verify /dev/ublkb0
@@ -82,7 +90,7 @@ umask 077
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
-if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ]; then
+if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ -n "$cost" ]; then
     spec="${pool}/${member}/${dataset}/${old}"
     # The caller only supplies an identifying read descriptor, not the
     # writable descriptor or lock that the controller must own itself.
@@ -91,7 +99,9 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
     expect_refusal 'Stale file handle' canonical_member_fd=9 canonical_writable=1         "canonical_spec=${pool}/${member}/${dataset}/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     run_block & srv=$!
     wait_for block_exists
-    if [ "$mode" = native-indexed-cut ]; then
+    if [ -n "$cost" ]; then
+        indexed-cost seed /dev/ublkb0 "$cost"
+    elif [ "$mode" = native-indexed-cut ]; then
         check_volume write /dev/ublkb0
         check_volume verify /dev/ublkb0
         echo M3B:ublk-seeded-indexed-volume
@@ -109,7 +119,13 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
     $bb ln "$v" /work/alias.member
     if tidefsctl pool status "$pool" --canonical-member "$member" --devices /work/alias.member; then exit 29; fi
     echo M3B:native-writer-excludes-alternate-name
-    if [ "$mode" = native-indexed-cut ]; then
+    if [ -n "$cost" ]; then
+        set -- $($bb cat /sys/class/block/vda/stat)
+        [ "$#" -ge 17 ]; reads=$3 writes=$7 flushes=${16}
+        indexed-cost measure /dev/tidefs "$cost"
+        set -- $($bb cat /sys/class/block/vda/stat)
+        printf 'M3B:write-cost-lower sectors_read=%s sectors_written=%s flushes=%s\n'             "$(( $3 - reads ))" "$(( $7 - writes ))" "$(( ${16} - flushes ))"
+    elif [ "$mode" = native-indexed-cut ]; then
         check_volume verify /dev/tidefs
         check_volume overwrite /dev/tidefs
         check_volume verify-change /dev/tidefs
@@ -118,7 +134,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
         check_volume verify /dev/tidefs
     fi
     echo M3B:native-write-flush-acked
-    if [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ]; then
+    if [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ -n "$cost" ]; then
         # No clean export, unmount or lower sync after the consumer's flush.
         while :; do $bb sleep 10; done
     fi

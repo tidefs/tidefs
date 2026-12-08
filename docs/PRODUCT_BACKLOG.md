@@ -1293,12 +1293,41 @@ physical cut, native clustered I/O, or representative performance evidence.
 
 ### M3: durable indexed native block write cost
 
-**Taken — release integration agent:** diagnose the native blk-mq indexed
-writer on the installed package. Measure the same aligned synchronous
-overwrite with different retained map populations, then verify every byte
-and hole through ublk after a cut. This does not claim ordinary or clustered
-ublk optimization or any OpenZFS parity result. Keep the existing root and
-media checks while measuring their cost.
+Run `validation/ublk-to-native/run.py --accel kvm --measure-indexed` with
+matching installed CLI, Linux 7.0.0 kernel and block module (built-in
+ublk). It alternates three runs on each of two fresh 8 MiB volumes with
+48 MiB ext4-backed members. ublk seeds 80 or 240 spaced pages and the same
+4 KiB page spanning logical chunks 31 and 32. The timed workload is 48
+queue-depth-one overwrites of that single page through native block with
+`O_DIRECT|O_DSYNC`, including the final `fdatasync`, not setup or readback.
+The harness then kills QEMU, and a fresh ublk attachment
+compares all 2,048 blocks byte-for-byte, including the holes.
+
+| Seed pages | Trial | MiB/s | p95 ms | Lower sectors written | Lower flushes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 80 | 1 | 0.2834 | 15.085 | 6,992 | 309 |
+| 80 | 2 | 0.2890 | 14.607 | 6,968 | 308 |
+| 80 | 3 | 0.2935 | 14.436 | 6,872 | 304 |
+| 240 | 1 | 0.1266 | 31.421 | 8,224 | 361 |
+| 240 | 2 | 0.1272 | 31.199 | 8,176 | 359 |
+| 240 | 3 | 0.1267 | 31.469 | 8,224 | 361 |
+
+Median p95 grew from 14.607 to 31.421 ms; median throughput fell from
+0.2890 to 0.1267 MiB/s. The lower device reported zero sectors read in all
+six timed intervals (warm cache). This rules out extra media reads in this
+fixture, not cached reads or their verification cost. The next comparison
+should separate retained-graph verification from backing barriers: each
+write currently inspects both the proposed graph before publication and
+the observed graph after it. The measurements do not apportion their cost.
+Both flat and indexed read-only admission and the existing flat native
+write and VM-cut regressions passed on the same package.
+
+Package source `b6d01398e831e3f14d5d2a440374257521c7bd64`:
+`tidefsctl` SHA-256 `e2268fc521c3127ba48e330e8b0b18ad23a72c276630135b3065802a9ae92d44`,
+block module SHA-256 `38091adfddb05014e175e8a1a13c1e2267dfbe5098ce21b8575e942b548e8d7e`,
+measurement log SHA-256 `fded389d6e9fc995fbccb1d434bb4873281c57423ca4bca3e2f4951875b83af8`.
+The package predates the measurement runner. This is a targeted diagnosis,
+not a matched OpenZFS result, a representative benchmark, or physical-power evidence.
 
 ### M5: integrate clustered vhost-user-blk on master
 

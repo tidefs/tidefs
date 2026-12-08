@@ -4,10 +4,12 @@
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import runpy
 import selectors
 import signal
+import statistics
 import shutil
 import subprocess as sp
 import tempfile
@@ -30,7 +32,7 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        for name in ('consumer', 'indexed', 'denywrite', 'damage'):
+        for name in ('consumer', 'indexed', 'denywrite', 'damage', 'indexed-cost'):
             source = HERE / (name + '.c') if name != 'consumer' else HERE.parent / 'power-cut' / 'consumer.c'
             sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                     source, '-o', out / 'bin' / name], check=True)
@@ -54,7 +56,9 @@ def main():
                    help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
-    p.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut'))
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut'))
     opts = p.parse_args()
     dst = opts.artifacts
     if ',' in str(dst):
@@ -62,20 +66,48 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    opts.boot_image = dst / 'boot.cpio.gz'
+    if opts.measure_indexed:
+        measure_indexed(opts, dst)
+        return
     for profile in opts.profile or ('flat', 'indexed', 'native-rw', 'native-cut'):
         exercise(opts, dst, profile)
+
+
+def measure_indexed(opts, dst):
+    data = {'small': [], 'large': []}
+    for trial in range(1, 4):
+        # Alternate populations, starting each measurement from fresh media.
+        for size in ('small', 'large'):
+            out = dst / f'{trial}-{size}'
+            out.mkdir()
+            profile = f'cost-{size}-cut'
+            exercise(opts, out, profile)
+            log = (out / f'{profile}.console').read_text()
+            m = re.findall(r'^M3B:write-cost seeds=(\d+) operations=48 elapsed_ns=(\d+) p95_ns=(\d+)$',
+                           log, re.M)
+            seeds = 80 if size == 'small' else 240
+            if len(m) != 1 or int(m[0][0]) != seeds:
+                raise SystemExit(f'bad measurement in {out}')
+            _, ns, p95 = map(int, m[0])
+            data[size].append((48 * 4096 * 1e9 / (ns * 2**20), p95 / 1e6))
+    for size, trials in data.items():
+        throughput, tail = map(statistics.median, zip(*trials))
+        print(f'{size}: median {throughput:.4f} MiB/s, p95 {tail:.3f} ms, trials {trials}')
 
 
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
     with disk.open('xb') as image:
-        image.truncate(64 * 1024 * 1024)
+        image.truncate((96 if profile.startswith('cost-') else 64) * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     boot(opts, dst, disk, profile)
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
     if profile == 'native-indexed-cut':
         boot(opts, dst, disk, 'indexed-recovery')
+    if profile.startswith('cost-'):
+        boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
 
 
 def boot(opts, dst, disk, profile):
@@ -85,10 +117,10 @@ def boot(opts, dst, disk, profile):
             '-cpu', 'host' if opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
-            '-initrd', dst / 'boot.cpio.gz', '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}',
+            '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
-    if profile in ('native-cut', 'native-indexed-cut'):
+    if profile.endswith('-cut'):
         cut_at_ack(argv, console)
     else:
         with console.open('xb') as log:
@@ -99,7 +131,7 @@ def boot(opts, dst, disk, profile):
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile in ('native-cut', 'native-indexed-cut'):
+    if profile.endswith('-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if any(line.startswith('M3B:exit=') for line in lines):
@@ -108,6 +140,10 @@ def boot(opts, dst, disk, profile):
         markers.append('M3B:ublk-seeded-indexed-volume')
     if profile in ('ublk-recovery', 'indexed-recovery'):
         markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0']
+    if profile.startswith('cost-') and profile.endswith('-recovery'):
+        seeds = 80 if profile.startswith('cost-small-') else 240
+        markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0',
+                   f'M3B:write-cost-exact seeds={seeds} blocks=2048']
     if profile == 'indexed':
         markers.append('M3B:reachable-indexed-data-corruption-refused')
     markers.append('M3B:ublk-driver=' + ('module' if opts.ublk is not None else 'builtin'))
@@ -117,7 +153,7 @@ def boot(opts, dst, disk, profile):
         raise SystemExit(f'native handoff did not pass; see {console}')
     print(f'{profile}: fixture boot through stop: {time.monotonic() - start:.3f}s')
     for line in lines:
-        if line.startswith('M3B:'):
+        if line.startswith('M3B:') or line.startswith('M3B-host:'):
             print(line)
     with (dst / f'{profile}.sha256.txt').open('x') as out:
         inputs = [opts.cli, opts.kernel, opts.module, console]

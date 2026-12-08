@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <linux/fs.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BLOCK 4096
+#define CAPACITY (8 * 1024 * 1024)
+#define CROSS 31
+#define TRIALS 48
+static unsigned char expected[BLOCK] __attribute__((aligned(BLOCK)));
+static unsigned char actual[BLOCK] __attribute__((aligned(BLOCK)));
+
+static void fail(const char *msg)
+{
+    perror(msg);
+    exit(1);
+}
+
+static uint64_t stamp(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC_RAW, &t)) fail("clock_gettime");
+    return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
+
+static int cmp(const void *p, const void *q)
+{
+    uint64_t a = *(const uint64_t *)p, b = *(const uint64_t *)q;
+    return (a > b) - (a < b);
+}
+
+static void put(int fd, unsigned block, unsigned char pattern)
+{
+    memset(expected, pattern, sizeof(expected));
+    if (pwrite(fd, expected, BLOCK, (off_t)block * BLOCK) != BLOCK) fail("pwrite");
+}
+
+static void verify(int fd, unsigned blocks, unsigned char cross)
+{
+    // Check the whole logical volume, including holes beyond the last row.
+    for (unsigned i = 0; i < CAPACITY / BLOCK; ++i) {
+        unsigned char byte = 0;
+        if (i == CROSS) byte = cross;
+        else if (i % 4 == 0 && i / 4 < blocks) byte = 1 + (i / 4) % 253;
+        memset(expected, byte, sizeof(expected));
+        if (pread(fd, actual, BLOCK, (off_t)i * BLOCK) != BLOCK) fail("pread");
+        if (memcmp(expected, actual, BLOCK)) {
+            fprintf(stderr, "indexed-cost: bad block %u (expected %u)\n", i, byte);
+            exit(1);
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 4) return 2;
+    unsigned blocks = !strcmp(argv[3], "small") ? 80 : !strcmp(argv[3], "large") ? 240 : 0;
+    if (!blocks) return 2;
+    int seed = !strcmp(argv[1], "seed"), measure = !strcmp(argv[1], "measure");
+    if (!seed && !measure && strcmp(argv[1], "verify")) return 2;
+    int fd = open(argv[2], (seed || measure ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC |
+                           (measure ? O_DSYNC : 0));
+    if (fd < 0) fail("open");
+    uint64_t bytes;
+    int logical;
+    if (ioctl(fd, BLKGETSIZE64, &bytes) || ioctl(fd, BLKSSZGET, &logical)) fail("geometry");
+    if (bytes != CAPACITY || logical != BLOCK) return 2;
+    if (seed) {
+        put(fd, CROSS, 0x80);
+        for (unsigned i = 0; i < blocks; ++i) put(fd, i * 4, 1 + i % 253);
+        if (fdatasync(fd)) fail("seed fdatasync");
+        verify(fd, blocks, 0x80);
+    } else if (measure) {
+        uint64_t latency[TRIALS], start = stamp();
+        for (unsigned i = 0; i < TRIALS; ++i) {
+            uint64_t before = stamp();
+            // Same two existing chunks on every iteration, never an idempotent write.
+            put(fd, CROSS, (unsigned char)(0x81 + i));
+            latency[i] = stamp() - before;
+        }
+        if (fdatasync(fd)) fail("timed fdatasync");
+        uint64_t elapsed = stamp() - start;
+        qsort(latency, TRIALS, sizeof(*latency), cmp);
+        printf("M3B:write-cost seeds=%u operations=%d elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
+               blocks, TRIALS, elapsed, latency[(95 * TRIALS + 99) / 100 - 1]);
+    } else {
+        verify(fd, blocks, 0x80 + TRIALS);
+        printf("M3B:write-cost-exact seeds=%u blocks=%u\n", blocks, CAPACITY / BLOCK);
+    }
+    if (close(fd)) fail("close");
+    return 0;
+}
