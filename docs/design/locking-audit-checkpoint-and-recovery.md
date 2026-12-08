@@ -52,6 +52,10 @@ itself matches the verified receipt. It deliberately does not use import's
 fallback to retained root history: when an unreceipted replacement shadows
 that root, the history is still necessary. Do not generalize this singleton
 projection to a mirror with unresolved receipts or every device topology.
+Follow-up `f2024c34e` makes the verified inventory selection, rather than a
+per-replacement retirement row, own retirement of the singleton's canonical
+root and receipt history. It preserves those births at append time; it does
+not let a successful root receipt alone release the predecessor's space.
 
 The [raw checkpoint](../../crates/tidefs-local-object-store/src/store.rs)
 checks the active read generation and pending state before building an
