@@ -2228,13 +2228,26 @@ from sharing the publication code.
 
 ### M3/M7: run bounded native replayable overwrites on the same member
 
-**Taken — release integration agent:** carry aligned native indexed
-shape-preserving writes through the replayable intent/checkpoint boundary
-under the existing exclusive custody. Verify cold ublk replay of a native
-acknowledgment and full-window checkpoint; remeasure the matched sync
-workload without changing lower flush/error observability. This covers
-native block, portable canonical replayable machinery and the same-member
-fixture, not ordinary named Pool or allocator reuse.
+Landed in `ffb10a5bb`. A clean, snapshot-free indexed replayable
+volume on a root-owned ext4 member (up to 64 MiB) can now accept native
+aligned 4 KiB shape-preserving overwrites. Each receipt reserves the full
+pending checkpoint footprint, publishes both intent mirrors, stabilizes,
+and independently reads them back. Native reads overlay the pending
+writes in order. Window rotation verifies the pending mirror pairs,
+rewrites only the affected index paths, and seals the same format as
+userspace. Standalone flush still reaches the lower member. Native does
+not recover a dirty member or reclaim space; use userspace for recovery.
+
+Linux 7.0.0-44 KVM, archive `c3afbc07e`: two real cuts, one just after
+the first native intent and one after a full 24-intent rotation and next
+acknowledgment. Native writable and read-only admission refused the
+pending member without modifying it. ublk reopened that exact member,
+verified all 128 sectors including holes, wrote to another sector, and
+handed the recovered member back to native read-only admission. The seven
+existing replayable cuts, tight native append budget, and append-only
+smokes passed. The local-root proof check and strict canonical-frame
+Clippy passed on the same archive. The matched OpenZFS gate still needs a
+run on this writer; this does not accept M3 or M7.
 
 ### M5: integrate clustered vhost-user-blk on master
 
