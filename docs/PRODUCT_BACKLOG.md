@@ -318,6 +318,12 @@ write. CLI SHA-256:
 These are local guest and host-kernel results, not physical-drive power loss,
 cluster qualification, or performance acceptance.
 
+**Taken — session six, ordinary volume resize admission:** fund the exact
+changed map, semantic root, and selecting Pool publication before staging a
+resize on a raw singleton. Verify a refused shrink does not spend the append
+prefix, retains old geometry and data, and leaves export usable. Keep physical
+space reuse, mounted write classification, and distributed resize separate.
+
 The [ordinary named-volume geometry check](../validation/named-ublk-geometry/README.md)
 passed on installed `0c780270` with Linux `7.0.0-44-generic`. With the block
 device open, the live owner refused resize; the same disk incarnation still
