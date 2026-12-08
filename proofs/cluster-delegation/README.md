@@ -28,6 +28,12 @@ encoding and collision resistance of its digest; it proves neither claim.
 `validation/clustered-filesystem/seed.py` checks the real CLI and Linux FUSE
 path, including corruption and writer-custody refusals.
 
+`FilesystemCursor.v` relates a bounded selected member cursor to the
+successful prefix independently reconstructed from the committed journal.
+It checks that a mismatched prefix is refused and an already selected rename
+is skipped. The history digest abstracts an unambiguous collision-free
+encoding; physical cursor publication and readback are outside the model.
+
 `FilesystemStart.v` adds voter admission to that pairing rule. A serving
 voter needs the exact verified member and journal, plus complete replay of
 its committed prefix. An explicit bootstrap needs pristine slot 1. These

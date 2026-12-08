@@ -6018,6 +6018,14 @@ and reopen are complete. Next implement committed filesystem rename and
 publish the selected namespace root and exact apply stamp together. Ordinary
 local access must remain refused. Do not expose a holder or mounted writer
 until that path uses quorum authority and can reject a stale replacement.
+`FilesystemCursor.v` checks the planned bounded recovery cursor: count,
+selected logical root, and a digest over exact applied stamps. The voter
+must derive the expected cursor from the committed journal, not accept a
+member-supplied count as proof. Bind each append to the exact Raft index,
+term, operation bytes, predecessor, and result. A successfully published
+rename selects its namespace and cursor together; replay applies only the
+remaining committed suffix. A collision-free history digest is a model
+assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
 The locked Nix package from `cdcb42c711464eaae840cb6dba78acb8c2b63d22` passed
 `validation/clustered-filesystem/voter.py` on Linux `7.0.0-44-generic` in a
