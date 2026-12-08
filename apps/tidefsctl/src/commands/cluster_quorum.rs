@@ -80,6 +80,40 @@ pub(super) fn report_seed(args: SeedArgs) -> io::Result<()> {
 }
 
 #[derive(clap::Args, Debug)]
+pub struct FilesystemSeedArgs {
+    /// Existing filesystem in POOL_ID/FILESYSTEM_ID form
+    #[arg(value_parser = crate::parser::parse_dataset_target)]
+    target: crate::parser::DatasetTarget,
+    /// The canonical member identity (32 hexadecimal digits)
+    #[arg(long, value_parser = identity)]
+    canonical_member: [u8; 16],
+    /// The offline canonical member file, opened under shared read custody
+    #[arg(long, required = true)]
+    devices: PathBuf,
+}
+
+pub(super) fn report_filesystem_seed(args: FilesystemSeedArgs) -> io::Result<()> {
+    use crate::commands::pool::{canonical_hex, canonical_id};
+    use tidefs_local_member::{DatasetId, MemberIdentity, MemberReader};
+
+    let invalid = |e| io::Error::new(io::ErrorKind::InvalidInput, e);
+    let pool = canonical_id(&args.target.pool).map_err(invalid)?;
+    let dataset = canonical_id(&args.target.dataset).map_err(invalid)?;
+    let reader = MemberReader::open(
+        &args.devices,
+        MemberIdentity { pool, member: args.canonical_member },
+    ).map_err(io::Error::other)?;
+    let view = reader.recover_pool(0).map_err(io::Error::other)?;
+    let root = view.verified_filesystem_seed(DatasetId(dataset)).map_err(io::Error::other)?;
+    println!("{}", serde_json::json!({
+        "pool_id": canonical_hex(pool),
+        "dataset_id": canonical_hex(dataset),
+        "root": blake3::Hash::from_bytes(root).to_hex().as_str(),
+    }));
+    Ok(())
+}
+
+#[derive(clap::Args, Debug)]
 pub struct Args {
     /// Pool ID (32 hexadecimal digits)
     #[arg(long, value_parser = identity)]

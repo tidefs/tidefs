@@ -1,0 +1,24 @@
+# Canonical filesystem seed
+
+Run in an authorized Linux test guest with `/dev/fuse`, the cluster-enabled
+CLI, and permission to mount and unmount. Give the fixture a new output
+directory on an admitted local filesystem:
+
+```sh
+sudo unshare --mount --propagation private \
+    python3 validation/clustered-filesystem/seed.py CLI NEW_WORK_DIR
+```
+
+The fixture creates two independent member files and seeds the same flat
+namespace through real FUSE mounts. One member has an extra write history.
+The offline reports must agree despite different physical roots. The fixture
+then changes file bytes and a name, and checks that each change affects the
+logical root. Inspection must refuse a mounted writer's member, a missing
+filesystem, and a corrupt payload, without reporting a digest or changing
+an offline member.
+
+`cluster filesystem-seed POOL_ID/FILESYSTEM_ID --canonical-member MEMBER_ID
+--devices PATH` reports a logical identity, not a local descriptor digest.
+The inspected member must be append-only, have intact retained roots, and
+contain exactly one dataset and no snapshots. The command does not enroll a
+voter, write a member, or permit a clustered mount.

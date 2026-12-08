@@ -461,6 +461,46 @@ impl ReadOnlyNamespace {
     }
 }
 impl PoolView<'_> {
+    /// Identify an offline canonical filesystem without binding a voter or
+    /// translating a local placement receipt into quorum authority.
+    pub fn verified_filesystem_seed(&self, id: DatasetId) -> Result<[u8; 32], Error> {
+        if self.reader.format() != crate::MemberFormat::AppendOnly
+            || self.missing_root_copies() != Some(0)
+            || self.catalog.len() != 1
+            || !self.snapshots.is_empty()
+        {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "filesystem seed requires a complete append-only Pool with one dataset and no snapshots",
+            )));
+        }
+        let fs = fs(&self.catalog, id)?;
+        let (names, table) = fs.directory(self.reader, id)?;
+        let inodes = read_inodes(self.reader, id, table, &names)?;
+        if inodes.contains_key(&NonZeroU64::MIN) {
+            return Err(Error::InvalidNamespace);
+        }
+        // BTreeMap traversal gives exact name and inode order. Hash content,
+        // not a FrameRef: that ref also binds a voter-local frame revision.
+        let mut h = blake3::Hasher::new_derive_key("TideFS canonical filesystem logical root");
+        h.update(&self.reader.identity.pool);
+        h.update(&id.0);
+        h.update(&(names.len() as u64).to_le_bytes());
+        for (name, inode) in names {
+            h.update(&(name.len() as u64).to_le_bytes());
+            h.update(&name);
+            h.update(&inode.get().to_le_bytes());
+        }
+        h.update(&(inodes.len() as u64).to_le_bytes());
+        for (inode, placement) in inodes {
+            let bytes = self.reader.read_frame(&placement)?;
+            h.update(&inode.get().to_le_bytes());
+            h.update(&(bytes.len() as u64).to_le_bytes());
+            h.update(&bytes);
+        }
+        Ok(*h.finalize().as_bytes())
+    }
+
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
         self.reader.read_frame(&p)

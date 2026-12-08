@@ -55,6 +55,9 @@ pub enum ClusterCommand {
     /// Report the verified genesis of an exported Pool volume without binding it
     VolumeSeed(quorum::SeedArgs),
 
+    /// Report the verified logical identity of an offline canonical filesystem
+    FilesystemSeed(quorum::FilesystemSeedArgs),
+
     /// Provision host-local node credentials and shareable peer identities
     Identity {
         #[command(subcommand)]
@@ -201,6 +204,12 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::VolumeSeed(args) => {
             if let Err(e) = quorum::report_seed(args) {
                 eprintln!("cluster volume-seed: {e}");
+                process::exit(1);
+            }
+        }
+        ClusterCommand::FilesystemSeed(args) => {
+            if let Err(e) = quorum::report_filesystem_seed(args) {
+                eprintln!("cluster filesystem-seed: {e}");
                 process::exit(1);
             }
         }

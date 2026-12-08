@@ -19,6 +19,15 @@ unbound Pool with a verified reachable closure. The model assumes import
 custody and closure verification supplied by the existing implementations.
 It does not prove hash properties, disk copying, voter bootstrap or grants.
 
+`FilesystemSeed.v` models the canonical filesystem seed report as a
+transcript of Pool and dataset IDs, sorted name bindings, and ordered inode
+IDs with their exact bytes. A different physical root or placement leaves
+that transcript unchanged. Reporting requires custody and a complete,
+verified canonical view. The model assumes an unambiguous length-framed
+encoding and collision resistance of its digest; it proves neither claim.
+`validation/clustered-filesystem/seed.py` checks the real CLI and Linux FUSE
+path, including corruption and writer-custody refusals.
+
 `FilesystemApply.v` composes the existing one-directory rename rule with
 committed writer admission and exact reply recovery. A new success requires
 an open grant and the exact logical predecessor. A repeated operation digest
