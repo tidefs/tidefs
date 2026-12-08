@@ -2803,6 +2803,14 @@ the handoff, the candidate also refused the first page. Test an immediate
 reserved write and a fresh full conversion: an application must not need
 an extra sync, a sleep or a competing file deletion to use its grant.
 
+On `4e2af157`, a 96 MiB member with an empty sibling file converted all
+16 MiB in individually synced 4 KiB writes. When the sibling already held
+64 MiB before the grant, the same writer synced 3,817,472 bytes; the other
+12,959,744 remained reserved but unwritable. Both read-only reopens after
+killing the mount owner verified the exact prefix, zero tail and sibling.
+The mounted `synced_pages_can_spend_a_grant_after_a_sibling_is_already_durable`
+regression checks recovery before asserting that all granted pages fit.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
