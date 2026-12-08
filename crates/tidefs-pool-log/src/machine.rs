@@ -43,7 +43,9 @@ impl Machine {
         Self::new(domain, volume)
     }
     pub(super) fn new(domain: Domain, volume: Option<volume::Volume>) -> Self {
-        let table = Reservations::from_genesis(domain.pool, domain.dataset);
+        let table = Reservations::with_cache_slots(
+            domain.pool, domain.dataset, domain.peer_cache_slots.unwrap_or(0),
+        );
         Self(Arc::new(Mutex::new(Applied {
             volume,
             filesystem: None,

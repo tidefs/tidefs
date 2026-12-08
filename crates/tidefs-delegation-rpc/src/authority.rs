@@ -48,7 +48,7 @@ pub struct EnrolledHolder {
 }
 #[derive(Clone)]
 enum Action {
-    Try(EnrolledHolder, Access, Nz),
+    Try(EnrolledHolder, Access, Nz, bool),
     Queue(EnrolledHolder, Nz),
     Withdraw(EnrolledHolder, Nz),
     Read(EnrolledHolder),
@@ -87,6 +87,8 @@ pub enum Decision {
     Write(WriteOutcome),
     NoChange,
     Offered(GrantOffer),
+    /// An ordinary read grant with one retained-payload allowance.
+    OfferedCached(GrantOffer),
     Waiting(Nz),
     Cancelled,
     Recalling,
@@ -108,6 +110,7 @@ struct Row {
     offer: GrantOffer,
     client: EnrolledHolder,
     closing: Option<LogPosition>,
+    cached: bool,
 }
 /// A scoped poll or voluntary close can observe an open row, return its current
 /// recall, or propose a recall that must commit before it can be delivered.
@@ -140,9 +143,13 @@ pub struct Reservations {
     last_serial: u64,
     releases: std::collections::VecDeque<(PendingRecall, Nz)>,
     attempts: Vec<LastAttempt>,
+    cache_slots: u8,
 }
 impl Reservations {
     pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
+        Self::with_cache_slots(pool, dataset, 0)
+    }
+    pub fn with_cache_slots(pool: [u8; 16], dataset: [u8; 16], cache_slots: u8) -> Self {
         Self {
             pool,
             dataset,
@@ -152,6 +159,7 @@ impl Reservations {
             last_serial: 0,
             releases: Default::default(),
             attempts: Vec::new(),
+            cache_slots,
         }
     }
     fn cmd(&self, action: Action) -> ReservationCommand {
@@ -353,7 +361,7 @@ impl Reservations {
         let p = self.pending(r.scope, r.grant)?;
         evidence.matches(&p).then(|| self.cmd(Action::Release(p)))
     }
-    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView) -> Decision {
+    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView, wants_cache: bool) -> Decision {
         // Every issue uses its own distinct log slot, so a valid next log index
         // implies there is still space for a new serial. Never wrap on overflow.
         let Some(serial) = self.last_serial.checked_add(1).and_then(Nz::new) else {
@@ -365,13 +373,16 @@ impl Reservations {
             mode,
             view,
         };
+        let cached = wants_cache && mode == Access::Read
+            && self.rows.iter().filter(|row| row.cached).count() < usize::from(self.cache_slots);
         self.rows.push(Row {
             offer,
             client: c,
             closing: None,
+            cached,
         });
         self.last_serial = serial.get();
-        Decision::Offered(offer)
+        if cached { Decision::OfferedCached(offer) } else { Decision::Offered(offer) }
     }
     /// Trusted pool-applier callback. `root` is this dataset's logical view at
     /// this COMMITTED index, not a caller's requested root. `None` represents
@@ -412,8 +423,8 @@ impl Reservations {
         // Remote try-acquire orders by its own scoped sequence, not by an
         // incidental voter-local preparation slot. Replay and admission are
         // one apply step, even for two concurrently submitted duplicates.
-        if let Action::Try(c, mode, seq) = &cmd.action {
-            return Ok(self.apply_attempt(c, *mode, *seq, view));
+        if let Action::Try(c, mode, seq, wants_cache) = &cmd.action {
+            return Ok(self.apply_attempt(c, *mode, *seq, view, *wants_cache));
         }
         if let Action::Queue(c, seq) = &cmd.action {
             return Ok(self.apply_queue(c, *seq, view, pos));
@@ -448,7 +459,7 @@ impl Reservations {
                 {
                     Decision::Busy
                 } else {
-                    self.issue(c.clone(), Access::Read, view)
+                    self.issue(c.clone(), Access::Read, view, false)
                 }
             }
             Action::Activate(id) => match &self.waiting {
@@ -456,7 +467,7 @@ impl Reservations {
                 Some((ticket, c)) if ticket == id => {
                     let c = c.clone();
                     self.waiting = None;
-                    let d = self.issue(c, Access::Write, view);
+                    let d = self.issue(c, Access::Write, view, false);
                     self.resolve_ticket(*id, d);
                     d
                 }

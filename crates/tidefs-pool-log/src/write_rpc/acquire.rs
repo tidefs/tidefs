@@ -48,6 +48,7 @@ pub enum QueueResult {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Try(Access),
+    TryCachedRead,
     Queue,
     Cancel,
     Withdraw,
@@ -57,13 +58,14 @@ impl Op {
         match self {
             Self::Try(Access::Read) => 1,
             Self::Try(Access::Write) => 2,
+            Self::TryCachedRead => 7,
             Self::Queue => 3,
             Self::Cancel => 4,
             Self::Withdraw => 5,
         }
     }
     fn mode(self) -> Access {
-        if self == Self::Try(Access::Read) {
+        if matches!(self, Self::Try(Access::Read) | Self::TryCachedRead) {
             Access::Read
         } else {
             Access::Write
@@ -156,6 +158,7 @@ impl Server {
         }
         let op = match b[40] {
             1 => Op::Try(Access::Read),
+            7 if self.domain.peer_cache_slots.is_some() => Op::TryCachedRead,
             2 if e.maximum == Access::Write => Op::Try(Access::Write),
             3 if e.maximum == Access::Write => Op::Queue,
             4 if e.maximum == Access::Write => Op::Cancel,
@@ -165,12 +168,17 @@ impl Server {
         v.barrier().await?;
         let plan = |t: &tidefs_delegation_rpc::authority::Reservations| -> io::Result<QueuePlan> {
             Ok(match op {
-                Op::Try(m) => match t.prior_attempt(c, m, seq) {
-                    Some(d) => QueuePlan::Reply(d),
-                    None => {
-                        QueuePlan::Propose(t.try_acquire(c.clone(), m, seq).map_err(|_| denied())?)
+                Op::Try(_) | Op::TryCachedRead => {
+                    let mode = op.mode();
+                    let wanted = op == Op::TryCachedRead;
+                    match t.prior_attempt_with_cache(c, mode, seq, wanted) {
+                        Some(d) => QueuePlan::Reply(d),
+                        None => QueuePlan::Propose(
+                            t.try_acquire_with_cache(c.clone(), mode, seq, wanted)
+                                .map_err(|_| denied())?,
+                        ),
                     }
-                },
+                }
                 Op::Queue => t.queue_writer(c, seq).map_err(|_| denied())?,
                 Op::Cancel => t.cancel_queued(c, seq),
                 Op::Withdraw => t.withdraw_queue(c, seq).map_err(|_| denied())?,
@@ -191,7 +199,7 @@ impl Server {
         let mut reply = [0; RESULT];
         reply[..32].copy_from_slice(&hash);
         reply[32] = match d {
-            Decision::Offered(o)
+            Decision::Offered(o) | Decision::OfferedCached(o)
                 if o.scope == scope
                     && o.mode == op.mode()
                     && !matches!(op, Op::Cancel | Op::Withdraw) =>
@@ -199,7 +207,14 @@ impl Server {
                 reply[33..41].copy_from_slice(&o.serial.get().to_le_bytes());
                 reply[41..49].copy_from_slice(&o.view.applied_index.get().to_le_bytes());
                 reply[49..].copy_from_slice(&o.view.root_digest);
-                1
+                if matches!(d, Decision::OfferedCached(_)) {
+                    if op != Op::TryCachedRead {
+                        return Err(bad());
+                    }
+                    7
+                } else {
+                    1
+                }
             }
             Decision::Waiting(t) if op == Op::Queue => {
                 reply[33..41].copy_from_slice(&t.get().to_le_bytes());
@@ -239,34 +254,54 @@ impl Client {
         m: Access,
         seq: Nz,
     ) -> io::Result<TryGrant> {
-        match self.acquire_call(id, h, Op::Try(m), seq).await? {
-            QueueResult::Granted(o) => Ok(TryGrant::Granted(o)),
-            QueueResult::Busy => Ok(TryGrant::Busy),
-            QueueResult::Stale => Ok(TryGrant::Stale),
-            _ => Err(bad()),
+        self.try_acquire_inner(id, h, Op::Try(m), seq).await.map(|(grant, _)| grant)
+    }
+    /// Request a RAM allowance in the same committed operation as the read grant.
+    pub async fn try_acquire_cached_reader(
+        &self, id: u64, h: &Holder, seq: Nz,
+    ) -> io::Result<(TryGrant, bool)> {
+        if self.domain.peer_cache_slots.is_none() {
+            let grant = self.try_acquire(id, h, Access::Read, seq).await?;
+            return Ok((grant, matches!(grant, TryGrant::Granted(_))));
         }
+        self.try_acquire_inner(id, h, Op::TryCachedRead, seq).await
+    }
+    async fn try_acquire_inner(
+        &self, id: u64, h: &Holder, op: Op, seq: Nz,
+    ) -> io::Result<(TryGrant, bool)> {
+        let (decision, cached) = self.acquire_call(id, h, op, seq).await?;
+        let grant = match decision {
+            QueueResult::Granted(o) => TryGrant::Granted(o),
+            QueueResult::Busy => TryGrant::Busy,
+            QueueResult::Stale => TryGrant::Stale,
+            _ => return Err(bad()),
+        };
+        Ok((grant, cached))
     }
     /// A Waiting reply reserves priority, not IO authority. Continue by retrying
     /// exactly the same attempt, including after election or a lost response.
     pub async fn queue_writer(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<QueueResult> {
-        self.acquire_call(id, h, Op::Queue, seq).await
+        self.acquire_call(id, h, Op::Queue, seq).await.map(|(d, _)| d)
     }
     /// Cancel only the named, still-waiting ticket. Does not undo any recall.
     pub async fn cancel_writer(&self, id: u64, h: &Holder, ticket: Nz) -> io::Result<QueueResult> {
-        self.acquire_call(id, h, Op::Cancel, ticket).await
+        self.acquire_call(id, h, Op::Cancel, ticket).await.map(|(d, _)| d)
     }
     /// Withdraw the original queue sequence (not a ticket). An authenticated
     /// Cancelled response prevents a delayed copy from acquiring. Issued(g)
     /// identifies a decision already made and conveys no IO authority. Retry
     /// this same withdrawal after an ambiguous reply, not the queue request.
     pub async fn withdraw_writer(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<QueueResult> {
-        self.acquire_call(id, h, Op::Withdraw, seq).await
+        self.acquire_call(id, h, Op::Withdraw, seq).await.map(|(d, _)| d)
     }
-    async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
+    async fn acquire_call(
+        &self, id: u64, h: &Holder, op: Op, seq: Nz,
+    ) -> io::Result<(QueueResult, bool)> {
         let scope = self.holder_scope(h)?;
         let b = self.acquire_exchange(id, scope, op.byte(), seq).await?;
-        match b[32] {
-            1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
+        let decision: io::Result<QueueResult> = match b[32] {
+            1 | 7 if !matches!(op, Op::Cancel | Op::Withdraw)
+                && (b[32] == 1 || op == Op::TryCachedRead) => {
                 let o = GrantOffer {
                     scope,
                     mode: op.mode(),
@@ -294,7 +329,8 @@ impl Client {
                 QueueResult::Stale
             }),
             _ => Err(bad()),
-        }
+        };
+        Ok((decision?, b[32] == 7))
     }
     /// Both operations use the same enrolled caller and bounded, digest-bound exchange.
     async fn acquire_exchange(

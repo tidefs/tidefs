@@ -64,6 +64,7 @@ pub(super) fn report_seed(args: SeedArgs) -> io::Result<()> {
             root: root.digest,
             filesystem: false,
             volume_bytes: geometry.capacity_bytes,
+            peer_cache_slots: None,
         };
         check_genesis(&domain)?;
         Ok(serde_json::json!({
@@ -173,6 +174,9 @@ pub struct Args {
     /// Named Pool volume whose committed root and data must be present on this voter
     #[arg(long, requires = "devices")]
     volume: Option<String>,
+    /// Fixed managed reader RAM budget, in 128 KiB slots; use the same value on all voters
+    #[arg(long, requires = "volume", value_parser = clap::value_parser!(u8).range(0..=128))]
+    peer_cache_slots: Option<u8>,
     /// Existing local Pool members containing that volume (never formatted)
     #[arg(long, requires = "volume", num_args = 1..)]
     devices: Vec<PathBuf>,
@@ -324,6 +328,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         root: *args.root.as_bytes(),
         filesystem: args.filesystem_member.is_some(),
         volume_bytes: 0,
+        peer_cache_slots: args.peer_cache_slots,
     };
     check_genesis(&domain)?;
     let metadata_dir = args.state_dir.parent().expect("checked state parent");

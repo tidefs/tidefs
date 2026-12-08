@@ -32,6 +32,7 @@ pub(super) struct PeerConfig {
 pub(super) struct Quorum {
     pub genesis: String,
     pub volume_bytes: u64,
+    pub peer_cache_slots: Option<u8>,
     pub ca: PathBuf,
     /// Fixed voter slots 1, 2, 3. Pin service leaves, not Raft leaves.
     pub peers: [PeerConfig; 3],
@@ -67,9 +68,11 @@ impl Quorum {
     }
 
     pub fn open_domain(self, domain: Domain, credential: Credential) -> io::Result<Owner> {
-        if self.domain_values()? != (domain.root, domain.volume_bytes) {
+        if self.domain_values()? != (domain.root, domain.volume_bytes)
+            || self.peer_cache_slots != domain.peer_cache_slots
+        {
             return Err(bad(
-                "holder genesis/capacity does not match the canonical voter",
+                "holder genesis/capacity/cache budget does not match the canonical voter",
             ));
         }
         let scope = peer_scope(&domain, &credential.id, credential.incarnation)?;
@@ -141,6 +144,7 @@ impl Quorum {
             root,
             filesystem: false,
             volume_bytes,
+            peer_cache_slots: self.peer_cache_slots,
         };
         if volume_bytes == 0
             || !volume_bytes.is_multiple_of(4096)
@@ -193,12 +197,35 @@ pub(super) async fn acquire(
     mode: Access,
     first: u64,
 ) -> io::Result<(u64, GrantOffer)> {
-    let (id, answer) = route(first, async |id| {
-        client.try_acquire(id, holder, mode, Nz::MIN).await
+    acquire_inner(client, holder, mode, first, false).await.map(|(id, offer, _)| (id, offer))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn acquire_reader(
+    client: &Client,
+    holder: &Holder,
+    wants_cache: bool,
+) -> io::Result<(u64, GrantOffer, bool)> {
+    acquire_inner(client, holder, Access::Read, 1, wants_cache).await
+}
+
+async fn acquire_inner(
+    client: &Client,
+    holder: &Holder,
+    mode: Access,
+    first: u64,
+    wants_cache: bool,
+) -> io::Result<(u64, GrantOffer, bool)> {
+    let (id, (answer, cached)) = route(first, async |id| {
+        if wants_cache {
+            client.try_acquire_cached_reader(id, holder, Nz::MIN).await
+        } else {
+            client.try_acquire(id, holder, mode, Nz::MIN).await.map(|grant| (grant, false))
+        }
     })
     .await?;
     match answer {
-        TryGrant::Granted(o) => Ok((id, o)),
+        TryGrant::Granted(o) => Ok((id, o, cached)),
         TryGrant::Busy => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             match mode {

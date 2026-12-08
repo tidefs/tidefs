@@ -107,7 +107,7 @@ impl Voter {
         path: String,
         create: bool,
     ) -> io::Result<Self> {
-        if domain.filesystem || !(1..=3).contains(&node) {
+        if domain.filesystem || !(1..=3).contains(&node) || !domain.canonical_volume() || !domain.valid_mode() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let existing = if create {
