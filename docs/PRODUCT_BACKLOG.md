@@ -2464,7 +2464,7 @@ initialized filesystem root; the selector change does not remove that dependency
 | Healthy EC write readback | Keep the current verifier. A single instrumented `tidefs/tidefs@aebff2bda` release reused all 63 exact staged payload checks on ordinary `2+1` FUSE, without changing receipt or shard checks. In three alternating 16 MiB pairs without logging, mounted-process CPU time fell in every pair (median 10.25 to 9.21 s) and median throughput rose from 0.578 to 0.636 MiB/s. Median run p95 rose from 2.46 to 2.90 s. All runs returned exact bytes after clean reopen. The candidate did not ship; failure recovery and representative tail latency remain unqualified. |
 | Raw 2+1 immutable-batch barriers | Keep the serial path on shared backing. Two ordinary `2+1` FUSE runs on instrumented `tidefs/tidefs@bb8175e82` each wrote four 1 MiB blocks with file syncs and a final directory sync. All 42 observed immutable-batch member barriers per run were plain data flushes: none needed selector repair or an append-range transition. Both runs returned exact bytes after clean reopen. This identifies a candidate boundary but does not measure overlap or qualify independent queues. |
 | Raw accounting bookkeeping | Keep the current writer. On one instrumented release binary from `tidefs/tidefs@a94b2dea8`, both ordinary `2+1` FUSE variants wrote one accounting record and its manifest at each of four file syncs. Only the control reopened a member-local intent transaction. In three alternating 16 MiB pairs without logging, median throughput rose from 0.668 to 0.749 MiB/s, but median run p95 rose from 2.05 to 2.10 s and one pair regressed on both metrics. All runs returned exact bytes after clean reopen. The candidate did not change barriers and did not ship. |
-| #2752 | Ordinary busy FUSE export was fixed in `f90087c6`. Offline export and destroy now share the Pool import exclusion. In the mounted regression on `0fbd9914`, both commands refused while a snapshot was mounted, including with `--force`; the mount, lock, and label bytes were unchanged. Manual unmount allowed offline export and fresh writable reopen, with exact current bytes. |
+| #2752 | Offline export and destroy share Pool import exclusion (`6afbc182`, exercised by `9eebca61`). On the default install at `tidefs/tidefs@81d8159e`, both commands refused while a read-only FUSE snapshot with no live owner endpoint held the import lock, even with `--force`. The mount, lock inode and contents, and full member digest stayed unchanged. After normal unmount, offline export and fresh writable reopen preserved the exact current bytes. This is separate from busy export on the primary writable FUSE mount. |
 | #2753 | Scrub the selected committed root of an ordinary mounted filesystem. Shipped in a9e477e2 and verified on that exact build for the root and a named filesystem; recheck the combined build, including retained snapshot verification. |
 | Retained snapshot scrub | Installed Linux FUSE on `c8cb93f3c379` verified `snapshot scrub <dataset>@<snapshot>` against an authenticated retained transaction, with independently mounted sources and same-name snapshots on two filesystems mounted together. A one-byte change confined to the root snapshot's retained payload produced nonzero exits and `pass: false` in JSON. The member hash did not change during scrub; the live file, live scrub, and child snapshot still passed. See the [reusable validation](../validation/snapshot-scrub/). This verifies local filesystem snapshots, not repair, volumes, or a full Pool scan. |
 | Status after retained-data damage | On installed Linux FUSE, `8330dd6d9970` discarded live status when retained-only damage made filesystem capacity calculation return `EIO`. The independently rebuilt `653deba0fab2` still reported the known owner, topology and measured physical Pool capacity in named and inventory status; filesystem capacity was explicitly unavailable. Scrub still failed for the damaged snapshot and the member was unchanged. See [the retained snapshot validation](../validation/snapshot-scrub/). Physical-accounting failure was checked at the report formatter, not injected into the live allocator. |
@@ -3253,6 +3253,21 @@ passed ordinary FUSE, explicit-member FUSE and ublk, and named ublk ext4
 shutdown and fresh-owner reopen. The explicit-member gate retried after a
 QEMU guest IO-APIC timer panic before TideFS started. No physical power cut
 was tested.
+
+The independently built default package from `tidefs/tidefs@81d8159e`
+produced the same CLI digest and passed four checkpoint decision gates on
+Linux `7.0.0-44-generic`. At first singleton publication, a VM cut after
+writing the root payload recovered the exact selected bytes. Damaging the
+singleton receipt before acknowledgement recovered the predecessor; damaging
+it after acknowledgement caused import to refuse. With ordinary Linux FUSE
+and named ublk sharing a two-member mirror, cutting after both members
+prepared but before either selected the new root recovered the predecessor
+in both sync orders. After the first selector, recovery found the exact
+successor in both orders. Damaging the lagging member's prepared record in
+the file-first case refused import without modifying either member. After
+restoring that record, a fresh owner recovered both carriers' exact bytes
+and verified them again after clean export and reopen. These were disposable
+nested-KVM guest cuts, not physical power cuts.
 
 The exact installed `6b7feaaf6` package reached 63.7–63.9 durable
 4 KiB overwrites/s, p95 20.41–22.37 ms, versus the matched OpenZFS 2.2.2
