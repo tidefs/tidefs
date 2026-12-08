@@ -284,13 +284,25 @@ replicated repair reconciliation. A replacement must retain dense prefixes
 without copying and retain strict placement/repair authority. No writer change
 shipped.
 
-**Taken — session eight, mounted filesystem manifest assembly:** use the
-canonical predecessor's exact inode checksum and contiguous owning content
-span once per inode. Append verified clean spans directly to the successor;
-strictly read changed content and retain that read evidence across transaction
-ID collisions. No change to staged object checks, recovery, retirement, or
-media barriers. This removes intermediate work in the existing format; the
-full namespace walk and durable manifest size still need independent work.
+**Not shipped — borrowing clean manifest spans.** Candidate `8d286ca`
+appended clean content directly from the authenticated predecessor instead of
+allocating a vector per clean inode. It reused the checked inode checksum and
+retained strict dirty-content reads across transaction-ID retries. The layout,
+ordered entries, staged verification and barriers did not change. Rocq checked
+ordered span selection and refusal of the wrong terminator. All four 16,384-file
+runs recovered after the final file and directory fsyncs and immediate owner
+kill: two exact passes over 17,314 paths, 88,510,127 file bytes and five symlink
+targets, plus a third after clean export and reopen. Extract plus sync was
+89.24 s on `4718071` versus 104.27 s on the candidate, then 89.47 s on the
+candidate versus 84.89 s on the baseline. This did not earn a production change.
+The candidate still scans the complete namespace and rewrites the manifest.
+
+**Taken — session eight, refresh the 32,768-file acceptance profile.** The
+previous owner profile predates mounted reclaim improvements (`8530f6c` and
+`424387e`). Profile a pinned master build that includes them and repeat the
+explicit fsync and immediate owner-cut gate. Use the remaining costs to decide
+where to reduce durable metadata work; the current paging only bounds object
+size, not total work per commit. Keep the full unpack behind the ten-minute gate.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
@@ -299,7 +311,11 @@ candidate on open, but the separate root-slot probe reports
 `ExplicitIntegrityOrMediaError`. The same assertion fails on the unmodified
 `d894885` baseline and the metadata-index candidate. Check the probe's raw
 slot versus canonical typed-root authority before changing the expectation;
-never authorize fallback past a damaged selected Pool checkpoint.
+never authorize fallback past a damaged selected Pool checkpoint. The healthy
+`transaction_manifest_is_written_and_validated_without_repair` test also
+reports `EmptyStore` through the public audit on both `4718071` and `8d286ca`.
+Treat that as a diagnostic authority mismatch, not evidence that the actual
+mounted readback failed.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
