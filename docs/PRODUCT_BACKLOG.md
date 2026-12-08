@@ -538,6 +538,12 @@ still waits with one more 4 KiB dirty block. Both carriers reopened with
 exact bytes, including the volume's surrounding holes. The two credits,
 live capacity and predecessor checks, and single publisher are unchanged.
 
+**Taken — copy admitted mounted ublk writes outside the Pool owner (snajpagent):**
+keep mapping checks and capacity reservation under the owner, then release
+it before copying into the export's private dirty map. Check an unrelated
+FUSE sync during the copy, exact readback and reopen, and unchanged refusal
+without credit. No change to flush, intents or standalone exports.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
