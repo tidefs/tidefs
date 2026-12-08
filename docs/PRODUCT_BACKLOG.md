@@ -14,6 +14,11 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — adaptive storage, optional mirror whole-object readback:** hold an
+S3 verification reply and verify whether canonical ublk serves exact member
+bytes while the local auxiliary pack map waits. No runtime or authority change;
+this is separate from ranged-read and split-allocation work.
+
 The infallible scheduler adapter now charges the difference between
 cumulative progress counters instead of charging the entire checkpoint on
 each tick. The first tick starts from the job's current checkpoint, so
