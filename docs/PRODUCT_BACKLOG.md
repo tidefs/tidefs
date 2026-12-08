@@ -4560,6 +4560,11 @@ volume test installed a refreshed map after a write and reopened with
 exact bytes. Both live-pack tests and all four signed loopback mirror
 cases passed. This checks worker pacing, not installed ublk throughput.
 
+**Taken — adaptive pool delivery, S3 read fallback timeout:** avoid paying
+repeated transport timeouts when the verified member can serve the range.
+Keep the exact remote opportunity for a failed member frame. Covers only
+the opt-in canonical volume range fallback, not mounted FUSE or Pool authority.
+
 In the Linux signed loopback test on `tidefs/tidefs@67f010af4`, two
 consecutive reads after a local pack miss each issued a range GET to an
 endpoint that withheld its response. The reads took 2.07 s and 2.02 s,
