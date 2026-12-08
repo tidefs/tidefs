@@ -211,18 +211,12 @@ physical NICs or independent voter failure domains.
 
 ### A refused connection is not a posted receive
 
-Run `process_trio::two_guest::transfer::refused_dial_source` on A and
-`remote_reader::refused_dial_sink` on B with the block setup above. A closes
-only its frame listener; its reader grant and voter services stay live. B
-keeps two frames, so probing the disk cannot leave both target blocks warm.
-Two cold direct reads fail with `EIO` and leave the sentinel unchanged. The
-same open device can still read its verified block and a hole. When A listens
-again, a new request fetches the cold block over RXE. Recall and committed
-return still govern the writer handoff.
-
-This applies only to `ConnectionRefused` from the connect call. A TLS failure,
-a broken established stream or an uncertain receive is not a recoverable cache
-miss. The device does not retry the failed read or fetch payload over TCP.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with `--source-connect-cut --blocks 2` and `--rxe-root`. It tests two cold
+`EIO` completions with unchanged destinations, an exact warm read, and a
+fresh RXE fill after restoring the route, all on the original direct Linux
+descriptor. The source and its voter remain live. An established stream
+failure or an uncertain receive is not a recoverable cache miss.
 
 ### Resume teardown of a stopped peer reader
 

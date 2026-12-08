@@ -101,11 +101,6 @@ async fn disconnected_peer_source() {
 async fn unsent_frame_source() {
     run_source(Mode::Unsent).await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "temporarily close just the frame listener on the enrolled source"]
-async fn refused_dial_source() {
-    run_source(Mode::RefusedDial).await;
-}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
@@ -113,7 +108,6 @@ enum Mode {
     MidRead,
     Retire,
     Minority,
-    RefusedDial,
     Disconnect,
     Unsent,
     Refuse,
@@ -124,7 +118,6 @@ async fn run_source(mode: Mode) {
         Mode::Block
             | Mode::MidRead
             | Mode::Retire
-            | Mode::RefusedDial
             | Mode::Minority
             | Mode::Disconnect
             | Mode::Unsent
@@ -213,7 +206,7 @@ async fn run_source(mode: Mode) {
     } else {
         None
     };
-    let mut l = TcpListener::bind(ADDR).await.unwrap();
+    let l = TcpListener::bind(ADDR).await.unwrap();
     let mut observed = vec![];
     let mut scheduled = 0;
     let mut retired = false;
@@ -292,24 +285,6 @@ async fn run_source(mode: Mode) {
                     sent_before_failure = observed.len();
                     dropped_demands = Some(0);
                     ctl.write_u8(5).await.unwrap();
-                }
-                7 if mode == Mode::RefusedDial && !restored => {
-                    assert!(
-                        observed.ends_with(&[5, 6]),
-                        "unexpected warmup {observed:?}"
-                    );
-                    drop(l);
-                    ctl.write_u8(7).await.unwrap();
-                    let (mut resume, from) =
-                        timeout(Duration::from_secs(30), done.as_ref().unwrap().accept())
-                            .await
-                            .unwrap()
-                            .unwrap();
-                    assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
-                    assert_eq!(resume.read_u8().await.unwrap(), 8);
-                    l = TcpListener::bind(ADDR).await.unwrap();
-                    restored = true;
-                    resume.write_u8(8).await.unwrap();
                 }
                 6 if mode == Mode::Unsent => {
                     let (ord, _) = unsent.as_ref().expect("no confirmed remote receive");
@@ -469,12 +444,7 @@ async fn run_source(mode: Mode) {
         }
     }
     if wait_for_block {
-        if mode == Mode::RefusedDial {
-            // Some kernels scan the cold sector before we explicitly warm the other block.
-            assert!(loads.contains(&2) && observed.last() == Some(&2));
-        } else {
-            assert_eq!(loads, observed);
-        }
+        assert_eq!(loads, observed);
         println!(
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
@@ -488,7 +458,7 @@ async fn run_source(mode: Mode) {
         } else if mode == Mode::Retire {
             assert!(retired);
             assert!(!observed.contains(&2));
-        } else if matches!(mode, Mode::Minority | Mode::RefusedDial) {
+        } else if mode == Mode::Minority {
             assert!(restored);
             assert_eq!(observed.last(), Some(&2));
         } else if mode == Mode::MidRead {
