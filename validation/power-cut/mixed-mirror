@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,7 +36,7 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
+if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = owner-retire ]; then
@@ -78,6 +78,7 @@ attach() {
     id=${disk#/dev/ublkb}
     diskseq=/sys/block/ublkb$id/diskseq
 }
+if [ "$mode" = drain-fail ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
 mount_owner "$@"
 unset LD_PRELOAD
 attach
@@ -138,6 +139,33 @@ if [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
         echo M2:mixed-live-sibling-preserved
     fi
     m2-consumer advance "$order"
+elif [ "$mode" = drain-fail ]; then
+    m2-consumer busy-seed "$order"
+    : > /fail-mixed-drain-sync
+    kill -TERM "$client"
+    wait "$client" || [ "$?" = 143 ]
+    i=0
+    until $bb grep -q 'final flush failed' /owner.log; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+    done
+    [ ! -e /fail-mixed-drain-sync ]
+    i=0
+    while :; do
+        rc=0
+        tidefsctl pool export "$pool" >/export.log 2>&1 || rc=$?
+        [ "$rc" = 1 ]
+        if ! $bb grep -Fq "block attachment 'v' is busy" /export.log; then break; fi
+        i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+    done
+    $bb cat /export.log
+    $bb grep -Fq 'unclean ublk close' /export.log
+    rc=0; wait "$owner" || rc=$?; [ "$rc" = 1 ]
+    [ ! -e "$disk" ]; ! $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo
+    tidefsctl pool scan --devices "$@" > /layout.log
+    $bb sed -n 's/^  pool_state=/M2:mixed-drain-label /p' /layout.log
+    exit 0
+elif [ "$mode" = drain-recover ]; then
+    m2-consumer verify-seed "$order"
 elif [ "$mode" = busy-export ]; then
     m2-consumer busy-seed "$order"
     exec 9<>"$disk"
