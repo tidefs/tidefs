@@ -7248,6 +7248,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered pathname revalidation:**
+Measure holder work before and inside the Linux rename request on the
+installed quorum FUSE mount. Preserve fresh authority checks. No change
+to the shared journal or ordinary local adapters.
+
 Clustered filesystem voters now persist the five or six immutable
 rename dependencies in one checked batch, then publish the same backup
 and primary descriptors separately. The applied cursor and new namespace
