@@ -2060,6 +2060,10 @@ rebake service have no mounted publication and recovery path. Qualify one
 serial receipt-backed move before attaching a dedicated worker lane.
 Mounted evacuation and extent-map defrag do not qualify that lane.
 
+**Taken — adaptive storage, topology-aware EC loss coverage:** model
+verification of bounded member-loss cases for an exact stripe at one
+policy revision. No planner, repair, roster, or mounted behavior changes.
+
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
 disjoint byte windows without owning placement or publication. Healthy
