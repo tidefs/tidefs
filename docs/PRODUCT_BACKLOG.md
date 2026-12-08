@@ -2434,6 +2434,16 @@ logical grant from each growing child file claim stopped the child at 72 MiB,
 but the root still synced only 15 MiB. That change was not shipped. The
 admission check needs to fund publication as well as payload.
 
+On two copies of the same exhausted Pool, 13,254,656 granted bytes remained.
+Truncating the competitor from 64 MiB to zero let the reserved file sync
+all 3,236 remaining 4 KiB pages. Leaving a 32 MiB competitor let it sync
+2,986 pages; 1,024,000 bytes remained reserved but unwritable. After killing
+the mount owner both copies reopened with the exact synced prefix, zero tail
+and surviving competitor bytes. Without truncation, the first 4 KiB retry
+requested 133,722 bytes for buffered content and its manifest, against
+121,414 placeable bytes. This was an admission refusal before publication,
+not a failure to recover the reservation.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
