@@ -5463,6 +5463,17 @@ synced all 128 KiB in both profiles. Accumulating releases hides the
 single-file failure: ordinary copy truncates and writes one file at a time.
 Check the one-file path before the six-pass copy and cold-reopen gates.
 
+The pinned row on `dee4ebf` exposed an additional failure in the same
+workload. Both profiles acknowledged a directory creation. A later
+child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
+acknowledged parent as well as the refused child. Subsequent sibling
+requests failed with `ESTALE` in strict mode and `EIO` in writeback.
+The upstream row returned zero in both runs. Moving just the `mkdir`
+commit before admission shifted the first stale handle to file creation
+in a strict-mode control; it did not protect the acknowledged group.
+Keep the prefix live across a clean refusal at any mounted admission
+boundary, and do not count root-refusing space as available to writes.
+
 On `tidefs-dev-6c44`, the numeric-demand and alternating-bank candidate
 `8e80b1f7` passed both two-copy file-backed profiles and the model-independent
 selector prefix test. On a 256 MiB Linux loop member the third fill still
