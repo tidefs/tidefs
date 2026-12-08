@@ -1796,12 +1796,46 @@ release package.
 
 ### Exact-package M2–M4 VM run
 
-**Taken — release integration agent:** qualify the same freshly installed
-master package and its pinned Linux modules through the M2 VM crash and
-M3 same-member host handoffs, including a busy standalone Linux volume
-export and the writable native replay gate. Exercise M4 guest handback
-with these same host package bytes. Do not treat VM cuts as physical
-power or qualify the older evidence against the new package.
+The locked Nix package at `9d1f0bd0088e359e57dd49804c6fd8ef36484318`
+installed into a fresh profile. Its CLI, virtiofs worker and both modules
+passed these histories on the flake Linux 7.0.0 host kernel with built-in
+ublk:
+
+- M2: acknowledged rename and volume flush recovered after VM loss and
+  a second torn-root cut; corrupt data returned `EIO`. The ordinary FUSE
+  interruption reopened the exact predecessor. Both sync orders on the
+  two-member Pool recovered and advanced.
+- M3: pending operations failed on FUSE and ublk owner loss and earlier
+  acknowledged data survived. Native VFS reopened the FUSE member and
+  rejected reachable and unselected corruption. Native block read the
+  ublk-written media, wrote back to the same media, and refused retained
+  corruption before publishing. The cold ublk replay recovered the first
+  native intent and, separately, the first intent after a complete rotation.
+  The named-volume test recovered after an injected sync failure and refused
+  a busy standalone export without disrupting the open Linux disk. After
+  descriptor close the export completed.
+- M4: an in-flight write did not outlive either retired guest attachment.
+  A fresh guest and host ublk verified the volume; a fresh ARM64 Linux guest
+  and pinned host FUSE verified the file after virtiofs reset and drain.
+
+The local-root proof suite passed on the same source. This does not
+qualify physical power loss, physical FPGA, clustered carrier parity or
+matched performance. The ARM64 guest kernel was Linux 6.8.0-31; only the
+host kernel and TideFS artifacts were built by this flake.
+
+| Tested artifact or output | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `72d536cb4c69c5066a00e94d23b7b08b4ab91f2cd134652ad463aca6c35f6ba4` |
+| Installed `tidefs-virtiofs-worker` | `4879d7fe08b9a90affe3916989d43619fe41d1a2c5e0a8e00f03f0b5978f379c` |
+| Linux 7.0.0 `bzImage` | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| `tidefs_block_kmod.ko` | `bb0b65e1c934d5d64d87e06913e397a4f57263d182f7209967a1a665e792ad18` |
+| `tidefs_posix_vfs.ko` | `a4c733d1d5556f3512a0c8fa7e769e324721d6f229c6f0e0bb3cc7cbd04b4d99` |
+| Nix build output JSON | `6536893d9fb37c661639726c98bd1169f9531fd850f2ba0f1980ba7ea3408dfb` |
+| Main VM log | `e93c60988e7c8d1a035dda21a41f3989b06b6a775096a24249b4791d93b1cd9b` |
+| Standalone export and virtiofs log | `40fdbab9418b72044b94b4de18f8709d6da070eea9210f048d49205e4e0f649b` |
+| Local-root proof log | `97ef7a0226ae868e8135a39ffde927d9a6ba433488374248bedf7eeb3487428c` |
+
+**Earlier exact-package run.**
 
 The sandboxed Nix build at `a35b87039398f88d0a934e39d8e8a51076d03d1a` produced `.#default`,
 `.#tidefsBlockKmod`, and `.#tidefsPosixVfsKmod`. The default output contains
