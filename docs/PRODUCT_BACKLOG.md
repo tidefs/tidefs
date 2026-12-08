@@ -1446,6 +1446,16 @@ block module `0d3af9f2415c74a2794cb270be3b25da0d978f86eb40f98eeaee711522781eaf`,
 VFS module `da27909c03687fb1e91df107ffa6ad2e6fe5f3c881bb382ac18725b03f028619`,
 run log `4e938c3d86caaace230da905672077f8bfa89b83be462abfc1fa1e8a5e7c1c6f`.
 
+### M3/M7: native block versus OpenZFS on the same Linux kernel
+
+**Taken — release integration agent:** qualify a disposable same-kernel
+OpenZFS zvol baseline for the native indexed-block overwrite workload.
+Stage the distro dependencies without changing the dev guest's system
+storage; use the installed TideFS CLI and a module built for that kernel.
+Alternate matched runs and verify exact data after each QEMU cut. This
+claim does not cover ordinary or clustered ublk or mounted filesystem
+performance, and does not qualify the pinned release kernel by itself.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
