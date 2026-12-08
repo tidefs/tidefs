@@ -141,6 +141,7 @@
           });
           workspaceBins = [
             "tidefs-block-volume-adapter-daemon"
+            "tidefs-virtiofs-worker"
             "tidefs-posix-filesystem-adapter-daemon"
             "tidefs-storage-node"
             "tidefsctl"
@@ -222,7 +223,7 @@
             };
             cargoBuildFlags = [
               "--workspace"
-              "--features" "tidefs-local-filesystem/full,tidefs-posix-filesystem-adapter-daemon/full,tidefs-validation/full,tidefsctl/full"
+              "--features" "tidefs-guest-ring/canonical-lookup,tidefs-local-filesystem/full,tidefs-posix-filesystem-adapter-daemon/full,tidefs-validation/full,tidefsctl/full"
             ];
             workspaceBins = workspaceBins;
           };

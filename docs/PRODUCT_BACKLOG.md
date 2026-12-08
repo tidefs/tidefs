@@ -727,6 +727,12 @@ in the default release package, then check a guest sync/reset and host
 FUSE reopen of the same dataset. This does not claim clustered virtiofs or
 cover the guest block owner.
 
+The previous default Nix output contained `tidefsctl` but no virtiofs
+worker. The default derivation now builds the worker with `canonical-lookup`
+and requires it in `bin` at install. Nix evaluation and the focused worker
+build with the repository toolchain passed. The full pinned build and the
+guest reset/FUSE reopen still need to run; no mounted release claim yet.
+
 ### M4: recover one canonical volume across guest reset
 
 The installed `5670024d0` CLI passed the real Linux vhost-user-blk flush
