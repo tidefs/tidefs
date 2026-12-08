@@ -921,7 +921,14 @@ exact bytes and passed Pool and snapshot scrub. On both builds and in both
 directions, a separate owner kill after the survivor receipt append flush
 allowed writable recovery from both members and a byte-exact survivor-only
 reopen. This was a process cut, not power loss. Named-volume retirement
-and standalone rebake are separate.
+is separate.
+
+[Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
+remains open. The mounted scrub bridge records blocked rebake evidence, but
+does not execute rebake jobs. Placement-runtime intents and the standalone
+rebake service have no mounted publication and recovery path. Qualify one
+serial receipt-backed conversion before attaching a dedicated worker lane.
+Mounted evacuation and extent-map defrag do not qualify that lane.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate

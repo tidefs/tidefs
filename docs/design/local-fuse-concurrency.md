@@ -152,6 +152,41 @@ current fast serial path for small requests if it wins; parallelism must not be
 required to preserve correctness. An `async fn` calling blocking syscalls
 under the same mutex does not change any of these boundaries.
 
+## Rebalance and rebake execution boundary
+
+The mounted `device remove` path moves receipt-backed objects, reconciles
+live and retained manifests, and publishes the reduced topology. It does
+not consume rebalance intents or convert ingest extents to a new durability
+shape. Dataset defrag merges compatible extent-map entries in place. It does
+not relocate payload bytes.
+
+The [mounted scrub bridge](../../crates/tidefs-local-filesystem/src/scrub_repair_integration.rs)
+classifies rebake candidates, but its local scrub reports lack the placement
+receipts needed to admit them. The mounted owner dispatches repair jobs, not
+rebake entries. The [placement runtime](../../crates/tidefs-placement-runtime/src/runtime.rs)
+returns capacity rebalance intents in its cycle report; no mounted owner
+consumes that field. [`RebakeService`](../../crates/tidefs-shard-group/src/lib.rs)
+has a serial read, encode, write, and commit step, but its scanner, reader,
+writer, and committer have no live Pool implementations in the tree. Its
+resume path reconstructs the cursor with no-op adapters and the default
+policy. Resuming that cursor is not mounted recovery.
+
+Qualify a serial path that converts one receipt-backed ingest extent before
+adding workers. The owner must bind the job to the Pool, dataset, source
+receipt, and destination policy, then reserve the work and bytes. A worker
+can prepare immutable replacement bytes from a pinned source. Only the owner
+can recheck that source, publish the verified replacement and extent map,
+and advance the recoverable cursor. Freeing the old placement still requires
+proof that no retained root, snapshot, reader, or replay path can reach it.
+
+On disposable mounted media, verify exact live and snapshot bytes and the
+selected receipt after cuts before and after the selecting commit. Include
+a stale-source or changed-policy refusal and an interrupted retry without a
+duplicate retirement. Once that path works, compare serial and bounded
+worker preparation with identical authority checks, including under active
+foreground I/O. Threading the planner or no-op adapters cannot qualify the
+maintenance lane.
+
 ## Mounted write preparation controls
 
 `pool set <pool> perf.write-workers=<0..8>` sets the persistent ceiling
