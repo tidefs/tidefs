@@ -23,6 +23,14 @@ three healthy `2+1` members. Fresh read-only mounts refused after each of the
 three single-member omissions because strict receipt validation requires every
 EC target. Degraded read and rebuild are not delivered by the preflight fix.
 
+`8f94a8e42` makes offline `pool integrity-check` accept a clean authenticated
+filesystem with no file content. The installed control reported a clean
+verified manifest and zero content objects after export, but returned failure.
+The regression in `c50a7e55b` passed through a real FUSE mount and export, then
+verified the explicit member read-only. A wrong authentication key still
+refuses, and both inspections leave the entire member byte-identical. An
+uninitialized member with no published filesystem root is still refused.
+
 At `d1bc40f6d`, the installed default Nix `tidefsctl` (SHA-256
 `c42b5b77e01339e3e1d688708441d81465aa29e706e256c32b7ce6a1803a5f2a`)
 passed the local explicit-member FUSE/ublk VM workload after the rebase.
