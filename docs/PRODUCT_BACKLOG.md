@@ -3228,6 +3228,15 @@ shutdown and fresh-owner reopen. The explicit-member gate retried after a
 QEMU guest IO-APIC timer panic before TideFS started. No physical power cut
 was tested.
 
+The exact installed `6b7feaaf6` package reached 63.7–63.9 durable
+4 KiB overwrites/s, p95 20.41–22.37 ms, versus the matched OpenZFS 2.2.2
+zvol's 267.1–302.8/s, p95 5.29–5.94 ms. Linux 7.0.0-44, the same
+`loop0` and 1 GiB backing images, a fresh 64 MiB volume per arm, and one
+`fsync` after each direct write. All four 160-operation arms reopened with
+all 32 overwritten pages and a guard exact. TideFS wrote 11,648 512-byte
+sectors and issued 960 backing flushes per arm; OpenZFS wrote 3,384–3,408
+sectors and issued 162 flushes. OpenZFS-class performance is not met.
+
 Do not put the two live selector copies behind one flush: a cut can tear
 both. Writing a disjoint pair avoids that cut, but must also invalidate
 both old copies durably before acknowledgement. Otherwise loss of both
