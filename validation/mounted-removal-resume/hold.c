@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int fsync(int fd)
+{
+    int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!real) _exit(191);
+    int result = real(fd);
+    const char *arm = getenv("TIDEFS_WAVE_ARM");
+    const char *ready = getenv("TIDEFS_WAVE_READY");
+    const char *target = getenv("TIDEFS_WAVE_MEMBER");
+    if (result || !arm || !ready || !target || access(arm, F_OK)) return result;
+
+    char link[64], actual[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t size = readlink(link, actual, sizeof actual - 1);
+    if (size < 0) return result;
+    actual[size] = '\0';
+    if (strcmp(target, actual)) return result;
+
+    // Both label copies on the last member now carry the intent. Stop after
+    // fsync returns from the kernel but before evacuation can start.
+    unsigned char label[4096];
+    off64_t end = lseek64(fd, 0, SEEK_END);
+    const off64_t label_size = 256 * 1024;
+    if (end < 2 * label_size) _exit(192);
+    for (unsigned copy = 0; copy != 2; ++copy) {
+        ssize_t got = pread64(fd, label, sizeof label, copy ? end - label_size : 0);
+        if (got < 0) _exit(193);
+        if (!memmem(label, got, "TFSDRM3\0", 8)) return result;
+    }
+    int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (marker < 0 || close(marker)) _exit(194);
+    sleep(30);
+    _exit(195);
+}
