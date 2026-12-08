@@ -2006,6 +2006,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
     let vfs_engine: Box<dyn tidefs_vfs_engine::VfsEngineStatFs + Send> = Box::new(base_engine);
     let mut adapter = fuse_vfs_adapter::FuseVfsAdapter::new(vfs_engine)
         .map_err(|e| format!("adapter init: {e:?}"))?
+        .with_read_cache_budget(&shared_pool_owner)
         .with_coherency_profile(config.coherency_profile);
 
     if !effective_mode.read_only {

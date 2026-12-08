@@ -2384,6 +2384,7 @@ impl SharedPoolOwnerGuard<'_> {
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     dataset: [u8; 16],
+    read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     parked_file_read: Arc<Mutex<Option<ParkedFileRead>>>,
     attached: bool,
@@ -2393,13 +2394,43 @@ impl SharedPoolDatasetOwner {
     #[must_use]
     pub fn new(owner: PoolDatasetOwner) -> Self {
         let dataset = owner.mounted_dataset_id();
+        // Cap duplicate clean payloads, not the kernel's page cache. Keep
+        // each dataset below half so one scan cannot spend the whole pool.
+        let read_cache_budget = tidefs_cache_core::Governor::new_with_partition_config(
+            tidefs_cache_core::GovernorConfig {
+                total_budget_bytes: 32 * 1024 * 1024,
+                data_cache_fraction: 1.0,
+                meta_cache_fraction: 0.0,
+                dirty_bytes_fraction: 0.0,
+                inode_state_fraction: 0.0,
+                cluster_queues_fraction: 0.0,
+                misc_fraction: 0.0,
+                auto_tune: false,
+            },
+            tidefs_cache_core::GovernorPartitionConfig {
+                policy: tidefs_cache_core::BudgetPartitionPolicy::Strict,
+                category_fraction: 0.5,
+                soft_fraction: 0.7,
+            },
+        )
+        .expect("fixed mounted read cache budget");
         Self {
             owner: Arc::new(Mutex::new(owner)),
+            read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             parked_file_read: Arc::new(Mutex::new(None)),
             attached: false,
             dataset,
         }
+    }
+
+    /// Admission for derived clean read payloads, independent of Pool I/O.
+    #[must_use]
+    pub fn read_cache_budget(&self) -> (
+        tidefs_cache_core::Governor,
+        tidefs_cache_core::BudgetPartitionKey,
+    ) {
+        (self.read_cache_budget.clone(), self.dataset.into())
     }
 
     fn lock_selected(&self) -> MutexGuard<'_, PoolDatasetOwner> {
@@ -2629,6 +2660,7 @@ impl SharedPoolDatasetOwner {
             .attach_filesystem_engine(path, read_only)?;
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             parked_file_read: Arc::clone(&self.parked_file_read),
             attached: true,

@@ -7,7 +7,11 @@
 //! whole-file cache does not implicitly route adapter reads through cache-core.
 //! It must not grow dirty-data ownership or page-level authority.
 //!
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt,
+};
+use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
 /// Default byte limit for the FUSE read cache (64 MiB).
 ///
@@ -35,11 +39,20 @@ pub struct ReadCache {
     bound: usize,
     max_bytes: usize,
     current_bytes: usize,
+    budget: Option<ReadCacheBudget>,
+}
+
+struct ReadCacheBudget(Governor, BudgetPartitionKey);
+
+impl fmt::Debug for ReadCacheBudget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ReadCacheBudget").field(&self.1).finish()
+    }
 }
 
 #[derive(Debug)]
 struct ReadCacheEntry {
-    bytes: Vec<u8>,
+    bytes: Box<[u8]>,
     generation: u64,
 }
 
@@ -60,6 +73,22 @@ impl ReadCache {
             bound,
             max_bytes,
             current_bytes: 0,
+            budget: None,
+        }
+    }
+
+    pub(crate) fn set_budget(&mut self, governor: Governor, dataset: BudgetPartitionKey) {
+        self.clear();
+        let limit = governor.partition_limit(dataset, BudgetCategory::DataCache);
+        self.max_bytes = self.max_bytes.min(usize::try_from(limit).unwrap_or(usize::MAX));
+        self.budget = Some(ReadCacheBudget(governor, dataset));
+    }
+
+    fn release(&self, bytes: usize) {
+        if bytes != 0 {
+            if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
+                governor.release_for_partition(*dataset, BudgetCategory::DataCache, bytes as u64);
+            }
         }
     }
 
@@ -82,11 +111,11 @@ impl ReadCache {
     /// Look up cached data for `ino`. Returns `None` on miss.
     /// On hit, promotes the entry to the back of the LRU queue.
     #[allow(dead_code)]
-    pub fn get(&mut self, ino: u64) -> Option<&Vec<u8>> {
+    pub fn get(&mut self, ino: u64) -> Option<&[u8]> {
         if self.data.contains_key(&ino) {
             self.order.retain(|&i| i != ino);
             self.order.push_back(ino);
-            self.data.get(&ino).map(|entry| &entry.bytes)
+            self.data.get(&ino).map(|entry| entry.bytes.as_ref())
         } else {
             None
         }
@@ -123,43 +152,34 @@ impl ReadCache {
     ///
     /// Otherwise, LRU entries are evicted until both the entry-count bound
     /// and `max_bytes` are satisfied.
-    pub fn insert(&mut self, ino: u64, data: Vec<u8>, generation: u64) {
+    pub fn insert(&mut self, ino: u64, data: impl AsRef<[u8]>, generation: u64) {
+        let data = data.as_ref();
         let entry_len = data.len();
-        if entry_len > self.max_bytes {
+        if self.bound == 0 || !self.can_admit_len(entry_len) {
             return;
         }
-        if !self.data.contains_key(&ino) {
-            // Evict for entry-count bound
-            while self.data.len() >= self.bound && !self.order.is_empty() {
-                if let Some(evicted) = self.order.pop_front() {
-                    self.current_bytes -= self.data[&evicted].bytes.len();
-                    self.data.remove(&evicted);
-                } else {
-                    break;
-                }
-            }
-        } else {
+        if self.remove(ino) {
             self.order.retain(|&i| i != ino);
-            // Replace existing entry: free its old bytes
-            if let Some(old) = self.data.get(&ino) {
-                self.current_bytes = self.current_bytes.saturating_sub(old.bytes.len());
-            }
         }
-
-        // Evict LRU entries until there is enough byte headroom
-        while self.current_bytes + entry_len > self.max_bytes && !self.order.is_empty() {
-            if let Some(evicted) = self.order.pop_front() {
-                self.current_bytes = self
-                    .current_bytes
-                    .saturating_sub(self.data[&evicted].bytes.len());
-                self.data.remove(&evicted);
+        while self.data.len() >= self.bound || self.current_bytes > self.max_bytes - entry_len {
+            let evicted = self.order.pop_front().expect("occupied cache has an eviction candidate");
+            self.remove(evicted);
+        }
+        // A pool-full miss never evicts another dataset's bytes. Do not copy
+        // the reply into cache memory until the space has been charged.
+        if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
+            if governor
+                .admit_for_partition(*dataset, BudgetCategory::DataCache, entry_len as u64)
+                .is_err()
+            {
+                return;
             }
         }
 
         self.data.insert(
             ino,
             ReadCacheEntry {
-                bytes: data,
+                bytes: data.into(),
                 generation,
             },
         );
@@ -169,10 +189,20 @@ impl ReadCache {
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
-        if let Some(removed) = self.data.remove(&ino) {
-            self.current_bytes = self.current_bytes.saturating_sub(removed.bytes.len());
+        if self.remove(ino) {
+            self.order.retain(|&i| i != ino);
         }
-        self.order.retain(|&i| i != ino);
+    }
+
+    fn remove(&mut self, ino: u64) -> bool {
+        let Some(removed) = self.data.remove(&ino) else {
+            return false;
+        };
+        let bytes = removed.bytes.len();
+        drop(removed);
+        self.current_bytes -= bytes;
+        self.release(bytes);
+        true
     }
 
     /// Remove every derived whole-file entry after a dataset generation
@@ -180,7 +210,8 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.data.clear();
         self.order.clear();
-        self.current_bytes = 0;
+        let bytes = std::mem::take(&mut self.current_bytes);
+        self.release(bytes);
     }
 
     /// Return the inode ids represented by the current derived cache.
@@ -190,15 +221,60 @@ impl ReadCache {
     }
 }
 
+impl Drop for ReadCache {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn shared_budget_releases_evictions_invalidation_and_last_mount_handle() {
+        use tidefs_cache_core::GovernorConfig;
+        let budget = Governor::new(GovernorConfig {
+            total_budget_bytes: 12,
+            data_cache_fraction: 1.0,
+            meta_cache_fraction: 0.0,
+            dirty_bytes_fraction: 0.0,
+            inode_state_fraction: 0.0,
+            cluster_queues_fraction: 0.0,
+            misc_fraction: 0.0,
+            auto_tune: false,
+        })
+        .unwrap();
+        let open = |id| {
+            let mut r = ReadCache::new(4);
+            r.set_budget(budget.clone(), [id; 16].into());
+            r
+        };
+        let (mut a, mut b, mut c) = (open(1), open(2), open(3));
+        a.insert(1, b"123456", 3);
+        a.insert(2, b"654321", 4);
+        assert_eq!(a.get_range(2, 0, 6, 4), Some(b"654321".to_vec()));
+        assert!(a.get(1).is_none());
+        b.insert(2, b"bbbbbb", 4);
+        c.insert(2, b"cccccc", 4);
+        assert!(c.get(2).is_none());
+        assert_eq!(budget.total_used(), 12);
+        drop(a);
+        assert_eq!(budget.total_used(), 6);
+        c.insert(2, b"cccccc", 4);
+        assert_eq!(c.get_range(2, 0, 6, 4), Some(b"cccccc".to_vec()));
+        c.invalidate(2);
+        assert_eq!(budget.total_used(), 6);
+        assert_eq!(b.get_range(2, 0, 6, 4), Some(b"bbbbbb".to_vec()));
+        b.clear();
+        assert_eq!(budget.total_used(), 0);
+    }
+
+    #[test]
     fn insert_and_get() {
         let mut cache = ReadCache::new(4);
         cache.insert(1, b"hello".to_vec(), 0);
-        assert_eq!(cache.get(1), Some(&b"hello".to_vec()));
+        assert_eq!(cache.get(1), Some(b"hello".as_slice()));
         assert_eq!(cache.used_bytes(), 5);
     }
 
@@ -216,8 +292,8 @@ mod tests {
         cache.get(1);
         cache.insert(3, b"c".to_vec(), 0);
         assert_eq!(cache.get(2), None);
-        assert_eq!(cache.get(1), Some(&b"a".to_vec()));
-        assert_eq!(cache.get(3), Some(&b"c".to_vec()));
+        assert_eq!(cache.get(1), Some(b"a".as_slice()));
+        assert_eq!(cache.get(3), Some(b"c".as_slice()));
     }
 
     #[test]
@@ -257,7 +333,7 @@ mod tests {
         let mut cache = ReadCache::new(4);
         cache.insert(1, b"old".to_vec(), 0);
         cache.insert(1, b"new".to_vec(), 0);
-        assert_eq!(cache.get(1), Some(&b"new".to_vec()));
+        assert_eq!(cache.get(1), Some(b"new".as_slice()));
         assert_eq!(cache.used_bytes(), 3);
     }
 

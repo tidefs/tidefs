@@ -457,6 +457,7 @@ impl SecondaryFilesystemMount {
             }
             let mut adapter = FuseVfsAdapter::new(Box::new(engine))
                 .map_err(|e| format!("filesystem adapter: {e:?}"))?
+                .with_read_cache_budget(&secondary)
                 .with_dataset_id(id)
                 .with_writeback_cache_disabled()
                 .with_timestamp_policy(crate::mount_options::TimestampPolicy::NoAtime);
@@ -2424,7 +2425,7 @@ fn pool_status(
         umask: 0,
         groups: vec![0],
     };
-    let (topology, carrier_statfs, capacity) = match admin {
+    let (topology, carrier_statfs, capacity, read_cache_budget) = match admin {
         LiveOwnerAdmin::Fuse {
             engine, pool_owner, ..
         } => {
@@ -2441,6 +2442,7 @@ fn pool_status(
                 owner.pool_topology_status(),
                 Some(statfs),
                 owner.pool_runtime().physical_capacity(),
+                Some(pool_owner.read_cache_budget().0),
             )
         }
         #[cfg(feature = "block-volume")]
@@ -2449,6 +2451,7 @@ fn pool_status(
                 runtime.pool().topology_status(),
                 None,
                 runtime.physical_capacity(),
+                None,
             ),
             Err(_) => return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned"),
         },
@@ -2467,18 +2470,42 @@ fn pool_status(
         .as_ref()
         .map(|result| result.as_ref().map_err(String::as_str));
     let physical_capacity = physical_capacity.as_ref().map_err(String::as_str);
+    use tidefs_cache_core::BudgetCategory::DataCache;
+    let read_cache = read_cache_budget.map(|budget| {
+        // All rows come from one lock acquisition. The policy limits are
+        // fixed for the life of this Pool owner.
+        let rows = budget.partition_pressure_states(DataCache);
+        let used = rows.iter().map(|row| row.used).sum::<u64>();
+        (used, budget.total_budget_bytes(), budget.partition_protected_limit(DataCache), rows)
+    });
     if request.output.wants_json() {
-        LivePoolAdminResponse::ok_machine_json(
-            pool_status_json(manifest, carrier_statfs, physical_capacity, &topology).to_string(),
-        )
+        let mut status = pool_status_json(manifest, carrier_statfs, physical_capacity, &topology);
+        if let Some((used, limit, dataset_limit, rows)) = read_cache {
+            let datasets: Vec<_> = rows.iter().map(|row| json!({
+                "dataset_id": row.partition.to_string(), "retained_bytes": row.used,
+            })).collect();
+            status["mounted_read_cache"] = json!({
+                "retained_bytes": used, "limit_bytes": limit,
+                "dataset_limit_bytes": dataset_limit, "datasets": datasets,
+            });
+        }
+        LivePoolAdminResponse::ok_machine_json(status.to_string())
     } else {
-        LivePoolAdminResponse::ok_text(pool_status_text(
+        let mut text = pool_status_text(
             manifest,
             request.byte_units,
             carrier_statfs,
             physical_capacity,
             &topology,
-        ))
+        );
+        if let Some((used, limit, dataset_limit, rows)) = read_cache {
+            use std::fmt::Write;
+            let _ = write!(text, "\n  mounted read cache: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
+            for row in rows {
+                let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
+            }
+        }
+        LivePoolAdminResponse::ok_text(text)
     }
 }
 

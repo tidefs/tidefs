@@ -3627,6 +3627,15 @@ impl FuseVfsAdapter {
         self.dataset_id = Some(dataset_id);
         self
     }
+
+    pub(crate) fn with_read_cache_budget(
+        self,
+        owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
+    ) -> Self {
+        let (governor, dataset) = owner.read_cache_budget();
+        self.page_cache.lock().unwrap().set_budget(governor, dataset);
+        self
+    }
     /// Borrow the session writeback cache stats accumulator.
     ///
     /// Returns zeroed counters when the adapter was configured without
@@ -5811,10 +5820,7 @@ impl FuseVfsAdapter {
                         && self.data_cache_snapshot_still_current(ino, 0, file_size, read_snapshot)
                     {
                         if let Ok(mut cache) = self.page_cache.lock() {
-                            if cache.can_admit_len(engine_data.len()) {
-                                cache.insert(ino, engine_data.clone(), read_snapshot.generation);
-                            }
-                            drop(cache);
+                            cache.insert(ino, &engine_data, read_snapshot.generation);
                         }
                     }
                 }
