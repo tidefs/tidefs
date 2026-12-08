@@ -447,9 +447,15 @@ file and directory fsyncs, with atime off and no build running. OpenZFS used
 
 Extraction alone took 32.44 s versus 0.94 s. This single diagnostic pair
 is not an acceptance series or a controlled before-and-after comparison
-against the earlier run with builds. Keep the full archive on hold. Repeat
-the fixed slice with the newer writeback code, which has measured a faster
-drain of already-accepted writes but not parity for sequential closes.
+against the earlier run with builds.
+
+The same quiet pair on the default package from `0c780270`, including
+bounded small-file writeback, again matched every path and byte. Extract
+and sync took 40.21 s versus 1.35 s on OpenZFS; import and mount took
+7.34 s versus 0.21 s. First exact verification took 6.02 s versus 3.19 s,
+and the repeat took 5.81 s versus 1.80 s. Faster draining of already-accepted
+writes has not translated into archive parity. Keep the full archive on
+hold and measure newer changes on the same slice before declaring a gain.
 
 Compare extraction plus explicit syncs, then report first and warm readback
 and reopen separately. Bracket a candidate with reference runs when feasible.
@@ -1319,13 +1325,6 @@ read-only reopen verified the current file and a new mirrored write. This
 run used clean owner transitions; it did not interrupt the rebuild or test
 physical power loss, erasure coding, or clustered rebuild.
 
-**Taken — session four, installed local lifecycle:** repeat the existing
-missing-mirror rebuild cuts on a default package that includes the raw
-Pool recovery changes. Verify read-only access before retry, refusal of a
-different replacement without mutation, and a normal writable reopen with
-the live file and retained snapshot intact. This is the operator rebuild
-journey after loss of a member, not the healthy mirror publication cut.
-
 The installed build at `7d34f2b5045c` also passed two owner-loss cuts on Linux
 FUSE: after the survivor recorded the replacement identity but before the
 first candidate write, and during placement receipt rebuild. Before retry,
@@ -1341,6 +1340,15 @@ snapshot bytes, passed scrub, and preserved a new mirrored write. The
 [reusable owner-cut test](../validation/missing-mirror-rebuild/) does not test
 physical power loss, every possible rebuild cut, erasure coding, or clustered
 recovery.
+
+The default Nix package from `0c780270` passed both rebuild cut points with
+the unmodified installed CLI (SHA-256
+`417bcaba72c4754b42cb3c957b4695d63a36c12532938b5a50f9e572e7dbb3bc`).
+The recovery-only mount served exact bytes before retry, the wrong replacement
+was refused without mutation, and writable reimport recovered the live file,
+retained snapshot and a new mirrored write. The same package passed the
+ordinary FUSE and explicit-member FUSE/ublk VM suites and the clean named
+ublk ext4 reopen. The rebuild checks cut only the owner, not the whole guest.
 
 The `bf2a417ca2` build, installed on `snajpadev`, exposes `rm` on existing
 removal commands and single/all property inspection for local pools,
