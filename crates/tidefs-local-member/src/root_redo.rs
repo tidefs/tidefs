@@ -8,17 +8,13 @@ use std::io;
 
 // Two protected roots plus the one candidate. A failed candidate is
 // replaced in its own slot; it never consumes another generation.
-const SLOTS: u64 = include!("redo_slots.inc");
+use tidefs_canonical_frame::redo_layout::{relative, slot_start, SLOTS};
+pub(crate) use tidefs_canonical_frame::redo_layout::MAX_ROWS;
 // A full 128 KiB ublk write may exceed the old 28-credit limit and
 // otherwise force one storage barrier per frame through the Join path.
-pub(crate) const MAX_ROWS: usize = 50;
-const SLOT_BLOCKS: u64 = 1 + MAX_ROWS as u64;
-const START_BLOCK: u64 = 3;
 const START: usize = root_wire::RESERVED_START;
 const ROWS: usize = START + 8;
 const END: usize = ROWS + MAX_ROWS * 40;
-pub(crate) const LABEL_END: u64 = (START_BLOCK + SLOTS * SLOT_BLOCKS) * BLOCK;
-const _: () = assert!(LABEL_END <= super::super::LABEL_AREA_BYTES);
 const _: () = assert!(END < CHECKSUM);
 
 pub(crate) struct Seal {
@@ -91,9 +87,6 @@ impl Encoded {
 fn sign(bytes: &mut Sector) {
     let hash = blake3::hash(&bytes[..CHECKSUM]);
     bytes[CHECKSUM..].copy_from_slice(hash.as_bytes());
-}
-fn relative(g: NonZeroU64) -> u64 {
-    include!("redo_offset.inc")
 }
 
 struct Copy {
@@ -270,7 +263,7 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
     let mut copies = Vec::with_capacity(SLOTS as usize + 1);
     let backup = reader.layout.backup();
     for slot in 0..SLOTS {
-        let rel = (START_BLOCK + slot * SLOT_BLOCKS) * BLOCK;
+        let rel = slot_start(slot);
         let offsets = [rel, backup + rel];
         let primary = read_copy_header(reader, rel, offsets[0])?;
         let secondary = read_copy_header(reader, rel, offsets[1])?;

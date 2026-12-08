@@ -10,7 +10,7 @@ use tidefs_canonical_frame::{FrameRef, FRAME_BYTES, MAX_PAYLOAD};
 
 #[path = "root_redo.rs"]
 mod redo;
-pub(super) use redo::{read_repair, Seal, LABEL_END as REDO_LABEL_END, MAX_ROWS as REDO_MAX_ROWS};
+pub(super) use redo::{read_repair, Seal, MAX_ROWS as REDO_MAX_ROWS};
 
 type Sector = [u8; FRAME_BYTES];
 

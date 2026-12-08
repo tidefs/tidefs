@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as work:
                        ('read-shared-frame','SharedFrame'), ('verify-shared-data','SharedFrame'), ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)
-        shared = ('RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence')
+        shared = ('RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence', 'RedoSeal', 'IntentWindow')
         crate = 'tidefs-canonical-frame' if unit in shared or name in ('publish-copies', 'append-suffix-len') else 'tidefs-local-member'
         code = here.parents[1] / 'crates' / crate / 'src' / (name.replace('-', '_') + '.inc')
         header = ('// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note\n'

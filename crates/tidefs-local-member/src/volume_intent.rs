@@ -3,16 +3,8 @@
 use super::*;
 use std::os::unix::fs::FileExt;
 
-pub(super) const LIMIT: usize = 24;
-pub(super) const WRITE_BYTES: usize = 4096;
-const MAGIC: &[u8; 8] = b"TIDEVINT";
-const START: u64 = crate::root::REDO_LABEL_END;
-const SLOT: usize = 2 * WRITE_BYTES;
-const PAYLOAD: usize = 128;
-const CHECKSUM: usize = PAYLOAD + WRITE_BYTES;
-const _: () = assert!(START + 2 * LIMIT as u64 * SLOT as u64 <= LABEL_AREA_BYTES);
-
-type Image = [u8; SLOT];
+use tidefs_canonical_frame::intent_wire::{self, position, Base, Image, ScanError};
+pub(super) use tidefs_canonical_frame::intent_wire::{LIMIT, WRITE_BYTES};
 
 pub(super) struct Write {
     pub offset: u64,
@@ -25,13 +17,12 @@ pub(super) struct Batch {
     pub writes: Vec<Write>,
 }
 
-fn position(g: u64, n: usize) -> u64 {
-    debug_assert!(n < LIMIT);
-    include!("intent_offset.inc")
-}
-
-fn word(bytes: &Image, at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+fn binding(r: &MemberReader, base: RootStamp) -> Base {
+    Base {
+        identity: r.identity,
+        generation: base.generation,
+        digest: base.digest,
+    }
 }
 
 impl Batch {
@@ -50,25 +41,25 @@ impl Batch {
     }
 
     fn encode(&self, r: &MemberReader, n: usize, w: &Write) -> Image {
-        let mut bytes = [0; SLOT];
-        bytes[..8].copy_from_slice(MAGIC);
-        bytes[8..24].copy_from_slice(&r.identity.pool);
-        bytes[24..40].copy_from_slice(&r.identity.member);
-        bytes[40..48].copy_from_slice(&self.base.generation.get().to_le_bytes());
-        bytes[48..80].copy_from_slice(&self.base.digest);
-        bytes[80..96].copy_from_slice(&self.dataset.0);
-        bytes[96..104].copy_from_slice(&(n as u64).to_le_bytes());
-        bytes[104..112].copy_from_slice(&w.offset.to_le_bytes());
-        bytes[PAYLOAD..CHECKSUM].copy_from_slice(&w.bytes);
-        let digest = blake3::hash(&bytes[..CHECKSUM]);
-        bytes[CHECKSUM..CHECKSUM + 32].copy_from_slice(digest.as_bytes());
+        let mut bytes = [0; core::mem::size_of::<Image>()];
+        intent_wire::encode_into(
+            binding(r, self.base),
+            n,
+            intent_wire::Write {
+                dataset: self.dataset,
+                offset: w.offset,
+                bytes: &w.bytes,
+            },
+            &mut bytes,
+            |b| *blake3::hash(b).as_bytes(),
+        );
         bytes
     }
 
     fn confirm_pair(&self, r: &MemberReader, n: usize, bytes: &Image) -> Result<(), Error> {
         let at = position(self.base.generation.get(), n);
         for offset in [r.layout.backup() + at, at] {
-            let mut observed = [0; SLOT];
+            let mut observed = [0; core::mem::size_of::<Image>()];
             r.file.read_exact_at(&mut observed, offset)?;
             if &observed != bytes {
                 return Err(Error::ReadbackMismatch);
@@ -109,68 +100,29 @@ impl Batch {
         if r.layout.format != crate::MemberFormat::Replayable {
             return Ok(None);
         }
-        let mut batch: Option<Self> = None;
-        // A higher base cannot have written an intent before its authoritative
-        // checkpoint was stable. Observe both windows to refuse such a fallback.
-        for bank in 0..2 {
-            let mut gap = false;
-            for n in 0..LIMIT {
-                let at = position(bank, n);
-                let mut selected = None;
-                for offset in [at, r.layout.backup() + at] {
-                    let mut image = [0; SLOT];
-                    r.file.read_exact_at(&mut image, offset)?;
-                    if &image[..8] != MAGIC
-                        || blake3::hash(&image[..CHECKSUM]).as_bytes()
-                            != &image[CHECKSUM..CHECKSUM + 32]
-                    {
-                        continue;
-                    }
-                    let g = word(&image, 40);
-                    if g == 0
-                        || g % 2 != bank
-                        || word(&image, 96) != n as u64
-                        || image[8..24] != r.identity.pool
-                        || image[24..40] != r.identity.member
-                        || image[112..PAYLOAD]
-                            .iter()
-                            .chain(&image[CHECKSUM + 32..])
-                            .any(|&b| b != 0)
-                        || word(&image, 104) > i64::MAX as u64 - WRITE_BYTES as u64
-                        || word(&image, 104) % WRITE_BYTES as u64 != 0
-                        || g > base.generation.get()
-                    {
-                        return Err(Error::InvalidVolumeIntent);
-                    }
-                    if g < base.generation.get() {
-                        continue;
-                    }
-                    if image[48..80] != base.digest
-                        || selected.as_ref().is_some_and(|x| *x != image)
-                    {
-                        return Err(Error::InvalidVolumeIntent);
-                    }
-                    selected = Some(image);
-                }
-                let Some(image) = selected else {
-                    gap = true;
-                    continue;
-                };
-                if !include!("intent_accept_slot.inc") {
-                    return Err(Error::InvalidVolumeIntent);
-                }
-                let dataset = DatasetId(image[80..96].try_into().unwrap());
-                let batch = batch.get_or_insert_with(|| Self::new(base, dataset));
-                if batch.dataset != dataset {
-                    return Err(Error::InvalidVolumeIntent);
-                }
-                batch.writes.push(Write {
-                    offset: word(&image, 104),
-                    bytes: image[PAYLOAD..CHECKSUM].try_into().unwrap(),
-                });
-            }
-        }
-        Ok(batch)
+        let mut writes = Vec::new();
+        let dataset = intent_wire::scan(
+            binding(r, base),
+            r.layout.backup(),
+            &mut [[0; core::mem::size_of::<Image>()]; 2],
+            |at, bytes| r.file.read_exact_at(bytes, at),
+            |b| *blake3::hash(b).as_bytes(),
+            |w| {
+                writes.push(Write {
+                    offset: w.offset,
+                    bytes: *w.bytes,
+                })
+            },
+        )
+        .map_err(|e| match e {
+            ScanError::Io(error) => Error::from(error),
+            ScanError::Invalid => Error::InvalidVolumeIntent,
+        })?;
+        Ok(dataset.map(|dataset| Self {
+            base,
+            dataset,
+            writes,
+        }))
     }
 
     pub fn check_range(&self, capacity: u64) -> Result<(), Error> {

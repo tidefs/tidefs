@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! The canonical mirrored volume intent window, independent of I/O and allocation.
+use super::{
+    member_label::{MemberIdentity, LABEL_AREA_BYTES},
+    redo_layout,
+    wire::{DatasetId, FRAME_BYTES},
+};
+use core::num::NonZeroU64;
+
+pub const LIMIT: usize = 24;
+pub const WRITE_BYTES: usize = FRAME_BYTES;
+const MAGIC: &[u8; 8] = b"TIDEVINT";
+const START: u64 = redo_layout::LABEL_END;
+const SLOT: usize = 2 * WRITE_BYTES;
+const PAYLOAD: usize = 128;
+const CHECKSUM: usize = PAYLOAD + WRITE_BYTES;
+const _: () = assert!(START + 2 * LIMIT as u64 * SLOT as u64 <= LABEL_AREA_BYTES);
+
+pub type Image = [u8; SLOT];
+
+#[derive(Clone, Copy)]
+pub struct Base {
+    pub identity: MemberIdentity,
+    pub generation: NonZeroU64,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+pub struct Write<'a> {
+    pub dataset: DatasetId,
+    pub offset: u64,
+    pub bytes: &'a [u8; WRITE_BYTES],
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ScanError<E> {
+    Io(E),
+    Invalid,
+}
+
+pub fn position(g: u64, n: usize) -> u64 {
+    assert!(n < LIMIT);
+    include!("intent_offset.inc")
+}
+
+fn word(bytes: &Image, at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+pub fn encode_into(
+    base: Base,
+    n: usize,
+    write: Write<'_>,
+    image: &mut Image,
+    hash: impl FnOnce(&[u8]) -> [u8; 32],
+) {
+    assert!(n < LIMIT);
+    image.fill(0);
+    image[..8].copy_from_slice(MAGIC);
+    image[8..24].copy_from_slice(&base.identity.pool);
+    image[24..40].copy_from_slice(&base.identity.member);
+    image[40..48].copy_from_slice(&base.generation.get().to_le_bytes());
+    image[48..80].copy_from_slice(&base.digest);
+    image[80..96].copy_from_slice(&write.dataset.0);
+    image[96..104].copy_from_slice(&(n as u64).to_le_bytes());
+    image[104..112].copy_from_slice(&write.offset.to_le_bytes());
+    image[PAYLOAD..CHECKSUM].copy_from_slice(write.bytes);
+    let digest = hash(&image[..CHECKSUM]);
+    image[CHECKSUM..CHECKSUM + 32].copy_from_slice(&digest);
+}
+
+fn current(
+    base: Base,
+    bank: u64,
+    n: usize,
+    image: &Image,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<bool, ()> {
+    // A torn or unused copy is not authority. An intact but misplaced or
+    // misbound copy is negative evidence; do not silently select around it.
+    if &image[..8] != MAGIC || hash(&image[..CHECKSUM]) != image[CHECKSUM..CHECKSUM + 32] {
+        return Ok(false);
+    }
+    let g = word(image, 40);
+    let at = word(image, 104);
+    if g == 0
+        || g % 2 != bank
+        || word(image, 96) != n as u64
+        || image[8..24] != base.identity.pool
+        || image[24..40] != base.identity.member
+        || image[112..PAYLOAD]
+            .iter()
+            .chain(&image[CHECKSUM + 32..])
+            .any(|&b| b != 0)
+        || at > i64::MAX as u64 - WRITE_BYTES as u64
+        || at % WRITE_BYTES as u64 != 0
+        || g > base.generation.get()
+    {
+        return Err(());
+    }
+    if g < base.generation.get() {
+        return Ok(false);
+    }
+    if image[48..80] != base.digest {
+        return Err(());
+    }
+    Ok(true)
+}
+
+/// Check both complete banks. One authentic matching copy suffices after a
+/// cut; mismatched copies and a gap in the current prefix fail closed. The
+/// observer stages an ordered prefix; it may only use the output on success.
+/// The caller owns custody, supplies bounded scratch, and checks the chosen
+/// dataset and ranges against the authenticated current catalog before replay.
+pub fn scan<E>(
+    base: Base,
+    backup: u64,
+    [a, b]: &mut [Image; 2],
+    mut read: impl FnMut(u64, &mut Image) -> Result<(), E>,
+    hash: impl Fn(&[u8]) -> [u8; 32],
+    mut observe: impl FnMut(Write<'_>),
+) -> Result<Option<DatasetId>, ScanError<E>> {
+    let mut dataset = None;
+    for bank in 0..2 {
+        let mut gap = false;
+        for n in 0..LIMIT {
+            let at = position(bank, n);
+            let mut selected = None;
+            for (off, image) in [(at, &mut *a), (backup + at, &mut *b)] {
+                read(off, image).map_err(ScanError::Io)?;
+                if current(base, bank, n, image, &hash).map_err(|()| ScanError::Invalid)? {
+                    if selected.is_some_and(|earlier: &Image| earlier != image) {
+                        return Err(ScanError::Invalid);
+                    }
+                    selected = Some(&*image);
+                }
+            }
+            let Some(image) = selected else {
+                gap = true;
+                continue;
+            };
+            let accepted = include!("intent_accept_slot.inc");
+            if !accepted {
+                return Err(ScanError::Invalid);
+            }
+            let id = DatasetId(image[80..96].try_into().unwrap());
+            if dataset.is_some_and(|prior| prior != id) {
+                return Err(ScanError::Invalid);
+            }
+            dataset = Some(id);
+            observe(Write {
+                dataset: id,
+                offset: word(image, 104),
+                bytes: image[PAYLOAD..CHECKSUM].try_into().unwrap(),
+            });
+        }
+    }
+    Ok(dataset)
+}

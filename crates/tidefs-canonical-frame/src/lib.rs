@@ -6,11 +6,13 @@
 //! A reader must get the expected reference from an independently trusted manifest.
 
 pub mod fs_graph;
+pub mod intent_wire;
 pub mod leaf_wire;
 pub mod member_label;
 pub mod namespace_wire;
 mod pack_count;
 pub use pack_count::pack_frame_count;
+pub mod redo_layout;
 pub mod root_history;
 pub mod root_wire;
 pub mod volume_wire;
