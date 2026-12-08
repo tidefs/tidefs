@@ -5905,20 +5905,23 @@ transaction and canonical member as the local carrier. Scope the first
 history to one writable attachment, one supported durable mutation, and
 refusal while a replacement lacks fence evidence. Do not change clustered
 block or RDMA routes.
-The read-only `cluster filesystem-seed` prerequisite is complete. Next bind
-one voter-local canonical member to the exact committed filesystem history,
-so root publication and its apply stamp recover together without letting an
-ordinary local editor bypass the voter. The seed report itself stays read-only.
-`proofs/cluster-delegation/FilesystemBinding.v` checks this admission rule.
-Keep the binding under the selected canonical lifecycle reference, not a
-sidecar that local FUSE or the native mount could ignore. For the first
-one-dataset append-only profile, the voter must durably create its exact
-journal before binding the seed under exclusive member custody. Publish
-and verify both descriptor copies before acknowledging enrollment or
-starting the listener. Refuse reconnect with a substituted or missing
-journal; do not generate its replacement on an already bound member. A
-crash may leave an orphan journal that is not authority on an unbound
-member. This is the pending implementation, not observed carrier behavior.
+The read-only `cluster filesystem-seed` and offline
+`cluster filesystem-enroll` checks are complete. Next open the paired
+member and journal inside the actual voter, replay the exact committed
+filesystem prefix before serving, and publish the selected filesystem root
+and apply stamp together. Ordinary local access must remain refused.
+
+The locked Nix package from `f78cc789ca803a54f395c4fe3a509c957bd799dd` passed
+`validation/clustered-filesystem/enrollment.py` on Linux `7.0.0-44-generic`.
+Fresh CLI processes reopened the exact member and journal. With the same
+logical seed, the other member's journal was refused, as was a missing one.
+A wrong seed created no journal, a bound member refused reenrollment, and
+both read-only and edit FUSE mounts refused the bound member. The tested
+refusals and cold verification left the member byte-identical. No quorum,
+native mount, or power-cut recovery was exercised by this check.
+
+- Installed CLI SHA-256: `b8d7feea04568357587cea2f0552a8a6f218cdec143a5c4d846b3815d167b6a1`.
+- Installed enrollment log SHA-256: `da6e731587456688c2b586bb17cad40e7bc58d6877095d78b3086bbcc9c7a06f`.
 
 The locked Nix package from `6d969d538a5f3ac4e67d37f705d89d5b0ae67c66` passed
 `validation/clustered-filesystem/seed.py` on Linux `7.0.0-44-generic`. Two
