@@ -1193,12 +1193,22 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, mounted inode residency:** give the live inode
-ARC in the primary and attached FUSE mounts a separate reservation in the
-same Pool RAM governor as retained file payloads. Check that the charge
-follows the dataset, pressure only bypasses the ARC copy, and detach releases
-it. This does not change filesystem lookup authority, dirty-byte accounting,
-carrier workers, or block and cluster read paths.
+Ordinary mounted FUSE now gives its inode ARC a separate reservation in the
+same Pool governor as retained file payloads. `pool status --json` reports
+`mounted_inode_cache`: at most 8 MiB of resident record weight per owner and
+4 MiB per dataset. The 32 MiB/16 MiB payload limit is unchanged. The ARC's
+weight excludes bookkeeping, kernel pages, and the authoritative namespace.
+
+In a three-mount Linux test, the primary and one child each retained nearly
+4 MiB of inode weights after checking 72 exact 60 KiB extended attributes.
+The other child checked 14 more while the primary reread its metadata; it
+got exact results without displacing either existing charge. Payload and
+xattr bytes survived export and reopen, without carrying forward resident
+charges. A separate three-mount run reproduced full payload admission,
+bypass at pressure, release on close, and exact reopen. Focused tests also
+checked child detach and a directory lookup with retention denied. These
+are accounting and correctness results, not latency isolation or OpenZFS
+parity. Block, node-wide and cluster-wide residency remain open.
 
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
