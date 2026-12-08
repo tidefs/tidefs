@@ -536,8 +536,22 @@ Every path, mode, byte and symlink target matched. TideFS verified twice after
 immediate owner kill and again after clean export/reopen. OpenZFS verified
 after clean export/import; those times are not crash recovery comparisons.
 These fresh-member slices sample byte and namespace shape, not accumulated
-metadata and reclaim cost. Do not extrapolate them alone past the 600-second
-full-archive guard. Use a longer mixed slice on one member to measure growth.
+metadata and reclaim cost. Do not extrapolate them past the 600-second
+full-archive guard.
+
+The mixed slice tested that accumulated cost on one fresh member. It kept
+regular-file ordinal ranges `[0,8192)`, `[30720,55296)` and `[76555,92939)`
+in original order: 49,152 files, 52,686 paths, 74 symlinks, and 1,076,241,224
+file bytes. The same installed `26cb010b` took 485.18 s to extract and
+532.20 s through all fsyncs, versus 20.93 and 31.04 s through all fsyncs in
+the two surrounding OpenZFS runs. TideFS remounted in 26.46 s after the
+immediate owner kill. Both complete verification passes matched, with byte
+reads of 45.64 and 47.04 s; the clean reopen also matched (78.08 s read).
+OpenZFS byte reads were 45.46 / 16.07 s and 29.10 / 11.42 s after clean
+export/import. The larger run takes much longer per file than the isolated
+8,192-file slices. The sizes and namespace shapes also differ, so that
+comparison does not attribute the excess to a single layer. It does rule
+out launching a full archive on the small-slice estimates.
 
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
