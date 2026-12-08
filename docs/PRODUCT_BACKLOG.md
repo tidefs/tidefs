@@ -1365,12 +1365,22 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, disposable flash reads:** test a bounded,
-direct-I/O frame cache for the local read-only canonical ublk attachment.
-Keep authoritative root, catalog and map verification on every read; only
-attempt a cache lookup for a selected local data frame. Verify cache
-damage, loss and reattachment through the Linux carrier. This does not
-change named-volume packs, canonical writers, scrub, or cluster authority.
+A disposable direct-I/O frame cache for read-only canonical ublk passed
+the Linux carrier fault checks but did not land. A warm, independently
+verified data frame survived damage to the member copy. Damage to both
+copies returned EIO, and damage to the authoritative catalog returned EIO
+even with valid cached data. With the optional copy damaged or absent, the
+healthy member still supplied exact data. Reattachment started cold.
+
+Three alternating warm pairs on Linux 7.0.0-44 repeated the same direct
+4 KiB read 2,500 times per run and compared every byte. Median throughput
+fell from 687 to 170 IOPS; median p95 rose from 3.98 to 26.26 ms. The
+prototype sent a direct read on a hit where the plain path could use the
+member's kernel page cache. Both files used guest ext4; there was no
+physical NVMe or slower independent backing, and this was not an OpenZFS
+comparison. Keep the candidate and runner at `c43a9885f` for reference. A
+future flash candidate needs a way to avoid displacing cheap warm reads
+and a qualified comparison on distinct cache and origin media.
 
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
