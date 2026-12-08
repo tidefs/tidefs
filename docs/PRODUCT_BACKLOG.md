@@ -7228,10 +7228,39 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered rename latency:** Attribute
-installed clustered rename time across holder transport, fresh leader checks,
-and the durable filesystem edit and apply path. No block or voter journal
-format changes. Run the same verified namespace workload and report limits.
+Clustered rename latency attribution: three installed diagnostic runs on
+Linux `7.0.0-44-generic`, each with 96 measured pairs and eight warmups.
+All three voters applied each of the 104 renames per run; each completed a
+verified remount after writer handback. Diagnostic source was `863bf8dcb738ffc2178a27acd6874d297a45653f`
+plus elapsed-time probes (CLI SHA-256 `e17ac0dcb47baad1a1a516f1b292f10bd62fb0acad44d780370634b9960a2ffa`).
+
+| Span | Count | Median (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Application rename plus directory sync, excluding warmup | 288 | 18.340 | 20.170 |
+| Holder edit: authenticated TCP/TLS connection | 312 | 0.459 | 0.512 |
+| Holder edit: send through authenticated reply | 312 | 10.077 | 11.772 |
+| Leader edit: fresh majority and applied-floor check | 312 | 0.118 | 0.143 |
+| Leader edit: validate and plan | 312 | 0.113 | 0.129 |
+| Leader edit: Raft proposal through local apply and receipt | 312 | 9.627 | 11.289 |
+| Leader entry file `fdatasync` | 312 | 0.542 | 0.665 |
+| Leader append boundary publication | 312 | 0.975 | 1.219 |
+| Leader committed boundary publication | 312 | 1.182 | 1.423 |
+| Leader canonical member apply (includes verification and publication) | 312 | 4.914 | 6.158 |
+| Voter filesystem observations: majority check | 2,628 | 0.123 | 0.154 |
+
+Spans overlap and their percentiles do not add. The 312 edit rows include
+warmup; the observation count includes additional validation reads.
+A separate 24-rename syscall trace on the unmodified package recorded 171
+member `fsync`s and 30 entry `fdatasync`s per voter, plus 60 each on the
+journal boundary file and directory. Those totals include election,
+startup and grant handback, not just the timed pairs. On this one-host VM,
+start with repeated member flushes inside rename apply; do not skip the
+leader check, merge journal boundaries, or acknowledge before the exact
+root and cursor are recoverable. This is diagnostic evidence, not parity,
+physical power-loss, or cross-host transport qualification.
+
+- Instrumented span logs SHA-256: `41b45094fffb34f1e58f2237d9bbcc585200676e977fcbe408c5e0ae4ed29283`.
+- Unmodified package sync logs SHA-256: `c1ebb8779718b34350bf989a47d037c584361a8f66451f21a49cf823a14242af`.
 
 Clustered FUSE now classifies both rename names using one fresh, verified
 directory view at the selected root. The commit still checks the exact
