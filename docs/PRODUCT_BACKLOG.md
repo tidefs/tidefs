@@ -5895,11 +5895,34 @@ logs have SHA-256 `792f8adfc98fe02c567cf587d8981354796d08c4f56f4b2b8053b12a444b8
 enforces opener exclusion. No media-format or matched-durability performance
 change is claimed.
 
-**Taken — session six, local Pool import owner incarnation:** on ordinary
-FUSE and standalone ublk, recover when a different process has reused the
-recorded PID. Keep live-owner exclusion, independent member-I/O custody,
-and the exact ublk disk recovery requirement. Do not change on-device
-layouts, the standalone disk record, or the import-provider lock protocol.
+**Local Pool recovery after PID reuse — passed.** The installed default package
+at `fba4801726d88d86153ff5cf3a0df9866acc0783` (CLI SHA-256
+`fce0e19e3ce8958d33e1c8108efb2ec5b74c33d56cec80e07490c140b6f3fd51`)
+recovered acknowledged bytes from ordinary FUSE and named standalone ublk
+on Linux `7.0.0-44-generic`. Each guest killed the foreground after sync and
+reassigned its exact PID to a sleeper that stayed alive through recovery.
+FUSE reopened and exported. While ublk still owned recovery, FUSE refused;
+ublk recovered the same disk sequence, verified the synced page and guard,
+then closed and reopened cleanly. The baseline `e8fc61879` could not recover
+with that PID occupied; a candidate that only fixed the Pool import record
+reached the ublk path but wrongly refused on the kernel's diagnostic PID.
+
+The boot-local import record binds PID to process start, boot ID and the PID
+and time namespaces. Unverified scope and malformed records fail closed. A
+same-tick collision conservatively remains busy. Run a development package
+replacement across a clean export or reboot; there is no PID-only fallback.
+The ublk adapter still pins the exact disk, checks its quiesced state and
+geometry, and requires the kernel's `START_USER_RECOVERY` to accept the queue.
+The [model](../proofs/host-device/PoolImportIncarnation.v) checks the projected
+admission rules; it assumes the Linux queue-custody check and does not prove
+procfs, kernel or carrier behavior. No on-device format changed.
+
+The same installed package passed the interrupted-startup, standalone
+siblings and mixed busy-export/reopen gates, plus the independent provider
+custody gate: read-only and writable imports refused while the old provider
+held its exact inode, then acknowledged bytes reopened after release. These
+checks do not close the sustained space-reuse or durable-write performance
+gates.
 
 Same-boot standalone ublk custody landed in `f3d769d86`. A dead PID no
 longer lets an ordinary importer or offline Pool change take a marked
