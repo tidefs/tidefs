@@ -7321,6 +7321,32 @@ The verified output manifest SHA-256 was
 This run does not qualify steady-state reuse, selector cuts at individual
 barriers, or OpenZFS throughput/p95 parity on the integrated revision.
 
+The guarded candidate (`76073337b`, local; CLI SHA-256
+`61b91a37964744ad7319d08e234bd1fe1fff10220c770999a91f0be30aac019b`)
+repeated the 12,288 ublk / 1,536 FUSE writes and new allocation live.
+Cold recovery returned exact live, clone, snapshot, and file bytes.
+Before, between, and after the raw checkpoint selector writes, three
+separate whole-guest kills left selector epochs 4/4, 4/5, and 5/5 at
+1,296/1,296/1,672 completed block writes. Every cold recovery was exact.
+The focused Pool test also rejects file retirement against a mismatched
+mounted canonical root. Mixed and cut output manifests (SHA-256):
+`3d029ed9d417b0a2b39898dad04f1b54dbd111a1bcb94d07d06ae788512873c4` and
+`965d4193a58a363f8e69de0bb9a5eb5c588e2d078371efc395376bee91193fc0`.
+
+The same CLI still misses the durable-write gate. Three alternating
+160-write QD1 rounds with 4 KiB direct overwrite + `fdatasync` returned exact
+bytes after reopen. TideFS median was **171.16 writes/s and 8.68 ms p95**;
+OpenZFS was **482.33 writes/s and 3.64 ms p95**. TideFS issued 480 backing
+flushes per round against 160, and wrote 7,192 versus 2,568 sectors (median).
+Three alternating runs of the ext4 `generic/263` and `generic/647` subset
+passed functionally on both carriers, but median elapsed was 23.51 s versus
+10.58 s (2.22×, target ≤1.25×). The `generic/263` median was 22 s versus
+10 s; `generic/647` rounded to 0 s on some runs and does not by itself qualify
+timed parity. QD1 and timed xfstests output manifests (SHA-256):
+`23533d737e2c9a8eade365f29ca7c1edeace04869f7bd70c81c45e39221c060c` and
+`7b24a7be094a154a51e8a2471e7fce41e9ff559fa68bd39ddf1ef86305b5e346`.
+No runtime code in this evidence update.
+
 Unmerged `b4a1eacaf` preserves exact held witnesses in the inventory without
 restoring the missing links or treating staged receipts as selected. On one
 16 MiB Linux guest member it completed 12,288 synced 4 KiB ublk overwrites
