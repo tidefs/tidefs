@@ -127,3 +127,36 @@ Proof. reflexivity. Qed.
 
 Print Assumptions no_lifecycle_admission_over_retained_bytes.
 Print Assumptions overlapping_candidate_cannot_authorize_lifecycle.
+
+(* The ordinary mounted drain may write even on a clean owner. A fresh
+   candidate must pass the geometry check before that drain; later sync or
+   receipt failures cannot retroactively make an overlapping candidate valid. *)
+Inductive mounted_replacement_step :=
+| DrainPredecessor
+| PublishReplacementIdentity
+| InitializeCandidate.
+
+Definition fresh_mounted_replacement a present (drain_ok : bool) :=
+  if all_separate a present then
+    cons DrainPredecessor
+      (if drain_ok then cons PublishReplacementIdentity (cons InitializeCandidate nil) else nil)
+  else nil.
+
+Theorem overlapping_candidate_cannot_drain_mounted_owner a b present drain_ok :
+  backing a = backing b -> retained b present ->
+  ~ stop a <= start b -> ~ stop b <= start a ->
+  fresh_mounted_replacement a present drain_ok = nil.
+Proof.
+  intros H M L R. unfold fresh_mounted_replacement.
+  destruct (all_separate a present) eqn:E; [| reflexivity].
+  destruct (no_lifecycle_admission_over_retained_bytes _ _ _ H M E) as [F|F].
+  - contradiction.
+  - contradiction.
+Qed.
+
+Example disjoint_fresh_candidate_keeps_the_drain_before_publication :
+  fresh_mounted_replacement (span 1 0 4) (cons (span 1 4 8) nil) true =
+  cons DrainPredecessor (cons PublishReplacementIdentity (cons InitializeCandidate nil)).
+Proof. reflexivity. Qed.
+
+Print Assumptions overlapping_candidate_cannot_drain_mounted_owner.
