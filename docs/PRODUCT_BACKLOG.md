@@ -321,13 +321,21 @@ costs overlap: Pool batch preparation 17.52%, protected-content calculation
 9.61%. Installed CLI SHA-256
 `be410b5c5d34168d71274af9b6aa0d0afb4498a4ea7c4a62af2181a3a4a56ae9`.
 
-**Taken — session eight, foreground no-op reclaim work.** Ordinary handoff
-excludes filesystem-metadata entries, but the foreground debt trigger counts
-them. Check whether ordinary handoff attempts with no eligible entries are
-forcing whole-root protection walks in the archive workload. Change only the
-upper-layer scheduling if the measured work can be avoided. Preserve durable
-queue writes, strict protection before deletion, pressure response, and the
-separate metadata-retirement consumer.
+**No-op foreground handoff was not the archive bottleneck.** A logging-only
+build on `2452127` selected all 32 requested entries in every one of the 17
+foreground handoffs before the owner cut on the 32,768-file slice, even as the
+total queue reached 311,000 entries. No empty handoff was observed. Both
+exact verification passes after the cut and the pass after clean reopen
+succeeded. Do not add a queue family index or an early return for this workload
+on that evidence. The rotating handoff still needs strict root protection;
+session three owns reducing its cost when there is actual work.
+
+**Taken — session eight, read-side source-tree profile.** Sample owner CPU
+and backing I/O separately for names, lstat and exact file reads on both
+passes after a fresh mount of the 32,768-file slice. Separate directory
+enumeration from per-inode attributes, open/close, and receipt-backed reads
+before selecting changes. Leave the existing directory cursor policy in place
+unless measurements identify a different cause than the rejected cursor trial.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
