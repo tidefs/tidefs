@@ -355,47 +355,6 @@ fn scan_device_pool_config(
     config
 }
 
-/// Resolve encryption material from a sealed envelope file for pool import.
-///
-/// Returns:
-/// - `import_key`: `Some(StoreKey)` for passing to `pool_import` (label validation + fingerprint)
-/// - `mount_config`: `Some(EncryptionConfig)` for passing to `MountConfig`
-///
-/// Fails process with `eprintln!`+exit when the envelope path is set but unsealing fails.
-fn resolve_encryption_for_import(
-    envelope_path: &Option<std::path::PathBuf>,
-) -> (
-    Option<tidefs_encryption::StoreKey>,
-    Option<tidefs_local_object_store::encrypt::EncryptionConfig>,
-) {
-    if let Some(ref path) = envelope_path {
-        let root_auth_key = super::root_authentication_key_or_exit("pool mount");
-        match tidefs_posix_filesystem_adapter_daemon::resolve_encryption_key_from_envelope(
-            path,
-            &root_auth_key,
-        ) {
-            Some(enc_config) => {
-                // Convert StoreEncryptionKey -> StoreKey for pool_import
-                let store_key = tidefs_encryption::StoreKey::from_bytes(enc_config.key.as_bytes())
-                    .expect("StoreEncryptionKey is always 32 bytes");
-                (Some(store_key), Some(enc_config))
-            }
-            None => {
-                eprintln!(
-                    "tidefsctl pool mount: failed to unseal encryption envelope {}",
-                    path.display()
-                );
-                eprintln!(
-                    "tidefsctl pool mount: wrong root auth key, corrupt envelope, or tampered file"
-                );
-                std::process::exit(1);
-            }
-        }
-    } else {
-        (None, None)
-    }
-}
-
 fn build_mount_runtime(
     args: &PoolMountArgs,
 ) -> Result<
@@ -754,6 +713,11 @@ pub fn handle_mount(args: PoolMountArgs) {
         process::exit(1);
     }
 
+    if args.encryption_envelope.is_some() {
+        eprintln!("tidefsctl pool mount: {}", tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported);
+        process::exit(1);
+    }
+
     let mountpoint = args.mount_point.clone();
     let lock_dir = std::path::PathBuf::from("/run/tidefs/import");
     let mut live_args = super::live_owner::live_admin_args([
@@ -806,10 +770,6 @@ pub fn handle_mount(args: PoolMountArgs) {
     // Complete all CLI preflight before activating labels or acquiring the
     // import exclusion. The unique import owner is created only immediately
     // before `run_mount` takes responsibility for it.
-    let (import_encryption_key, encryption_config) =
-        resolve_encryption_for_import(&args.encryption_envelope);
-    check_encryption_consistency(&existing_config, &args.encryption_envelope);
-
     let backing_dir =
         std::path::PathBuf::from("/run/tidefs/pools").join(hex_uuid(&existing_config.pool_uuid));
     std::fs::create_dir_all(&backing_dir).unwrap_or_else(|e| {
@@ -1073,11 +1033,10 @@ pub fn handle_mount(args: PoolMountArgs) {
     #[cfg(not(feature = "cluster"))]
     let mount_authority = tidefs_posix_filesystem_adapter_daemon::MountAuthority::standalone();
 
-    let import_owner = match tidefs_pool_import::pool_import_owned(
+    let import_owner = match tidefs_pool_import::pool_import_owned_for_filesystem_mount(
         devices,
         &lock_dir,
         args.read_only,
-        import_encryption_key,
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
@@ -1162,7 +1121,7 @@ pub fn handle_mount(args: PoolMountArgs) {
         block_devices: args.devices.clone(),
         import_owner: Some(import_owner),
         dataset_path: Some(args.filesystem.clone()),
-        encryption: encryption_config,
+        encryption: None,
         snapshot_name: args.runtime.snapshot.clone(),
         mount_authority,
         runtime,
@@ -1171,29 +1130,6 @@ pub fn handle_mount(args: PoolMountArgs) {
     if let Err(err) = tidefs_posix_filesystem_adapter_daemon::run_mount(config) {
         eprintln!("tidefsctl pool mount: {err}");
         process::exit(1);
-    }
-}
-
-/// Check encryption consistency between pool label and operator request.
-///
-/// When the pool label declares encryption (ENCRYPTION_INCOMPAT feature bit),
-/// the operator must provide a valid sealed envelope; plaintext opens of
-/// encrypted pools fail closed. When the pool is plaintext and the operator
-/// requests encryption, this warns but continues (plaintext pool + encryption
-/// key is accepted for upward migration).
-fn check_encryption_consistency(cfg: &tidefs_pool_scan::PoolConfig, envelope: &Option<PathBuf>) {
-    let pool_is_encrypted =
-        (cfg.feature_flags & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT) != 0;
-    if pool_is_encrypted && envelope.is_none() {
-        eprintln!(
-            "tidefsctl pool mount: pool '{}' is encrypted but no --encryption-envelope provided",
-            cfg.pool_name
-        );
-        eprintln!("tidefsctl pool mount: refusing to open encrypted pool in plaintext mode");
-        process::exit(1);
-    }
-    if pool_is_encrypted {
-        println!("  encryption:   yes");
     }
 }
 

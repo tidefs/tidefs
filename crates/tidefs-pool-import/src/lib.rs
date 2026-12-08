@@ -135,6 +135,8 @@ pub enum ImportError {
         /// Bitmask of unsupported feature bits.
         unsupported: u64,
     },
+    /// The raw-only mounted filesystem cannot admit encrypted members.
+    EncryptedFilesystemMountUnsupported,
     /// The intent log could not be replayed.
     IntentLogReplay {
         /// Error description.
@@ -208,6 +210,9 @@ impl std::fmt::Display for ImportError {
                     f,
                     "unsupported feature flags 0x{unsupported:016x} require a different importer"
                 )
+            }
+            Self::EncryptedFilesystemMountUnsupported => {
+                f.write_str("device-level encryption is not supported on mounted filesystems (TFR-006)")
             }
             Self::IntentLogReplay { msg } => {
                 write!(f, "intent log replay failed: {msg}")
@@ -472,10 +477,38 @@ pub fn pool_import_owned(
     read_only: bool,
     encryption_key: Option<tidefs_encryption::StoreKey>,
 ) -> Result<PoolImportOwner, ImportError> {
+    pool_import_owned_inner(device_paths, lock_dir, read_only, encryption_key, false)
+}
+
+/// Admit an ordinary filesystem mount only when the selected members are
+/// supported by the mounted raw-only recovery path. Refuse encrypted media
+/// before taking import custody, not after opening the mounted filesystem.
+pub fn pool_import_owned_for_filesystem_mount(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    read_only: bool,
+) -> Result<PoolImportOwner, ImportError> {
+    pool_import_owned_inner(device_paths, lock_dir, read_only, None, true)
+}
+
+fn pool_import_owned_inner(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    read_only: bool,
+    encryption_key: Option<tidefs_encryption::StoreKey>,
+    filesystem_mount: bool,
+) -> Result<PoolImportOwner, ImportError> {
     let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
+    if filesystem_mount
+        && label_agreement.members[0].features_incompat
+            & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT
+            != 0
+    {
+        return Err(ImportError::EncryptedFilesystemMountUnsupported);
+    }
 
     let entries = tidefs_pool_scan::scan_labels(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
