@@ -6735,6 +6735,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered filesystem size changes:**
+use the same committed filesystem edit path for bounded file extension,
+sparse pwrite and truncate on the mounted FUSE interface. Verify retained
+inode, zero fill, refusal beyond the single-frame limit, and reply loss.
+Do not change local filesystem or clustered block policy.
+
 A clustered FUSE writer can overwrite an in-bounds range of an existing
 file. The quorum binds the exact inode, offset and bytes to the issued grant,
 operation ID and selected root. An identical-byte write changes the durable
