@@ -7100,11 +7100,46 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered namespace baseline:** Time
-installed canonical quorum FUSE `rename` through directory `fsync` and
-measure the serial costs before adding create. Compare with a local OpenZFS
-mirror for diagnosis only; it has no equivalent voter failover. Do not
-change block apply, voter storage formats, or ordinary mounted rename.
+Clustered FUSE durable rename baseline, installed source `1202f2f4504ac4f09a50ebe2be0b0e880110a16d`
+(CLI SHA-256 `2a4ed0e9a48f9f24e05c32bbc85df6d33fac23298e1b92e3e7b5b5d8ca7a557c`), Linux `7.0.0-44-generic`: alternate three runs of
+TideFS and a local OpenZFS mirror. In each run, one process alternated one
+455-byte file between `source` and `destination`, calling `fsync` on the
+same directory descriptor after every successful `rename`. Exclude eight
+warmup pairs and measure 96 more. Every run verified the exact final name,
+inode and bytes, and then the name and bytes again after grant handback or
+ZFS export/import. No cut or parallel workload was run in these trials.
+
+| Filesystem | Trial | Durable pairs/s | Rename median (ms) | Directory sync median (ms) | Pair p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quorum FUSE | 1 | 55.580 | 17.023 | 1.011 | 19.191 |
+| Quorum FUSE | 2 | 51.131 | 18.862 | 1.026 | 21.114 |
+| Quorum FUSE | 3 | 52.210 | 17.848 | 1.049 | 20.963 |
+| Quorum FUSE | median | 52.210 | 17.848 | 1.026 | 20.963 |
+| OpenZFS mirror | 1 | 1492.734 | 0.040 | 0.615 | 0.759 |
+| OpenZFS mirror | 2 | 1688.564 | 0.035 | 0.549 | 0.635 |
+| OpenZFS mirror | 3 | 1570.509 | 0.041 | 0.584 | 0.727 |
+| OpenZFS mirror | median | 1570.509 | 0.040 | 0.584 | 0.727 |
+
+The three TideFS voters used separate 8 MiB member files and journals on the
+same ext4 virtual disk and local TCP. OpenZFS used two regular-file vdevs
+on that disk, `ashift=12`, `sync=standard`, checksums on, compression off,
+OpenZFS userspace `2.2.2-0ubuntu9.5`, kernel `2.4.1-1ubuntu5.1`. This local
+mirror lacks authenticated quorum and writer failover. The results locate a
+roughly 30× throughput gap to a local reference; they do not establish
+performance at equal guarantees. No timed xfstests row was qualified.
+
+In a separate trace of the same installed CLI, all 24 rename pairs did two
+kernel `LOOKUP`s and two `GETATTR`s (one holder connection each), followed by
+three holder connections inside `FUSE_RENAME` (two source/target lookups
+and an edit), then one in `FUSE_FSYNCDIR`. Each observation gets a fresh
+leader check; a connection count is not a measured breakdown of TLS,
+quorum, journal or media time. First remove or combine redundant preflight
+observations without changing the exact selected-root or minority checks.
+Clustered file creation still depends on closing the performance gate.
+
+- Workload SHA-256: `f1674421970b310a44190f0101911e71655b5575527afdb92d0644d0c21ea024`.
+- Trial console SHA-256: `71c62ca1e6ce97573f76abc378ef9382bdc790a6fd0192d14e281490ceb6fc74`.
+- Holder syscall trace SHA-256: `88c6de067b8c607897bc3c14fdc6e9be290819c362bae2b54fd4401674a59c18`.
 
 Clustered FUSE now validates the live root directory handle and uses the
 same exact retry and final majority barrier for `fsync(dir)` as it uses for
