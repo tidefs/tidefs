@@ -216,5 +216,94 @@ fn exercise_shared_space(mixed: bool) {
     fs::remove_dir_all(work).unwrap();
 }
 
+#[test]
+#[ignore = "requires isolated Linux FUSE, ublk, and writable Pool runtime directories"]
+fn synced_preallocation_survives_a_sibling_volume_fill() {
+    let work = tempfile::tempdir().unwrap().keep();
+    let mut pool = Pool::new(&work, "preallocation");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(96 << 20)
+        .unwrap();
+    json(pool.create().arg("--no-mount"));
+    json(
+        ctl()
+            .args([
+                "volume",
+                "create",
+                &format!("{}/a", pool.name),
+                "--size",
+                "117440512",
+                "--devices",
+            ])
+            .arg(&pool.member),
+    );
+    pool.mount_again(&[]);
+    let file = pool.mount.join("reserved");
+    let promised = File::create(&file).unwrap();
+    rustix::fs::fallocate(&promised, rustix::fs::FallocateFlags::empty(), 0, 16 << 20).unwrap();
+    promised.sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    drop(promised);
+    pool.export();
+    pool.mount_again(&[]);
+
+    let (client, vol) = attach(&pool, "a", 0);
+    let promised = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(&file)
+        .unwrap();
+    let mut storage = vec![0_u8; MIB + 4095];
+    let start = storage.as_ptr().align_offset(4096);
+    let buf = &mut storage[start..start + MIB];
+    let mut count = 0;
+    for i in 0..112 {
+        content(1, i, buf);
+        match vol.write_at(buf, (i * MIB) as u64) {
+            Ok(n) => {
+                assert_eq!(n, MIB);
+                count += 1;
+            }
+            Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break,
+            Err(e) => panic!("volume write {i}: {e}"),
+        }
+    }
+    assert!((1..112).contains(&count));
+    vol.sync_all().unwrap();
+    for i in 0..16 {
+        content(2, i, buf);
+        promised.write_all_at(buf, (i * MIB) as u64).unwrap();
+    }
+    promised.sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    drop((promised, vol, client));
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    pool.mount_again(&[]);
+    let (client, vol) = attach(&pool, "a", 0);
+    let promised = File::open(file).unwrap();
+    assert_eq!(promised.metadata().unwrap().len(), 16 << 20);
+    let mut expected = vec![0; MIB];
+    for (tag, fd, len) in [(1, &vol, count), (2, &promised, 16)] {
+        for i in 0..len {
+            content(tag, i, &mut expected);
+            fd.read_exact_at(buf, (i * MIB) as u64).unwrap();
+            assert!(buf == expected.as_slice(), "carrier {tag} at MiB {i}");
+        }
+    }
+    vol.read_exact_at(buf, (count * MIB) as u64).unwrap();
+    assert!(buf.iter().all(|&b| b == 0));
+    drop((vol, promised));
+    pool.export();
+    drop((client, pool));
+    fs::remove_dir_all(work).unwrap();
+}
+
 #[path = "erasure_shared_space.rs"]
 mod erasure;
