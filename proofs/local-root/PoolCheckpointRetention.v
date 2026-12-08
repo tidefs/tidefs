@@ -74,3 +74,23 @@ Proof.
   now apply exact_hold_never_omitted.
 Qed.
 End CheckpointDebt.
+
+(* The same imported Pool authenticates the superseded selected receipts and
+   installs their projection. Decoding the current root and authenticating
+   every retained volume branch is the caller's obligation. A detached pin
+   without independently durable nomination evidence defers consumption. *)
+Definition named_candidate activated current_or_snapshot pinned :=
+  activated && negb current_or_snapshot && negb pinned.
+
+Theorem named_omission_requires_activated_unreachable_birth activated reachable pinned :
+  named_candidate activated reachable pinned = true ->
+  activated = true /\ reachable = false /\ pinned = false.
+Proof. now destruct activated, reachable, pinned. Qed.
+
+Definition consume_named_history same_owner complete_scan detached all_pairs selected :=
+  same_owner && complete_scan && negb detached && all_pairs && selected.
+
+Theorem named_history_survives_partial_or_unselected_checkpoint owner scan detached pairs selected :
+  owner = false \/ scan = false \/ detached = true \/ pairs = false \/ selected = false ->
+  consume_named_history owner scan detached pairs selected = false.
+Proof. now destruct owner, scan, detached, pairs, selected; cbn; intuition discriminate. Qed.

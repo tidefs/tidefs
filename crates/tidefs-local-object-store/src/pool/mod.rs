@@ -29015,6 +29015,87 @@ mod tests {
     }
 
     #[test]
+    fn raw_named_retirement_keeps_the_receipt_chain_when_a_pair_cannot_retire() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        create_regular_file_device_with_size(&config.devices[0].path, 4 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let named = ObjectKey::from_name(b"subject with an independent named pin");
+        let file = ObjectKey::from_name(b"independent file retirement");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, named, b"named payload").unwrap();
+        pool.put(IoClass::Data, file, b"file payload").unwrap();
+        let (_, mut staged) = pool.put_with_receipt(IoClass::Data, root, b"historical witness").unwrap();
+        // Insert a legitimate prepared receipt and root between two selected
+        // births. Neither may enter the historical retirement graph.
+        let prepared = b"unselected preparation";
+        staged.generation = pool.allocate_placement_receipt_generation().unwrap();
+        staged.payload_len = prepared.len() as u64;
+        staged.payload_digest = digest32(prepared);
+        staged.targets[0].stored_digest = staged.payload_digest;
+        pool.devices[0].put_prepublication(root, prepared).unwrap();
+        pool.devices[0].store_mut().stage_raw_canonical_receipt(&staged.encode().unwrap()).unwrap();
+        pool.sync_all().unwrap();
+        pool.put(IoClass::Data, root, b"current Pool").unwrap();
+        let force_pressure = |pool: &mut Pool, n: u8| {
+            let scratch = ObjectKey::from_name(&[0x44, n]);
+            let (_, left) = pool.devices[0].store().pool_member_append_capacity().unwrap();
+            let payload = left.min((2 << 20) + (256 << 10)) - (256 << 10);
+            pool.devices[0].put(scratch, &vec![0x4b; payload as usize]).unwrap();
+            pool.devices[0].retire_deleted_raw_current(scratch).unwrap().unwrap();
+            pool.sync_all().unwrap();
+        };
+        let root_pair = [root, placement_receipt_object_key(root)];
+        force_pressure(&mut pool, 0);
+        pool.devices[0].store_mut().pin_snapshot_extent(
+            "live-reader",
+            ReclaimObjectKey(*named.as_bytes()),
+        );
+        pool.sync_all().unwrap();
+        let rejected = pool.checkpoint_raw_preserving_named_history(
+            digest32(b"not the mounted canonical root"), None, &[file],
+            |_, _| panic!("a mismatched mounted root cannot authorize file retirement"),
+        ).unwrap();
+        assert_eq!(rejected, (0, Vec::new()));
+        assert_eq!(pool.get(IoClass::Data, file).unwrap().unwrap(), b"file payload");
+        let selection = pool.begin_raw_named_retirement::<StoreError>(8, digest32(b"current Pool"), |_, bytes| {
+            assert_eq!(bytes, b"historical witness");
+            Ok(())
+        }).unwrap().unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[file], |_, _| true).unwrap();
+        assert!(bytes > 0);
+        assert_eq!(retired_files, vec![file]);
+        drop(pool);
+
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        let store = pool.devices[0].store();
+        assert!(root_pair.iter().all(|&key| store.version_locations_of(key).len() == 3));
+        for key in [file, placement_receipt_object_key(file)] {
+            assert!(store.version_locations_of(key).is_empty());
+        }
+        assert_eq!(pool.get(IoClass::Data, named).unwrap().unwrap(), b"named payload");
+        assert_eq!(pool.devices[0].store_mut().release_snapshot_extent_pins("live-reader"), 1);
+        force_pressure(&mut pool, 1);
+        let mut saw_witness = false;
+        let selection = pool.begin_raw_named_retirement::<StoreError>(8, digest32(b"current Pool"), |_, bytes| {
+            assert_eq!(bytes, b"historical witness");
+            saw_witness = true;
+            Ok(())
+        }).unwrap().unwrap();
+        assert!(saw_witness);
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[], |_, _| true).unwrap();
+        assert!(bytes > 0);
+        assert!(retired_files.is_empty());
+        let store = pool.devices[0].store();
+        assert!(root_pair.iter().all(|&key| store.version_locations_of(key).len() == 1));
+        for key in [named, placement_receipt_object_key(named)] {
+            assert!(store.version_locations_of(key).is_empty());
+        }
+    }
+
+    #[test]
     fn raw_checkpoint_prunes_only_a_verified_current_pool_pair() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
