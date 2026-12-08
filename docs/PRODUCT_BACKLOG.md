@@ -2617,6 +2617,19 @@ pinned and current views across owner loss. This covers physical checkpoint
 selection and member staging only, not foreground admission, queue scheduling,
 read-cost optimizations, or device-removal relocation.
 
+On integrated VM build `a3eb575b`, ordinary FUSE synced a 16 MiB untouched
+file and an 8 MiB rotating file on a 64 MiB member, then snapshotted both.
+The unpaced overwrite refused after 34 synced MiB; runs with 700 ms and
+1,250 ms between syncs still refused after 55 and 50 MiB. All reopened
+with exact acknowledged live, guard, and snapshot bytes. The unpaced
+failure had only sealed append spans, not a selected checkpoint inventory;
+paced runs selected inventories but fell back to narrow fragmented windows.
+Better inventory-only placement did not change the refusal. Session three
+will test a bounded mounted-file reclaim turn at a clean sync boundary using
+the existing shared owner and current protection checks. Leave file write
+admission, the named-writer policy, queue representation and device removal
+with their owners.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
