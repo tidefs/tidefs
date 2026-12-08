@@ -371,16 +371,7 @@ impl DataQueueWorker {
                     self.error_ops += 1;
                     DataQueueWorkerError::BackingStoreError(-libc::EIO)
                 })?;
-                if raw_flags & UBLK_IO_F_FUA != 0 {
-                    if let Err(e) = dispatcher.flush() {
-                        self.error_ops += 1;
-                        self.barrier_audit
-                            .record(BarrierType::FuaWrite, BarrierResult::Failed);
-                        return Err(DataQueueWorkerError::BackingStoreError(e.linux_errno()));
-                    }
-                    self.barrier_audit
-                        .record(BarrierType::FuaWrite, BarrierResult::Completed);
-                }
+                self.fua_io_uring(dispatcher, raw_flags)?;
                 self.bytes_written += n as u64;
                 self.write_ops += 1;
                 self.completed_ops += 1;
@@ -403,6 +394,25 @@ impl DataQueueWorker {
                 Err(DataQueueWorkerError::BackingStoreError(errno))
             }
         }
+    }
+
+    fn fua_io_uring(
+        &mut self,
+        dispatcher: &mut UblkIoUringDispatcher,
+        raw_flags: u32,
+    ) -> Result<(), DataQueueWorkerError> {
+        if raw_flags & UBLK_IO_F_FUA == 0 {
+            return Ok(());
+        }
+        if let Err(e) = dispatcher.flush() {
+            self.error_ops += 1;
+            self.barrier_audit
+                .record(BarrierType::FuaWrite, BarrierResult::Failed);
+            return Err(DataQueueWorkerError::BackingStoreError(e.linux_errno()));
+        }
+        self.barrier_audit
+            .record(BarrierType::FuaWrite, BarrierResult::Completed);
+        Ok(())
     }
 
     fn dispatch_flush_io_uring(
@@ -502,8 +512,6 @@ impl DataQueueWorker {
         desc: &UblkSrvIoDesc,
         raw_flags: u32,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
-        // Accept all kernel raw flags; flags are advisory hints.
-        let _ = raw_flags;
         let range = match self.project_range(desc) {
             Ok(range) => range,
             Err(DataQueueWorkerError::OutOfRange) => {
@@ -520,6 +528,7 @@ impl DataQueueWorker {
 
         match dispatcher.write_zeroes_at(offset, byte_count) {
             Ok(()) => {
+                self.fua_io_uring(dispatcher, raw_flags)?;
                 self.write_zeroes_ops += 1;
                 self.completed_ops += 1;
                 Ok(DataQueueWorkerResultEntry {
@@ -872,8 +881,6 @@ impl DataQueueWorker {
         desc: &UblkSrvIoDesc,
         raw_flags: u32,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
-        // Accept all kernel raw flags; flags are advisory hints.
-        let _ = raw_flags;
         let range = match self.project_range(desc) {
             Ok(range) => range,
             Err(DataQueueWorkerError::OutOfRange) => {
@@ -891,6 +898,9 @@ impl DataQueueWorker {
             self.geometry.block_size_bytes,
         ) {
             Ok(()) => {
+                if raw_flags & UBLK_IO_F_FUA != 0 {
+                    self.flush_barrier(backend, BarrierType::FuaWrite)?;
+                }
                 self.write_zeroes_ops += 1;
                 self.completed_ops += 1;
                 Ok(DataQueueWorkerResultEntry {
@@ -1164,6 +1174,9 @@ mod tests {
             _block_count: usize,
             _block_size_bytes: usize,
         ) -> Result<(), crate::storage_backend::BackendError> {
+            if self.permit_write {
+                return Ok(());
+            }
             Err(crate::storage_backend::BackendError::Io(self.raw_error()))
         }
 
@@ -1958,6 +1971,7 @@ mod tests {
                 io_desc(UBLK_IO_OP_FLUSH, 0, 0, 0, 0),
                 io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0),
                 io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 8, DEMO_BUFFER_ADDR),
+                io_desc(UBLK_IO_OP_WRITE_ZEROES, UBLK_IO_F_FUA, 0, 8, 0),
             ] {
                 let error = worker
                     .process_one_with_buffers(&mut backend, 0, &desc, None, Some(&payload))
@@ -1970,7 +1984,7 @@ mod tests {
                 );
             }
             assert_eq!(worker.completed_ops, 0);
-            assert_eq!(worker.barrier_audit.failed_count, 3);
+            assert_eq!(worker.barrier_audit.failed_count, 4);
         }
     }
 
