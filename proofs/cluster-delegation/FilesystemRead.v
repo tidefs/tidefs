@@ -24,3 +24,36 @@ Proof.
   unfold publish. destruct (open && exact) eqn:E; [|discriminate].
   apply andb_true_iff in E. tauto.
 Qed.
+
+(* Both names come from a single verified directory observation. Captured
+   snapshots and separately selected observations are not inputs here. *)
+Section RenamePreflight.
+Variable lookup : nat -> nat -> option nat. (* selected root, name *)
+Inductive rename_plan := NoSource | Alias | Occupied | Move.
+Definition classify source target :=
+  match source, target with
+  | None, _ => NoSource
+  | Some a, Some b => if a =? b then Alias else Occupied
+  | Some _, None => Move
+  end.
+Definition rename_preflight majority writer root expected verified from to :=
+  if majority && writer && (root =? expected) && verified
+  then Some (classify (lookup root from) (lookup root to)) else None.
+Theorem rename_preflight_uses_one_selected_view majority writer root expected verified from to plan :
+  rename_preflight majority writer root expected verified from to = Some plan ->
+  majority = true /\ writer = true /\ root = expected /\ verified = true /\
+  plan = classify (lookup expected from) (lookup expected to).
+Proof.
+  unfold rename_preflight.
+  destruct (majority && writer && (root =? expected) && verified) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. destruct E as [[[A B] C] D].
+  apply Nat.eqb_eq in C. subst root. intros [= <-]. now repeat split.
+Qed.
+Theorem rename_preflight_move_never_replaces source target :
+  classify source target = Move -> exists inode, source = Some inode /\ target = None.
+Proof.
+  destruct source as [a|], target as [b|]; simpl; try discriminate.
+  - now destruct (a =? b).
+  - intro H. now exists a.
+Qed.
+End RenamePreflight.

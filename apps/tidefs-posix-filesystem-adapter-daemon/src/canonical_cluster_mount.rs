@@ -327,25 +327,37 @@ impl Filesystem for Adapter<'_, '_> {
         if let Err(e) = self.permit_mutation() {
             return reply.error(e);
         }
+        let (from, to) = (from.as_bytes(), to.as_bytes());
+        use tidefs_canonical_frame::namespace_wire::valid_name;
+        if valid_name(from).is_err() || valid_name(to).is_err() {
+            return reply.error(libc::EINVAL);
+        }
         if !self.queue.pending() {
-            let source = match self.lookup_file(from) {
-                Ok(Some(file)) => file,
-                Ok(None) => return reply.error(libc::ENOENT),
+            let rows = match self.confirmed(Observe::Directory) {
+                Ok(FilesystemResult::Directory(rows)) => rows,
+                Ok(_) => return reply.error(libc::EIO),
                 Err(e) => return reply.error(e),
             };
-            // This initial profile has no distributed orphan pins. Do not
-            // unlink a distinct target through rename until those exist.
-            match self.lookup_file(to) {
-                Ok(Some(file)) if file.inode == source.inode => return reply.ok(),
-                Ok(Some(_)) => return reply.error(libc::EOPNOTSUPP),
-                Ok(None) => (),
-                Err(e) => return reply.error(e),
+            // Names come from one fresh verified root, not an open directory
+            // capture. No other attachment can mutate between this check and
+            // the edit, which still checks the exact predecessor at the voter.
+            let lookup = |name| {
+                rows.binary_search_by(|(row, _)| row.as_slice().cmp(name))
+                    .ok()
+                    .map(|i| rows[i].1)
+            };
+            let Some(source) = lookup(from) else {
+                return reply.error(libc::ENOENT);
+            };
+            // No distributed orphan pins yet: replacing a distinct inode
+            // would unlink it while an open file description can still exist.
+            match lookup(to) {
+                Some(inode) if inode == source => return reply.ok(),
+                Some(_) => return reply.error(libc::EOPNOTSUPP),
+                None => (),
             }
         }
-        match self
-            .runtime
-            .block_on(self.queue.rename(from.as_bytes(), to.as_bytes()))
-        {
+        match self.runtime.block_on(self.queue.rename(from, to)) {
             Ok(()) => reply.ok(),
             Err(_) => reply.error(libc::EIO),
         }
