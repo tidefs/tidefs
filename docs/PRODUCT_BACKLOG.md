@@ -2034,10 +2034,16 @@ before any reader attached. The diagnostic runner is at `67a1bc158` on
 ordered budget as prerequisites for the observed failure. It does not
 qualify performance or establish a safe retry.
 
-**Taken — Pool cache delivery, sustained clustered reader retest:** run
-the existing exact direct-read workload after the pre-receive connect
-refusal fix, with host retention allowed and disabled. This claims the
-runner and evidence only, not the source, provider, or grant implementation.
+On the installed `35961e184` build, after the pre-receive connect refusal
+change, the same nested Linux direct-read workload completed all 288 timed
+4 KiB probes without EIO. Three 32-probe warm batches sent no RXE payload
+and had p95s of 53–151 ms. Three 32-probe eviction-miss batches had p95s of
+1,068–1,289 ms. In a separate zero-frame attachment, three miss batches
+had p95s of 513–1,402 ms. Every batch received voter responses, and both
+attachments refused the follow-up read in minority without sending RXE
+payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
+This does not isolate the cause of the earlier EIO, estimate availability,
+qualify the ordered RAM candidate, or establish competitive performance.
 
 The Ceph 19.2.3 block reference passed a carrier check on Linux 7.0. All
 three monitors were in quorum, all PGs were active and clean, and three
