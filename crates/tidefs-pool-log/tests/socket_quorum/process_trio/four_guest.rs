@@ -37,10 +37,17 @@ fn output(path: &Path, id: usize) -> fs::File {
     f
 }
 fn provision_voters(path: &Path) -> ([Cred; 11], CertificateDer<'static>) {
+    provision_voters_with(path, |_| {})
+}
+fn provision_voters_with(
+    path: &Path,
+    prefix: impl Fn(&mut fs::File),
+) -> ([Cred; 11], CertificateDer<'static>) {
     let (_, c, ca) = credentials();
     for id in 1..=3 {
         let i = id - 1;
         let mut f = output(path, id);
+        prefix(&mut f);
         put(&mut f, &ca);
         for (j, cert) in c[..3].iter().enumerate() {
             put(&mut f, addr(j + 1, RAFT).to_string().as_bytes());

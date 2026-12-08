@@ -215,14 +215,24 @@ impl<'a> DemandEndpoint<'a, '_> {
         if dst.len() != reference.payload_len as usize {
             return Err(invalid().into());
         }
-        let (offer, _) = self.pair.sink();
-        let Some((flight, _)) = self.start(dial, name, reference.key.ordinal, |_| {
-            FrameUse::begin_witnessed(self.holder, *offer, reference)
-        })? else {
+        let Some(flight) = self.try_start_witnessed_receive(dial, name, reference)? else {
             return Ok(false);
         };
         flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))?;
         Ok(true)
+    }
+    /// Post one receive against the caller's authenticated grant witness.
+    /// The owner must observe this flight's completion or definite discard.
+    pub fn try_start_witnessed_receive(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        reference: FrameRef,
+    ) -> Result<Option<PeerFlight<'a>>, ReceiveError<'a>> {
+        let (offer, _) = self.pair.sink();
+        Ok(self.start(dial, name, reference.key.ordinal, |_| {
+            FrameUse::begin_witnessed(self.holder, *offer, reference)
+        })?.map(|(flight, _)| flight))
     }
     fn start(
         &self,
@@ -262,21 +272,6 @@ impl<'a> DemandPeer<'a, '_> {
         ordinal: u64,
     ) -> Result<(), ReceiveError<'a>> {
         let (rx, _) = self.start_fetch(socket, name, ordinal)?;
-        rx.finish_into(None, Instant::now() + Duration::from_secs(3))
-    }
-    /// Fill the cache if this sink can reserve a local endpoint. On budget
-    /// refusal, do not dial or post: the caller must check the verified cache
-    /// for the selected frame. A refused TCP connect has the same cache-miss
-    /// behavior. Other errors, including any on an established stream, propagate.
-    pub fn fill_if_available(
-        &self,
-        dial: impl FnOnce() -> io::Result<TcpStream>,
-        name: ServerName<'static>,
-        ordinal: u64,
-    ) -> Result<(), ReceiveError<'a>> {
-        let Some((rx, _)) = self.try_start_fetch(dial, name, ordinal)? else {
-            return Ok(());
-        };
         rx.finish_into(None, Instant::now() + Duration::from_secs(3))
     }
     /// Return the posted receive and expected payload length. The caller must

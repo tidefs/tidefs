@@ -6,7 +6,7 @@ use tidefs_rdma_stage::{Progress, peer::DiscardedReceive};
 async fn source() {
     let d = tempfile::tempdir().unwrap();
     let mut b = Input::profile(4, LOSS);
-    let n = b.node(d.path(), second_scope());
+    let n = b.node(d.path(), second_scope_for);
     assert_eq!(b.last().len(), 32);
     let data = TcpListener::bind(addr(4, DATA)).await.unwrap();
     let ctrl = TcpListener::bind(addr(4, CTRL)).await.unwrap();
@@ -16,37 +16,33 @@ async fn source() {
         .unwrap();
     assert_eq!(a.ip(), addr(5, 0).ip());
     expect(&mut ctl, b'M').await;
-    let cache = VolumeCache::default();
-    let o = prepare(&n, &cache).await;
+    let o = acquire(&n).await;
+    let reference = witness(&n, o, HOLE).await[0];
     let q = Lookup {
         own: o,
-        other: reader_scope(),
+        other: reader_scope_for(&n.d),
         side: Role::Source,
     };
-    let (id, pair) = live(&ALL, async |i| n.c.read_pair(i, q).await).await;
+    let (_, pair) = live(&ALL, async |i| n.c.read_pair(i, q).await).await;
     signal(&mut ctl, b'P').await;
     let (s, a) = timeout(Duration::from_secs(15), data.accept())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(a.ip(), addr(5, 0).ip());
-    let ep = DemandPeer {
+    let ep = DemandEndpoint {
         holder: &n.h,
         pair: &pair,
         identity: &n.identity,
         gids: gates(),
-        cache: &cache,
     };
-    let (ord, prepared) = tokio::task::block_in_place(|| {
-        ep.prepare_send_with(socket(s), |r| {
-            tokio::runtime::Handle::current()
-                .block_on(n.c.warm_inline_frame(id, &cache, &n.h, o.serial, r))
-        })
-    })
-    .unwrap();
-    assert_eq!(ord, 0);
+    // The guest has no writer key or committed block bytes. Use the same
+    // frozen volume's adjacent hole, checked against its canonical witness.
+    let prepared = tokio::task::block_in_place(|| {
+        prepare_frame(&ep, socket(s), reference, &[0; MAX_PAYLOAD])
+    });
     expect(&mut ctl, b'Q').await;
-    println!("S9-KILL-SOURCE");
+    println!("\nS9-KILL-SOURCE");
     std::io::stdout().flush().unwrap();
     let mut ack = String::new();
     std::io::stdin().read_line(&mut ack).unwrap();
@@ -58,8 +54,8 @@ async fn source() {
 async fn sink() {
     let d = tempfile::tempdir().unwrap();
     let mut b = Input::profile(5, LOSS);
-    let w = b.node(d.path(), scope());
-    let n = b.node(d.path(), reader_scope());
+    let w = b.node(d.path(), scope_for);
+    let n = b.node(d.path(), reader_scope_for);
     let block = b.last();
     assert_eq!(block.len(), 4096);
     let root = seed(&w, &block).await;
@@ -73,8 +69,8 @@ async fn sink() {
     })
     .await
     .unwrap();
-    let cache = VolumeCache::default();
-    let o = prepare(&n, &cache).await;
+    let o = acquire(&n).await;
+    let reference = witness(&n, o, HOLE).await[0];
     assert_eq!(o.view.root_digest, root);
     signal(&mut ctl, b'M').await;
     expect(&mut ctl, b'P').await;
@@ -83,25 +79,24 @@ async fn sink() {
             i,
             Lookup {
                 own: o,
-                other: second_scope(),
+                other: second_scope_for(&n.d),
                 side: Role::Sink,
             },
         )
         .await
     })
     .await;
-    let ep = DemandPeer {
+    let ep = DemandEndpoint {
         holder: &n.h,
         pair: &pair,
         identity: &n.identity,
         gids: gates(),
-        cache: &cache,
     };
     let s = TcpStream::connect(addr(4, DATA)).await.unwrap();
-    let (mut rx, len) = tokio::task::block_in_place(|| {
-        ep.start_fetch(socket(s), "localhost".try_into().unwrap(), 0)
-    })
-    .unwrap();
+    let mut rx = tokio::task::block_in_place(|| {
+        ep.try_start_witnessed_receive(|| Ok(socket(s)), "localhost".try_into().unwrap(), reference)
+    }).unwrap().unwrap();
+    let len = reference.payload_len as usize;
     let mut dst = vec![0x55; len];
     assert_eq!(rx.poll(&mut dst).unwrap(), Progress::Pending);
     signal(&mut ctl, b'Q').await;

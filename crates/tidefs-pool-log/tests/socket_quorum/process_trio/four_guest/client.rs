@@ -31,7 +31,7 @@ pub(super) async fn live<T>(
 }
 pub(super) fn stop_guest(id: u64) {
     assert!((1..=3).contains(&id));
-    println!("S9-STOP-VOTER {id}");
+    println!("\nS9-STOP-VOTER {id}");
     std::io::stdout().flush().unwrap();
     let mut ack = String::new();
     std::io::stdin().read_line(&mut ack).unwrap();

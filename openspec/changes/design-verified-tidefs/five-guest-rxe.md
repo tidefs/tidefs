@@ -49,17 +49,23 @@ Build `socket_quorum` with `--features native-peer-tests` and run the ignored
 `process_trio::four_guest::rxe::provision` test with `TIDEFS_TEST_PROVISION_DIR`
 set to a fresh private directory. Give each guest only its own bundle, use
 `192.0.2.N/24` and the local loopback, and point `TIDEFS_TEST_GUEST_BUNDLE` to
-that guest's bundle. Guests 1–3 run `process_trio::four_guest::voter`. Install
+that guest's bundle. Give guests 1–3 separate writable copies of the provisioned
+`seed` file as `./member` in their working directories. They run
+`process_trio::four_guest::rxe::voter`, not the inline quorum fixture voter.
+Install
 RXE on guests 4 and 5 and provision their reciprocal GIDs as in the
 [two-guest procedure](two-guest-rxe.md). Run
 `process_trio::four_guest::rxe::transfer::flight::source` and
 `process_trio::four_guest::rxe::transfer::flight::sink` on guests 4 and 5, with
 bidirectional serial consoles and the quorum fixture's boot and exit markers.
 Run `private_link.py --rxe-flight BOOT KERNEL IMAGE_DIR NEW_LOG_DIR` with
-`guest1.gz` through `guest5.gz`. The outstanding-flight fixture still seeds
-an inline test volume; it is not the installed canonical carrier.
+`guest1.gz` through `guest5.gz`. This test uses canonical Pool members, grant
+witnesses and RXE, but not the installed Linux block carrier. When embedding a
+Cargo-built test binary in an initramfs, omit debug sections or give the guest
+sufficient memory to unpack the image.
 
-1. The source loads frame 0 under its read grant. The sink posts one receive
+1. The source prepares the head fragment of committed block 2049 against its
+   own witness. The sink posts one receive
    and polls it: pending. The source has the matching encrypted frame and the
    sink's authenticated ready message, but has not posted its send. The host
    stops the voter that answered the source's fresh pair lookup.
@@ -112,7 +118,8 @@ process_trio::four_guest::rxe::transfer::loss::sink
 ```
 
 Run `private_link.py --rxe-loss BOOT KERNEL IMAGE_DIR NEW_LOG_DIR`. The sink
-posts the receive and polls it once. After the source sees the readiness
+posts a receive for the witnessed hole adjacent to committed block 2049 and
+polls it once. After the source sees the readiness
 acknowledgment, the host kills and reaps the source VM before it can submit
 the send. After recall, the pending receive exceeds its read deadline. The
 sink gets a timeout and a discard observer for its dedicated queue pair.

@@ -8,13 +8,13 @@ use tidefs_rdma_stage::{Error, Progress};
 async fn source() {
     let dir = tempfile::tempdir().unwrap();
     let mut input = Input::open(4);
-    let w = input.node(dir.path(), scope());
-    let src = input.node(dir.path(), second_scope());
+    let w = input.node(dir.path(), scope_for);
+    let src = input.node(dir.path(), second_scope_for);
     let block = input.last();
     assert_eq!(block.len(), 4096);
     let root = seed(&w, &block).await;
-    let cache = VolumeCache::default();
-    let o = prepare(&src, &cache).await;
+    let o = acquire(&src).await;
+    let reference = witness(&src, o, BLOCK).await[0];
     assert_eq!(o.view.root_digest, root);
     let data = TcpListener::bind(addr(4, DATA)).await.unwrap();
     let ctrl = TcpListener::bind(addr(4, CTRL)).await.unwrap();
@@ -26,33 +26,25 @@ async fn source() {
     expect(&mut ctl, b'M').await;
     let q = Lookup {
         own: o,
-        other: reader_scope(),
+        other: reader_scope_for(&src.d),
         side: Role::Source,
     };
-    let (id, pair) = live(&ALL, async |i| src.c.read_pair(i, q).await).await;
+    let (_, pair) = live(&ALL, async |i| src.c.read_pair(i, q).await).await;
     signal(&mut ctl, b'P').await;
     let (s, a) = timeout(Duration::from_secs(15), data.accept())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(a.ip(), addr(5, 0).ip());
-    let ep = DemandPeer {
+    let ep = DemandEndpoint {
         holder: &src.h,
         pair: &pair,
         identity: &src.identity,
         gids: gates(),
-        cache: &cache,
     };
-    let mut loads = vec![];
-    let (ord, send) = tokio::task::block_in_place(|| {
-        ep.prepare_send_with(socket(s), |r| {
-            loads.push(r.key.ordinal);
-            tokio::runtime::Handle::current()
-                .block_on(src.c.warm_inline_frame(id, &cache, &src.h, o.serial, r))
-        })
-    })
-    .unwrap();
-    assert_eq!((ord, loads), (0, vec![0]));
+    let send = tokio::task::block_in_place(|| {
+        prepare_frame(&ep, socket(s), reference, &block[..MAX_PAYLOAD])
+    });
     expect(&mut ctl, b'Q').await;
     let (old, _) = live(&ALL, async |i| src.c.read_pair(i, q).await).await;
     stop_guest(old);
@@ -63,7 +55,7 @@ async fn source() {
     assert_eq!(ticket(&ids, &w).await, t);
     // The sink has closed. The switch chooses which side of local source
     // recall the post sees. Only the authenticated poll can close that gate.
-    println!("S9-FLIGHT-CLOSED");
+    println!("\nS9-FLIGHT-CLOSED");
     std::io::stdout().flush().unwrap();
     let mut order = String::new();
     std::io::stdin().read_line(&mut order).unwrap();
@@ -141,7 +133,7 @@ async fn source() {
 async fn sink() {
     let dir = tempfile::tempdir().unwrap();
     let mut input = Input::open(5);
-    let n = input.node(dir.path(), reader_scope());
+    let n = input.node(dir.path(), reader_scope_for);
     assert_eq!(input.last().len(), 32);
     let mut ctl = timeout(Duration::from_secs(30), async {
         loop {
@@ -154,38 +146,28 @@ async fn sink() {
     .await
     .unwrap();
     let cache = VolumeCache::default();
-    let o = prepare(&n, &cache).await;
-    let missing = |serial| {
-        let InlineLookup::Miss(m) = cache.inline(&n.h, serial, 0, 1).unwrap() else {
-            panic!("late frame installed")
-        };
-        let refs = m.missing_frames().unwrap();
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].key.ordinal, 0);
-        refs[0]
-    };
-    let expected = missing(o.serial);
+    let o = acquire(&n).await;
+    let refs = witness(&n, o, BLOCK).await;
+    let expected = refs[0];
     signal(&mut ctl, b'M').await;
     expect(&mut ctl, b'P').await;
     let q = Lookup {
         own: o,
-        other: second_scope(),
+        other: second_scope_for(&n.d),
         side: Role::Sink,
     };
     let (_, pair) = live(&ALL, async |i| n.c.read_pair(i, q).await).await;
-    let ep = DemandPeer {
+    let ep = DemandEndpoint {
         holder: &n.h,
         pair: &pair,
         identity: &n.identity,
         gids: gates(),
-        cache: &cache,
     };
     let s = TcpStream::connect(addr(4, DATA)).await.unwrap();
-    let (mut rx, len) = tokio::task::block_in_place(|| {
-        ep.start_fetch(socket(s), "localhost".try_into().unwrap(), 0)
-    })
-    .unwrap();
-    assert_eq!(len, expected.payload_len as usize);
+    let mut rx = tokio::task::block_in_place(|| {
+        ep.try_start_witnessed_receive(|| Ok(socket(s)), "localhost".try_into().unwrap(), expected)
+    }).unwrap().unwrap();
+    let len = expected.payload_len as usize;
     let mut out = vec![0x55; len];
     assert_eq!(rx.poll(&mut out).unwrap(), Progress::Pending);
     signal(&mut ctl, b'Q').await;
@@ -253,7 +235,17 @@ async fn sink() {
     };
     assert_ne!(next.serial, o.serial);
     assert_eq!(next.view.root_digest, o.view.root_digest);
-    assert_eq!(missing(next.serial), expected);
+    assert_eq!(witness(&n, next, BLOCK).await, refs);
+    // Ask the real canonical cache to stage the block. The discarded head
+    // must be cold even under a fresh grant for the same committed root.
+    let mut missing = vec![];
+    assert!(matches!(cache.prepare_witnessed_block::<CacheReadError>(
+        &n.h, next, refs, |reference, _| {
+            missing.push(reference);
+            Err(CacheReadError::NotCached)
+        },
+    ), Err(CacheReadError::NotCached)));
+    assert_eq!(missing, [expected]);
     let (_, p) = live(&ALL, async |i| {
         n.c.prepare_return(i, &n.h, next.serial).await
     })
@@ -262,7 +254,7 @@ async fn sink() {
         n.c.finish_return(i, p.as_ref().unwrap()).await
     })
     .await;
-    println!("S9-SINK-RETURNED");
+    println!("\nS9-SINK-RETURNED");
     std::io::stdout().flush().unwrap();
     println!("five guests: posted receive drained without publication; sentinel unchanged and exact frame still missing under fresh grant; sink returned at {idx}");
 }

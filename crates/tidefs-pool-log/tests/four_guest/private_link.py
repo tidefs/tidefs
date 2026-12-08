@@ -38,6 +38,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
     endpoints = rxe or holder
     client_done = client_passed = False
     pending_link = None
+    pending_stop = None
     with ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
         def spawn(i, reopening=False):
@@ -89,6 +90,22 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                 procs[4].stdin.write(f'LINKED {action} {n}\n'.encode())
                 procs[4].stdin.flush()
                 pending_link = None
+            if pending_stop is not None and listening == {1, 2, 3} and (
+                    rxe is None or len(set(boot_ids.values())) == 5):
+                n = pending_stop
+                if n == 4:
+                    require(all(p.poll() is None for p in procs.values()), 'source cut with a dead guest')
+                    stop_owned(4)
+                    procs[5].stdin.write(b'SOURCE-REAPED\n')
+                    procs[5].stdin.flush()
+                else:
+                    require(procs[n].poll() is None, 'selected voter already dead')
+                    sel.unregister(ports[n])
+                    require(kill_owned(procs[n]) == -signal.SIGKILL, 'VM runner not reaped by SIGKILL')
+                    stopped.append(n)  # Disconnect the port before confirming the stop.
+                    procs[4].stdin.write(f'STOPPED {n}\n'.encode())
+                    procs[4].stdin.flush()
+                pending_stop = None
             for key, _ in sel.select(0.1):
                 kind, i = key.data
                 if (restart or holder or rxe and rxe.loss) and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
@@ -189,11 +206,11 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                         continue
                     if rxe and i in (4, 5):
                         if i == 4 and line == b'S9-KILL-SOURCE':
-                            require(rxe.loss and not stopped and listening == {1, 2, 3} and
-                                    len(set(boot_ids.values())) == 5, 'unexpected source kill')
-                            stop_owned(4)
-                            procs[5].stdin.write(b'SOURCE-REAPED\n')
-                            procs[5].stdin.flush()
+                            require(rxe.loss and not stopped and pending_stop is None,
+                                    'unexpected source kill')
+                            # Quorum may prepare the transfer before the third
+                            # guest has announced its listener. Keep forwarding.
+                            pending_stop = 4
                             continue
                         if i == 4 and line == b'S9-FLIGHT-CLOSED':
                             procs[4].stdin.write(rxe.source_step(len(stopped)) + b'\n')
@@ -231,14 +248,9 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                     if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
                         require(not (partition or restart or rxe and rxe.loss), 'unexpected VM stop')
                         n = int(m[1])
-                        require(listening == {1, 2, 3} and n not in stopped and len(stopped) < (1 if rxe else 2),
+                        require(pending_stop is None and n not in stopped and len(stopped) < (1 if rxe else 2),
                                 'unexpected or repeated VM stop request')
-                        require(procs[n].poll() is None, 'selected voter already dead')
-                        sel.unregister(ports[n])
-                        require(kill_owned(procs[n]) == -signal.SIGKILL, 'VM runner not reaped by SIGKILL')
-                        stopped.append(n)  # Disconnect the port before confirming the stop.
-                        procs[4].stdin.write(f'STOPPED {n}\n'.encode())
-                        procs[4].stdin.flush()
+                        pending_stop = n
                     if rxe:
                         continue
                     client_done |= line == b'S9-QUORUM-EXIT=0'

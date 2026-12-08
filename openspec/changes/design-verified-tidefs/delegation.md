@@ -496,10 +496,8 @@ up the ordinal under its own grant and map, and verifies the cached payload.
 The demand transcript binds the selector to both grants and the frame's
 identity. It cannot be substituted for scheduled queue setup. During preparation,
 `prepare_send_with` can call a loader once when the map names a frame but
-its payload is absent. `Client::warm_inline_frame` checks that exact reference
-against the source map and reads the frame through the source holder's voter
-RPC. A hole, corrupt payload, wrong view or closed grant is not a cache miss.
-Loader success alone is not data: the source re-encodes the verified cache
+its payload is absent. A hole, corrupt payload, wrong view or closed grant is
+not a cache miss. Loader success alone is not data: the source re-encodes the verified cache
 entry under the grant before it sends its reply. The peer TLS connection
 carries only setup; a send still requires the receive-ready transcript.
 
