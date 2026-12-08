@@ -2348,10 +2348,25 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
-**Taken — Pool cache delivery, alternating kernel block comparison:** run
-the same exact direct-read consumer on the ordered RAM candidate and Ceph
-RBD in alternating nested Linux runs. Record timed I/O and whole-batch
-throughput without changing the product paths or persistence settings.
+The alternating kernel block comparison (`experiment/paired-kernel-block`,
+`7df635322`) did not qualify the ordered RAM candidate. The same 4 KiB QD1
+consumer ran on Linux ublk and kernel RBD in the same nested fixture. In the
+two complete TideFS runs, median batch p95 was 62 and 107 ms for repeated
+reads and 552 and 861 ms for alternating reads. In the three initial RBD
+timing sets, median batch p95 was 34–67 ms repeated and 30–102 ms
+alternating. Median batch throughput, including conditioning time, was
+12–16 measured reads/s for repeated TideFS reads versus 10–51 for RBD,
+and 1.1–1.2 versus 30–37 for alternating reads. TideFS repeated reads sent
+no RXE payload but still contacted voters; alternating reads fetched over
+RXE. Both RBD patterns carried payload; alternating blocks did not
+establish a Ceph cache miss.
+
+One TideFS arm failed the writer's readback before timing. The three
+initial RBD arms completed exact timed I/O but did not pass the full
+runner: two hit a switch shutdown race, and one failed the final clean-PG
+check. The shutdown fix passed a separate RBD run. With incomplete pairs,
+variable latency, and different backing-disk sizes, these data do not
+establish parity. Leave the cap unmerged. No runtime path changed.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
