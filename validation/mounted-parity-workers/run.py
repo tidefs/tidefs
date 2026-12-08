@@ -15,9 +15,11 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument('binary', type=Path)
-parser.add_argument('expect', choices=['serial', 'workers'])
+parser.add_argument('expect', choices=['serial', 'workers', 'limits'])
 parser.add_argument('--damage', action='store_true')
 args = parser.parse_args()
+if args.expect == 'limits' and args.damage:
+    parser.error('--damage is only for the 3+1 serial and workers cases')
 ctl = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 size = 8 * 1024 * 1024
@@ -25,7 +27,7 @@ payload = hashlib.shake_256(b'tidefs mounted parity worker fixture').digest(size
 with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
     scratch = Path(scratch)
     name = 'qaec' + secrets.token_hex(4)
-    members = [scratch / f'member-{n}' for n in range(4)]
+    members = [scratch / f'member-{n}' for n in range(5 if args.expect == 'limits' else 4)]
     mount = scratch / 'mnt'
     for member in members:
         with member.open('xb') as f:
@@ -68,22 +70,68 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
             return sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, '--devices', *members],
                             stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
 
+    def write_file(filename, data):
+        start = time.monotonic()
+        with filename.open('xb') as f:
+            assert f.write(data) == len(data)
+            f.flush()
+            os.fsync(f.fileno())
+        fd = os.open(mount, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return round(1000 * (time.monotonic() - start), 3)
+
+    def limits_case():
+        global child
+        child = begin_mount()
+        wait_ready(child)
+        assert not threads()
+        files = {}
+
+        def write_and_check(label, expected):
+            files[label] = hashlib.shake_256(label.encode()).digest(1 << 20)
+            write_file(mount / label, files[label])
+            names = threads()
+            assert len(names) == expected, (label, names)
+            return names
+
+        observed = {'default': write_and_check('default', 2)}
+        cli('pool', 'set', name, 'perf.parity-workers=8')
+        observed['raised'] = write_and_check('raised', 3)
+        cli('pool', 'set', name, 'perf.parity-workers=1')
+        assert not threads(), threads()
+        observed['reduced'] = write_and_check('reduced', 0)
+        cli('pool', 'set', name, 'perf.parity-workers=0')
+        export()
+        child = begin_mount('--node-parity-workers', '2')
+        wait_ready(child)
+        observed['recovered_zero'] = write_and_check('recovered-zero', 0)
+        cli('pool', 'set', name, 'perf.parity-workers=8')
+        observed['node_cap'] = write_and_check('node-cap', 2)
+        export()
+        child = begin_mount('--read-only')
+        wait_ready(child)
+        for label, expected in files.items():
+            assert (mount / label).read_bytes() == expected, label
+        assert not threads(), threads()
+        export()
+        print(json.dumps({'binary': ctl.name, 'worker_transitions': observed,
+                          'durable_files_verified': len(files)}), flush=True)
+
     try:
         cli('pool', 'create', name, '--file-devices', '--no-mount',
-            '--redundancy', 'erasure=3+1', '--devices', *members)
+            '--redundancy', 'erasure=3+2' if args.expect == 'limits' else 'erasure=3+1',
+            '--devices', *members)
+        if args.expect == 'limits':
+            limits_case()
+            raise SystemExit(0)
         child = begin_mount()
         wait_ready(child)
         assert not threads()
         filename = mount / 'content'
-        start = time.monotonic()
-        with filename.open('xb') as f:
-            assert f.write(payload) == len(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        fd = os.open(mount, os.O_DIRECTORY | os.O_RDONLY)
-        os.fsync(fd)
-        os.close(fd)
-        write_sync = round(1000 * (time.monotonic() - start), 3)
+        write_sync = write_file(filename, payload)
         names = threads()
         assert len(names) == (2 if args.expect == 'workers' else 0), names
         export()
@@ -134,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
         print(json.dumps({'binary': ctl.name, 'write_workers': names, 'write_sync_ms': write_sync,
                           'read_median_ms': statistics.median(samples), 'range_reads_ms': samples,
                           'damage_tested': args.damage}), flush=True)
-    except BaseException:
+    except Exception:
         if log.exists(): print(log.read_text(), flush=True)
         raise
     finally:
