@@ -62,8 +62,9 @@ int main(int argc, char **argv) {
     const int busy = !strcmp(argv[1], "busy-seed");
     const int seed = busy || !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
     const int interrupt = !strcmp(argv[1], "interrupt");
+    const int verify_seed = !strcmp(argv[1], "verify-seed");
     const int selected = !strcmp(argv[1], "selected");
-    if (!seed && !advance && !interrupt && !selected && strcmp(argv[1], "final")) return 2;
+    if (!seed && !advance && !interrupt && !verify_seed && !selected && !verify_seed && strcmp(argv[1], "final")) return 2;
     const int volume_first = !strcmp(argv[2], "volume-first");
     if (!volume_first && strcmp(argv[2], "file-first")) return 2;
     const int mode = (seed || advance || interrupt || selected ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
@@ -87,7 +88,7 @@ int main(int argc, char **argv) {
         verify(f, 0, volume_first ? 0 : 2);
         verify(v, 1, volume_first ? 2 : 0);
     } else {
-        verify(f,0,!advance && !interrupt); verify(v,1,!advance && !interrupt);
+        verify(f,0,!advance && !interrupt && !verify_seed); verify(v,1,!advance && !interrupt && !verify_seed);
     }
     if (interrupt) {
         int fd = volume_first ? v : f;

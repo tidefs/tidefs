@@ -190,6 +190,16 @@ int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(43);
+    if (access("/fail-mixed-drain-sync", F_OK) == 0) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
+            S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
+            unlink("/fail-mixed-drain-sync") == 0) {
+            mark("mixed-drain-member-sync-injected", 0, 0);
+            errno = EIO;
+            return -1;
+        }
+    }
     if (fd == final_fd && final_synced == 2) {
         final_fd = -1;
         mark("ublk-final-pool-sync-injected", final_offset, final_generation);

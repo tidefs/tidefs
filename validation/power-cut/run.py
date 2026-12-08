@@ -50,8 +50,8 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
-        if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_loss:
-            if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_loss:
+        if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_drain or opts.mixed_loss:
+            if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_drain or opts.mixed_loss:
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
@@ -74,7 +74,7 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        source = 'mixed-consumer.c' if (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_loss) else 'consumer.c'
+        source = 'mixed-consumer.c' if (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_drain or opts.mixed_loss) else 'consumer.c'
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
@@ -98,7 +98,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status
+    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -381,6 +381,8 @@ def main():
                        help='bound mounted disk slot use across repeated owner losses')
     modes.add_argument('--mixed-loss', action='store_true',
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
+    modes.add_argument('--mixed-drain', choices=('active', 'exported'),
+                       help='test mounted Pool labels after a failed ublk drain')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
@@ -455,6 +457,15 @@ def main():
         boot(opts, f'mixed-{mode}:volume-first', disk,
              expect=(*first, 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
         boot(opts, 'mixed-final:volume-first', disk,
+             expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+        return
+    if opts.mixed_drain:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'mixed-drain-fail:volume-first', disk,
+             expect=('M2:mixed-drain-member-sync-injected ', f'M2:mixed-drain-label {opts.mixed_drain.upper()}'))
+        boot(opts, 'mixed-drain-recover:volume-first', disk,
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_export:
