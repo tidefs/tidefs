@@ -187,19 +187,29 @@ still requires exact-disk recovery. This test injects a label-write error
 before the update, not a cut through label publication or physical power
 loss.
 
-**Taken — session six, native FUA on ordinary local named ublk:** qualify
-ordinary writes and write-zeroes against one acknowledged durability rule
-before advertising FUA. Keep explicit FLUSH and the replicated, canonical
-export and quorum paths unchanged. Compare direct synchronous write
-latency and carrier flushes against the existing post-flush profile; report
-whether backing barriers actually fall. Verify exact acknowledged writes
-and guard bytes after a cut, and refusal after an injected barrier failure.
+Ordinary named ublk retains its volatile-cache, no-native-FUA profile.
+The installed `277cc9708` experiment advertised FUA but did not reduce
+backing flushes. An aligned `O_DIRECT | O_DSYNC` syscall write still took
+four. Two interleaved pairs of 48 asynchronous direct synchronous writes
+used 144 backing flushes per arm, with or without the advertisement. The
+candidate replaced the 48 kernel flush requests with FUA completions; it
+still owed the same Pool durability barriers. Both pairs reopened exactly
+and neither showed a latency gain. This is not a parity result, and the
+advertisement did not land.
 
-The ordinary ublk device advertises a volatile cache, not native FUA. Linux
-uses a post-flush for FUA requests on this queue. The adapter's write-zeroes
-flag handling does not establish a missing durability barrier on the ordinary
-profile. Do not enable native FUA without qualifying write-zeroes as well as
-ordinary writes.
+`5ff497515` makes both queue-worker dispatch paths honor FUA on a received
+write-zeroes request. They wait for the backend barrier after zeroing and
+return its error rather than acknowledge; a plain zero request is unchanged.
+The [model](../proofs/host-device/WriteZeroesFua.v) states that ordering. The
+exact installed `bb58635135ad0e4e1dde0440b7d9075605995b82` (CLI SHA-256
+`be657065607c50bfe58200df445c2ca6a71591b9528f6ac65b7bb3ff386e2526`) kept
+native FUA disabled and passed the Linux `7.0.0-44-generic` post-flush cut,
+exact zeroed range and guard check, injected sync-error check and repeated
+mixed owner loss. The queue-worker tests directly exercised FUA zeroes
+and refused a failed barrier. The Linux tests used `BLKZEROOUT` with an
+explicit flush; they did not inject a native FUA write-zeroes descriptor.
+Cut log SHA-256:
+`d6d932934108b31e2b2c6f5414e6060d41200bededc1aefacbe725ba16d0d73e`.
 
 On `tidefs/tidefs@e82ba8d3`, the default install served two named 64 MiB
 volumes through one mounted FUSE owner on a disposable Linux loop member.
