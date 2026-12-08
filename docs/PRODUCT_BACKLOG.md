@@ -659,6 +659,24 @@ These fresh-member slices sample byte and namespace shape, not accumulated
 metadata and reclaim cost. Do not extrapolate them past the 600-second
 full-archive guard.
 
+A repeat on the default installed package from `master` revision `45868339`
+used the same input tarballs and fresh-member OpenZFS/TideFS/OpenZFS order:
+
+| First file ordinal | TideFS extract + fsync | OpenZFS before / after | TideFS exact read 1 / 2 |
+| ---: | ---: | ---: | ---: |
+| 0 | 30.15 s | 1.33 / 1.34 s | 6.11 / 5.36 s |
+| 42,373 | 37.36 s | 1.77 / 1.72 s | 6.84 / 6.50 s |
+| 84,747 | 35.84 s | 1.59 / 1.60 s | 6.11 / 6.47 s |
+
+All names, stat values checked by the oracle, regular-file bytes, and exact
+symlink targets matched. The test killed the TideFS owner immediately after
+fsyncing all files and directories. Remount took 3.06 / 3.82 / 3.32 s. The two
+verification passes and a third after clean export/reopen all matched. OpenZFS
+used clean export/import, not an owner crash. TideFS took 21.05 to 22.59 times
+as long through fsync. The repeat shows no consistent improvement across
+windows and does not qualify a full run. Summary SHA-256:
+`ce3955b69f4384917f5bb8dc0caaa52fec35d293332d17c5acc6b92d4cbc794f`.
+
 The mixed slice tested that accumulated cost on one fresh member. It kept
 regular-file ordinal ranges `[0,8192)`, `[30720,55296)` and `[76555,92939)`
 in original order: 49,152 files, 52,686 paths, 74 symlinks, and 1,076,241,224
