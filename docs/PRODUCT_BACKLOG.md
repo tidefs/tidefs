@@ -2685,6 +2685,13 @@ the timings do not isolate a regression in the new build. Both TideFS builds
 still issued 640 member flushes per arm; OpenZFS issued 160. The new build
 still misses the throughput and p95 gate.
 
+**Taken — live-packs delivery agent, singleton named-write flush attribution:**
+map the four observed member flushes to exact source call sites on the ordinary
+mounted-owner ublk path. Test any duplicate dependency or owner flush only
+with the existing receipt and allocator authority and matching crash cuts.
+This does not claim changing the canonical receipt selector or mirror/EC
+publication, which remain with their current owner.
+
 A separate fixed-working-set VM run reached 9,421 unpaced block overwrites
 with the scheduler alone, 11,758 with obsolete filesystem descriptors also
 retired, and 14,855 with superseded raw commit-group anchors also retired.
