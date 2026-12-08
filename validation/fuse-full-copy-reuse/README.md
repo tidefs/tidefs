@@ -18,8 +18,10 @@ bytes. The second pass must reproduce at least each first-pass file length,
 including any partially copied prefix, while preserving file metadata, the
 inherited ACLs, and an unrelated guard. The runner checks the new bytes, syncs
 the files and directories, kills only the owner it started, and verifies the
-same image on a fresh read-only mount. It removes its disposable image and
-source files and retains the logs.
+same image on a fresh writable mount. It then changes and syncs one existing
+same-size xattr on the guard. After export and a read-only reopen, the new xattr
+must persist and all other checked data and metadata must remain exact. The
+runner removes its disposable image and source files and retains the logs.
 
 The success marker is `FUSE-FULL-COPY-REUSE-RECOVERY-PASS`. This is a companion
 for the copy workload in pinned `generic/077`, not a pass of that upstream row.

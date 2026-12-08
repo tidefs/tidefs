@@ -113,7 +113,7 @@ def test(cli, scratch, profile):
                env=env, check=True, timeout=10)
         guard.parent.mkdir(mode=0o771)
         guard.write_bytes(guard_bytes)
-        os.setxattr(guard, 'user.copy_guard', b'unchanged')
+        os.setxattr(guard, 'user.copy_guard', b'unchanged!')
         sync(guard)
         saved_guard = guard_image()
         assert 'system.posix_acl_default' in os.listxattr(root)
@@ -140,8 +140,26 @@ def test(cli, scratch, profile):
         assert owner.wait(timeout=12) == -signal.SIGKILL
         owner = None
         sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
-        start('cold', ['--read-only'])
+        start('cold-writable')
         assert exact_second_pass() == expected and guard_image() == saved_guard
+
+        # Replace an existing same-size xattr. Do not require the full Pool to
+        # allocate a new file to prove the recovered writer is usable.
+        new_guard_value = b'after-cold'
+        assert len(new_guard_value) == len(os.getxattr(guard, 'user.copy_guard'))
+        os.setxattr(guard, 'user.copy_guard', new_guard_value, os.XATTR_REPLACE)
+        sync(guard)
+        assert os.getxattr(guard, 'user.copy_guard') == new_guard_value
+        (saved_root, saved_parent, (*guard_stat, guard_xattrs)), guard_data = saved_guard
+        expected_attrs = dict(guard_xattrs)
+        expected_attrs['user.copy_guard'] = new_guard_value
+        new_guard_image = ((saved_root, saved_parent, (*guard_stat, expected_attrs)), guard_data)
+        assert guard_image() == new_guard_image
+        ctl('pool', 'export', pool)
+        assert owner.wait(timeout=12) == 0 and not os.path.ismount(mount)
+        owner = None
+        start('cold-read-only', ['--read-only'])
+        assert exact_second_pass() == expected and guard_image() == new_guard_image
         ctl('pool', 'export', pool)
         assert owner.wait(timeout=12) == 0 and not os.path.ismount(mount)
         owner = None

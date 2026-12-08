@@ -4718,6 +4718,18 @@ member ranges and checkpoint workspace; session five retains truncate
 publication and admission. Total free bytes, accepted second-pass bytes, and
 model checks do not substitute for matching each file and reopening cold.
 
+On VM 105, the unmodified pinned `generic/077` script ran against the
+`7927f1f` strict FUSE build with a lab-only adapter for the sized scratch
+format. It used a 268,435,456-byte member and matched upstream stdout, but
+the second `cp` logged 63,198 `ENOSPC` messages. The row ignores the copy
+exit codes and has no FUSE consistency check. Keep its verdict separate from
+the companion, which still refused the exact baseline in both modes. The
+first traced replacement demanded 132,642 bytes with zero data credit after
+truncate publication. The next had only 69,670 bytes. Request an exact
+post-reserve minimum at the allocator boundary; checking the current tail
+again does not fund it. The existing root path prices canonical publication
+after sealing file content, too late to authorize that earlier append.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
