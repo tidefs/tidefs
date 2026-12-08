@@ -19915,6 +19915,95 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_checkpoint_retires_unreachable_metadata_but_keeps_snapshot_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let open = || {
+            LocalFileSystem::open_with_block_devices(
+                root.path(),
+                std::slice::from_ref(&member),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            )
+        };
+        let mut fs = open().unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.write_file("/keep", 0, &[0x51; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        let retained = keyspace
+            .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
+        fs.create_snapshot("hold").unwrap();
+        let obsolete = keyspace
+            .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
+        assert_ne!(retained, obsolete);
+        fs.create_file("/next", 0o644).unwrap();
+        fs.sync_all().unwrap();
+        let current = keyspace
+            .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
+        let queued = load_filesystem_reclaim_queue(fs.store.pool(), keyspace).unwrap();
+        assert!(queued
+            .entries_by_family(ReclaimQueueFamily::FilesystemMetadata)
+            .iter()
+            .any(|(key, _)| key.0 == *obsolete.as_bytes()));
+        for i in 0..31_u8 {
+            let pool = fs.store.pool_mut();
+            if pool.has_raw_online_checkpoint_work() {
+                break;
+            }
+            let key = ObjectKey::from_name([b'm', i]);
+            pool.put(DeviceIoClass::Data, key, &vec![0x39; 2 << 20])
+                .unwrap();
+            assert!(pool.delete_unreachable_data(key).unwrap());
+        }
+        assert!(fs.store.pool().has_raw_online_checkpoint_work());
+        prepared_idle_reclaim_keys(&mut fs);
+        assert!(
+            fs.idle_reclaim_slice(16, 256, Duration::MAX)
+                .unwrap()
+                .checkpoint_bytes
+                > 0
+        );
+        let pool = fs.store.pool();
+        assert!(pool
+            .get_with_current_receipt(DeviceIoClass::Metadata, obsolete)
+            .unwrap()
+            .is_none());
+        for keep in [retained, current] {
+            assert!(pool
+                .get_with_current_receipt(DeviceIoClass::Metadata, keep)
+                .unwrap()
+                .is_some());
+        }
+        // Do not export/flush the in-memory acknowledgements. On reopen the
+        // old durable queue may still request the already absent pair.
+        let durable = load_filesystem_reclaim_queue(pool, keyspace).unwrap();
+        assert!(durable.entries_by_family(ReclaimQueueFamily::FilesystemMetadata).iter()
+            .any(|(key, _)| key.0 == *obsolete.as_bytes()));
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let cold = open().unwrap();
+        assert_eq!(cold.read_file("/keep").unwrap(), vec![0x51; 4096]);
+        let pool = cold.store.pool();
+        assert!(pool
+            .get_with_current_receipt(DeviceIoClass::Metadata, obsolete)
+            .unwrap()
+            .is_none());
+        for keep in [retained, current] {
+            assert!(pool
+                .get_with_current_receipt(DeviceIoClass::Metadata, keep)
+                .unwrap()
+                .is_some());
+        }
+    }
+
+    #[test]
     fn mounted_idle_reclaim_gets_a_turn_after_a_raw_checkpoint() {
         let root = tempfile::tempdir().unwrap();
         let metadata = root.path().join("metadata");
@@ -19957,13 +20046,16 @@ mod orphan_index_integration_tests {
             }
             panic!("member did not reach raw checkpoint pressure");
         };
+        // A tombstone is not included in the immutable pair batch. The
+        // previous guarantee still applies to obligations left by the batch.
+        let tombstone = ReclaimObjectKey(*ObjectKey::from_name(b"ordinary-tombstone").as_bytes());
+        fs.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(
+            tombstone, -1, ReclaimQueueFamily::InodeTombstone,
+        ));
         press(&mut fs, 0);
-        assert!(
-            fs.idle_reclaim_slice(16, 1, Duration::MAX)
-                .unwrap()
-                .checkpoint_bytes
-                > 0
-        );
+        prepared_idle_reclaim_keys(&mut fs);
+        assert!(fs.idle_reclaim_slice(16, 1, Duration::MAX).unwrap().checkpoint_bytes > 0);
+        assert!(fs.reclaim_queue.lock().unwrap().entries().iter().any(|(key, _)| *key == tombstone));
 
         press(&mut fs, 1);
         let pending = fs.reclaim_queue_depth();
