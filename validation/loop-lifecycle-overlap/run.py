@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import struct
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+if len(sys.argv) != 3:
+    raise SystemExit(f"usage: {sys.argv[0]} CLI SCRATCH")
+cli = Path(sys.argv[1]).resolve(strict=True)
+root = Path(sys.argv[2]).resolve(strict=True)
+if not root.is_dir() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077 or any(root.iterdir()):
+    raise SystemExit("scratch directory must be empty, private, and owned by the caller")
+
+MEMBER = 96 * 2**20
+LABEL = 256 * 2**10
+STORE = 270336
+payload = hashlib.shake_256(b'overlapping-member-range').digest(131072 + 313)
+env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
+env.pop('LD_PRELOAD', None)
+
+
+def settle():
+    sp.run(['udevadm', 'settle'], check=True, timeout=30)
+
+
+def test(kind, alias):
+    case = f"{kind}-{alias}"
+    row = root / case
+    row.mkdir(mode=0o700)
+    pool = 's4alias' + secrets.token_hex(5)
+    separate, shared, mnt = (row / n for n in ('separate.img', 'shared.img', 'mnt'))
+    old_img, survivor_img = (shared, separate) if alias == 'predecessor' else (separate, shared)
+    mnt.mkdir(mode=0o700)
+    for path, size in ((separate, MEMBER), (shared, 2 * MEMBER)):
+        with path.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, size)
+    loops, owner = [], None
+
+    def loop(path, offset):
+        dev = sp.check_output(['losetup', '--show', '--find', '--offset', str(offset), '--sizelimit', str(MEMBER), path], text=True, timeout=20).strip()
+        assert re.fullmatch(r'/dev/loop[0-9]+', dev)
+        loops.append(dev)
+        with open(dev, 'rb', buffering=0) as f:
+            status = bytearray(232)
+            fcntl.ioctl(f, 0x4c05, status, True)
+        geometry = struct.unpack_from('=5Q', status)
+        st = path.stat()
+        assert geometry == (st.st_dev, st.st_ino, 0, offset, MEMBER), geometry
+        assert int(sp.check_output(['blockdev', '--getsize64', dev], timeout=15)) == MEMBER
+        print(f'{dev}: backing={st.st_dev}:{st.st_ino} offset={offset} length={MEMBER}', flush=True)
+        return dev
+
+    def ctl(*a, success=True):
+        p = sp.run([cli, *map(str, a)], text=True, capture_output=True, env=env, timeout=60)
+        print('CTL', a[:3], p.returncode, p.stdout.strip(), p.stderr.strip(), flush=True)
+        if success is not None:
+            assert (p.returncode == 0) == success, p
+        return p
+
+    def mount(phase, paths, *flags):
+        nonlocal owner
+        assert owner is None and not os.path.ismount(mnt)
+        log = row / (phase + '.log')
+        with log.open('xb') as f:
+            owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, *flags, '--devices', *paths],
+                             stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=env)
+        stop = time.monotonic() + 15
+        while not os.path.ismount(mnt) and owner.poll() is None and time.monotonic() < stop:
+            time.sleep(.025)
+        assert os.path.ismount(mnt) and owner.poll() is None, (phase, log.read_text())
+        typ, opts = sp.check_output(['findmnt','-n','-o','FSTYPE,OPTIONS','-M',mnt],text=True,timeout=6).split()
+        assert typ == 'fuse' and ('ro' if '--read-only' in flags else 'rw') in opts.split(',')
+
+    def export():
+        nonlocal owner
+        ctl('pool', 'export', pool)
+        assert owner.wait(timeout=12) == 0 and not os.path.ismount(mnt)
+        owner = None
+
+    def roster():
+        data = json.loads(ctl('device', 'status', pool, '--json').stdout)
+        members = {d['runtime_locator']: d['device_guid'] for d in data['members'] if d['present']}
+        return members, data['replacement']
+
+    def digest(path):
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    try:
+        old = loop(old_img, MEMBER if old_img == shared else 0)
+        survivor = loop(survivor_img, MEMBER if survivor_img == shared else 0)
+        settle()
+        ctl('pool', 'create', pool, '--no-mount', '--zero', '--redundancy', 'replicated=2', '--devices', old, survivor)
+        mount('initial', (old, survivor))
+        path = mnt / 'payload'
+        with path.open('xb') as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        fd = os.open(mnt, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        assert path.read_bytes() == payload
+        initial, evidence = roster()
+        assert set(initial) == {old, survivor} and evidence is None
+        export()
+        if kind == 'rebuild':
+            sp.run(['losetup', '--detach', old], check=True, timeout=20)
+            loops.remove(old)
+            settle()
+            assert not sp.check_output(['losetup', '-j', old_img], text=True, timeout=8).strip()
+            current = (survivor,)
+            flags = ('--read-only', '--rebuild-only')
+        else:
+            current = (old, survivor)
+            flags = ()
+        mount('operation', current, *flags)
+        assert path.read_bytes() == payload
+        present_before, evidence = roster()
+        assert present_before == {dev: initial[dev] for dev in current} and evidence is None
+        adjacent = alias == 'adjacent'
+        offset = 0 if adjacent else LABEL
+        candidate = loop(shared, offset)
+        settle()
+        # The candidate Store scan ends before the overlapping trailing label.
+        # This is not a guard failure caused by filling the candidate's log.
+        with shared.open('rb') as f:
+            f.seek(offset + STORE)
+            remaining = MEMBER - LABEL - STORE
+            while remaining:
+                count = min(remaining, 2**20)
+                assert f.read(count) == bytes(count), 'candidate Store scan is not blank'
+                remaining -= count
+        before = (digest(separate), digest(shared))
+        target = old if kind == 'replace' else initial[old]
+        p = ctl('device', kind, pool, target, candidate, '--json', success=None)
+        after = (digest(separate), digest(shared))
+        print(f'{case} exit={p.returncode} sha256_before={before} sha256_after={after}', flush=True)
+        if adjacent:
+            assert p.returncode == 0, p
+            result = json.loads(p.stdout)
+            assert result['status'] == 'completed' and result['topology_committed'] is True, result
+            current = (candidate, survivor)
+            assert roster()[0] == {survivor: initial[survivor], candidate: result['new_device_guid']}
+        else:
+            assert p.returncode != 0 and before == after, p
+            result = json.loads(p.stdout)
+            assert result['status'] == 'refused' and result['topology_committed'] is False, result
+            protected = old if alias == 'predecessor' else survivor
+            assert f'overlapping media ranges with {protected}' in result['message'], result
+            assert roster() == (present_before, None)
+        assert path.read_bytes() == payload
+        export()
+        cold_flags = ('--read-only', '--rebuild-only') if kind == 'rebuild' and not adjacent else ('--read-only',)
+        mount('cold', current, *cold_flags)
+        assert path.read_bytes() == payload
+        if adjacent:
+            assert roster()[0] == {survivor: initial[survivor], candidate: result['new_device_guid']}
+        else:
+            assert roster() == (present_before, None)
+        export()
+    finally:
+        if owner is not None and owner.poll() is None:
+            try:
+                export()
+            except Exception as e:
+                print('CLEANUP-EXPORT-ERROR',repr(e),flush=True)
+                owner.kill()
+                owner.wait(timeout=10)
+        if os.path.ismount(mnt):
+            sp.run(['fusermount3', '-u', mnt], check=True, timeout=8)
+        for dev in reversed(loops):
+            sp.run(['losetup', '--detach', dev], check=True, timeout=20)
+        settle()
+        for img in separate, shared:
+            assert not sp.check_output(['losetup', '-j', img], text=True, timeout=8).strip(), img
+        print(f'CLEAN {case}', flush=True)
+
+    print(f'LOOP-LIFECYCLE-{case.upper()}-PASS', flush=True)
+
+
+for kind, alias in (('replace', 'survivor'), ('replace', 'predecessor'), ('rebuild', 'survivor'),
+                    ('replace', 'adjacent'), ('rebuild', 'adjacent')):
+    test(kind, alias)
+print('LOOP-LIFECYCLE-OVERLAP-PASS', flush=True)

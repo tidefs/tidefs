@@ -1,0 +1,27 @@
+# Overlapping Linux loop members during replacement and rebuild
+
+Run this test only on an authorized Linux QA host with permission to allocate
+loop devices and mount FUSE. It needs Python 3.11 or later, `losetup`,
+`blockdev`, `udevadm`, `findmnt`, `fusermount3`, and about 1.5 GiB of scratch
+space. Pass the installed `tidefsctl` and an empty directory you own with mode
+`0700`. Do not pass real devices.
+
+```sh
+python3 -I validation/loop-lifecycle-overlap/run.py "$CLI" "$SCRATCH"
+```
+
+The test uses disposable images and checks every loop mapping against the
+kernel's backing inode, offset, and capacity. The overlapping candidate's
+trailing label starts at the retained member's primary label even though the
+candidate's Store data range is blank. Mounted replacement must refuse overlap
+with either the predecessor or survivor. Rebuild under a read-only,
+rebuild-only FUSE owner must refuse overlap with its survivor. The test
+compares the whole images and checks the same roster, no replacement evidence,
+and the exact acknowledged bytes live and on a fresh read-only mount.
+Adjacent mappings must still support replacement and rebuild, with the exact
+successor roster and payload. The test detaches its loops and leaves the
+backing images in scratch for diagnosis.
+
+Exit zero with `LOOP-LIFECYCLE-OVERLAP-PASS` is the acceptance result. This test
+does not certify independent failure domains, arbitrary stacked block
+mappings, or concurrent privileged reconfiguration of the backing media.
