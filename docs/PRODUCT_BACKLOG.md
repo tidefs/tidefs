@@ -7257,6 +7257,20 @@ handles open and booting a fresh guest recovered the live volume, clone,
 original snapshot, and file exactly. Only the plain span rollover was
 selected; no compacted inventory or new allocation was observed.
 
+The integrated [mixed low-space gate](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+checked a different outcome: clean export after admission refuses. The
+installed default package at `570505e770b82b0f23206f447b00008e5917ad98`
+(CLI SHA-256 `5960bad64acd8c71ff28c96254925642d5349eaa7d40151b98ba0edbc839c35d`)
+ran twice on fresh 16 MiB singleton members in Linux `7.0.0-44-generic`
+guests. Each run synced 640 named ublk and 80 ordinary FUSE overwrites;
+the next direct ublk write returned `ENOSPC` before its flush. Both still-open
+carriers read back all acknowledged pages, holes and guards exactly. The
+Pool drained, wrote `EXPORTED` to the member label, and reopened both
+carriers byte-exact in a fresh guest. This is safe refusal and clean close,
+not sustained reuse or a fix for refusal after an accepted write. The
+summary log SHA-256 for both runs is
+`975f1aabd6095a0b3878d061d3ee82bfb5799f8fc5779d43250c5fc038c14dfe`.
+
 A traced repeat on the same source reached the exact current root in 53
 checkpoint plans. Every successor window was smaller than the remaining
 append window; the last was 61,440 bytes versus 473,996 bytes. Giving the
