@@ -65,6 +65,10 @@ existing invariant and check that its assumptions still hold.
 
 ## Ordinary Definition Of Done
 
+When replacing an unreleased implementation, switch its active callers, tests,
+and documentation to the replacement and remove the old path in the same
+change. See the [full cutover rule](docs/UNRELEASED_AUTHORITY_POLICY.md#core-rule).
+
 Before starting a feature that adds functionality, name the existing product
 path it depends on and show that it meets the [performance acceptance gate](docs/TEST_SIGNAL_POLICY.md#performance-acceptance).
 If it does not, scope the work to the bottleneck, correctness fix, or missing

@@ -62,6 +62,11 @@ baseline or public product policy.
 
 ## Ordinary Completion
 
+When replacing an unreleased path, switch every active caller to the
+replacement and remove the superseded path in the same change. Preserve
+distinct current product modes and named external contracts. See the
+[Unreleased Authority Policy](docs/UNRELEASED_AUTHORITY_POLICY.md#core-rule).
+
 Apply the [formal-model requirement for new commits](CONTRIBUTING.md#formal-models-for-new-commits)
 before implementing or integrating a behavior change.
 

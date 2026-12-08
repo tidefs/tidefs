@@ -7,18 +7,22 @@ The README Product Contract defines TideFS's product shape and current support
 boundary; an explicit operator-owned publication decision is required for any
 release. TideFS has not had a public release. Internal formats, fixtures, daemons,
 transport paths, and design sketches in this repository are pre-release work
-unless a current GitHub issue or current policy document names an external
-ABI, protocol, or operator-owned data set that must be preserved.
+unless a current policy document or the product backlog names an external ABI,
+protocol, or operator-owned data set that must be preserved.
 
 ## Core Rule
 
-Do not add or preserve legacy, backward-compatibility, migration, downgrade, or
-fallback behavior for unreleased TideFS data by default. For an unreleased
-surface, choose the correct current authority, remove the stale path, or
-quarantine it as historical/test-only input.
+Choose one current authority for each unreleased behavior. When replacing an
+implementation, switch every active producer, consumer, and operator entrypoint
+to the replacement and remove the superseded path in the same change. Update
+tests, fixtures, help, and documentation with the code. Remove aliases,
+selectors, fallbacks, and duplicate authority that exist only to preserve the
+old path. A cutover is not complete while an active caller still uses it.
 
-This applies to code, tests, design docs, operator docs, and review closeout
-wording. A stale pre-release path is not a product compatibility contract.
+Preserve distinct current product modes and shared code they still use. Keep
+superseded designs in Git history, not in the active runtime. A historical
+fixture may remain to test an explicit refusal or a named external boundary;
+it does not justify a runtime fallback.
 
 For TideFS-owned storage, change the existing encoding in place. Do not bump
 an on-disk version number, introduce a numbered successor layout, or put a
@@ -38,14 +42,12 @@ Compatibility work is allowed only when it names the real boundary being
 preserved:
 
 - Linux, POSIX, kernel, syscall, or third-party ecosystem behavior;
-- a wire protocol, on-disk format, or operator data set that has actually been
-  shipped outside the pre-release tree;
-- a temporary bridge explicitly tracked by a GitHub issue with owner, scope,
-  validation, and removal or graduation criteria.
+- a wire protocol or on-disk format that has shipped outside the pre-release
+  tree, or a named operator-owned data set that must be preserved.
 
-If none of those applies, do not design a migration path around old internal
-TideFS data. Pick the current format or authority and make stale fixtures fail,
-move, or disappear.
+If one of these boundaries requires a temporary bridge, record its owner,
+scope, validation, and removal criteria in the product backlog. A backlog item
+alone does not justify a bridge for unreleased code or disposable data.
 
 ## Naming
 
@@ -66,7 +68,7 @@ artifact that is not part of current product design.
 ## Review Checklist
 
 Before adding compatibility, migration, downgrade, or fallback behavior, verify
-that the issue or PR answers all of these:
+that the backlog entry answers all of these:
 
 1. What released external boundary or operator-owned data requires this path?
 2. What current authority would be simpler if no released boundary existed?

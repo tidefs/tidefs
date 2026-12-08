@@ -3406,9 +3406,9 @@ qualification. See [the reproduction](../validation/clustered-ublk-cut/README.md
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — session nine (#2709):** make full cutover the standing repository
-rule in `AGENTS.md`, `CONTRIBUTING.md`, and `docs/UNRELEASED_AUTHORITY_POLICY.md`.
-Keep named external contracts and distinct current product modes.
+Full cutover is the standing repository rule: switch every active caller and
+remove the superseded path in the same change. See the
+[Unreleased Authority Policy](UNRELEASED_AUTHORITY_POLICY.md#core-rule).
 
 TODO (parked): Remove the unused hash-partitioned B+tree wrapper left by the
 retired namespace package. Keep the shared tree and on-disk formats.
@@ -3630,7 +3630,7 @@ CI runners are unchanged.
 
 | Origin | Carry-forward work |
 | --- | --- |
-| #2709 | Update every active caller and remove superseded unreleased paths; do not add migration readers or bump format versions. |
+| #2709 | Documented the standing full-cutover rule. Each affected product change must still verify its active callers and remove its superseded path. |
 | #2768 | Removed detached Rust modules and stale reclaim source checks, including the unbuilt inode-attribute test file and the unused block-kmod Cargo stub and feature. The active property tests and Kbuild entry point remain. |
 | #2769 | Remove test-only statfs projection from the block allocator |
 | #2773 | Delete the unstarted local filesystem writeback worker |
