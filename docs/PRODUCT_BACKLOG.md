@@ -2278,12 +2278,16 @@ never advance the root a second time for an already-applied write. Test cuts
 before and after publication and an exact retry before qualifying readback.
 
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
-canonical voter journal. Preserve the committed prefix and exact acknowledged
-data across interruption. This does not cover voter network scheduling,
-writer reads, or ordinary Pool extent reuse. `991f4cd1` already declares the
-delegated Linux queue write-through. The Linux ublk test saw no redundant
-kernel flush and still verified exact handoff and refusal to release while a
-consumer could expose old data.
+canonical voter journal. On the existing `--state-dir` ext4 carrier, put the
+checksummed boundary and entries on one file descriptor. Check the exact
+named prefix on open; a torn boundary or mismatched prefix must fence, not
+fall back to an older vote. Retain the separate durable commit cut and the
+named control-only CLI, with no reader for the replaced development format.
+Own only the voter journal, its tests, and its operator description; do not
+change Pool publication, holder RPCs, or network timing. `991f4cd1` already
+declares the delegated Linux queue write-through. The Linux ublk test saw
+no redundant kernel flush and still verified exact handoff and refusal to
+release while a consumer could expose old data.
 
 **Taken — session nine, clustered canonical apply:** measure and reduce
 per-object persistence on the installed 4 KiB voter apply path by preparing
