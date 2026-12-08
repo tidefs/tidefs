@@ -483,3 +483,58 @@ Qed.
 End ErasureCheckpoint.
 
 Print Assumptions unselected_stripe_preserves_every_receipted_shard.
+
+Section SharedCheckpointPrepare.
+(* Verify exact immutable bytes and their placement binding, not merely
+   an append's presence. The selector and carrier acknowledgement are
+   outside this batch. The before/after fields describe media after restart. *)
+Record prepare := {
+  dependencies_match : bool;
+  root_matches : bool;
+  receipt_matches : bool;
+  terminator_matches : bool;
+  real_barrier_completed : bool;
+}.
+
+Definition may_select p :=
+  dependencies_match p && root_matches p && receipt_matches p &&
+  terminator_matches p && real_barrier_completed p.
+
+Inductive recovered := PreparedPredecessor | PreparedSuccessor | RefusePreparedCheckpoint.
+Definition open_checkpoint (selected_new : bool) p :=
+  if selected_new then
+    if dependencies_match p && root_matches p && receipt_matches p &&
+       terminator_matches p then PreparedSuccessor else RefusePreparedCheckpoint
+  else PreparedPredecessor.
+
+Theorem unselected_batch_never_displaces_acknowledged_predecessor p :
+  open_checkpoint false p = PreparedPredecessor.
+Proof. reflexivity. Qed.
+
+Theorem exact_durable_prepare_can_select p :
+  may_select p = true -> open_checkpoint true p = PreparedSuccessor.
+Proof.
+  destruct p as [[] [] [] [] []]; cbn; congruence.
+Qed.
+
+Theorem invalid_prepare_or_failed_barrier_blocks_selection p :
+  (dependencies_match p = false \/ root_matches p = false \/
+   receipt_matches p = false \/ terminator_matches p = false \/
+   real_barrier_completed p = false) -> may_select p = false.
+Proof.
+  destruct p as [[] [] [] [] []]; cbn; intuition congruence.
+Qed.
+
+Theorem damaged_selected_prepare_refuses_without_fallback p :
+  (dependencies_match p = false \/ root_matches p = false \/
+   receipt_matches p = false \/ terminator_matches p = false) ->
+  open_checkpoint true p = RefusePreparedCheckpoint.
+Proof.
+  destruct p as [[] [] [] [] []]; cbn; intuition congruence.
+Qed.
+
+Print Assumptions unselected_batch_never_displaces_acknowledged_predecessor.
+Print Assumptions exact_durable_prepare_can_select.
+Print Assumptions invalid_prepare_or_failed_barrier_blocks_selection.
+Print Assumptions damaged_selected_prepare_refuses_without_fallback.
+End SharedCheckpointPrepare.
