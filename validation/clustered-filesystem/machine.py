@@ -35,6 +35,34 @@ def block_view(image, *, read_only=False, size=None):
         sp.run(['losetup', '--detach', loop], check=True, timeout=5)
 
 
+def check_install_cut(size, seed, provision, seed_cmd, root, partial):
+    with partial.open('xb') as blank:
+        blank.truncate(size)
+    empty = fingerprint(partial)
+    with block_view(partial) as device:
+        install = (*provision, '--root', root, '--target-device', device)
+        # Execute at least one positioned payload write, then interrupt the
+        # installer before the next write. This is a process cut, not power loss.
+        proc = sp.run(['strace', '-qq', '-e', 'trace=pwrite64', '-e',
+                       'inject=pwrite64:signal=SIGKILL:when=2', '-o',
+                       str(partial.with_suffix('.trace')), seed.cli, *install],
+                      capture_output=True, timeout=15)
+        require(proc.returncode != 0 and not proc.stdout and fingerprint(partial) != empty,
+                'interrupted install did not leave partial data without success')
+        trace = partial.with_suffix('.trace').read_text()
+        require('SIGKILL' in trace and 'pwrite64' in trace, 'did not cut a positioned write')
+        with partial.open('rb') as member:
+            require(member.read(4096) == bytes(4096), 'cut exposed a primary label')
+        refused = seed.run(*seed_cmd, device, check=False)
+        require(refused.returncode == 1 and not refused.stdout and b'LabelMismatch' in refused.stderr,
+                'interrupted install yielded a verified seed')
+        before = fingerprint(partial)
+        refused = seed.run(*install, check=False)
+        require(refused.returncode == 1 and not refused.stdout and b'SeedTargetNotBlank' in refused.stderr
+                and fingerprint(partial) == before, 'retry silently overwrote interrupted installation')
+    print('process cut left an unselectable nonblank seed without a primary label', flush=True)
+
+
 def stage(opts):
     out = opts.output
     seed = Seed(opts.cli, out)
@@ -59,16 +87,48 @@ def stage(opts):
         if opts.raw_members:
             seed_cmd = ('cluster', 'filesystem-seed', f'{POOL}/{FS}',
                         '--canonical-member', f'{i:02x}' * 16, '--devices')
+            provision = ('cluster', 'filesystem-install-seed', f'{POOL}/{FS}',
+                         *common)
+            size = image.stat().st_size
             before = fingerprint(image)
+            raw = out / f'member-{i}.raw'
+            with raw.open('xb') as blank:
+                blank.truncate(size)
+            zero = fingerprint(raw)
             if i == 1:
-                with block_view(image, read_only=True, size=image.stat().st_size - 4096) as short:
-                    refused = seed.run(*seed_cmd, short, check=False)
+                with block_view(raw, size=size - 4096) as short:
+                    refused = seed.run(*provision, '--root', root, '--target-device', short, check=False)
                     require(refused.returncode == 1 and not refused.stdout
-                            and b'LabelMismatch' in refused.stderr, 'accepted different block capacity')
-            with block_view(image) as device:
+                            and b'InvalidCapacity' in refused.stderr, 'accepted different block capacity')
+                require(fingerprint(raw) == zero, 'wrong capacity changed device bytes')
+                with block_view(raw) as device:
+                    refused = seed.run(*provision, '--root', '0' * 64, '--target-device', device, check=False)
+                    require(refused.returncode == 1 and not refused.stdout
+                            and b'FilesystemBindingMismatch' in refused.stderr, 'accepted a different seed')
+                require(fingerprint(raw) == zero, 'wrong seed changed device bytes')
+                if opts.seed_install_cut:
+                    check_install_cut(size, seed, provision, seed_cmd, root, out / 'install-cut.raw')
+            with block_view(raw) as device:
                 args = (*enroll, '--devices', device, '--root', root,
                         '--slot', str(i), '--state-dir', journal)
+                install = (*provision, '--root', root, '--target-device', device)
                 if i == 1:
+                    claim = os.open(device, os.O_RDONLY | os.O_EXCL)
+                    try:
+                        refused = seed.run(*install, check=False)
+                        require(refused.returncode == 1 and not refused.stdout
+                                and b'MemberBusy' in refused.stderr, 'installer bypassed a device claim')
+                    finally:
+                        os.close(claim)
+                    require(fingerprint(raw) == zero, 'busy install changed device bytes')
+                report = json.loads(seed.run(*install).stdout)
+                require(report == {'root': root} and fingerprint(raw) == before
+                        and fingerprint(image) == before, 'installed image differs or changed source')
+                if i == 1:
+                    refused = seed.run(*install, check=False)
+                    require(refused.returncode == 1 and not refused.stdout
+                            and b'SeedTargetNotBlank' in refused.stderr and fingerprint(raw) == before,
+                            'second install changed a nonblank member')
                     node = device.stat()
                     alias = out / 'alias-block'
                     os.mknod(alias, 0o600 | stat.S_IFBLK, node.st_rdev)
@@ -87,11 +147,10 @@ def stage(opts):
                     finally:
                         alias.unlink()
                 seen = json.loads(seed.run(*seed_cmd, device).stdout)
-                require(seen['root'] == root and fingerprint(image) == before,
+                require(seen['root'] == root and fingerprint(raw) == before,
                         'block seed differs from the verified file seed or changed the media')
                 seed.run(*args, '--create')
                 seed.run(*args)
-            image.rename(out / f'member-{i}.raw')
         else:
             seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
                      '--slot', str(i), '--state-dir', journal, '--create')
@@ -434,8 +493,11 @@ def main():
                    help='drop the protected edit reply and kill that voter before its delivery')
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
+    p.add_argument('--seed-install-cut', action='store_true', help='also kill the raw installer while it writes payload')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
+    if args.seed_install_cut and not args.raw_members:
+        p.error('--seed-install-cut requires --raw-members')
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
             'run only in an isolated mount namespace')
     os.umask(0o077)

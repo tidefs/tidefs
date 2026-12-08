@@ -40,3 +40,31 @@ Theorem equal_report_binds_namespace_and_bytes a b id :
   map (fun f => (inode f, data f)) (files a) = map (fun f => (inode f, data f)) (files b).
 Proof. simpl. unfold transcript. intros H G. injection H as H. injection G as G. rewrite <- H in G.
   now injection G. Qed.
+
+(* The verified input is bound to the operator's expected seed. Destination
+   geometry and blankness are checked under the same retained device claim.
+   Payload reaches stable media and compares exactly before either label may
+   be submitted. The primary is the last sector to publish. *)
+Definition install_admitted source expected claimed geometry blank :=
+  source && expected && claimed && geometry && blank.
+Inductive install_cut := BeforeData | DataPartial | DataVerified | BackupStable | PrimarySubmitted | Complete.
+Definition payload_verified cut :=
+  match cut with BeforeData | DataPartial => false | _ => true end.
+Definition labels_may_select cut primary_exact :=
+  match cut with PrimarySubmitted | Complete => primary_exact | _ => false end.
+Definition install_success cut durable readback :=
+  match cut with Complete => durable && readback | _ => false end.
+
+Theorem write_seed_requires_exclusive_blank_compatible_target source expected claimed geometry blank :
+  install_admitted source expected claimed geometry blank = true ->
+  source = true /\ expected = true /\ claimed = true /\ geometry = true /\ blank = true.
+Proof. unfold install_admitted. repeat rewrite andb_true_iff. tauto. Qed.
+
+Theorem selected_seed_never_exposes_unverified_payload cut primary_exact :
+  labels_may_select cut primary_exact = true -> payload_verified cut = true.
+Proof. destruct cut; simpl; intuition discriminate. Qed.
+
+Theorem acknowledged_seed_has_durable_exact_readback cut durable readback :
+  install_success cut durable readback = true ->
+  cut = Complete /\ durable = true /\ readback = true.
+Proof. destruct cut; simpl; try discriminate. rewrite andb_true_iff. tauto. Qed.

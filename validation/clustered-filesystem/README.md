@@ -95,7 +95,28 @@ must match the device capacity, and the logical sector size must divide
 4 KiB. Seed and offline verification also take an exclusive local block
 claim. This claim excludes other kernel claimants on that host; it is not a
 controller fence, and the deployment must exclude all other access to the
-storage. The commands do not format devices or convert an existing Pool.
+storage.
+
+To provision a device, report the logical root of the offline regular-file
+seed, then install it on a dedicated, all-zero block device with exactly the
+same capacity:
+
+```sh
+tidefsctl cluster filesystem-seed "$pool/$fs" \
+    --canonical-member "$member" --devices "$seed"
+tidefsctl cluster filesystem-install-seed "$pool/$fs" \
+    --canonical-member "$member" --devices "$seed" --root "$root" \
+    --target-device "$device"
+```
+
+Set `root` to the verified digest returned by the first command. The installer
+preserves the source member identity, so use the source only offline and never
+attach both copies as voters. The installer syncs and compares the transferred
+payload before writing the two labels, and verifies the installed member. It
+does not create a journal or admit the device to a roster; use
+`filesystem-enroll` for that step. If installation is interrupted, the device
+may be nonblank and unusable. Inspect it offline; a nonblank target is never
+silently overwritten.
 
 ## Separate Linux VM recovery
 
@@ -104,12 +125,14 @@ host with `/dev/fuse`, KVM, static BusyBox, QEMU, GNU cpio and gzip, OpenSSL,
 e2fsprogs, and a C compiler with static libc. The kernel needs built-in
 virtio PCI, block and network, ext4, devtmpfs, and FUSE. No guest has a
 network connection outside the test switch. Supply a fresh output directory
-for each run. Add `--raw-members` to enroll through a private 4 KiB-sector
-loop mapping and then boot each voter with a separate 4 KiB-sector virtio
+for each run. Add `--raw-members` to install and enroll through private
+4 KiB-sector loop mappings, then boot each voter with a separate 4 KiB-sector virtio
 block member. The journal stays on the ext4 state disk. This variant needs
 `losetup` and permission to allocate test loop devices and a block alias.
 It checks wrong-capacity and competing-claim refusal before boot and verifies
-the final raw member against its original journal after the cut.
+the final raw member against its original journal after the cut. Add
+`--seed-install-cut` (requires `strace`) to kill the installer during payload
+writes and check that the resulting device cannot be selected as a seed.
 
 ```sh
 python3 validation/clustered-filesystem/machine.py \

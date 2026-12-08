@@ -61,6 +61,10 @@ pub enum ClusterCommand {
     /// Report the verified logical identity of an offline canonical filesystem
     FilesystemSeed(quorum::FilesystemSeedArgs),
 
+    /// Install an offline filesystem seed on an explicitly selected blank Linux device
+    #[cfg(target_os = "linux")]
+    FilesystemInstallSeed(quorum::FilesystemInstallSeedArgs),
+
     /// Bind or verify one offline canonical filesystem and its exact voter journal
     FilesystemEnroll(quorum::FilesystemEnrollmentArgs),
 
@@ -220,6 +224,13 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::FilesystemSeed(args) => {
             if let Err(e) = quorum::report_filesystem_seed(args) {
                 eprintln!("cluster filesystem-seed: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ClusterCommand::FilesystemInstallSeed(args) => {
+            if let Err(e) = quorum::install_filesystem_seed(args) {
+                eprintln!("cluster filesystem-install-seed: {e}");
                 process::exit(1);
             }
         }

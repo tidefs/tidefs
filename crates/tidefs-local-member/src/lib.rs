@@ -133,6 +133,7 @@ pub enum Error {
         cause: Box<Error>,
     },
     MemberBusy,
+    SeedTargetNotBlank,
     UnsupportedBacking,
     NoPublishedRoot,
     InvalidRoot,

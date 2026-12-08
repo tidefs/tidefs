@@ -121,6 +121,29 @@ pub(super) fn report_filesystem_seed(args: FilesystemSeedArgs) -> io::Result<()>
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[derive(clap::Args, Debug)]
+pub struct FilesystemInstallSeedArgs {
+    #[command(flatten)]
+    seed: FilesystemSeedArgs,
+    /// Exact logical root from filesystem-seed for the source regular file
+    #[arg(long)]
+    root: blake3::Hash,
+    /// Blank dedicated block device of exactly the source image's capacity
+    #[arg(long)]
+    target_device: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn install_filesystem_seed(args: FilesystemInstallSeedArgs) -> io::Result<()> {
+    let (member, dataset) = args.seed.identity()?;
+    tidefs_local_member::MemberReader::install_filesystem_seed(
+        &args.seed.devices, &args.target_device, member, dataset, *args.root.as_bytes(),
+    ).map_err(io::Error::other)?;
+    println!("{}", serde_json::json!({"root": args.root.to_hex().as_str()}));
+    Ok(())
+}
+
 #[derive(clap::Args, Debug)]
 pub struct FilesystemEnrollmentArgs {
     #[command(flatten)]
