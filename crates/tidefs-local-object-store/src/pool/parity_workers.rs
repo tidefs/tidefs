@@ -2,6 +2,7 @@
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
+use crate::worker_budget::WorkerBudget;
 use tidefs_erasure_coding::StripeConfig;
 
 const MAX_WORKERS: usize = 8;
@@ -10,6 +11,7 @@ const SHRINK_AFTER: u8 = 8;
 #[derive(Debug)]
 pub(super) struct ParityWorkers {
     available: usize,
+    budget: WorkerBudget,
     pool_cap: usize,
     node_cap: usize,
     lane: Mutex<Lane>,
@@ -27,6 +29,7 @@ impl Default for ParityWorkers {
         Self {
             available: thread::available_parallelism().map_or(1, usize::from),
             pool_cap: 2,
+            budget: WorkerBudget::default(),
             node_cap: MAX_WORKERS,
             lane: Mutex::default(),
         }
@@ -34,8 +37,12 @@ impl Default for ParityWorkers {
 }
 
 impl ParityWorkers {
+    pub(super) fn with_budget(budget: WorkerBudget) -> Self {
+        Self { budget, ..Self::default() }
+    }
+
     fn ceiling(&self) -> usize {
-        self.available.min(self.pool_cap).min(self.node_cap)
+        self.budget.limit(self.available.min(self.pool_cap).min(self.node_cap))
     }
 
     pub(super) fn set_pool_cap(&mut self, cap: u64) {
@@ -78,12 +85,13 @@ impl ParityWorkers {
         }
         let mut lane = self.lane.lock().unwrap();
         let live = lane.threads.len();
-        if live > target {
-            lane.fewer_jobs += 1;
-        } else {
-            lane.fewer_jobs = 0;
-        }
-        if live < target || lane.fewer_jobs == SHRINK_AFTER {
+        let shrink = live > target && lane.fewer_jobs.saturating_add(1) == SHRINK_AFTER;
+        let requested = if shrink { target } else { live.max(target) };
+        let Some(_permit) = self.budget.try_reserve(requested) else {
+            return f(None);
+        };
+        lane.fewer_jobs = if live > target { lane.fewer_jobs + 1 } else { 0 };
+        if live < target || shrink {
             lane.resize(target);
         }
         // The job joins before this lane can change size. No worker

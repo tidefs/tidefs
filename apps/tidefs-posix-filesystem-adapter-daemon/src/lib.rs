@@ -353,6 +353,7 @@ pub struct MountRuntimeOptions {
     /// Bounded mounted scrub interval; zero disables the service.
     pub background_scrub_interval_secs: u64,
     /// Optional node ceiling for extra write preparation workers.
+    pub active_worker_limit: Option<u8>,
     pub node_write_workers: Option<u8>,
     pub node_parity_workers: Option<u8>,
     /// Optional per-object compression configuration.
@@ -385,6 +386,7 @@ impl Default for MountRuntimeOptions {
             writeback_cache_timeout_secs: 60,
             drain_timeout_secs: 0,
             background_scrub_interval_secs: 0,
+            active_worker_limit: None,
             node_write_workers: None,
             node_parity_workers: None,
             compression: None,
@@ -1788,7 +1790,11 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
             RecoveryPolicy::default()
         };
         let selected_dataset_path = config.dataset_path.as_deref().unwrap_or("root");
+        let worker_budget = tidefs_local_object_store::worker_budget::WorkerBudget::new(
+            config.runtime.active_worker_limit,
+        );
         let store_options_for_mode = |mode: EffectiveMountMode| StoreOptions {
+            worker_budget: worker_budget.clone(),
             background_scrub_interval_secs: mode.background_scrub_interval_secs,
             reclaim_enabled: !mode.read_only && config.runtime.enable_reclaim,
             fault_injection_config: if mode.read_only {

@@ -34,6 +34,7 @@ fn cleanup(root: &PathBuf) {
 fn fast_opts() -> StoreOptions {
     StoreOptions {
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         max_segment_bytes: 65536,
         sync_on_write: false,
         repair_torn_tail: true,

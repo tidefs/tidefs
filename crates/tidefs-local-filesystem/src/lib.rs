@@ -395,6 +395,7 @@ use tidefs_dataset_properties::{
     PropertySet,
 };
 use tidefs_extent_map::ExtentAllocator;
+use tidefs_local_object_store::worker_budget::WorkerBudget;
 use tidefs_local_object_store::{
     device_layout::DeviceMediaClass, CompressionConfig, CrashInjectionPoint, DeviceBacking,
     DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, EncryptionConfig, IntegrityDigest64,
@@ -2107,7 +2108,8 @@ pub struct PoolDatasetOwner {
     secondary_mountpoints: BTreeMap<[u8; 16], String>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
-    scrub_workers: std::sync::OnceLock<Option<rayon::ThreadPool>>,
+    scrub_workers: scrub::ScrubRepairWorkers,
+    worker_budget: WorkerBudget,
 }
 
 /// Membership through a set of exact, immutable, canonical roots. Never
@@ -2400,6 +2402,7 @@ pub struct SharedPoolDatasetOwner {
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
+    worker_budget: WorkerBudget,
     parked_file_read: Arc<Mutex<Option<ParkedFileRead>>>,
     attached: bool,
 }
@@ -2429,6 +2432,7 @@ impl SharedPoolDatasetOwner {
         )
         .expect("fixed mounted read cache budget");
         Self {
+            worker_budget: owner.worker_budget.clone(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
@@ -2583,6 +2587,9 @@ impl SharedPoolDatasetOwner {
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
+        let Some(_permit) = self.worker_budget.try_reserve(2) else {
+            return plan.read(None);
+        };
         let workers = self.member_read_workers.get_or_init(|| {
             let count = std::thread::available_parallelism().ok()?.get().min(2);
             if count < 2 {
@@ -2674,6 +2681,7 @@ impl SharedPoolDatasetOwner {
             .attach_filesystem_engine(path, read_only)?;
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             parked_file_read: Arc::clone(&self.parked_file_read),
@@ -5538,8 +5546,9 @@ impl PoolDatasetOwner {
             store,
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
-            write_chunk_workers: content::WriteChunkWorkers::default(),
-            scrub_workers: std::sync::OnceLock::new(),
+            write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
+            scrub_workers: scrub::ScrubRepairWorkers::new(options.worker_budget.clone()),
+            worker_budget: options.worker_budget.clone(),
             secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
         };

@@ -37,6 +37,7 @@ fn ft_options() -> StoreOptions {
         reclaim_enabled: true,
 
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         durability_layout: None,
         write_throttle_enabled: false,
     }

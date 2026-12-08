@@ -3770,7 +3770,7 @@ impl Pool {
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             canonical_root_selection_uncertain: false,
             #[cfg(any(feature = "distributed-repair", test))]
-            parity_workers: parity_workers::ParityWorkers::default(),
+            parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             device_removal_marker: None,
@@ -4528,7 +4528,7 @@ impl Pool {
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             canonical_root_selection_uncertain: false,
             #[cfg(any(feature = "distributed-repair", test))]
-            parity_workers: parity_workers::ParityWorkers::default(),
+            parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             device_removal_marker: None,

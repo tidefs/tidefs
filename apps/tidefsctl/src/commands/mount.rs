@@ -68,6 +68,10 @@ pub struct PoolMountRuntimeArgs {
     #[arg(long = "coherency")]
     pub coherency: Option<String>,
 
+    /// Cap concurrent extra workers on this mounted Pool owner (0..=32).
+    #[arg(long = "active-worker-limit", requires = "devices", conflicts_with_all = ["rebuild_only", "snapshot"], value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_local_object_store::worker_budget::WorkerBudget::MAX_WORKERS)))]
+    pub active_worker_limit: Option<u8>,
+
     /// Node ceiling for extra write preparation threads (0..=8; 0 or 1 keeps it inline)
     #[arg(long = "node-write-workers", value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_dataset_properties::MAX_WRITE_WORKERS)))]
     pub node_write_workers: Option<u8>,
@@ -109,6 +113,7 @@ impl Default for PoolMountRuntimeArgs {
             drain_timeout_secs: None,
             background_scrub_interval_secs: None,
             coherency: None,
+            active_worker_limit: None,
             node_write_workers: None,
             node_parity_workers: None,
             compress_algo: None,
@@ -402,6 +407,7 @@ fn build_mount_runtime(
 > {
     let mut runtime = tidefs_posix_filesystem_adapter_daemon::MountRuntimeOptions::default();
     runtime.fs_name = args.runtime.fs_name.clone();
+    runtime.active_worker_limit = args.runtime.active_worker_limit;
     runtime.node_write_workers = args.runtime.node_write_workers;
     runtime.node_parity_workers = args.runtime.node_parity_workers;
     if let Some(raw) = args.runtime.options.as_deref() {
@@ -581,6 +587,7 @@ fn cluster_client_uses_local_mount_inputs(args: &PoolMountArgs) -> bool {
         || args.runtime.drain_timeout_secs.is_some()
         || args.runtime.background_scrub_interval_secs.is_some()
         || args.runtime.coherency.is_some()
+        || args.runtime.active_worker_limit.is_some()
         || args.runtime.compress_algo.is_some()
         || args.runtime.enable_dedup
         || args.runtime.enable_reclaim
@@ -749,7 +756,7 @@ pub fn handle_mount(args: PoolMountArgs) {
 
     let mountpoint = args.mount_point.clone();
     let lock_dir = std::path::PathBuf::from("/run/tidefs/import");
-    let live_args = super::live_owner::live_admin_args([
+    let mut live_args = super::live_owner::live_admin_args([
         (
             "mountpoint",
             LivePoolAdminArg::String(mountpoint.display().to_string()),
@@ -781,6 +788,11 @@ pub fn handle_mount(args: PoolMountArgs) {
         }
     };
     let existing_config = scan_device_pool_config(&args.pool_name, devices, "mount");
+    // A secondary mount inherits the existing owner's limit; do not silently
+    // accept a new limit at that entrypoint.
+    if let Some(limit) = args.runtime.active_worker_limit {
+        live_args.0.insert("active_worker_limit".into(), LivePoolAdminArg::U64(u64::from(limit)));
+    }
     // Route a reachable owner. Otherwise import exclusion, not cached owner
     // metadata or an ACTIVE label, decides whether this process may own mount.
     super::live_owner::route_reachable_owner_for_uuid_with_args(

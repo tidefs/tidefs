@@ -79,6 +79,7 @@ impl ScrubRepairHarness {
             reclaim_enabled: false,
             write_throttle_enabled: false,
             verify_read_checksums: self.verify_checksums,
+            worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         };
 
         let mut store = match tidefs_local_object_store::LocalObjectStore::open_with_options(
@@ -326,6 +327,7 @@ impl ScrubRepairHarness {
             reclaim_enabled: false,
             write_throttle_enabled: false,
             verify_read_checksums: self.verify_checksums,
+            worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         };
 
         let payload: Vec<u8> = (0..object_size).map(|i| (i % 251) as u8).collect();

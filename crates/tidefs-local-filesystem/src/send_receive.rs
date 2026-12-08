@@ -3618,6 +3618,7 @@ mod tests {
             write_throttle_enabled: false,
             durability_layout: None,
             verify_read_checksums: true,
+            worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         };
 
         // 1. Create source filesystem with data large enough to produce
@@ -3907,6 +3908,7 @@ mod tests {
             write_throttle_enabled: false,
             durability_layout: None,
             verify_read_checksums: true,
+            worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         };
 
         // Create source filesystem and export.
@@ -4220,6 +4222,7 @@ mod tests {
             write_throttle_enabled: false,
             durability_layout: None,
             verify_read_checksums: true,
+            worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         };
 
         // 1. Create source filesystem and populate with data.

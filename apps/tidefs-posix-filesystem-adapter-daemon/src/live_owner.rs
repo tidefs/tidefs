@@ -2922,6 +2922,11 @@ fn pool_mount_refused(
 fn pool_mount_request_args(
     args: &LivePoolAdminArgs,
 ) -> Result<(&str, &str, bool, bool, bool), LivePoolAdminError> {
+    if args.0.contains_key("active_worker_limit") {
+        return Err(LivePoolAdminError::malformed(
+            "--active-worker-limit applies at owner startup, not to an attached filesystem",
+        ));
+    }
     validate_request_arg_names(
         args,
         &[

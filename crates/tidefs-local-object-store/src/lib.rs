@@ -560,6 +560,8 @@ pub struct StoreOptions {
     /// verifies the read payload against the stored per-object BLAKE3
     /// checksum. Disable for performance-sensitive read-only workloads.
     pub verify_read_checksums: bool,
+    /// Optional shared admission for extra worker activity on this owner.
+    pub worker_budget: worker_budget::WorkerBudget,
 }
 
 impl StoreOptions {
@@ -578,6 +580,7 @@ impl StoreOptions {
             reclaim_enabled: false,
             write_throttle_enabled: false,
             verify_read_checksums: true,
+            worker_budget: worker_budget::WorkerBudget::unlimited(),
             background_scrub_interval_secs: DEFAULT_BACKGROUND_SCRUB_INTERVAL_SECS,
             segment_count: DEFAULT_SEGMENT_COUNT,
         }
@@ -600,6 +603,7 @@ impl StoreOptions {
             reclaim_enabled: false,
             write_throttle_enabled: false,
             verify_read_checksums: false,
+            worker_budget: worker_budget::WorkerBudget::unlimited(),
         }
     }
 
@@ -948,6 +952,7 @@ pub use encrypt::{decrypt_object, encrypt_object, EncryptionConfig, StoreEncrypt
 pub use error::*;
 
 pub mod store;
+pub mod worker_budget;
 pub mod xattr;
 pub use scrub::{ScrubCursor, ScrubOutcome, ScrubReport, SegmentIntegrityScrubber};
 pub use scrub_core::{scrub_checksum_tree, ChecksumTreeScrubReport, LeafScrubResult};

@@ -25,6 +25,7 @@ fn temp_root(name: &str) -> PathBuf {
 const fn options() -> StoreOptions {
     StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 512,
         sync_on_write: false,
@@ -1635,6 +1636,7 @@ fn store_options_max_object_bytes_is_positive() {
 fn store_options_max_object_bytes_shrinks_with_small_segment() {
     let opts = StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 512,
         sync_on_write: false,
@@ -2676,6 +2678,7 @@ fn replica_quorum_write_all_healthy() {
 
     let opts = StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 4096,
         sync_on_write: false,
@@ -2719,6 +2722,7 @@ fn replica_quorum_fallback_read() {
 
     let opts = StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 4096,
         sync_on_write: false,
@@ -2754,6 +2758,7 @@ fn replica_delete_fans_out() {
 
     let opts = StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 4096,
         sync_on_write: false,
@@ -2788,6 +2793,7 @@ fn scrub_replicas_repairs_missing_data() {
 
     let opts = StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 4096,
         sync_on_write: false,
@@ -2897,6 +2903,7 @@ fn replica_sync_all_syncs_all_replicas() {
 
     let opts = StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 4096,
         sync_on_write: false,
@@ -2938,6 +2945,7 @@ fn temp_root_comp(name: &str) -> PathBuf {
 fn comp_options() -> StoreOptions {
     StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 64 * 1024,
         sync_on_write: false,
@@ -3747,6 +3755,7 @@ mod spacemap_integration {
 
         let opts = StoreOptions {
             verify_read_checksums: false,
+            worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
             reclaim_enabled: false,
             segment_count: 1000,
             max_segment_bytes: 512,
@@ -5425,6 +5434,7 @@ fn free_segment_counter_alloc_saturates_at_zero() {
 fn throttle_options() -> StoreOptions {
     StoreOptions {
         verify_read_checksums: false,
+        worker_budget: crate::worker_budget::WorkerBudget::unlimited(),
         reclaim_enabled: false,
         max_segment_bytes: 512,
         sync_on_write: false,

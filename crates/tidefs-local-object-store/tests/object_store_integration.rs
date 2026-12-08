@@ -35,6 +35,7 @@ fn temp_root(name: &str) -> PathBuf {
 fn fast_options() -> StoreOptions {
     StoreOptions {
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         max_segment_bytes: 4096,
         sync_on_write: false,
         repair_torn_tail: true,

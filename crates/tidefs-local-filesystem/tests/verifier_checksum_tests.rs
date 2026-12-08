@@ -67,6 +67,7 @@ fn opts() -> StoreOptions {
         background_scrub_interval_secs: 0,
         segment_count: 256,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         durability_layout: None,
     }
 }
@@ -87,6 +88,7 @@ fn chunk_opts() -> StoreOptions {
         background_scrub_interval_secs: 0,
         segment_count: 256,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
         durability_layout: None,
     }
 }

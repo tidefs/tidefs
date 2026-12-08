@@ -10,6 +10,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{PlacementReceipt, PoolStoreMut, PrepublicationParent};
+use tidefs_local_object_store::worker_budget::WorkerBudget;
 use tidefs_local_object_store::DeviceIoClass;
 use tidefs_local_object_store::Pool;
 use tidefs_local_object_store::{
@@ -2166,15 +2167,17 @@ const WRITE_WORK_ITEMS: usize = 2 * tidefs_dataset_properties::MAX_WRITE_WORKERS
 #[derive(Debug)]
 pub(crate) struct WriteChunkWorkers {
     available: usize,
+    budget: WorkerBudget,
     node_limit: usize,
     pool_limit: usize,
     executor: Option<rayon::ThreadPool>,
     threads: Vec<JoinHandle<()>>,
 }
 
-impl Default for WriteChunkWorkers {
-    fn default() -> Self {
+impl WriteChunkWorkers {
+    pub(crate) fn with_budget(budget: WorkerBudget) -> Self {
         Self {
+            budget,
             available: thread::available_parallelism().map_or(1, usize::from),
             node_limit: usize::from(tidefs_dataset_properties::MAX_WRITE_WORKERS),
             pool_limit: usize::from(tidefs_dataset_properties::DEFAULT_WRITE_WORKERS),
@@ -2182,9 +2185,7 @@ impl Default for WriteChunkWorkers {
             threads: Vec::new(),
         }
     }
-}
 
-impl WriteChunkWorkers {
     pub(crate) fn set_node_limit(&mut self, node_limit: Option<u8>) {
         let max = tidefs_dataset_properties::MAX_WRITE_WORKERS;
         self.node_limit = usize::from(node_limit.unwrap_or(max).min(max));
@@ -2198,7 +2199,7 @@ impl WriteChunkWorkers {
     }
 
     fn ceiling(&self) -> usize {
-        self.pool_limit.min(self.node_limit).min(self.available)
+        self.budget.limit(self.pool_limit.min(self.node_limit).min(self.available))
     }
 
     fn enforce_limit(&mut self) {
@@ -2216,11 +2217,16 @@ impl WriteChunkWorkers {
         }
     }
 
-    fn pool(&mut self, ready_chunks: usize) -> Option<&rayon::ThreadPool> {
+    fn prepare<T>(
+        &mut self,
+        ready_chunks: usize,
+        prepare: impl FnOnce(&rayon::ThreadPool) -> T,
+    ) -> Option<T> {
         let target = (ready_chunks.min(WRITE_WORK_ITEMS) / 2).min(self.ceiling());
         if target < 2 {
             return None;
         }
+        let _permit = self.budget.try_reserve(target.max(self.threads.len()))?;
         if self.threads.len() < target {
             self.stop();
             let executor = rayon::ThreadPoolBuilder::new()
@@ -2239,7 +2245,7 @@ impl WriteChunkWorkers {
                 Err(_) => self.stop(),
             }
         }
-        self.executor.as_ref()
+        self.executor.as_ref().map(prepare)
     }
 }
 
@@ -2955,10 +2961,11 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
                 && patch.bytes.len() >= (4 * chunk_size).max(512 * 1024)
             {
                 let ready_chunks = patch.bytes.len().div_ceil(chunk_size);
-                if let Some(pool) = workers.and_then(|worker| worker.pool(ready_chunks)) {
-                    let (batch, descriptors) = pool.install(|| {
-                        prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
-                    })?;
+                let prepared = workers.and_then(|worker| worker.prepare(ready_chunks, |pool| {
+                    pool.install(|| prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy))
+                }));
+                if let Some(prepared) = prepared {
+                    let (batch, descriptors) = prepared?;
                     return publish_sparse_patch_batch(
                         dedup_index,
                         store,

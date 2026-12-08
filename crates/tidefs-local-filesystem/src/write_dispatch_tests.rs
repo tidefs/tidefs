@@ -43,6 +43,7 @@ fn wd_options() -> StoreOptions {
         write_throttle_enabled: false,
         durability_layout: None,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
     }
 }
 

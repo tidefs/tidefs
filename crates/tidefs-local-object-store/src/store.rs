@@ -982,8 +982,12 @@ struct ChecksumReadbackWorkers {
     pool: rayon::ThreadPool,
 }
 
+static CHECKSUM_READBACK_THREADS: LazyLock<usize> = LazyLock::new(|| {
+    std::thread::available_parallelism().map_or(1, usize::from).min(4)
+});
+
 static CHECKSUM_READBACK_WORKERS: LazyLock<Option<ChecksumReadbackWorkers>> = LazyLock::new(|| {
-    let threads = std::thread::available_parallelism().ok()?.get().min(4);
+    let threads = *CHECKSUM_READBACK_THREADS;
     if threads < 2 {
         return None;
     }
@@ -7153,13 +7157,14 @@ impl LocalObjectStore {
                     reason: "prepublication payload verification size overflows usize",
                 })
         })?;
-        let workers = if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
+        let permit = if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
             && payload_bytes >= PARALLEL_READBACK_MIN_PAYLOAD_BYTES
         {
-            CHECKSUM_READBACK_WORKERS.as_ref()
+            self.options.worker_budget.try_reserve(*CHECKSUM_READBACK_THREADS)
         } else {
             None
         };
+        let workers = permit.as_ref().and_then(|_| CHECKSUM_READBACK_WORKERS.as_ref());
         verify_readback_records(&pending_records, verify_record, workers)?;
 
         Ok(pending_records

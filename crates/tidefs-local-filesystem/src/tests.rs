@@ -41,6 +41,7 @@ fn options() -> StoreOptions {
         write_throttle_enabled: false,
         durability_layout: None,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
     }
 }
 
@@ -9271,6 +9272,7 @@ fn cross_session_dedup_reuses_canonical_objects() {
         write_throttle_enabled: false,
         durability_layout: None,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
     };
 
     let data = b"cross-session dedup test payload";
@@ -9324,6 +9326,7 @@ fn within_session_dedup_shares_canonical_objects() {
         write_throttle_enabled: false,
         durability_layout: None,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
     };
 
     let same = b"shared content for dedup test";
@@ -11240,6 +11243,7 @@ fn quorum_options(replica_paths: Vec<PathBuf>) -> StoreOptions {
         write_throttle_enabled: false,
         durability_layout: None,
         verify_read_checksums: false,
+        worker_budget: tidefs_local_object_store::worker_budget::WorkerBudget::unlimited(),
     }
 }
 
