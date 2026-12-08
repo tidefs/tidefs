@@ -106,3 +106,15 @@ Proof. intros P L. assert (pinned (run es h) g id) as (s & R & G & I).
  { revert h P; induction L; simpl; auto using pin_survives. }
  destruct (can_return _ _) eqn:B; auto. apply return_exact in B as (_ & _ & A).
  rewrite R in A. unfold above in A. lia. Qed.
+
+(* Ending the device use and recalling the grant do not release its cache pin. *)
+Theorem reader_cache_blocks_return_after_device_drain h serial cache device :
+  pinned h serial cache -> device <> cache ->
+  can_return (recall (end_use h serial device) serial) serial = false.
+Proof.
+  intros P D.
+  change (can_return (run [EndUse serial device; Recall serial] h) serial = false).
+  eapply cannot_return_undrained; [exact P|].
+  constructor; [cbn; intuition|].
+  constructor; [cbn; tauto|constructor].
+Qed.

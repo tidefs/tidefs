@@ -236,8 +236,6 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderConfig = serde_json::from_slice(&read_der(path, true)?)?;
-    // Drop the cache before returning its host reservation on every exit.
-    let reservation;
     let cache = VolumeCache::default();
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
@@ -253,7 +251,7 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     const {
         assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
     }
-    reservation = (config.cache_frames != Some(0))
+    let reservation = (config.cache_frames != Some(0))
         .then(|| PeerReadReservation::on_host(owner.scope.pool, owner.scope.dataset));
     if let Some(admission) = &reservation {
         if !admission.permits_retention() {
@@ -262,6 +260,8 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
         }
         eprintln!("cluster block attach-reader: cache host admission {}", admission.status());
     }
+    // Tuple fields drop in order even when attachment or drain fails.
+    let cache_residency = (cache, reservation);
     let endpoint = ManagedEndpoint::bind(config.socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -272,11 +272,16 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     let result = (|| {
         let (client, holder) = owner.start()?;
         let (first, offer) = rt.block_on(acquire(&client, &holder, Access::Read, 1))?;
+        // The device pin can retire after kernel and provider drain, but a
+        // return must not let another holder spend this cache allowance yet.
+        let (residency, _) = holder
+            .begin_read_view(offer.serial)
+            .map_err(|error| io::Error::other(format!("reader cache pin: {error:?}")))?;
         let mut sink = client.canonical_frame_sink(
             first,
             &holder,
             offer,
-            &cache,
+            &cache_residency.0,
             PeerSource {
                 scope: source,
                 addr: config.source_address,
@@ -285,28 +290,34 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
                 local_identity: &identity,
             },
         )?;
-        if let Err(refusal) = rt.block_on(sink.check_source()) {
-            // No device, consumer or provider endpoint has been admitted.
-            // A missing source must not strand an otherwise idle grant.
-            rt.block_on(return_grant(&client, &holder, offer, first))?;
-            return Err(refusal);
+        let source_ready = rt.block_on(sink.check_source()).map(|_| ());
+        if source_ready.is_ok() {
+            endpoint.run_peer_reader(
+                ReaderDevice {
+                    client: &client,
+                    holder: &holder,
+                    offer,
+                    cache: &cache_residency.0,
+                    first,
+                },
+                sink,
+                stop,
+            )?;
+        } else {
+            // No device or receive has been admitted. An unavailable source
+            // does not prevent returning the otherwise idle grant.
+            drop(sink);
         }
-        endpoint.run_peer_reader(
-            ReaderDevice {
-                client: &client,
-                holder: &holder,
-                offer,
-                cache: &cache,
-                first,
-            },
-            sink,
-            stop,
-        )?;
+        drop(cache_residency);
+        eprintln!("cluster block attach-reader: cache drained before grant return");
+        residency
+            .complete()
+            .map_err(|error| io::Error::other(format!("reader cache drain: {error:?}")))?;
         let committed = rt.block_on(return_grant(&client, &holder, offer, first))?;
         eprintln!(
             "cluster block attach-reader: reader grant returned at committed index {committed}"
         );
-        Ok(())
+        source_ready
     })();
     signal.finish();
     result
