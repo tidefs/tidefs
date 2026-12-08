@@ -50,15 +50,16 @@ def stage(opts, dst):
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
         if opts.mixed_mirror:
-            files.extend([(here / 'mixed-mirror', 'mixed-mirror'), (opts.ublk, 'ublk.ko')])
+            files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             injector = None
         elif opts.ordinary_fuse:
             files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
             injector = 'checkpoint-cut'
         else:
+            injector = None if opts.owner_loss else 'torn'
+        if not opts.ordinary_fuse and isinstance(opts.ublk, Path):
             files.append((opts.ublk, 'ublk.ko'))
-            injector = 'torn'
         for candidate, name in files:
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
@@ -179,16 +180,21 @@ def mixed_mirror(opts):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('cli', 'kernel', 'busybox', 'ublk', 'artifacts'):
-        p.add_argument(name, type=lambda s: Path(s).resolve(), nargs='?' if name == 'ublk' else None)
+    for name in ('cli', 'kernel', 'busybox'):
+        p.add_argument(name, type=lambda s: Path(s).resolve())
+    p.add_argument('ublk', nargs='?', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
+                   help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
+    p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     modes = p.add_mutually_exclusive_group()
+    modes.add_argument('--owner-loss', action='store_true',
+                       help='prove in-flight operations fail across host owner SIGKILL')
     modes.add_argument('--mixed-mirror', action='store_true',
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-fuse', action='store_true',
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     opts = p.parse_args()
     if not opts.ordinary_fuse and opts.ublk is None:
-        p.error('the ublk module is required for block tests')
+        p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
@@ -205,6 +211,19 @@ def main():
     with disk.open('xb') as image:
         image.truncate(64 * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    if opts.owner_loss:
+        boot(opts, 'owner-loss', disk, expect=(
+            'M2:owner-loss-pending fuse', 'M2:owner-loss-client fuse result=-1 ', 'M2:owner-loss-recovered fuse',
+            'M2:owner-loss-pending ublk', 'M2:owner-loss-client ublk result=-1 ', 'M2:owner-loss-recovered ublk',
+        ))
+        with (dst / 'sha256.txt').open('x') as out:
+            inputs = [opts.cli, opts.kernel, dst / 'owner-loss.console']
+            if isinstance(opts.ublk, Path):
+                inputs.append(opts.ublk)
+            for image in inputs:
+                with image.open('rb') as f:
+                    print(hashlib.file_digest(f, 'sha256').hexdigest(), image, file=out)
+        return
     boot(opts, 'write', disk, cut_when=('M2:rename-acked', 'M2:flush-acked'))
     shutil.copyfile(disk, dst / 'after-ack-cut.raw')
     boot(opts, 'torn', disk, cut_when=('M2:torn-files ', 'M2:torn-volume '))
@@ -212,7 +231,10 @@ def main():
     boot(opts, 'verify', disk, expect=('M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'))
     boot(opts, 'corrupt', disk, expect=('M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied'))
     with (dst / 'sha256.txt').open('x') as out:
-        for image in [opts.cli, opts.kernel, opts.ublk, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw']:
+        inputs = [opts.cli, opts.kernel, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw']
+        if isinstance(opts.ublk, Path):
+            inputs.append(opts.ublk)
+        for image in inputs:
             with image.open('rb') as f:
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), image, file=out)
 

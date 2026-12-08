@@ -161,11 +161,38 @@ static void deny_corruption(const char *point, const char *member)
     puts("M2:corrupt-read-eio");
 }
 
+/* Hold a real carrier descriptor before telling init to pause the owner.
+ * Start one operation only after the parent releases the local FIFO. */
+static void owner_loss(const char *target, int block)
+{
+    int fd = open(target, O_RDWR | (block ? O_DIRECT : 0));
+    CHECK(fd >= 0);
+    int ready = open("/owner-client-ready", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    CHECK(ready >= 0 && close(ready) == 0);
+    int go = open("/owner-client-go", O_RDONLY);
+    char byte;
+    CHECK(go >= 0 && read(go, &byte, 1) == 1 && close(go) == 0);
+    _Alignas(FRAME) char data[FRAME];
+    memset(data, 0x5a, sizeof(data));
+    errno = 0;
+    ssize_t result = block ? pwrite(fd, data, sizeof(data), 0) : fsync(fd);
+    int error = errno;
+    printf("M2:owner-loss-client %s result=%zd errno=%d\n", block ? "ublk" : "fuse", result, error);
+    CHECK(result == -1 && (error == EIO ||
+          (!block && (error == ECONNABORTED || error == ENOTCONN))));
+    /* close need not report the same error again. */
+    (void)close(fd);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
     int record = strcmp(argv[1], "write") == 0;
-    if (strncmp(argv[1], "fuse-", 5) == 0 && argc == 3)
+    if (strcmp(argv[1], "owner-loss-fuse") == 0 && argc == 3)
+        owner_loss(argv[2], 0);
+    else if (strcmp(argv[1], "owner-loss-ublk") == 0 && argc == 3)
+        owner_loss(argv[2], 1);
+    else if (strncmp(argv[1], "fuse-", 5) == 0 && argc == 3)
         ordinary_file_case(argv[2], argv[1]);
     else if (strcmp(argv[1], "corrupt") == 0 && argc == 4)
         deny_corruption(argv[2], argv[3]);

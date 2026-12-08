@@ -31,8 +31,9 @@ Set `CLI` to the installed `tidefsUblkRuntime` binary for a package check,
 or build it from the same checkout with `--features block-volume` for a
 development check. The runner stages the executable, its recorded ELF
 interpreter and libraries without patching the binary. Supply static
-BusyBox and the matching uncompressed
-`ublk_drv.ko`. The command does not need host root, mount host media, or load a
+BusyBox and the matching uncompressed `ublk_drv.ko`, or pass `builtin`
+if ublk is compiled into the guest kernel. The command does not need host
+root, mount host media, or load a
 module on the host. It creates a new private artifact directory and a 64 MiB
 scratch image; do not point it at an existing disk or artifact directory.
 
@@ -91,6 +92,20 @@ must return all three files exactly and export cleanly. The scratch image
 captured before recovery is retained for diagnosis. This is a guest loss
 at a controlled publication boundary, not a physical power-loss test.
 
+## Pending host requests across owner loss
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --owner-loss
+```
+
+This mode keeps the guest running. It opens a client descriptor and stops
+its owner before issuing a FUSE `fsync` or a direct ublk write. After the
+kernel shows the request pending, it kills the owner and requires an error
+on that descriptor. Fresh attachments must recover the previously synced
+bytes. The ublk check also verifies that the failed write's target is still
+a hole. This does not cover a request whose data committed but whose reply
+was lost.
+
 ## Ordinary mirrored Pool: guest loss after both carriers sync
 
 ```sh
@@ -98,8 +113,8 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
 ```
 
 This test needs KVM, a statically linked BusyBox, and an uncompressed ublk
-module for the supplied kernel. Use a CLI with ordinary FUSE and named block
-support. Each sync order gets its own pair of blank 128 MiB virtio disks.
+module for the supplied kernel (or built-in ublk). Use a CLI with ordinary
+FUSE and named block support. Each sync order gets its own pair of blank 128 MiB virtio disks.
 With both descriptors open, the consumer syncs a sparse file and an 8 MiB
 volume through one imported Pool, then syncs the directory. At that marker
 the host kills QEMU, not just the owner. A new kernel checks all bytes on

@@ -17,7 +17,11 @@ fuse-*) exec /ordinary-fuse "$mode";;
 mixed-*) exec /mixed-mirror "${mode#mixed-}";;
 esac
 $bb mount -t ext4 /dev/vda /work
-$bb insmod /ublk.ko
+if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
+if [ ! -c /dev/ublk-control ]; then
+    echo M2:missing-ublk-control
+    exit 4
+fi
 pool=07070707070707070707070707070707
 member=08080808080808080808080808080808
 dataset=04040404040404040404040404040404
@@ -49,8 +53,7 @@ block_exists() {
     $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /block-carrier.log &&
         [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = 256 ]
 }
-case "$mode" in
-write)
+seed() {
     umask 077
     for disk in "$f" "$v"; do
         tidefsctl pool create "$pool" --canonical-member "$member" --file-devices \
@@ -58,6 +61,72 @@ write)
     done
     tidefsctl filesystem create "$pool/$dataset" --canonical-member "$member" --devices "$f"
     tidefsctl volume create "$pool/$dataset" --size 131072 --canonical-member "$member" --devices "$v"
+}
+client_ready() { [ -e /owner-client-ready ]; }
+owner_stopped() { $bb grep -q '^State:[[:space:]]*T' "/proc/$owner/status"; }
+fuse_pending() {
+    for waiting in /sys/fs/fuse/connections/*/waiting; do
+        [ -f "$waiting" ] && [ "$($bb cat "$waiting")" -ge 1 ] && return 0
+    done
+    return 1
+}
+block_pending() {
+    read -r reads writes < /sys/class/block/ublkb0/inflight
+    [ "$reads" = 0 ] && [ "$writes" -ge 1 ]
+}
+kill_with_pending() {
+    surface=$1 owner=$2 target=$3 pending=$4
+    $bb mkfifo /owner-client-go
+    m2-consumer "owner-loss-$surface" "$target" & client=$!
+    wait_for client_ready
+    # Do not let an unrelated operation satisfy the pending witness.
+    if "$pending"; then echo "M2:owner-loss-not-idle $surface"; exit 5; fi
+    kill -STOP "$owner"
+    wait_for owner_stopped
+    printf x > /owner-client-go
+    wait_for "$pending"
+    kill -0 "$client"
+    echo "M2:owner-loss-pending $surface"
+    kill -KILL "$owner"
+    rc=0
+    wait "$owner" || rc=$?
+    [ "$rc" = 137 ]
+    wait "$client"
+    $bb rm /owner-client-ready /owner-client-go
+}
+replacement_block_exists() {
+    dev=$($bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p' /block-carrier.log)
+    [ -n "$dev" ] && [ -b "$dev" ] && [ "$($bb cat "/sys/class/block/${dev##*/}/size")" = 256 ]
+}
+case "$mode" in
+owner-loss)
+    seed
+    $bb mount -t fusectl fusectl /sys/fs/fuse/connections
+    run_fuse --canonical-edit "$f" & fsrv=$!
+    wait_for fuse_exists
+    m2-consumer write /mnt
+    kill_with_pending fuse "$fsrv" /mnt/live fuse_pending
+    $bb umount /mnt
+    run_fuse --canonical-edit "$f" & fsrv=$!
+    wait_for fuse_exists
+    m2-consumer verify /mnt
+    $bb umount /mnt
+    wait "$fsrv"
+    echo 'M2:owner-loss-recovered fuse'
+    run_block & srv=$!
+    wait_for block_exists
+    m2-consumer write /dev/ublkb0 /sys/class/block/ublkb0/stat
+    kill_with_pending ublk "$srv" /dev/ublkb0 block_pending
+    : > /block-carrier.log
+    run_block & srv=$!
+    wait_for replacement_block_exists
+    m2-consumer verify "$dev" "/sys/class/block/${dev##*/}/stat"
+    kill -TERM "$srv"
+    wait "$srv"
+    echo 'M2:owner-loss-recovered ublk'
+    $bb umount /work;;
+write)
+    seed
     # Persist only the ext4 names before running the tested operations.
     $bb sync
     run_fuse --canonical-edit "$f" &

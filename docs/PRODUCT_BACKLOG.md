@@ -639,12 +639,16 @@ admission. It did not change packed/native geometry.
 
 ### M3: reject pending host operations when the server dies
 
-**Taken — release integration agent:** use the canonical host FUSE and ublk
-fixtures to stop each owner with one confirmed pending client operation,
-kill the owner, and check the existing open handle for an error and a fresh
-attach for the acknowledged data. This checks unreported in-flight failure;
-existing clean reopen tests do not hold a request across owner death. It
-does not change ordinary local leases, transport or guest reset semantics.
+The Linux fixture now holds a live descriptor while each canonical owner
+is stopped and killed. The kernel reported an outstanding request before
+`SIGKILL`. FUSE `fsync` returned `ECONNABORTED`; the direct ublk write
+returned `EIO`. Fresh attachments recovered the acknowledged file and
+volume bytes and confirmed that the failed write's block remained a hole.
+The run used the installed `5670024d0` CLI with Linux `7.0.0-44-generic`;
+serial SHA-256: `a55bbbb2c45eb334993ddc594851e44245e91168179b79e96dfd433371f0455f`.
+Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
+host operations, not guest resets, a lost reply after commit, or the pinned
+release package.
 
 ### M3: exact-package native handoff gate
 

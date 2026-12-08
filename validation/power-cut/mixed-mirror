@@ -4,7 +4,7 @@ set -eu
 [ "$$" = 1 ]; bb=/bin/busybox
 trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /client.log; do if [ -e "$f" ]; then $bb tail -40 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
-$bb insmod /ublk.ko
+if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
 case "$mode" in seed|advance|final) :;; *) exit 2;; esac
