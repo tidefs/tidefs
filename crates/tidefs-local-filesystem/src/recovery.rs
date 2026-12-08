@@ -7150,6 +7150,72 @@ mod receipt_validation_tests {
     }
 
     #[test]
+    fn mounted_reclaim_evidence_requires_the_exact_dedup_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut pool = Pool::create(
+            PoolConfig {
+                name: "reclaim-evidence".into(),
+                root_path: dir.path().join("pool"),
+                devices: vec![DeviceConfig {
+                    media_class: Default::default(),
+                    path: member.clone(),
+                    backing: DeviceBacking::RegularFileDev,
+                    class: DeviceClass::Data,
+                    kind: DeviceKind::Block { path: member },
+                    encryption: None,
+                    compression: None,
+                }],
+            },
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        ).unwrap();
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let bytes = b"held snapshot content";
+        let fingerprint = compute_content_fingerprint(bytes);
+        let canonical = keyspace.content_dedup(&fingerprint);
+        let refcount = keyspace.content_dedup_refcount(&fingerprint);
+        let inode = make_file_inode(21, 1, bytes.len() as u64);
+        let encode = |bytes| encode_content_chunk(&inode, 0, bytes, &ContentCompressionPolicy::off()).unwrap();
+        let chunk = encode(bytes);
+        let redirect = encode_dedup_redirect(canonical);
+        let entry = TransactionManifestEntry {
+            role: TransactionManifestObjectRole::VersionedContentChunk,
+            object_key: keyspace.scope(content_chunk_object_key_for_version(inode.inode_id, inode.data_version, 0)),
+            checksum: checksum64(&redirect),
+        };
+        pool.put(DeviceIoClass::Data, canonical, &chunk).unwrap();
+        pool.put(DeviceIoClass::Data, entry.object_key, &redirect).unwrap();
+        let mut evidence = ReclaimEntryEvidence::default();
+        let mut root = RootCommitRecord {
+            slot: 1,
+            transaction_id: 1,
+            generation: 1,
+            next_inode_id: 22,
+            inode_count: 2,
+            superblock_checksum: IntegrityDigest64::ZERO,
+            manifest_checksum: IntegrityDigest64::ZERO,
+            manifest_entry_count: 0,
+            root_authentication: None,
+        };
+        let dependencies = Some([canonical, refcount]);
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, true));
+        root.transaction_id += 1;
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, false));
+
+        // The redirect is still exact, but a durably receipted replacement at
+        // its canonical key is not the fingerprint named by that redirect.
+        pool.put(DeviceIoClass::Data, canonical, &encode(b"unrelated payload")).unwrap();
+        assert!(matches!(
+            evidence.observe(&pool, &entry, &root, keyspace),
+            Err(FileSystemError::CorruptState { reason: "canonical retention dedup object identity mismatch" })
+        ));
+        pool.put(DeviceIoClass::Data, canonical, &chunk).unwrap();
+        assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, true));
+    }
+
+    #[test]
     fn transaction_extent_map_owners_are_checked_before_state_is_exposed() {
         let root = temp_dir("extent-map-owners");
         let store = make_store(&root);
