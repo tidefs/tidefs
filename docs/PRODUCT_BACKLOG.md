@@ -5044,6 +5044,13 @@ refusals, cold receive phases, and ublk user-copy errors. Nine serial
 issuance-cut runs passed; none reproduced either EIO. No default timeout,
 retry or publication rule changed. The previous failure remains open.
 
+With the same diagnostics on `f9c1ae842`, the installed package passed the
+warm read recheck and minority refusal, exact 1,024-block recovery over RXE,
+and the 800-block lost-issuance row. The distinct successor verified the
+original 800 blocks, wrote the next block and verified all 801. The run did
+not reproduce the writer EIO or qualify a fix for it. Console archive
+SHA-256 `430c21c5b9a2758655418786d439098cb80bb24b6a7744185b0abcb3893b765f`.
+
 On the installed `8b9e0b456` binary, two 800-block issuance-cut runs
 verified the original writer, cold RXE reader and distinct successor. A
 third failed before the scheduled cut: Linux returned read EIO at sector
