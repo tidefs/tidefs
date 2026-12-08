@@ -581,12 +581,37 @@ speedup. The limit covers admitted activity, not idle threads, total process
 threads, or multiple owners on a host. Node-wide cluster accounting remains
 open.
 
-**Taken — singleton mounted reclaim baseline (snajpagent):** compare
-foreground durable writes during steady recycling on a file-backed local
-FUSE Pool and matched OpenZFS. This is the prerequisite for a physical
-trim worker. The existing logical discard and compatibility helpers do
-not establish physical release. This comparison does not change checkpoint
-layout or publication, other owners' measurements, or any device ioctl.
+**Physical trim stays open.** The mounted reclaim path must be competitive
+before it adds physical discard. The logical volume discard and the lower
+compatibility helpers do not prove that the backing member released space.
+
+On Linux `6.8.0-147-generic`, ordinary FUSE with `--enable-reclaim` and
+OpenZFS `2.2.2-0ubuntu9.5` each used a fresh, preallocated 96 MiB file vdev
+on the same ext4 filesystem. Each run synced two 1 MiB files, pinned them in
+one snapshot, then issued 128 unpaced 1 MiB `pwrite` + `fsync` pairs against
+one file. OpenZFS used `sync=standard`, 128 KiB records, no compression or
+autotrim. Timing excludes initial setup and reopen.
+
+| Build | Completed MiB, per run | Elapsed seconds | MiB/s | p95 ms per write + sync |
+| --- | --- | --- | --- | --- |
+| TideFS `78248202a` | 85, 85, 85 | 81.23, 80.83, 92.80 | 1.05, 1.05, 0.92 | 4,131, 4,459, 5,339 |
+| OpenZFS, same alternating block | 128, 128, 128 | 46.80, 43.78, 52.95 | 2.73, 2.92, 2.42 | 614, 522, 724 |
+| TideFS `8ea37b019` | 128, 128, 128 | 96.48, 57.08, 72.27 | 1.33, 2.24, 1.77 | 1,229, 692, 930 |
+| OpenZFS, same alternating block | 128, 128, 128 | 48.78, 41.90, 41.53 | 2.62, 3.06, 3.08 | 795, 585, 529 |
+
+Before the reclaim fix, TideFS refused overwrite 86 with `ENOSPC` and
+had selected only sealed append spans, not a checkpoint inventory. With
+`8ea37b019`, all runs selected a checkpoint and completed the workload.
+Both TideFS builds recovered the last acknowledged data, guard, and
+snapshot exactly after killing the owner. OpenZFS checked the same bytes
+after clean export and import. Separate TideFS export attempts exceeded
+30 seconds after the sustained run on both builds; the byte checks after
+killing the owner do not qualify that shutdown path. The reclaim fix's
+median throughput was 58% of OpenZFS, with 1.59× the median run p95. This
+is not an acceptance pass. Separate foreground sync, checkpoint preparation
+and selector I/O before reconsidering a trim worker. Do not discard any
+range without a durable per-member free-space decision and a fence against
+reuse until completion.
 
 `perf.parity-workers` and `pool mount --node-parity-workers` bound the
 local parity lane. On the mounted 3+2 fixture, the lane grew from two to
