@@ -5140,6 +5140,52 @@ fn space_accounting_persist_multiple_datasets() {
 }
 
 #[test]
+fn space_accounting_partial_flush_preserves_a_clean_siblings_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || LocalObjectStore::open_with_options(dir.path(), StoreOptions::test_fast()).unwrap();
+    let [_, manifest] = RemovalSpaceProjection::keys();
+    let mut store = open();
+    store.sync_dataset_counters([0; 16], 4096, 1024);
+    store.persist_space_accounting().unwrap();
+    store.sync_all().unwrap();
+    drop(store);
+
+    let mut store = open();
+    store.sync_dataset_counters([9; 16], 8000, 512);
+    store.persist_space_accounting().unwrap();
+    let listing = store.location_of(manifest).unwrap();
+    store.sync_dataset_counters([0; 16], 4097, 0);
+    store.persist_space_accounting().unwrap();
+    assert_eq!(store.location_of(manifest), Some(listing));
+    store.sync_all().unwrap();
+    drop(store);
+
+    let store = open();
+    for (id, used, reserved) in [([0; 16], 4097, 0), ([9; 16], 8000, 512)] {
+        let usage = store.get_dataset_usage(id).unwrap();
+        assert_eq!((usage.bytes_used, usage.bytes_reserved), (used, reserved));
+    }
+}
+
+#[test]
+fn space_accounting_refuses_malformed_membership_without_losing_the_dirty_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = LocalObjectStore::open_with_options(dir.path(), StoreOptions::test_fast()).unwrap();
+    let [record, manifest] = RemovalSpaceProjection::keys();
+    store.sync_dataset_counters([0; 16], 13, 11);
+    store.put(manifest, b"invalid").unwrap();
+    assert!(store.persist_space_accounting().is_err());
+    assert!(store.space_accounting_dirty());
+    assert!(store.location_of(record).is_none());
+    assert_eq!(store.get(manifest).unwrap().as_deref(), Some(&b"invalid"[..]));
+    store.put(manifest, b"00000000000000000000000000000000").unwrap();
+    assert_eq!(store.persist_space_accounting().unwrap(), 1);
+    assert!(!store.space_accounting_dirty());
+    let actual = tidefs_space_accounting::DatasetSpaceUsage::from_bytes(&store.get(record).unwrap().unwrap()).unwrap();
+    assert_eq!((actual.bytes_used, actual.bytes_reserved), (13, 11));
+}
+
+#[test]
 fn space_accounting_load_nonexistent_dataset_returns_none() {
     let dir = tempfile::TempDir::new().unwrap();
     let store = LocalObjectStore::open_with_options(dir.path(), StoreOptions::test_fast()).unwrap();

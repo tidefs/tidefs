@@ -23280,13 +23280,15 @@ mod tests {
         let target = config.devices[0].path.clone();
         let mut pool = Pool::create(config, PoolProperties::default(), &test_options()).unwrap();
         let source = pool.raw_primary_store_mut();
-        source.sync_dataset_counters([9; 16], 2048, 0);
-        assert_eq!(source.persist_space_accounting().unwrap(), 1);
+        // Model a legacy unlisted record directly. Ordinary flushes preserve
+        // sibling membership and must no longer create such an orphan.
+        let unrelated = ObjectKey::from_name(b"__space_acct_09090909090909090909090909090909");
+        let orphan = tidefs_space_accounting::DatasetSpaceUsage::new([9; 16], 2048, 0, 0);
+        source.put(unrelated, &orphan.to_bytes()).unwrap();
         source.sync_dataset_counters([0; 16], 4096, 1024);
         assert_eq!(source.persist_space_accounting().unwrap(), 1);
         source.sync_all().unwrap();
 
-        let unrelated = ObjectKey::from_name(b"__space_acct_09090909090909090909090909090909");
         let prepared = pool.prepare_mounted_device_removal(&target).unwrap();
         assert_eq!(prepared.failed_keys, vec![unrelated]);
         assert!(!pool.finish_safe_remove_device(&target).unwrap().complete);
