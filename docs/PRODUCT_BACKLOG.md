@@ -6434,6 +6434,33 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+`tidefsctl cluster filesystem-mount` now exercises the first canonical
+clustered FUSE workflow. It opens no local member. An exclusive holder
+uses verified, uncached lookup and inode reads, and can rename a root
+file to a vacant name. The test read the original inode through an open
+FD across rename, checked the old name was absent, and fsynced the FD.
+After two voter processes stopped, that FD returned EIO. After all
+three voters reopened their original journals and members, the same
+mount read the renamed file. Clean unmount committed the exact grant
+return; a second holder then mounted and read the same bytes. Each
+voter's selected member passed exact enrolled replay verification.
+
+The locked package from `e49776cc0a566d6fb0cf269c3441b8536e3ac94b` passed
+`validation/clustered-filesystem/voter.py --mounted` on Linux
+`7.0.0-44-generic`. These were separate voter processes in one guest,
+not separate machine or power domains. The focused member, pool-log
+and cluster-delegation Rocq suites passed too.
+
+- Installed CLI SHA-256: `695e34d838bce561490cab8c9ddf9b5fb022595ef37ca183323853e7c0e531da`.
+- Mounted workload log SHA-256: `b07f61fb08ffb264ff4a4af02856cadf79350a2c3097042f36242a8c41ad9161`.
+
+This is not full clustered POSIX: directory enumeration, writes, and
+rename over a different live inode are not admitted by this mount.
+The next recovery check must cut a committed rename reply before it
+reaches the mounted holder, then verify exact retry and refusal to
+return an unresolved grant. The full clustered and FPGA gates remain
+open.
+
 A holder with the exact open writer grant can now look up a name or
 read an inode range over TLS after a fresh majority check. The voter
 checks the expected logical root and reads the canonical member under
@@ -6441,7 +6468,7 @@ the apply lock. Only a verified miss becomes a negative lookup. The
 test read the same inode and exact bytes at its new name and after all
 three voters reopened; stale roots and minority reads did not publish.
 Cancellation releases the read-use pin without resolving a pending
-write. The Linux client still needs a mounted consumer and tested return.
+write. This earlier test did not use a mounted consumer or return.
 
 The locked package from `aae063db7737c9f179b1369992d808d6ba13920a` passed installed voter restart on Linux
 `7.0.0-44-generic`. Readback itself was tested through the three-voter
