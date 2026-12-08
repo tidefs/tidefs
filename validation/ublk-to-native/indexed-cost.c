@@ -100,6 +100,15 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
     if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read")))
         return expect_io_error(argv[1], argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "reject-nonexclusive-checkpoint")) {
+        int fd = open(argv[2], O_RDWR | O_CLOEXEC);
+        if (fd < 0) fail("checkpoint open");
+        if (ioctl(fd, _IO(0x7f, 0x22), 0UL) != -1 || errno != EBUSY)
+            fail("nonexclusive checkpoint must fail with EBUSY");
+        if (close(fd)) fail("checkpoint close");
+        puts("M3B:checkpoint-nonexclusive-refused");
+        return 0;
+    }
     int trace = -1;
     if (argc == 5 && !strcmp(argv[1], "measure")) {
         trace = open(argv[4], O_WRONLY | O_CLOEXEC);

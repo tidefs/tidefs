@@ -202,3 +202,32 @@ Proof. now destruct placement. Qed.
    allocator arena. This arithmetic abstracts bytes as whole intent slots. *)
 Theorem fresh_slot_inside_intents base n : n < 24 -> position base 24 n < 48.
 Proof. apply within_window. Qed.
+
+(* The admin operation is issued under the held native writer and runs in
+   the same serialized stream as block requests. There is no concurrent
+   intent append during a fold. A returned success is a clean boundary for
+   that prefix only. The caller must stop further writes for clean unload.
+   [sealed] stands for the verified RedoSeal receipt, not a local sync. *)
+Section NativeAdminCheckpoint.
+Context {S W : Type} (step : S -> W -> S).
+Inductive checkpoint_action := BarrierOnly | FoldWindow.
+Definition admin_checkpoint (action : checkpoint_action) (sealed : bool)
+    (base : S) (prefix : list W) : S * list W :=
+  match action, sealed with
+  | FoldWindow, true => (native_visible step base prefix, [])
+  | _, _ => (base, prefix)
+  end.
+
+Theorem native_admin_checkpoint_exact base prefix :
+  admin_checkpoint FoldWindow true base prefix =
+  (native_visible step base prefix, []).
+Proof. reflexivity. Qed.
+
+Theorem native_admin_checkpoint_uncertain_never_retires base prefix :
+  admin_checkpoint FoldWindow false base prefix = (base, prefix).
+Proof. reflexivity. Qed.
+
+Theorem native_barrier_never_retires base prefix sealed :
+  admin_checkpoint BarrierOnly sealed base prefix = (base, prefix).
+Proof. now destruct sealed. Qed.
+End NativeAdminCheckpoint.

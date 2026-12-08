@@ -273,6 +273,29 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         Ok(())
     }
 
+    /// Fold the current prefix under the live owner. The carrier serializes
+    /// this with I/O; no later write is covered by this receipt.
+    #[inline(never)]
+    pub fn checkpoint_replayable(
+        &mut self,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        mut log: ReplayScratch<'_>,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        if self.fenced || !self.port.held() {
+            return Err(OpenError::NotExclusive);
+        }
+        let index = self
+            .index
+            .filter(|_| self.replayable)
+            .ok_or(GraphError::UnsupportedProfile)?;
+        if self.log.len == 0 {
+            return self.flush().map_err(Into::into);
+        }
+        self.checkpoint(&mut work, candidate, &mut log, index, &hash)
+    }
+
     /// Reauthenticate the acknowledged media prefix; never repair it from
     /// RAM. After staging only inside the reservation, retain the old intent
     /// bank until the exact successor and its graph have been verified.

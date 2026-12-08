@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Linux fs-verity v1, SHA-256, 4096-byte blocks. No key, signature or pathname.
+//! Narrow Linux file-descriptor operations for immutable packs and native
+//! block administration. fs-verity uses v1 SHA-256 with 4096-byte blocks.
 #![cfg(target_os = "linux")]
 use rustix::{
     fs::{statx, AtFlags, StatxAttributes, StatxFlags},
@@ -37,6 +38,16 @@ pub fn enforced(file: &File) -> io::Result<bool> {
     let st = statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS)?;
     Ok(st.stx_attributes_mask.contains(StatxAttributes::VERITY)
         && st.stx_attributes.contains(StatxAttributes::VERITY))
+}
+
+/// Fold a quiesced native replayable block writer. The descriptor must be
+/// the verified native device, opened for writing and exclusively claimed.
+pub fn native_checkpoint(block: &File) -> io::Result<()> {
+    const CHECKPOINT: ioctl::Opcode = opcode::none(0x7f, 0x22);
+    // SAFETY: this command has no pointer argument or output. The native
+    // driver validates the descriptor mode and caller privilege.
+    unsafe { ioctl::ioctl(block, ioctl::NoArg::<CHECKPOINT>::new()) }?;
+    Ok(())
 }
 
 pub mod pack_move;

@@ -9,6 +9,7 @@
 #include <linux/file.h>
 #include <linux/filelock.h>
 #include <linux/highmem.h>
+#include <linux/ioctl.h>
 #include <linux/magic.h>
 #include <linux/module.h>
 #include <linux/sched/mm.h>
@@ -16,6 +17,8 @@
 #include <linux/workqueue.h>
 
 #define TIDEFS_SECTOR 4096
+/* Private, no-pointer native admin command, also used by tidefsctl. */
+#define TIDEFS_IOC_CHECKPOINT _IO(0x7f, 0x22)
 
 static bool canonical_writable;
 module_param(canonical_writable, bool, 0400);
@@ -270,8 +273,55 @@ static blk_status_t tidefs_rw_queue(struct blk_mq_hw_ctx *hctx,
 	return BLK_STS_OK;
 }
 
+struct tidefs_checkpoint_job {
+	struct work_struct work;
+	struct tidefs_rw_disk *rw;
+	int result;
+};
+
+static void tidefs_checkpoint_run(struct work_struct *work)
+{
+	struct tidefs_checkpoint_job *job = container_of(work, struct tidefs_checkpoint_job, work);
+	unsigned int noio = memalloc_noio_save();
+
+	job->result = tidefs_rw_operate(job->rw->state, 3, 0, job->rw->buffer);
+	memalloc_noio_restore(noio);
+}
+
+static int tidefs_rw_ioctl(struct block_device *bdev, blk_mode_t mode,
+			   unsigned int cmd, unsigned long arg)
+{
+	struct tidefs_checkpoint_job job;
+
+	if (cmd != TIDEFS_IOC_CHECKPOINT)
+		return -ENOTTY;
+	if (arg)
+		return -EINVAL;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!(mode & BLK_OPEN_WRITE))
+		return -EBADF;
+	if (!(mode & BLK_OPEN_EXCL))
+		return -EBUSY;
+
+	/* The open bdev pins the module. The same ordered worker exclusively
+	 * borrows the writer and buffer for block I/O and admin checkpoints.
+	 * The caller quiesces I/O; exclusive open is not a raw-writer fence.
+	 */
+	job.rw = bdev->bd_disk->queue->queuedata;
+	INIT_WORK_ONSTACK(&job.work, tidefs_checkpoint_run);
+	queue_work(job.rw->workqueue, &job.work);
+	flush_work(&job.work);
+	destroy_work_on_stack(&job.work);
+	return job.result;
+}
+
 static const struct block_device_operations tidefs_rw_fops = {
 	.owner = THIS_MODULE,
+	.ioctl = tidefs_rw_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = tidefs_rw_ioctl,
+#endif
 };
 static const struct blk_mq_ops tidefs_rw_mq_ops = {
 	.queue_rq = tidefs_rw_queue,

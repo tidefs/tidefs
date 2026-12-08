@@ -122,6 +122,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
     "block cluster-guest",
     #[cfg(target_os = "linux")]
+    "block checkpoint-native",
+    #[cfg(target_os = "linux")]
     "block pack-move",
     #[cfg(target_os = "linux")]
     "block reclaim",
@@ -448,6 +450,8 @@ mod tests {
                 target_endian = "little"
             ))]
             "block cluster-guest",
+            #[cfg(all(feature = "block-volume", target_os = "linux"))]
+            "block checkpoint-native",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]
             "block pack-move",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]

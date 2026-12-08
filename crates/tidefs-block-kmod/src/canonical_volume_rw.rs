@@ -290,6 +290,15 @@ unsafe extern "C" fn tidefs_rw_operate(
             .writer
             .write_sector(offset, buf, scratch, candidate, hash)
             .map_err(map_open),
+        (3, Some(replay)) => state
+            .writer
+            .checkpoint_replayable(
+                scratch,
+                candidate,
+                replay_scratch(replay.as_mut_slice()),
+                hash,
+            )
+            .map_err(map_open),
         (2, _) => state.writer.flush().map_err(|_| code::EIO),
         _ => Err(Error::from_errno(-(bindings::EOPNOTSUPP as i32))),
     };

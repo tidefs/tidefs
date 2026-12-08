@@ -29,10 +29,12 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
 lower=/dev/vda
-if [ "$mode" = native-flush-error ]; then
+if [ "$mode" = native-flush-error ] || [ "$mode" = native-checkpoint-error-cut ]; then
     $bb insmod /dm-flakey.ko
     $bb mkdir -p /dev/mapper
     if [ ! -c /dev/mapper/control ]; then $bb mknod /dev/mapper/control c 10 236; fi
+    # Keep asynchronous device errors from splicing serial test markers.
+    echo 1 > /proc/sys/kernel/printk
     dm_sectors=$($bb cat /sys/block/vda/size)
     dm() { dmsetup --noudevsync --noudevrules "$@"; }
     dm create tidefs-test --table "0 $dm_sectors linear /dev/vda 0"
@@ -47,14 +49,14 @@ fi
 $bb mount -t ext4 "$lower" /work
 case "$mode" in
     flat|native-rw|native-cut|native-flush-error|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
-    native-flush-trace|native-replay-trace|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
+    native-flush-trace|native-replay-trace|native-checkpoint-error-*|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
 esac
 case "$mode" in
     cost-small-*) cost=small ;;
-    native-flush-trace|native-replay-trace|cost-large-*|compare-*) cost=large ;;
+    native-flush-trace|native-replay-trace|native-checkpoint-error-*|cost-large-*|compare-*) cost=large ;;
     *) cost= ;;
 esac
 pool=07070707070707070707070707070707
@@ -193,6 +195,11 @@ if [ "$mode" = compare-native-clean-reopen ]; then
 fi
 if [ "${mode##*-}" = recovery ]; then
     [ -f "$v" ]
+    if [ "$mode" = native-checkpoint-error-recovery ]; then
+        if pool_status >/pending 2>&1; then exit 33; fi
+        $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
+        echo M3B:native-failed-window-pending
+    fi
     run_block & srv=$!
     wait_for block_exists
     if [ -n "$cost" ]; then
@@ -210,9 +217,9 @@ if [ "${mode##*-}" = recovery ]; then
 fi
 umask 077
 set --
-if [ "$mode" = native-replay-trace ]; then replayable=--replayable; fi
+case "$mode" in native-replay-trace|native-checkpoint-error-cut) replayable=--replayable;; esac
 if [ -n "$replayable" ]; then
-    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace) ;; *) exit 3;; esac
+    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace|native-checkpoint-error-cut) ;; *) exit 3;; esac
     set -- "$replayable"
 fi
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
@@ -238,6 +245,10 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     kill -TERM "$srv"
     wait "$srv"
     old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
+    if [ "$mode" = compare-native-checkpoint ] && [ -n "$replayable" ]; then
+        before_native=$(pool_status | $bb sed -n 's/^Verified generation: //p')
+        [ "$before_native" -gt 0 ]
+    fi
     spec="${pool}/${member}/${dataset}/${old}"
     $bb insmod /block.ko canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
     exec 9<&-
@@ -273,20 +284,33 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     fi
     if [ -n "$cost" ]; then
         measure_lower write-cost indexed-cost measure /dev/tidefs "$cost"
+        if [ "$mode" = native-checkpoint-error-cut ]; then
+            # The 48 writes and final standalone flush have already completed.
+            # Lose only the lower writes initiated by the final fold.
+            dm suspend --nolockfs --noflush tidefs-test
+            dm reload tidefs-test --table "0 $dm_sectors flakey /dev/vda 0 1 300 1 error_writes"
+            dm resume tidefs-test
+            $bb sleep 2
+            if tidefsctl block checkpoint-native >/checkpoint-error 2>&1; then exit 32; fi
+            $bb cat /checkpoint-error
+            $bb grep -Fq 'Input/output error' /checkpoint-error
+            indexed-cost reject-read /dev/tidefs
+            indexed-cost reject-flush /dev/tidefs
+            $bb dmesg | $bb tail -30
+            echo M3B:native-checkpoint-failed-and-fenced
+            # No clean unmount or recovery in this boot.
+            while :; do $bb sleep 10; done
+        fi
         if [ "${mode##*-}" = checkpoint ]; then
             if [ -n "$replayable" ]; then
+                indexed-cost reject-nonexclusive-checkpoint /dev/tidefs
+                measure_lower checkpoint indexed-cost checkpoint /bin/sh -eu -c \
+                    'tidefsctl block checkpoint-native; busybox sync -f /work'
                 $bb rmmod tidefs_block_kmod
                 [ ! -e /sys/class/block/tidefs ]
-                # Refuse a clean or otherwise invalid start: the measured
-                # handoff must fold the final pending replayable window.
-                if pool_status >/pending 2>&1; then exit 31; fi
-                $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
-                echo M3B:native-final-window-pending
-                measure_lower checkpoint indexed-cost checkpoint /bin/sh /checkpoint-replayable \
-                    "$pool/$dataset" "$member" "$v" "$sectors"
                 # This is read-only and refuses pending intents. The host
                 # carries the confirmed digest to an independent fresh boot.
-                report=$(pool_status)
+                report=$(pool_status --minimum-generation "$((before_native + 2))")
                 root=$(printf '%s\n' "$report" | $bb sed -n 's/^Root digest: //p')
                 [ "${#root}" = 64 ]
                 echo "M3B:clean-checkpoint-root=$root"
@@ -322,6 +346,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
         dm resume tidefs-test
         indexed-cost reject-read /dev/tidefs
         indexed-cost reject-flush /dev/tidefs
+        $bb dmesg | $bb tail -30
         echo M3B:fenced-after-lower-restored
     fi
     if [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ -n "$cost" ]; then

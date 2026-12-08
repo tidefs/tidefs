@@ -26,8 +26,7 @@ def stage(opts, dst):
         for name in ('bin', 'dev', 'proc', 'sys', 'work', 'etc'):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
-                 (opts.module, 'block.ko'), (HERE / 'init', 'init'),
-                 (HERE / 'checkpoint-replayable', 'checkpoint-replayable')]
+                 (opts.module, 'block.ko'), (HERE / 'init', 'init')]
         if opts.ublk is not None:
             files.append((opts.ublk, 'ublk.ko'))
         if opts.compare_zvol:
@@ -100,7 +99,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut'))
     p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
     p.add_argument('--dm-flakey', type=lambda s: Path(s).resolve())
     opts = p.parse_args()
@@ -110,9 +109,9 @@ def main():
         p.error('--replayable requires --compare-zvol')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
         p.error('--checkpoint-after-ack requires --compare-zvol')
-    fault = 'native-flush-error' in (opts.profile or ())
+    fault = bool({'native-flush-error', 'native-checkpoint-error-cut'}.intersection(opts.profile or ()))
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
-        p.error('supply --dmsetup and --dm-flakey exactly when testing native-flush-error')
+        p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
@@ -186,7 +185,7 @@ def measure_indexed(opts, dst):
 
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
-    disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace') else 96 if profile.startswith('cost-') else 64
+    disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace', 'native-checkpoint-error-cut') else 96 if profile.startswith('cost-') else 64
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
@@ -197,6 +196,8 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'compare-zvol-clean-reopen')
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
+    if profile == 'native-checkpoint-error-cut':
+        boot(opts, dst, disk, 'native-checkpoint-error-recovery')
     if profile == 'native-indexed-cut':
         boot(opts, dst, disk, 'indexed-recovery')
     if profile.startswith(('cost-', 'compare-')) and profile.endswith('-cut'):
@@ -216,8 +217,11 @@ def boot(opts, dst, disk, profile, expected_root=None):
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
     if profile.endswith('-cut'):
-        cut_at_ack(argv, console, b'M3B:zvol-write-flush-acked' if profile == 'compare-zvol-cut'
-                   else b'M3B:native-write-flush-acked')
+        ack = {
+            'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
+            'native-checkpoint-error-cut': b'M3B:native-checkpoint-failed-and-fenced',
+        }.get(profile, b'M3B:native-write-flush-acked')
+        cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut')
     else:
         with console.open('xb') as log:
             sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
@@ -232,6 +236,12 @@ def boot(opts, dst, disk, profile, expected_root=None):
                    'M3B-host: SIGKILL QEMU after block flush']
         if any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
+    if profile == 'native-checkpoint-error-cut':
+        markers = ['M3B:native-replayable-volume', 'M3B:native-checkpoint-failed-and-fenced',
+                   'M3B-host: SIGKILL QEMU after failed checkpoint']
+    if profile == 'native-checkpoint-error-recovery':
+        markers = ['M3B:native-failed-window-pending', 'M3B:ublk-recovered-native-write-after-cut',
+                   'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
     if profile == 'native-flush-error':
         markers = ['M3B:lower-flush-failed', 'M3B:fenced-after-lower-restored',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
@@ -259,7 +269,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
             if len(roots) != 1:
                 raise SystemExit(f'clean checkpoint did not yield an exact root; see {console}')
             root = roots[0]
-            markers = ['M3B:native-replayable-volume', 'M3B:native-final-window-pending',
+            markers = ['M3B:native-replayable-volume', 'M3B:checkpoint-nonexclusive-refused',
                        f'M3B:clean-checkpoint-root={root}', 'M3B:exit=0']
         for pattern in (r'M3B:checkpoint elapsed_ns=[1-9]\d*',
                         r'M3B:checkpoint-lower sectors_read=\d+ sectors_written=\d+ flushes=\d+'):
@@ -295,7 +305,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
             inputs.append(opts.ublk)
         if opts.compare_zvol:
             inputs.extend((opts.spl, opts.zfs, opts.zfs_userspace / 'sbin/zpool', opts.zfs_userspace / 'sbin/zfs'))
-        if profile == 'native-flush-error':
+        if profile in ('native-flush-error', 'native-checkpoint-error-cut'):
             inputs.extend((opts.dmsetup, opts.dm_flakey))
         for image in inputs:
             with image.open('rb') as src:
@@ -371,7 +381,7 @@ def attribute_trace(lines, console, replayable):
         raise SystemExit(f'backing request trace did not reconcile with diskstat; see {console}')
 
 
-def cut_at_ack(argv, console, marker):
+def cut_at_ack(argv, console, marker, checkpoint_error=False):
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             console.open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
@@ -388,9 +398,10 @@ def cut_at_ack(argv, console, marker):
                     vm.kill()
                     if vm.wait(timeout=5) != -signal.SIGKILL:
                         break
-                    log.write(b'M3B-host: SIGKILL QEMU after block flush\n')
+                    event = b'failed checkpoint' if checkpoint_error else b'block flush'
+                    log.write(b'M3B-host: SIGKILL QEMU after ' + event + b'\n')
                     return
-            raise SystemExit(f'no guest flush acknowledgment before whole-VM cut; see {console}')
+            raise SystemExit(f'no expected guest marker before whole-VM cut; see {console}')
         finally:
             if vm.poll() is None:
                 vm.kill()

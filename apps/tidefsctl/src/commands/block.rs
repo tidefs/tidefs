@@ -190,6 +190,10 @@ pub enum BlockCommand {
         device_id: u32,
     },
 
+    /// Fold a quiesced native replayable volume before unloading its driver.
+    #[cfg(target_os = "linux")]
+    CheckpointNative,
+
     /// Query or control reclaim on one attached canonical writer, without opening the member.
     #[cfg(target_os = "linux")]
     Reclaim(reclaim::Args),
@@ -204,9 +208,41 @@ pub enum BlockCommand {
     List,
 }
 
+#[cfg(target_os = "linux")]
+fn checkpoint_native() -> std::io::Result<()> {
+    use rustix::fs::{major, minor, open, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let writable =
+        std::fs::read_to_string("/sys/module/tidefs_block_kmod/parameters/canonical_writable")?;
+    if writable.trim() != "Y" {
+        return Err(Errno::OPNOTSUPP.into());
+    }
+    let dev = std::fs::read_to_string("/sys/block/tidefs/dev")?;
+    let file = std::fs::File::from(open(
+        "/dev/tidefs",
+        OFlags::RDWR | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    let (major, minor) = (major(meta.rdev()), minor(meta.rdev()));
+    if !meta.file_type().is_block_device() || dev.trim() != format!("{major}:{minor}") {
+        return Err(Errno::NODEV.into());
+    }
+    tidefs_linux_fsverity::native_checkpoint(&file)
+}
+
 /// Route a [`BlockCommand`] to the appropriate handler.
 pub fn handle_block(cmd: BlockCommand) {
     match cmd {
+        #[cfg(target_os = "linux")]
+        BlockCommand::CheckpointNative => {
+            let _guard = super::authz::require_local_only("block checkpoint-native");
+            if let Err(e) = checkpoint_native() {
+                eprintln!("tidefsctl block checkpoint-native: {e}");
+                process::exit(1);
+            }
+        }
         #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
         BlockCommand::ClusterGuest {
             target,

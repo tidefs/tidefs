@@ -614,6 +614,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "block-volume", target_os = "linux"))]
     CommandSurface {
+        path: "block checkpoint-native",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "fold a quiesced native replayable block volume before unload",
+    },
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
         path: "block pack-move",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,

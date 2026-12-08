@@ -50,11 +50,12 @@ To measure deferred work separately, add `--checkpoint-after-ack` and use
 new artifacts. The zvol arm runs `zpool sync` and syncs the ext4 mount. The
 append-only TideFS arm only needs the backing ext4 sync because its write
 receipt already includes the root checkpoint. The replayable TideFS arm
-unloads the native module, then requires read-only `pool status` to refuse
-the pending intent window. Its separate timed interval includes the ublk
-ownership handoff (which folds that window), graceful adapter shutdown, and
-ext4 sync. This is the cost of the available handoff, not isolated seal
-latency. A fresh boot checks all 2,048 sectors on both replayable comparison
+keeps the native owner and runs `tidefsctl block checkpoint-native` plus
+ext4 sync. The command needs a quiesced volume and a privileged exclusive
+block open. It doesn't prohibit new raw writers and it covers only the
+prefix ahead of the checkpoint; stop writers before running it and keep
+them stopped until unload. Normal block flushes do not fold the window.
+A fresh boot checks all 2,048 sectors on both replayable comparison
 arms; TideFS must reopen read-only through the native module at the digest
 of the clean checkpoint without running ublk recovery. Use the cut runs
 for independent VM-loss evidence.
@@ -75,3 +76,8 @@ nested guest only**, below an ext4 member whose native writes already
 completed. It requires `EIO` at `fdatasync`, then verifies that native
 reads and flushes stay fenced after the lower device is restored. ublk
 reopens the same member and checks the acknowledged bytes and holes.
+
+With the same fault dependencies, `--profile native-checkpoint-error-cut`
+rejects backing writes during the explicit checkpoint, checks that the
+kernel writer fences, then kills QEMU. The unchanged pending prefix must
+replay through ublk on the next boot and verify the whole volume.
