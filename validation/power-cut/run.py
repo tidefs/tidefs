@@ -262,7 +262,8 @@ def ordinary_ublk_fence(opts):
     boot(opts, 'volume-fence-inject', disk,
          cut_when=('M2:ublk-final-pool-sync-injected ', 'M2:ublk-owner-fence-refused'),
          forbid=('M2:ublk-owner-fence-unexpected-success',))
-    boot(opts, 'volume-fence-recover', disk, expect=('M2:ublk-owner-fence-recovered',))
+    boot(opts, 'volume-fence-recover', disk,
+         expect=('M2:ublk-owner-fence-cold-takeover', 'M2:ublk-owner-fence-recovered'))
     boot(opts, 'volume-fence-verify', disk, expect=('M2:ublk-owner-fence-reopened',))
 
 

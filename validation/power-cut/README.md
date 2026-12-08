@@ -140,6 +140,26 @@ Pool root and its unselected receipt. Verify the prior data, perform a
 new acknowledged write, and check both surfaces after a clean reopen.
 This gate exercises guest interruption; it is not a physical power cut.
 
+## Named ublk: refuse I/O on a fenced Pool owner
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-fence
+```
+
+A standalone named ublk owner acknowledges two 4 KiB pages. A live resize of
+an unexported sibling volume enters that same Pool owner. After both copies of
+the new receipt selector complete their member sync, the hook fails only the
+final full member sync. The resize reports an uncertain outcome. Readback of
+the acknowledged bytes still works, but the clean flush and another 4 KiB
+write must both return `EIO` before the host kills the VM.
+
+A cold boot uses ordinary `pool mount` and `pool export` to recover and release
+the previous owner's active Pool. The new standalone attachment then checks
+both pages, acknowledges a new write, and detaches cleanly. One more cold boot
+verifies the new bytes and the unchanged guard page. The test does not require
+a particular sibling resize outcome or claim to recover the previous kernel's
+ublk device across reboot.
+
 ## Pending host requests across owner loss
 
 ```sh
