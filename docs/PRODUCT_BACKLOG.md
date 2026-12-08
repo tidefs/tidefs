@@ -5947,10 +5947,22 @@ previously populated file through copy three. Both profiles then left
 37 files short on copy four. No attempted payload or control append
 reported `NoSpace` in that run; the refusal occurred before physical
 append. Counting byte-exact unaligned gaps did not fix it either. Keep
-these prototypes off `master`. Measure the exact admission claim and
-what remains reusable across generations; increasing the number of
-runs, ranking by total bytes, or lowering the control floor is not a
-sustainable allocation policy.
+these prototypes off `master`. Increasing the number of runs, ranking by
+total bytes, or lowering the control floor is not a sustainable allocation
+policy.
+
+On `fbbaacd` with refusal tracing only, the first 128 KiB replacement in
+both FUSE profiles needed a fresh 132,642-byte claim, with no sibling claim
+and zero writable data credit, despite 9,886,456 bytes of aggregate Pool
+space. A separate native raw-member test with headroom spent exactly that
+claim staging one content batch: a 131,340-byte data frame, a 316-byte
+manifest frame, and two 493-byte placement receipts. Staging alone neither
+selected the filesystem root nor paid for publishing it. Use the whole
+batch, not its largest frame, as the minimum for a single-run allocation
+under the current seal. Keep publication, recovery, and any generation
+marker or stop costs funded separately. For the later-pass refusal, record
+the actual batch and surviving claims against each selected run; the first
+write's charge is not a bound for a longer buffered epoch.
 
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
