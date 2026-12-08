@@ -238,6 +238,7 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderConfig = serde_json::from_slice(&read_der(path, true)?)?;
+    let quota_bound = config.quorum.peer_cache_slots.is_some();
     let cache = VolumeCache::default();
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
@@ -255,14 +256,16 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     }
     let reservation = (config.cache_frames != Some(0))
         .then(|| PeerReadReservation::on_host(owner.scope.pool, owner.scope.dataset));
+    let wants_cache = reservation.as_ref().is_some_and(|admission| {
+        admission.permits_retention() && (!quota_bound || admission.is_reserved())
+    });
     if let Some(admission) = &reservation {
-        if !admission.permits_retention() {
+        if !wants_cache {
             cache.set_frame_limit(0)
                 .map_err(|error| io::Error::other(format!("cache admission: {error:?}")))?;
         }
         eprintln!("cluster block attach-reader: cache host admission {}", admission.status());
     }
-    let wants_cache = reservation.as_ref().is_some_and(PeerReadReservation::permits_retention);
     let endpoint = ManagedEndpoint::bind(config.socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -279,7 +282,7 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
             eprintln!("cluster block attach-reader: cache cluster admission bypassed");
             None
         } else {
-            if cached {
+            if cached && quota_bound {
                 eprintln!("cluster block attach-reader: cache cluster admission allowed");
             }
             reservation
