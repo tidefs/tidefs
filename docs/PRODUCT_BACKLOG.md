@@ -5869,6 +5869,25 @@ recovery. Reuse the canonical receipt checks where they agree; do not add a
 second owner. Keep native intent, standalone reboot custody and cluster
 admission in their own lanes.
 
+On December 8, 2026 the unshipped integrated candidate `4453e0a8c`
+fixed a false `ENOSPC` during an ext4 journal sync at a raw span
+boundary. Both timed `generic/263` and `generic/647` passed in both
+TideFS and OpenZFS rounds. Timing flipped by run order: TideFS took
+153.87/61.94 seconds, OpenZFS 238.85/20.60 seconds. Two separate Linux
+ublk VM power cuts, one per torn span selector, recovered the exact
+acknowledged bytes and verified snapshot rollback in fresh guests.
+
+The matched 160-operation 4 KiB QD1 durable-write test still failed
+parity: TideFS reached 83.16/176.43 writes/s at 31.29/10.23 ms p95;
+OpenZFS reached 291.11/336.99 writes/s at 6.73/5.05 ms p95. All arms
+reopened with exact bytes. TideFS issued 330 backing flushes per arm
+versus 160 for OpenZFS. A separate trace of the two xfstests attributed
+2,382 of 6,512 member flushes to the ordered intent copies and 4,124 to
+checkpoint work. Batching may reduce checkpoint work for ext4; it does
+not remove the two waits from a single durable overwrite. Do not combine
+those two in-place copy updates behind one flush: a cut can tear both and
+be indistinguishable from losing both copies after an acknowledgement.
+
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
 FUA without persisting the new writes; those writes may be lost in a crash.
