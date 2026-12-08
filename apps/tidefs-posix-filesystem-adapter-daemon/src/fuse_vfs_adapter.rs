@@ -5697,7 +5697,7 @@ impl FuseVfsAdapter {
         // volume adapter if available) and fills the cache after.
 
         if !fuse_direct_io && !writeback_write_only_cache_fill {
-            let cached = self.page_cache.lock().ok().and_then(|cache| {
+            let cached = self.page_cache.lock().ok().and_then(|mut cache| {
                 cache.get_range(ino, plan.offset, plan.size, read_snapshot.generation)
             });
             if let Some(data) = cached {
@@ -12190,7 +12190,7 @@ mod tests {
         assert_eq!(first, payload);
 
         // Verify the read cache contains the file data
-        let page_cache = fixture.adapter.page_cache.lock().unwrap();
+        let mut page_cache = fixture.adapter.page_cache.lock().unwrap();
         let cached = page_cache.get_range(inode.get(), 0, size, 0);
         assert_eq!(
             cached,
@@ -20687,7 +20687,7 @@ mod tests {
             .dispatch_read(&ctx, inode.get(), _adapter_fh, 0, 512, None);
         assert!(data1.is_ok(), "buffered read should succeed");
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, 512, 0).is_some(),
                 "cache should contain data after first read"
@@ -20874,7 +20874,7 @@ mod tests {
             .expect("read to fill cache");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, size, 0).is_some(),
                 "cache should contain data before release"
@@ -20887,7 +20887,7 @@ mod tests {
             .expect("release handle");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, size, 0).is_none(),
                 "cache should be invalidated after release without keep_cache"
@@ -20938,7 +20938,7 @@ mod tests {
             .expect("read to fill cache");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, 14, 0).is_some(),
                 "cache should contain data before release"
@@ -20951,7 +20951,7 @@ mod tests {
             .expect("release with keep_cache");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, 14, 0).is_some(),
                 "cache should be preserved after release with keep_cache"
