@@ -1535,6 +1535,13 @@ Every byte verified. OpenZFS varied between runs; the gap still misses the
 target. The first-read phase did not flush host storage caches, and the
 comparison does not qualify degraded availability or power-loss recovery.
 
+After the parity workers landed, the same healthy 16 MiB comparison on
+release build `tidefs/tidefs@1741db363` reached median 0.573 MiB/s for
+TideFS and 7.674 MiB/s for OpenZFS RAIDZ1. Median-run p95 was 2,830 ms
+versus 395 ms. All six alternating trials returned exact bytes after clean
+reopen. The local gate still fails. This comparison does not isolate the
+parity workers or qualify degraded import.
+
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
 kept the excluded member `Present` and `Offline` in live status, refused
