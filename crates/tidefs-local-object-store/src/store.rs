@@ -7047,23 +7047,62 @@ impl LocalObjectStore {
         }
     }
 
+    fn prepublication_append_geometry(&self) -> Result<(u64, usize, bool)> {
+        let start = self.prepublication_append_start.ok_or(StoreError::InvalidOptions {
+            reason: "prepublication append bytes are missing their block offset",
+        })?;
+        let bytes = &self.prepublication_append_bytes;
+        let includes_tail = bytes.strip_suffix(&[0_u8; RECORD_HEADER_LEN])
+            .and_then(|records| u64::try_from(records.len()).ok())
+            .and_then(|len| start.checked_add(len)) == Some(self.current_offset);
+        Ok((start, bytes.len(), includes_tail))
+    }
+
+    fn record_prepublication_append(&mut self, start: u64, len: usize) {
+        self.prepublication_readback_range = Some((start, len));
+        self.prepublication_append_bytes.clear();
+        self.prepublication_append_start = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn can_delegate_complete_append(&self) -> bool {
+        self.host_io().is_some() && self.supports_raw_retirement()
+            && self.prepublication_tail_verification_deferred
+            && !self.prepublication_append_bytes.is_empty()
+            && self.prepublication_append_bytes.len() <= crate::host_foreground_io::MAX_BYTES
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_complete_append(&self) -> Result<crate::host_foreground_io::PendingWrite> {
+        self.ensure_pool_raw_mutation_allowed()?;
+        self.ensure_writable("submit prepublication append")?;
+        let (start, _, _) = self.prepublication_append_geometry()?;
+        self.options.host_foreground_io.as_ref().expect("admitted host write")
+            .begin_write(&self.current_file, start, &self.prepublication_append_bytes)
+            .map_err(|source| io_error("submit prepublication append", &self.root, source))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn complete_delegated_append(&mut self, pending: crate::host_foreground_io::PendingWrite)
+        -> Result<()>
+    {
+        pending.wait().map_err(|source| io_error("complete prepublication append", &self.root, source))?;
+        let (start, len, includes_tail) = self.prepublication_append_geometry()?;
+        self.record_prepublication_append(start, len);
+        if !includes_tail {
+            self.write_block_device_tail_terminator(self.current_offset)?;
+        }
+        self.verify_block_device_tail_terminator(self.current_offset)?;
+        self.prepublication_tail_verification_deferred = false;
+        Ok(())
+    }
+
     fn flush_prepublication_append_bytes(&mut self) -> Result<bool> {
         if self.prepublication_append_bytes.is_empty() {
             self.prepublication_append_start = None;
             return Ok(false);
         }
-        let start = self
-            .prepublication_append_start
-            .ok_or(StoreError::InvalidOptions {
-                reason: "prepublication append bytes are missing their block offset",
-            })?;
-        let readback_len = self.prepublication_append_bytes.len();
-        let includes_current_tail = self
-            .prepublication_append_bytes
-            .strip_suffix(&[0_u8; RECORD_HEADER_LEN])
-            .and_then(|records| u64::try_from(records.len()).ok())
-            .and_then(|len| start.checked_add(len))
-            == Some(self.current_offset);
+        let (start, readback_len, includes_current_tail) = self.prepublication_append_geometry()?;
         self.write_positioned(&self.prepublication_append_bytes, start)
             .map_err(|source| {
                 io_error(
@@ -7072,9 +7111,7 @@ impl LocalObjectStore {
                     source,
                 )
             })?;
-        self.prepublication_readback_range = Some((start, readback_len));
-        self.prepublication_append_bytes.clear();
-        self.prepublication_append_start = None;
+        self.record_prepublication_append(start, readback_len);
         Ok(includes_current_tail)
     }
 

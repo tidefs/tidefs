@@ -8534,6 +8534,38 @@ impl Pool {
         self.verify_strict_receipt_target_copies(expected_receipt)
     }
 
+    #[cfg(target_os = "linux")]
+    fn finish_shared_member_appends(&mut self, indices: &[usize]) -> Result<bool> {
+        if !(2..=4).contains(&indices.len()) || !indices.iter().all(|&index| {
+            matches!(&self.devices[index], Device::Single(_))
+                && self.devices[index].store().can_delegate_complete_append()
+        }) {
+            return Ok(false);
+        }
+        // Admission is complete; nothing but the owner may mutate these
+        // stores. Each request owns a different member and keeps the same
+        // Pool import fence. Join every submitted write even after an error.
+        let submitted: Vec<_> = indices.iter().map(|&index| {
+            (index, self.devices[index].store().begin_complete_append())
+        }).collect();
+        let mut first_error = None;
+        for (index, pending) in submitted {
+            let result = pending.and_then(|pending| {
+                self.devices[index].store_mut().complete_delegated_append(pending)
+            });
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            // A missing completion cannot certify an append. Don't retry a
+            // delegated write or publish anything from its staged index.
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     fn sync_prepublication_batch(&mut self, authority_indices: &[usize]) -> Result<()> {
         for &idx in authority_indices {
             if let Err(error) = self.devices[idx].sync_prepublication_batch() {
@@ -8921,9 +8953,15 @@ impl Pool {
                 shared_root = Some((bytes, receipt, encoded, birth, object));
             } else {
                 let mut tail_error = None;
-                for &idx in &authority_indices {
-                    if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
-                        tail_error.get_or_insert(error);
+                #[cfg(target_os = "linux")]
+                let joined = stage_error.is_none() && self.finish_shared_member_appends(&authority_indices)?;
+                #[cfg(not(target_os = "linux"))]
+                let joined = false;
+                if !joined {
+                    for &idx in &authority_indices {
+                        if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
+                            tail_error.get_or_insert(error);
+                        }
                     }
                 }
                 if let Some(error) = stage_error.or(tail_error) {

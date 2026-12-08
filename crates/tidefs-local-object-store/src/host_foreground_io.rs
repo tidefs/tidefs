@@ -16,11 +16,11 @@ use rustix::net::{
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
 };
 
-const VERSION: [u8; 4] = *b"TFI3";
+const VERSION: [u8; 4] = *b"TFI4";
 const HEADER: usize = 8;
 const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const INLINE_BYTES: usize = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -109,7 +109,7 @@ impl Client {
     }
 
     fn start(
-        &self, lane: Lane, file: &File, other: Option<&File>, ranges: &[(u64, usize)],
+        &self, lane: Lane, descriptors: &[std::os::fd::BorrowedFd<'_>], ranges: &[(u64, usize)],
     ) -> io::Result<UnixStream> {
         range_batch_len(ranges)?;
         let mut frame = [0; HEADER + RANGE * MAX_RANGES];
@@ -124,9 +124,7 @@ impl Client {
         // EIO at a full accept queue. A deferred worker never waits for a drain.
         let mut stream = connect_lane(&self.directory, lane, false)?;
         require_root(&stream)?;
-        let descriptors = [file.as_fd(), other.unwrap_or(file).as_fd()];
-        let descriptors = &descriptors[..if other.is_some() { 2 } else { 1 }];
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
         let mut ancillary = SendAncillaryBuffer::new(&mut space);
         if !ancillary.push(SendAncillaryMessage::ScmRights(descriptors)) {
             return Err(invalid("could not carry the positioned I/O descriptors"));
@@ -142,7 +140,7 @@ impl Client {
     pub(crate) fn begin_read(&self, file: &File, ranges: &[(u64, usize)]) -> io::Result<PendingRead> {
         let len = range_batch_len(ranges)?;
         let output = read_output()?;
-        let stream = self.start(Lane::Read, file, Some(&output), ranges)?;
+        let stream = self.start(Lane::Read, &[file.as_fd(), output.as_fd()], ranges)?;
         stream.set_nonblocking(true)?;
         Ok(PendingRead { stream, output, len, status: [0; 4], header_read: 0 })
     }
@@ -152,7 +150,7 @@ impl Client {
             return Ok(());
         }
         if out.len() <= INLINE_BYTES {
-            let mut stream = self.start(Lane::Read, file, None, &[(offset, out.len())])?;
+            let mut stream = self.start(Lane::Read, &[file.as_fd()], &[(offset, out.len())])?;
             status(&mut stream)?;
             return stream.read_exact(out);
         }
@@ -160,11 +158,19 @@ impl Client {
         for (index, chunk) in out.chunks_mut(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned read offset overflow"))?;
-            let mut stream = self.start(Lane::Read, file, Some(&output), &[(start, chunk.len())])?;
+            let mut stream = self.start(Lane::Read, &[file.as_fd(), output.as_fd()], &[(start, chunk.len())])?;
             status(&mut stream)?;
             output.read_exact_at(chunk, 0)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn begin_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
+        let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
+        input.write_all_at(bytes, 0)?;
+        let stream = self.start(Lane::Write, &[file.as_fd(), self.fence.as_fd(), input.as_fd()],
+            &[(offset, bytes.len())])?;
+        Ok(PendingWrite(stream))
     }
 
     /// `fence` is an open description with a Pool import lock held, not a
@@ -173,11 +179,20 @@ impl Client {
         for (index, chunk) in bytes.chunks(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned write offset overflow"))?;
-            let mut stream = self.start(Lane::Write, file, Some(&self.fence), &[(start, chunk.len())])?;
+            let mut stream = self.start(Lane::Write, &[file.as_fd(), self.fence.as_fd()], &[(start, chunk.len())])?;
             stream.write_all(chunk)?;
             status(&mut stream)?;
         }
         Ok(())
+    }
+}
+
+#[must_use = "a submitted member write must be joined before retiring its batch"]
+pub(crate) struct PendingWrite(UnixStream);
+
+impl PendingWrite {
+    pub(crate) fn wait(mut self) -> io::Result<()> {
+        status(&mut self.0)
     }
 }
 
@@ -233,7 +248,7 @@ fn decode_status(raw: [u8; 4]) -> io::Result<()> {
 
 fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Result<usize> {
     let mut header = [0; HEADER];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
     let rx = recvmsg(
         &*stream, &mut [IoSliceMut::new(&mut header)], &mut ancillary, RecvFlags::CMSG_CLOEXEC,
@@ -247,7 +262,7 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
     if rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
         return Err(invalid("missing or truncated positioned I/O request"));
     }
-    if !(1..=2).contains(&files.len()) {
+    if !(1..=3).contains(&files.len()) {
         return Err(invalid("incorrect positioned I/O descriptor count"));
     }
     let member = files[0].metadata()?.file_type();
@@ -286,6 +301,12 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
             bytes.resize(total, 0);
             file.read_exact_at(bytes, ranges[0].0)?;
             Ok(total)
+        }
+        (Lane::Write, [file, _fence, input]) if count == 1 => {
+            bytes.resize(total, 0);
+            input.read_exact_at(bytes, 0)?;
+            file.write_all_at(bytes, ranges[0].0)?;
+            Ok(0)
         }
         // This open description is held until the data syscall returns.
         (Lane::Write, [file, _fence]) if count == 1 => {

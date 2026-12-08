@@ -51,3 +51,14 @@ Proof.
   - simpl. auto.
   - simpl. rewrite Take, Drop. auto.
 Qed.
+
+(* The owner joins in roster order. An unsuccessful, missing, or uncertain
+   completion is not an approval to run the publication barrier. *)
+Definition all_completed (statuses : list bool) := forallb (fun done => done) statuses.
+
+Theorem publication_requires_every_member statuses :
+  all_completed statuses = true -> ~ In false statuses.
+Proof.
+  unfold all_completed. rewrite forallb_forall. intros Joined Failed.
+  specialize (Joined false Failed). discriminate.
+Qed.
