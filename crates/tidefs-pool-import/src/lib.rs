@@ -477,7 +477,14 @@ pub fn pool_import_owned(
     read_only: bool,
     encryption_key: Option<tidefs_encryption::StoreKey>,
 ) -> Result<PoolImportOwner, ImportError> {
-    pool_import_owned_inner(device_paths, lock_dir, read_only, encryption_key, false)
+    pool_import_owned_inner(
+        device_paths,
+        lock_dir,
+        read_only,
+        encryption_key,
+        false,
+        None,
+    )
 }
 
 /// Admit an ordinary filesystem mount only when the selected members are
@@ -488,7 +495,25 @@ pub fn pool_import_owned_for_filesystem_mount(
     lock_dir: &Path,
     read_only: bool,
 ) -> Result<PoolImportOwner, ImportError> {
-    pool_import_owned_inner(device_paths, lock_dir, read_only, None, true)
+    pool_import_owned_inner(device_paths, lock_dir, read_only, None, true, None)
+}
+
+/// Start a fresh writable owner without replacing even a stale import record.
+/// A caller that cannot recover a same-boot carrier must not reclaim its lock
+/// and start another carrier instead. The expected Pool comes from preflight.
+pub fn pool_import_owned_unclaimed(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+) -> Result<PoolImportOwner, ImportError> {
+    pool_import_owned_inner(
+        device_paths,
+        lock_dir,
+        false,
+        None,
+        false,
+        Some(expected_pool),
+    )
 }
 
 fn pool_import_owned_inner(
@@ -497,6 +522,7 @@ fn pool_import_owned_inner(
     read_only: bool,
     encryption_key: Option<tidefs_encryption::StoreKey>,
     filesystem_mount: bool,
+    require_unclaimed: Option<[u8; 16]>,
 ) -> Result<PoolImportOwner, ImportError> {
     let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
@@ -514,9 +540,12 @@ fn pool_import_owned_inner(
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    if let Some(expected_pool) = require_unclaimed {
+        require_pool_identity(&config, expected_pool)?;
+    }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
-    let stats = admission.admit_owned(read_only)?;
+    let stats = admission.admit_owned(read_only, require_unclaimed.is_none())?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
@@ -608,10 +637,14 @@ fn lock_import_directory(lock_dir: &Path) -> Result<File, ImportError> {
     Ok(directory)
 }
 
-fn acquire_import_lock(lock_path: &Path, pool_uuid: [u8; 16]) -> Result<(), ImportError> {
+fn acquire_import_lock(
+    lock_path: &Path,
+    pool_uuid: [u8; 16],
+    replace_stale: bool,
+) -> Result<(), ImportError> {
     let directory = lock_path.parent().expect("import lock path has a parent");
     let _admission = lock_import_directory(directory)?;
-    if stale_import_lock_pid_at(lock_path)?.is_some() {
+    if replace_stale && stale_import_lock_pid_at(lock_path)?.is_some() {
         fs::remove_file(lock_path)
             .map_err(|error| import_lock_error(lock_path, "remove stale import lock", error))?;
     }
@@ -657,7 +690,7 @@ fn with_offline_pool_authority(
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let pool_uuid = config.pool_uuid;
-    acquire_import_lock(&lock_dir.join(hex_uuid(&pool_uuid)), pool_uuid)?;
+    acquire_import_lock(&lock_dir.join(hex_uuid(&pool_uuid)), pool_uuid, true)?;
     let result = operation(pool_uuid);
     let release = release_import_lock(lock_dir, &pool_uuid);
     result.and(release)
@@ -2056,12 +2089,16 @@ impl PoolImport {
     /// Admit devices for the mounted owner without selecting or replaying
     /// filesystem state. Full import recovery remains in [`Self::import`] and
     /// [`Self::import_readonly`].
-    fn admit_owned(&mut self, read_only: bool) -> Result<PoolImportStats, ImportError> {
+    fn admit_owned(
+        &mut self,
+        read_only: bool,
+        replace_stale: bool,
+    ) -> Result<PoolImportStats, ImportError> {
         let start = Instant::now();
         self.read_only = read_only;
         self.stats.read_only = read_only;
 
-        self.acquire_import_lock()?;
+        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, replace_stale)?;
         if read_only {
             self.open_devices_readonly()?;
         } else {
@@ -2156,7 +2193,7 @@ impl PoolImport {
     /// cannot be opened exclusively, another importer has claimed this
     /// pool.
     fn acquire_import_lock(&self) -> Result<(), ImportError> {
-        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid)
+        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, true)
     }
 
     // ------------------------------------------------------------------
@@ -4845,6 +4882,42 @@ mod tests {
             label.pool_state,
             tidefs_types_pool_label_core::PoolState::Exported
         );
+    }
+
+    #[test]
+    fn unclaimed_owner_rejects_live_and_stale_import_records_without_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev_path = dir.path().join("device0");
+        write_test_label(&mut File::create(&dev_path).unwrap(), "cold_block");
+        let lock_dir = dir.path().join("locks");
+        let devices = std::slice::from_ref(&dev_path);
+        let owner = pool_import_owned(devices, &lock_dir, false, None).unwrap();
+        let uuid = owner.imported().config.pool_uuid;
+        let lock = lock_dir.join(hex_uuid(&uuid));
+        let media = fs::read(&dev_path).unwrap();
+        let dead_pid = i32::MAX as u32;
+        assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
+        for pid in [std::process::id(), dead_pid] {
+            let record = format!("{pid}\n");
+            fs::write(&lock, &record).unwrap();
+            assert!(matches!(
+                pool_import_owned_unclaimed(devices, &lock_dir, uuid),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
+            ));
+            assert_eq!(fs::read_to_string(&lock).unwrap(), record);
+            assert_eq!(fs::read(&dev_path).unwrap(), media);
+        }
+        // A reboot clears the boot-local lock without changing ACTIVE media.
+        drop(owner);
+        fs::remove_file(&lock).unwrap();
+        assert!(pool_import_owned_unclaimed(devices, &lock_dir, [0; 16]).is_err());
+        assert!(!lock.exists());
+        assert_eq!(fs::read(&dev_path).unwrap(), media);
+        pool_import_owned_unclaimed(devices, &lock_dir, uuid)
+            .unwrap()
+            .export()
+            .unwrap();
+        assert!(!lock.exists());
     }
 
     #[test]
