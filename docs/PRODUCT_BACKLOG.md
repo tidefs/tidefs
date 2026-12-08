@@ -7590,12 +7590,30 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, raw clustered filesystem voters:**
-Check the installed seed, enrollment, and voter open against a dedicated
-Linux block device containing the exact canonical append-only member.
-Keep the existing root and journal checks and test local custody and VM
-recovery. No ordinary Pool storage changes, device formatting, or claim
-of a controller fence or physical power-loss acceptance.
+Clustered filesystem seed, enrollment, and voter startup accept a
+preprovisioned canonical append-only member on a dedicated Linux block
+node. They hold a local exclusive kernel claim while checking capacity,
+sector size, both labels, and the same journal binding and applied cursor
+as for a file. They do not format a disk, change ordinary Pool import,
+or fence another host or direct device access.
+
+The installed control refused the verified member when exposed through a
+4 KiB-sector loop device. The replacement admitted the same seed through
+the block device, rejected a truncated view and a second block alias while
+a claim was held (without creating a journal), and booted three voters on
+separate raw virtio members in Linux VMs. Both an acknowledged cut and a
+lost-reply cut cold-reopened the original raw devices, recovered exactly
+one committed rename on every voter, and handed the grant back to a
+replacement writer. The regular-file mounted regression also passed.
+
+This is Linux block-path and VM recovery evidence, not independent
+physical media, physical power loss, hard-loss fencing or FPGA evidence.
+The append-only path still scans for abandoned nonzero bytes at takeover;
+no large-device recovery bound or raw provisioning CLI was established.
+
+- Tested package source: `e0ab974a2df732272152a94f9ca2da6afce65d53`.
+- Installed CLI SHA-256: `a0fba3d510f1597c0a8ed14bb387c852572eb28b06359ab7f3482a39a70a7307`.
+- Logs (acknowledged raw cut, lost raw reply, file carrier), SHA-256: `18b202e334074e1ab3be8bad6db8a513456c5f8284ec4b5ce6d9c957cacac7eb`.
 
 Clustered filesystem observations reuse a bounded TLS connection to the
 same authenticated voter. The old EOF-delimited protocol is replaced by
