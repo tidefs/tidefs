@@ -2277,6 +2277,29 @@ SHA-256:
 `3ed1f8798521d2b4b6558eb7766ddbf7b68585facecdd27e0f10f1cd11d0cc87`.
 
 
+**Batch exact mirrored reclaim.** `727f633af` commits both handoff copies
+before retiring payloads and receipts, and verifies both retirements before
+clearing either handoff. Its barriers do not certify unrelated Store
+transactions. On Linux `7.0.0-44-generic`, a five-round copy-chain workload
+using the upstream file sizes and seeded operation generator on two fresh
+1 GiB loop members took **31.86 and 30.95 s** on the control and **21.64 and
+21.04 s** with batching. The integrated build took 21.76 s. The runs checked
+36 exact source files and their surviving copy-chain tails after an owner
+kill. The smaller isolated rename and create/delete workloads showed no
+material change. This comparison did not run through the pinned xfstests
+harness or count `syncfs`; the 1.25× gate is still open.
+
+A separate integrated-build test killed the owner after the first member's
+retirement barrier and before the second member's first retirement write.
+Read-only import verified the surviving files; writable import reconciled
+both members, exported, and reopened with a new file intact. The Pool
+regression also exercises replayable prefixes of each phase with an
+unrelated Store transaction open. The [Rocq model](../proofs/local-root/MirroredRawDeletion.v)
+checks the handoff ordering given persisted prefixes; it does not prove
+Rust refinement or physical power-loss behavior.
+
+Integrated log SHA-256:
+`38f321865977cbbe0ad30d30578b2992e4f77582bea2b13f5767f8f4d4d68f28`.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
