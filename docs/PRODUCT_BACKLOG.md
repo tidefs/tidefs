@@ -8218,6 +8218,13 @@ The work moved off the first mutation; startup still scales with unused
 raw capacity. A durable, format-qualified bound and physical power-cut
 validation remain open.
 
+**Taken — release integration agent, bounded raw voter cold recovery:**
+remove the capacity-sized startup scan on the enrolled append-only member.
+Do not treat the selected allocator frontier as a bound on abandoned I/O.
+Check a durable append window before admitting writes; rotated-out windows
+must remain spent after repeated crashes. Exercise raw startup work,
+foreign-window refusal, and the mounted second cut during replay.
+
 - Tested package source: `f8de2113c5597d29c059731f3fd97e2e66dd427e`.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
