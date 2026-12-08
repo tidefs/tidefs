@@ -2603,18 +2603,22 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),
     };
-    let export_result = match (import_owner, &mounted_close_result) {
-        (Some(owner), Ok(())) => {
+    let export_result = match (import_owner, &carrier_drain_result, &mounted_close_result) {
+        (Some(owner), Ok(()), Ok(())) => {
             let current_device_paths = shared_pool_owner.borrow().current_pool_device_paths();
             owner
                 .export_with_current_device_paths(&current_device_paths)
                 .map_err(|err| format!("clean pool export failed during unmount: {err}"))
         }
-        (Some(_owner), Err(_)) => Err(
+        (Some(_), Err(_), _) => Err(
+            "Pool label export withheld because the mounted carriers did not drain cleanly"
+                .to_string(),
+        ),
+        (Some(_), Ok(()), Err(_)) => Err(
             "Pool label export withheld because the mounted filesystem did not close cleanly"
                 .to_string(),
         ),
-        (None, _) => Ok(()),
+        (None, _, _) => Ok(()),
     };
     #[cfg(feature = "cluster")]
     let (authority_loss, lease_release_result) = match cluster_lease_renewal.as_mut() {
@@ -2639,7 +2643,11 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
     let lease_release_result: Result<(), String> = Ok(());
     #[cfg(not(feature = "cluster"))]
     let authority_loss: Option<String> = None;
-    if mounted_close_result.is_ok() && export_result.is_ok() && !snapshot_export {
+    if carrier_drain_result.is_ok()
+        && mounted_close_result.is_ok()
+        && export_result.is_ok()
+        && !snapshot_export
+    {
         if let Some(ref pool_name) = config.pool_name {
             eprintln!("tidefsctl: pool exported: {pool_name}");
         }
