@@ -1989,17 +1989,28 @@ writes. This handoff is neither a performance result nor release acceptance.
 
 ### M3/M7: share the replayable block intent receipt before native writes
 
-**Taken — release integration agent:** move the existing aligned-write
-intent receipt onto a shared bounded I/O contract. Cover exact slot bounds,
-ordered stores to the two mirrors, the stability barrier, exact readback,
-and the rule that uncertainty cannot advance the acknowledged prefix.
-Switch the live local replayable ublk writer to that contract and exercise
-it through the existing cold VM cuts. Add coverage of returned backing
-errors if the current witness does not cover them. Scope: portable intent
-publication, the local member caller, and that replayable carrier fixture.
-No new profile, queue capability, native write permission, or change to
-standalone flush semantics in this increment. Native checkpoint projection
-and the matched performance test remain separate prerequisites.
+Landed in `176f90eef`. The live replayable ublk writer uses
+the shared backup store, primary store, stability barrier, and exact
+readback of both images before advancing its acknowledged prefix. No
+wire format or native write permission changed.
+
+Archived candidate `3afa10776` passed six ublk VM cuts, the
+same-member native refusal/recovery/read handoff, and both append-only
+native profiles on Linux 7.0.0-44-generic. Only unrelated POSIX changes
+landed between the tested candidate and integration. In the new case the
+primary store returned EIO after the exact backup became durable. The live
+export rejected the next write; cold ublk replay recovered the surviving
+intent, preserved the hole and snapshot, and wrote again. The failed write
+was not acknowledged; recovery of its durable copy is allowed. Outer log
+SHA-256 `0cad8ef825670b7b9ced8b423704d2f98347cfe58a39b17b3b8fb4f8cdb449ed`.
+The local-root proof suite passed with Coq 8.20.1 via the guest's Stdlib
+namespace shim (not the pinned Rocq run); log SHA-256
+`ab2b0a9baa3f0252b49ad841a43883f5ba31b207de7b6e10d8ffb570b8d123db`.
+
+Next: verify checkpoint capacity and ordered data projection under native
+writer custody before enabling writes. One intent currently writes two
+8 KiB copies per 4 KiB request before checkpointing. Sharing the receipt
+removes no standalone flush and is not evidence of OpenZFS parity.
 
 ### M5: integrate clustered vhost-user-blk on master
 
