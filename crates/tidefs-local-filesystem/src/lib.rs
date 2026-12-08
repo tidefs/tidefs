@@ -720,7 +720,7 @@ pub fn create_filesystem_dataset_in_pool_runtime(
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<tidefs_pool_runtime::DatasetRootRef> {
     let state = initial_state_for_dataset(dataset_id);
-    let signed = prepare_state_with_pool_at_transaction(
+    let signed = prepare_initial_filesystem_transaction(
         runtime.pool_mut(),
         &state,
         state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
@@ -5469,7 +5469,7 @@ impl PoolDatasetOwner {
                 }
             }
             let state = initial_state();
-            let signed = prepare_state_with_pool_at_transaction(
+            let signed = prepare_initial_filesystem_transaction(
                 store.pool_mut(),
                 &state,
                 state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),

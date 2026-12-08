@@ -68,10 +68,54 @@ ssize_t write(int fd, const void *buf, size_t count)
     return n;
 }
 
+// Raw receipt selector has two 80-byte copies at the next two sectors
+// after the Store's raw span selectors. Verify actual authority bytes
+// before reporting the test cut, and never intercept unrelated writes.
+static _Thread_local int selector_fd = -1;
+static _Thread_local off_t selector_offset;
+static _Thread_local uint64_t selector_generation;
+static _Thread_local unsigned char selector_bytes[80];
+
+ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    if (!real) _exit(33);
+    if (count == sizeof(selector_bytes) && (offset == 282624 || offset == 286720) &&
+        access("/cut-selector", F_OK) == 0 && access("/arm", F_OK) == 0) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(34);
+        if (opened.st_rdev == target.st_rdev) {
+            uint64_t birth;
+            memcpy(&selector_generation, buf, sizeof(selector_generation));
+            memcpy(&birth, (const char *)buf + 8, sizeof(birth));
+            selector_generation = le64toh(selector_generation);
+            if (!selector_generation || !le64toh(birth)) _exit(35);
+            if (access("/cut-before-selection", F_OK) == 0) {
+                mark("mixed-all-prepared-before-selector", offset, selector_generation);
+                for (;;) pause();
+            }
+            memcpy(selector_bytes, buf, sizeof(selector_bytes));
+            selector_fd = fd;
+            selector_offset = offset;
+        }
+    }
+    return real(fd, buf, count, offset);
+}
+
 int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == selector_fd) {
+        unsigned char selected[sizeof(selector_bytes)];
+        int rc = real(fd);
+        if (rc) return rc;
+        if (pread(fd, &selected, sizeof(selected), selector_offset) != sizeof(selected) ||
+            memcmp(selected, selector_bytes, sizeof(selected)) != 0) _exit(36);
+        mark("mixed-first-member-selected", selector_offset, selector_generation);
+        for (;;) pause();
+    }
     if (fd >= 0 && fd == receipt_fd) {
         int cut = access("/cut-receipt", F_OK) == 0;
         if (cut) {
