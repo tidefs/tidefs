@@ -23,6 +23,19 @@ pub(super) struct PackPin {
     queue: Weak<Pending>,
     pid: u32,
 }
+impl PackPin {
+    /// Compare against the descriptor we still hold, not a reopened name.
+    pub(super) fn same_file(&self, file: &File) -> Result<bool, Error> {
+        let own = self
+            .candidate
+            .as_ref()
+            .ok_or(Error::InvalidPack)?
+            .file
+            .metadata()?;
+        let other = file.metadata()?;
+        Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
+    }
+}
 impl Drop for PackPin {
     fn drop(&mut self) {
         if self.pid != std::process::id() {
