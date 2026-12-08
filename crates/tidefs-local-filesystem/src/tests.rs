@@ -12216,91 +12216,101 @@ fn mounted_dataset_spacebook_counters_use_mounted_dataset_id() {
 }
 
 #[test]
-fn inode_cache_governor_charges_mounted_dataset_partition() {
-    let root = temp_root("mounted-dataset-cache-governor");
-    let mounted_dataset_id = [0x73; 16];
-    let next_dataset_id = [0x74; 16];
-    let payload = b"dataset-owned cache payload";
-
+fn cold_directory_serves_lookup_without_inode_cache_admission() {
+    let root = temp_root("cold-directory-cache-bypass");
     let mut fs = LocalFileSystem::open_with_root_authentication_key(
         &root,
         options(),
         RootAuthenticationKey::demo_key(),
     )
     .expect("open fs");
-    fs.set_mounted_dataset_id(mounted_dataset_id)
-        .expect("test setup mutation must be admitted");
+    let dir = fs.create_dir("/parent", 0o755).expect("create directory");
+    let child = fs.create_file("/parent/child", 0o644).expect("create child");
+    fs.sync_all().expect("persist directory and child");
+    // Seed the exact legacy fallback objects. Canonical recovery instead
+    // loads these entries into the resident namespace.
+    let keys = fs.object_keyspace();
+    let record = &fs.filesystem.state.inodes[&dir.inode_id];
+    let inode = crate::encoding::try_encode_inode(record).unwrap();
+    let directory = crate::encoding::encode_directory(
+        record,
+        &fs.filesystem.state.directories[&dir.inode_id],
+    );
+    let mut store = fs.store.pool_mut().primary_store_mut();
+    store.put(keys.inode(dir.inode_id), &inode).unwrap();
+    store.put(keys.directory(dir.inode_id), &directory).unwrap();
+    Arc::make_mut(&mut fs.filesystem.state.inodes).remove(&dir.inode_id);
+    Arc::make_mut(&mut fs.filesystem.state.directories).remove(&dir.inode_id);
     let governor = tidefs_cache_core::Governor::new(tidefs_cache_core::GovernorConfig {
-        total_budget_bytes: 16 * 1024,
-        data_cache_fraction: 0.5,
+        total_budget_bytes: 4096,
+        data_cache_fraction: 1.0,
         meta_cache_fraction: 0.0,
         dirty_bytes_fraction: 0.0,
-        inode_state_fraction: 0.5,
+        inode_state_fraction: 0.0,
         cluster_queues_fraction: 0.0,
         misc_fraction: 0.0,
         auto_tune: false,
     })
     .expect("governor config");
-    fs.set_cache_governor(governor.clone())
-        .expect("test setup mutation must be admitted");
+    fs.set_cache_governor(governor.clone()).unwrap();
+    for _ in 0..2 {
+        let entry = fs
+            .dir_entry_by_inode(dir.inode_id, b"child", "/parent")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.inode_id, child.inode_id);
+        assert!(fs.dir_entry_by_inode(dir.inode_id, b"absent", "/parent").unwrap().is_none());
+        assert_eq!(governor.category_used(tidefs_cache_core::BudgetCategory::InodeState), 0);
+    }
+    drop(fs);
+    cleanup(&root);
+}
 
-    fs.create_file("/cache-owned.bin", 0o644)
-        .expect("create file");
-    fs.write_file("/cache-owned.bin", 0, payload)
-        .expect("write file");
-    fs.sync_all().expect("commit file through Pool authority");
-    assert_eq!(
-        fs.read_file("/cache-owned.bin").expect("read file"),
-        payload.to_vec()
-    );
-    fs.stat_path("/cache-owned.bin").expect("stat file");
-
-    let mounted_partition = tidefs_cache_core::BudgetPartitionKey::from_bytes(mounted_dataset_id);
-    let root_partition = tidefs_cache_core::BudgetPartitionKey::from_bytes(ROOT_DATASET_ID);
-    assert_eq!(
-        governor.partition_used(
-            mounted_partition,
-            tidefs_cache_core::BudgetCategory::DataCache
-        ),
-        0,
-        "Pool content reads must not recreate the removed whole-file cache"
-    );
-    assert!(
-        governor.partition_used(
-            mounted_partition,
-            tidefs_cache_core::BudgetCategory::InodeState
-        ) > 0,
-        "inode cache state must be charged to the mounted dataset partition"
-    );
-    assert_eq!(
-        governor.partition_used(root_partition, tidefs_cache_core::BudgetCategory::DataCache),
-        0
-    );
-    assert_eq!(
-        governor.partition_used(
-            root_partition,
-            tidefs_cache_core::BudgetCategory::InodeState
-        ),
-        0
-    );
-
-    fs.set_mounted_dataset_id(next_dataset_id)
-        .expect("test setup mutation must be admitted");
-    assert_eq!(
-        governor.partition_used(
-            mounted_partition,
-            tidefs_cache_core::BudgetCategory::DataCache
-        ),
-        0
-    );
-    assert_eq!(
-        governor.partition_used(
-            mounted_partition,
-            tidefs_cache_core::BudgetCategory::InodeState
-        ),
-        0
-    );
-
+#[test]
+fn mounted_inode_cache_releases_child_partition_on_detach() {
+    let root = temp_root("mounted-dataset-cache-governor");
+    let mounted_dataset_id = [0x73; 16];
+    let payload = b"dataset-owned cache payload";
+    let mut fs = LocalFileSystem::open_with_root_authentication_key(
+        &root,
+        options(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .expect("open fs");
+    fs.stop_background_scheduler();
+    fs.create_filesystem_dataset(
+        "child",
+        DatasetId::from_bytes(mounted_dataset_id),
+        Vec::new(),
+        DatasetFlags::default_create(),
+        SyncGuarantee::Local,
+    )
+    .expect("create child dataset");
+    let primary = SharedPoolDatasetOwner::new(fs);
+    let (governor, root_partition) = primary.read_cache_budget();
+    primary.borrow().stat_path("/").expect("warm root ARC");
+    let category = tidefs_cache_core::BudgetCategory::InodeState;
+    let root_charge = governor.partition_used(root_partition, category);
+    assert!(root_charge > 0);
+    let child = primary.attach_filesystem("child", false).expect("attach child");
+    {
+        let mut selected = child.borrow_mut();
+        selected.stop_background_scheduler();
+        selected.create_file("/file", 0o644).unwrap();
+        selected.write_file("/file", 0, payload).unwrap();
+        selected.sync_all().unwrap();
+        assert_eq!(selected.read_file("/file").unwrap(), payload);
+        selected.stat_path("/file").unwrap();
+    }
+    let child_partition = tidefs_cache_core::BudgetPartitionKey::from_bytes(mounted_dataset_id);
+    assert!(governor.partition_used(child_partition, category) > 0);
+    assert_eq!(governor.partition_used(root_partition, category), root_charge);
+    assert_eq!(governor.category_used(tidefs_cache_core::BudgetCategory::DataCache), 0);
+    primary.detach_filesystem(child).expect("detach child");
+    assert_eq!(governor.partition_used(child_partition, category), 0);
+    assert_eq!(governor.partition_used(root_partition, category), root_charge);
+    drop(primary);
+    assert_eq!(governor.category_used(category), 0);
     cleanup(&root);
 }
 
