@@ -390,6 +390,12 @@ The baseline `59dcfc92b` waited. Owner-selected reads remain exclusive.
 The raw generation cannot advance until the last detached pin leaves.
 No append, on-disk format, or clustered authority change.
 
+**Taken — sparse new-file preparation (snajpagent):** move preparation of
+an already buffered, bounded sparse new file with one nonzero-offset write
+off the Pool owner. A disjoint mount should sync while that encoder is
+held. Verify the leading hole and exact bytes after reopen. Preserve the
+same two credits, layout, placement, and ordered publication.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
