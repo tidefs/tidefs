@@ -211,16 +211,28 @@ fn gateway_outage_and_repair_on_one_open_device() {
 #[test]
 #[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
 fn stalled_range_prefers_member_on_subsequent_direct_reads() {
-    read_with_held_s3_reply(false);
+    read_with_s3_reply(MirrorReadTrial::HoldRange);
 }
 
 #[test]
 #[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
 fn held_full_mirror_readback_delays_local_pack_install_not_member_reads() {
-    read_with_held_s3_reply(true);
+    read_with_s3_reply(MirrorReadTrial::Full { hold: true });
 }
 
-fn read_with_held_s3_reply(hold_last_full_get: bool) {
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn full_mirror_readback_without_a_hold() {
+    read_with_s3_reply(MirrorReadTrial::Full { hold: false });
+}
+
+#[derive(Clone, Copy)]
+enum MirrorReadTrial {
+    HoldRange,
+    Full { hold: bool },
+}
+
+fn read_with_s3_reply(trial: MirrorReadTrial) {
     use std::{
         io::{BufRead, BufReader},
         sync::{
@@ -346,9 +358,13 @@ fn read_with_held_s3_reply(hold_last_full_get: bool) {
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
                     socket.write_all(&bytes[lo..=hi]).unwrap();
                 } else {
-                    if hold_last_full_get && objects.len() == 2 {
-                        held.send(()).unwrap();
-                        released.recv_timeout(Duration::from_secs(8)).unwrap();
+                    if let MirrorReadTrial::Full { hold } = trial {
+                        if objects.len() == 2 {
+                            held.send(()).unwrap();
+                            if hold {
+                                released.recv_timeout(Duration::from_secs(8)).unwrap();
+                            }
+                        }
                     }
                     write!(
                         socket,
@@ -398,7 +414,7 @@ fn read_with_held_s3_reply(hold_last_full_get: bool) {
         .custom_flags(libc::O_DIRECT)
         .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
         .unwrap();
-    if hold_last_full_get {
+    if matches!(trial, MirrorReadTrial::Full { .. }) {
         holding.recv_timeout(Duration::from_secs(8)).unwrap();
     }
     let until = Instant::now() + Duration::from_secs(10);
@@ -431,7 +447,7 @@ fn read_with_held_s3_reply(hold_last_full_get: bool) {
         });
         assert_eq!(all.0, expected);
     };
-    if hold_last_full_get {
+    if let MirrorReadTrial::Full { hold } = trial {
         use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
         let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
         for path in &packs {
@@ -446,14 +462,16 @@ fn read_with_held_s3_reply(hold_last_full_get: bool) {
             read_all();
         }
         let during = start.elapsed();
-        assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)));
         assert_eq!(ranges.load(Ordering::SeqCst), 0);
-        release.send(()).unwrap();
-        eprintln!("three exact direct reads while full mirror GET held: {during:?}");
+        if hold {
+            assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)));
+            release.send(()).unwrap();
+        }
+        eprintln!("three exact direct reads at the final full mirror GET (held={hold}): {during:?}");
     }
     // The same descriptor now opens a pack, proving the map became usable.
     wait_for_pack_read(&packs[0], &mut read_all);
-    if hold_last_full_get {
+    if matches!(trial, MirrorReadTrial::Full { .. }) {
         assert_eq!(ranges.load(Ordering::SeqCst), 0);
     } else {
         #[repr(align(4096))]
@@ -493,7 +511,7 @@ fn read_with_held_s3_reply(hold_last_full_get: bool) {
     end.send(()).unwrap();
     proxy.join().unwrap();
     let text = fs::read_to_string(log).unwrap();
-    if hold_last_full_get {
+    if matches!(trial, MirrorReadTrial::Full { .. }) {
         assert!(text.contains("s3_frame_reads=0 s3_read_fallbacks=0"), "{text}");
         assert!(
             text.contains("remote_verified_bytes=24576 remote_failures=0"),

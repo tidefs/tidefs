@@ -14,11 +14,6 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
-**Taken — adaptive storage, first ublk read during mirror install:**
-alternate a held full verification GET with a no-hold control on the same
-canonical ublk workload. Retain the first read error and owner log if either
-arm fails. No changes to the runtime or range-fallback policy.
-
 **Optional S3 mirror and local pack installation.** On isolated Linux
 ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full
 verification GET after both local pack files existed. In three runs, each
@@ -30,6 +25,12 @@ hold; its cause is unknown and the final runs did not reproduce it. The
 separate stalled-range control passed all three final runs. The test
 shows that full remote readback delays local pack use; it does not qualify
 foreground latency or guarantee progress during an outage.
+
+A follow-up alternated six matched pairs with and without holding the
+second full GET. All 12 runs passed exact direct reads and fresh reopen;
+the stalled-range control also passed. The earlier `EIO` did not recur
+in either arm, so this does not establish its cause or rule out an
+intermittent failure. No runtime behavior changed.
 
 The infallible scheduler adapter now charges the difference between
 cumulative progress counters instead of charging the entire checkpoint on
