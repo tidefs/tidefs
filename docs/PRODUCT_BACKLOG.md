@@ -283,8 +283,8 @@ fix does not extend the eligible read range or the FUSE session boundary.
    the request selects its range and verifies its receipts without waiting
    for a typed file writer's member barrier on the primary or a sibling
    dataset. The Pool retains up to two views on distinct attached datasets.
-   Same-session dispatch, concurrent raw pins, and transformed or redundant
-   members are still open.
+   Two detached reads can pin the same raw generation concurrently.
+   Same-session dispatch and transformed or redundant members are still open.
 2. **Dataset/range execution and progress.** Admit independent staged writes
    without the Pool owner held through member I/O. Preserve overlapping
    conflicts, ordered durability and exact reopen. Reserve service for small
@@ -380,14 +380,15 @@ returned exact bytes from two attached datasets, sequentially, while the
 primary writer's member barrier was held. On `52e4b4c07` the second reader
 waited. A rewrite withdrew only its own view: the original handle waited
 and returned replacement bytes, and the other child still overlapped. There
-is at most one view per dataset; the single active raw read pin and global
-withdrawal on reclaim and other unscoped mutations are unchanged.
+is at most one view per dataset. Reclaim and other unscoped mutations
+still withdraw both views.
 
-**Taken — two detached raw read pins on local FUSE (snajpagent):** let a
-second admitted child read return exact bytes while the first child's member
-read and the primary writer's member barrier are both held. Keep normal
-owner-selected reads exclusive and require the last detached pin to leave
-before checkpoint/reuse. No append, format, or clustered authority change.
+**Concurrent detached raw reads:** in the [two-gate Linux FUSE regression](../validation/local-read-progress/README.md),
+the second child returned its exact 1 MiB range while the first child's
+payload read and the primary writer's member sync were both paused.
+The baseline `59dcfc92b` waited. Owner-selected reads remain exclusive.
+The raw generation cannot advance until the last detached pin leaves.
+No append, on-disk format, or clustered authority change.
 
 ### Local filesystem: repeat the source-tree gate
 
