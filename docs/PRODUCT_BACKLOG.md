@@ -2742,6 +2742,11 @@ without retention. The model checks that a zero allowance leaves the
 authoritative result unchanged. This removes cache work on bypass; it
 does not quantify a latency improvement.
 
+**Taken — Pool cache delivery, strict replicated payload verification:**
+remove a repeat digest of the same owned bytes after the strict replica
+reader has authenticated them. Keep length, every target, and both
+receipt observations. No changes to placement, recovery, or retention.
+
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
 to wait on the installed control. A candidate released the Pool owner
