@@ -43,7 +43,8 @@ unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
 insert range. Its scratch device is a FUSE mount label, not a block device
 on which the pinned `_init_flakey` can drop writes, and it cannot satisfy
 `_require_local_device $SCRATCH_DEV`. The pinned `_scratch_mkfs_sized` has
-no branch for `fuse` or `tidefs`. The `godown -f` shutdown probe returns
+no branch for `fuse` or `tidefs`. The pinned `_require_logstate` helper
+also does not admit either type. The `godown -f` shutdown probe returns
 `EOPNOTSUPP` on both tested FUSE profiles. Native K7 intentionally does not
 register `super_operations.shutdown` until it can quiesce the engine and
 refuse new work; this is a source-level gap, not a mounted K7 result. These columns do
@@ -51,7 +52,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **42 rows to observation models** and leaves **1,848 unmapped**.
+The TSV maps **48 rows to observation models** and leaves **1,842 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -279,6 +280,44 @@ receive opcode 50 or recover the unsynced names.
 The full `048` batch, pinned shutdown, FIEMAP, filesystem checker, power
 cut, and native K7 remain unverified. See the [FUSE capability matrix](../../docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md#3-opcode-coverage-matrix)
 for the mount-wide sync qualification requirement.
+
+## Metadata and ACL recovery: generic/050 through generic/055
+
+`MetadataRecovery.v` distinguishes read-only presentation from writable
+backing media for the journaled, non-quota case of `050`. It proves that
+a protected member requiring replay must refuse a replaying mount, an
+explicit skip exposes an unreplayed read-only view, and writable media
+allow replay behind a read-only mount. TideFS `--read-only` skips writable
+journal recovery. It does not expose the separate replay-then-read-only
+mode from the pinned test. The model does not cover the no-journal and
+XFS quota variants.
+
+The extracted checks cover the observable namespace and ACLs for `051`
+through `055`: recovered cleanup leaves no entries, `00` through `99`
+appear exactly, all eight ACLs match the pinned owner/group/mask/other and
+named-user/group entries, and a complete recursive listing is preserved.
+The ACL checker rejects two matching but wrong images; the listing
+checker does not accept an incomplete scan. The model does not describe
+journal sectors, repair algorithms, XFS log parameters, or quota replay.
+
+On the `acb808a` build, strict and writeback FUSE both recovered the same
+100 empty files with their inode IDs intact after owner loss, for batched
+and per-create file `fsync` schedules with a directory `fsync`. Both also
+recovered all eight mounted ACLs after file and directory `fsync` and owner
+loss. The ACLs were unchanged after live `pool scrub`, which scanned no
+data blocks on these empty files and did not repair anything. A bounded
+pinned-`fsstress` companion used 500 operations per worker (four workers)
+and recovered the complete 96-entry tree after explicit barriers. After
+removing the tree, another reopen found an empty root. The read-only
+companion mounted a write-protected loop member with `--read-only`: it
+returned `EROFS` on creation, exposed only the acknowledged file, and
+left the member byte-for-byte unchanged through export. The writable
+reopen accepted another file.
+
+These are owner-loss companions, not passes of `050`–`055`. They do not
+qualify the forced shutdown, pinned log-state/repair checks, replay with
+read-only presentation, power loss, or native K7.
+
 
 ## Extended attributes: generic/020 and generic/486
 

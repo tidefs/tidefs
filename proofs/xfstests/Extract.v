@@ -57,3 +57,6 @@ Extraction "crash_ranges.ml" CrashRanges.no_foreign_bytes CrashRanges.range_imag
 Require SyncRecovery.
 Extraction "sync_recovery.ml" SyncRecovery.optional_extent SyncRecovery.required_extent
   SyncRecovery.pattern_bytes SyncRecovery.volume_receipt.
+Require MetadataRecovery.
+Extraction "metadata_recovery.ml" MetadataRecovery.accept_hundred MetadataRecovery.accept_acls
+  MetadataRecovery.accept_listing MetadataRecovery.accept_empty_cleanup.

@@ -55,6 +55,12 @@ MODELS = {
     "generic/047": "SyncRecovery.v",
     "generic/048": "SyncRecovery.v",
     "generic/049": "SyncRecovery.v",
+    "generic/050": "MetadataRecovery.v",
+    "generic/051": "MetadataRecovery.v",
+    "generic/052": "MetadataRecovery.v",
+    "generic/053": "MetadataRecovery.v",
+    "generic/054": "MetadataRecovery.v",
+    "generic/055": "MetadataRecovery.v",
     "generic/486": "Xattr.v",
 }
 
@@ -115,6 +121,9 @@ def prerequisite_gaps(text, fstype):
         gaps.append("scratch-shutdown")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):
         gaps.append("sized-scratch")
+    if fstype in {"fuse", "tidefs"} and re.search(r"^_require_logstate[ \t]*$", text, re.M):
+        # The pinned common/log helper only admits XFS, ext4 and F2FS.
+        gaps.append("scratch-logstate")
     return ",".join(gaps) or "-"
 
 

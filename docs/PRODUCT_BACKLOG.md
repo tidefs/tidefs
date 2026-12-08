@@ -1637,6 +1637,15 @@ survived owner loss. Linux `7.0.0-44-generic` still returned zero without
 forwarding the barrier; this fallback is not a durable `syncfs` carrier.
 The full pinned `048` workload, forced shutdown, and native K7 stay open.
 
+The [metadata and ACL recovery models](../proofs/xfstests/README.md#metadata-and-acl-recovery-generic050-through-generic055)
+add `generic/050`–`055`. Strict and writeback FUSE at `acb808a` preserved
+the exact 100-file manifests, all eight ACLs, and the recursive metadata
+tree after acknowledged barriers and owner loss. Both profiles also
+returned `EROFS` on a protected member without changing its bytes.
+This covers explicit no-replay read-only import, not replay into a
+read-only mount. The pinned shutdown, log inspection, repair, and native
+K7 checks remain open.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
