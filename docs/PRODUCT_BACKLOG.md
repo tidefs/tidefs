@@ -2151,6 +2151,25 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+`2a2964149` lets the raw member repack a small retained inventory after it
+has selected an untouched append window. It stages the copies and inventory
+in predecessor-free space, preserves held addresses, and only selects an
+empty successor with strictly more space. The focused real-member regression
+in `6d030221b` reopens the packed guards and verifies a new durable write.
+
+The matched 256 MiB mounted fill and refill each accepted 255,852,544 bytes
+on the integrated `5706beaa` build (CLI SHA-256
+`75e4b75a07dbafe3251066aae2e608dee26a5f55bb86829470d01effdae5b1cf`). Free
+space returned to 259,387,392 of the initial 259,510,272 bytes within five
+seconds (99.95%); the two exports and cold byte-for-byte readback passed.
+The exact packing implementation also passed 512 MiB of paced turnover on
+a 64 MiB image, followed by a whole-QEMU-guest cut and exact recovery of the
+last synced file, guard and snapshot. Nine focused store tests, the mounted
+orphan test, and three ordinary named ublk recovery cases passed. Rocq checked
+staging isolation and the selected-window invariant; the tests check actual
+I/O. The 1% singleton refill check passes, not upstream `generic/015`, the
+mixed FUSE/ublk stress workload below, or the OpenZFS performance baseline.
+
 The unmerged shared file/named checkpoint candidate `8a8bf18f6` exposed a
 second geometry failure on a 16 MiB raw member. Sustained writes through
 one mounted FUSE file and one named ublk attachment stopped after 632
