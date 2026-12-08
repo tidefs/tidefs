@@ -7730,6 +7730,36 @@ impl LocalObjectStore {
             && self.can_reuse_dependency_barrier(self.next_sequence)
     }
 
+    /// One exact, bounded append range. This path does not relocate the
+    /// stop header through a span seal or perform earlier selector repairs.
+    pub(crate) fn can_share_raw_checkpoint_prefix(&self, encoded_upper_bound: u64) -> bool {
+        self.can_batch_raw_checkpoint_prepare()
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair())
+            && self.pool_member_append_capacity().is_some_and(|(_, free)| encoded_upper_bound <= free)
+            && self.current_offset.checked_add(encoded_upper_bound).is_some_and(|end| {
+                !self.raw_span.is_some_and(|span| span.strict_barrier_has_work(end))
+            })
+    }
+
+    /// Read and authenticate the installed batch, then prove it covers the
+    /// same contiguous births observed by the staging writer. The readback
+    /// range must exist: individually valid records do not fill a prefix gap.
+    pub(crate) fn verify_raw_checkpoint_prefix(&mut self, first: u64, end: u64) -> Result<()> {
+        self.load_prepublication_batch_readback()?;
+        let count = u64::try_from(self.prepublication_readback_records.len()).ok();
+        if count == Some(0) || end.checked_sub(first) != count
+            || self.raw_member_next_record() != Some(end)
+            || self.prepublication_readback_records.iter().enumerate().any(|(i, checked)| {
+                first.checked_add(i as u64) != Some(checked.location.sequence)
+            })
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical checkpoint prepare did not verify its exact record prefix",
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn sync_raw_checkpoint_prepare(&mut self) -> Result<()> {
         let prepared_tail = self.current_offset;
         self.sync_prepublication_batch()?;
