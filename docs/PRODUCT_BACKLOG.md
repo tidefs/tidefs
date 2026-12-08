@@ -1814,6 +1814,12 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, split immutable allocation reads:** measure
+one named ublk read through an overwrite that splits a prior allocation.
+Keep one additional bounded, fully verified allocation within that read
+only. Verify both old slices, the overwrite, and the original corruption
+refusal. No receipt format, extent publication, or cross-request reuse.
+
 The local replayable ublk candidate reused the decoded primary descriptor
 only when a freshly read backup was byte-identical in the same slot and
 the same read. It retained both reads and the existing catalog, map, and
