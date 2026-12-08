@@ -1087,11 +1087,6 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — trim owner-turnover diagnostic (snajpagent):** test ordinary
-single-file-member FUSE import against a second process retaining an exact
-member descriptor. Compare the PID record with an explicitly retained fence.
-No format, block-carrier, or production import changes.
-
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
@@ -1173,6 +1168,23 @@ This tested interval exclusion in that layout, not a trim request. It did
 not establish that every layout has room to checkpoint around a reservation
 or that an outstanding discard cannot survive writer handoff. The
 prototype remains unmerged.
+
+On the same disposable file-backed carrier, the ordinary PID-based import
+admitted a new writable FUSE owner after the original owner died, even
+though a test helper retained an exclusive advisory lock and a writable
+member descriptor. The helper did not issue any I/O in that run. The
+import-directory lock serializes changes to PID records; it does not
+fence I/O against the backing member.
+
+A second run added a test-only mount wrapper that checked the same member
+lock before calling TideFS. It refused takeover until the helper punched
+and synced the exact reserved 24 KiB range. The backing ext4 file released
+48 allocated 512-byte blocks, and the range read back as zero. After the
+helper exited, writable mount and a new file sync succeeded. Both runs
+verified the live file, guard, and retained snapshot after cold reopen.
+The wrapper and helper are not part of the product. This checks a local
+file backend with a cooperating opener, not block discard, cancellation,
+or fencing of an already-issued request across process or host failure.
 
 On the exact default package at `tidefs/tidefs@8568c8f2` on Linux
 `7.0.0-44-generic`, a separate shutdown check did not reproduce the
