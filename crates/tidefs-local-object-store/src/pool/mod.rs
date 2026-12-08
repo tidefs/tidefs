@@ -3805,6 +3805,26 @@ fn select_highest_complete_pool_topology(
     Ok(Some((configs, selected)))
 }
 
+/// An authenticated canonical retirement scan, tied to the Pool that supplied it.
+pub struct RawNamedRetirement<'pool> {
+    pool: &'pool mut Pool,
+    canonical: crate::store::RawPoolCheckpointProjection,
+}
+
+impl RawNamedRetirement<'_> {
+    /// A complete semantic scan may nominate immutable keys. File queue
+    /// acknowledgements are returned independently of named retirement.
+    pub fn select(
+        self,
+        named: &BTreeSet<ObjectKey>,
+        latest: Option<ObjectKey>,
+        files: &[ObjectKey],
+        permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
+    }
+}
+
 impl Pool {
     // ------------------------------------------------------------------
     // Lifecycle
@@ -14522,66 +14542,17 @@ impl Pool {
         &mut self,
         latest: Option<ObjectKey>,
         unreachable_immutable: &[ObjectKey],
-        mut permits_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+        permits_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
         if !self.has_raw_online_checkpoint_work() {
             return Ok((0, Vec::new()));
         }
         if self.has_single_raw_checkpoint_inventory() {
-            let root = Self::canonical_root_key();
-            if let Some(projection) = self.plan_raw_pool_checkpoint_projection(root)? {
-                let mut retained_latest = vec![projection];
-                if let Some(key) = latest.filter(|&key| key != root) {
-                    retained_latest.extend(self.plan_raw_pool_checkpoint_projection(key)?);
-                }
-                let mut candidates: Vec<_> = unreachable_immutable.iter().copied()
-                    .filter(|&key| key != root && Some(key) != latest
-                        && !crate::is_pool_placement_scan_internal_key(key)
-                        && !crate::store::is_pool_pending_deletion_key(key)
-                        && !self.pending_deletions.values().any(|d| d.receipt.object_key == key))
-                    .map(|key| (key, placement_receipt_object_key(key)))
-                    .collect();
-                candidates.sort_unstable();
-                candidates.dedup();
-                if !self.devices[0].store_mut().begin_raw_online_checkpoint() {
-                    return Ok((0, Vec::new()));
-                }
-                let Some(mut plan) = self.devices[0].store().plan_raw_checkpoint(
-                    &[], true, &retained_latest, &candidates,
-                )? else {
-                    return Ok((0, Vec::new()));
-                };
-                let mut verified = Vec::new();
-                for &key in plan.omitted_keys() {
-                    // The durable queue can be ahead of its acknowledgement
-                    // after reopen. Certify full absence or the exact pair.
-                    let receipt = placement_receipt_object_key(key);
-                    let store = self.devices[0].store();
-                    if (store.location_of(key).is_none() && store.location_of(receipt).is_none())
-                        || self
-                            .check_raw_pool_checkpoint_projection(key, |bytes| {
-                                permits_payload(key, bytes)
-                            })?
-                            .is_some()
-                    {
-                        verified.push((key, receipt));
-                    }
-                }
-                if verified.len() != plan.omitted_keys().len() {
-                    // A tentative omission was not authorized. Keep it and
-                    // replan using only the verified subset, under this same
-                    // exclusive Pool borrow. The store can only remove keys
-                    // from that list, never add a new omission.
-                    let Some(retry) = self.devices[0].store().plan_raw_checkpoint(
-                        &[], true, &retained_latest, &verified,
-                    )? else {
-                        return Ok((0, Vec::new()));
-                    };
-                    plan = retry;
-                }
-                let mut retired = Vec::new();
-                let (bytes, _) = self.devices[0].store_mut().install_raw_checkpoint(plan, &mut retired)?;
-                return Ok((bytes, retired));
+            let canonical = self.plan_raw_pool_checkpoint_projection(Self::canonical_root_key())?;
+            if canonical.is_some() {
+                return self.select_raw_checkpoint_retirement(
+                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload,
+                );
             }
         }
         for device in &mut self.devices {
@@ -14592,6 +14563,159 @@ impl Pool {
             }
         }
         Ok((0, Vec::new()))
+    }
+
+    /// Scan only receipt-selected canonical roots, never a prepared append.
+    /// The returned exclusive borrow keeps the scan and projection on one Pool.
+    pub fn begin_raw_named_retirement<E: From<StoreError>>(
+        &mut self,
+        limit: usize,
+        current_digest: [u8; 32],
+        mut visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
+        if !self.has_single_raw_checkpoint_inventory() || !self.has_raw_online_checkpoint_work() {
+            return Ok(None);
+        }
+        let Some(projection) = self.check_raw_pool_checkpoint_projection(
+            Self::canonical_root_key(), |bytes| digest32(bytes) == current_digest,
+        )? else {
+            return Ok(None);
+        };
+        let store = self.devices[0].store();
+        let payloads = store.version_locations_of(projection.root);
+        if payloads.len() > limit || store.version_locations_of(projection.receipt).len() > limit {
+            return Ok(None);
+        }
+        // A durable but unselected prepare can lie between two activated
+        // receipts. Only the authenticated selection chain may nominate a
+        // former root for retirement, not the physical history order.
+        let receipts = store.receipt_evidence_locations(projection.receipt)?;
+        let current = store.location_of(projection.receipt);
+        let mut previous = 0;
+        for copy in receipts {
+            if Some(copy) == current {
+                break;
+            }
+            let raw = store.get_at_location(copy)?;
+            let Some(receipt) = PlacementReceipt::decode(&raw) else {
+                return Ok(None);
+            };
+            let [target] = receipt.targets.as_slice() else {
+                return Ok(None);
+            };
+            if receipt.object_key != projection.root
+                || receipt.policy != self.properties.redundancy_policy
+                || receipt.epoch != projection.epoch
+                || !(previous < receipt.generation && receipt.generation < projection.generation)
+                || self.resolve_receipt_target(target) != Some(0)
+                || target.stored_digest != receipt.payload_digest
+            {
+                return Ok(None);
+            }
+            validate_strict_receipt_structure(&receipt)?;
+            self.ensure_receipt_replay_authority(&receipt)?;
+            let before = payloads.partition_point(|record| record.sequence < copy.sequence);
+            let Some(payload) = before.checked_sub(1).map(|i| payloads[i]) else {
+                return Ok(None);
+            };
+            let bytes = store.get_at_location(payload)?;
+            if bytes.len() as u64 != receipt.payload_len || digest32(&bytes) != receipt.payload_digest {
+                return Ok(None);
+            }
+            visit(self, &bytes)?;
+            previous = receipt.generation;
+        }
+        Ok(Some(RawNamedRetirement { pool: self, canonical: projection }))
+    }
+
+    /// Allow file-only progress without consuming canonical nomination history.
+    pub fn checkpoint_raw_preserving_named_history(
+        &mut self,
+        expected_canonical_digest: [u8; 32],
+        latest: Option<ObjectKey>,
+        files: &[ObjectKey],
+        permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        if !self.has_single_raw_checkpoint_inventory() {
+            return self.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload);
+        }
+        if self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
+            digest32(bytes) == expected_canonical_digest
+        })?.is_none() {
+            return Ok((0, Vec::new()));
+        }
+        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload)
+    }
+
+    fn select_raw_checkpoint_retirement(
+        &mut self,
+        canonical: Option<crate::store::RawPoolCheckpointProjection>,
+        named: &BTreeSet<ObjectKey>,
+        latest: Option<ObjectKey>,
+        files: &[ObjectKey],
+        mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        if !self.devices[0].store_mut().begin_raw_online_checkpoint() {
+            return Ok((0, Vec::new()));
+        }
+        let root = Self::canonical_root_key();
+        let mut auxiliary = Vec::new();
+        if let Some(key) = latest.filter(|&key| key != root) {
+            auxiliary.extend(self.plan_raw_pool_checkpoint_projection(key)?);
+        }
+        let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
+            .filter(|&key| key != root && Some(key) != latest
+                && !crate::is_pool_placement_scan_internal_key(key)
+                && !crate::store::is_pool_pending_deletion_key(key)
+                && !self.pending_deletions.values().any(|d| d.receipt.object_key == key))
+            .collect::<BTreeSet<_>>()
+            .into_iter().map(|key| (key, placement_receipt_object_key(key))).collect();
+        let auxiliary_len = auxiliary.len();
+        let mut authorities = auxiliary;
+        authorities.extend(canonical);
+        let mut verified = Vec::new();
+        if let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &candidates)? {
+            for &key in plan.omitted_keys() {
+                let receipt = placement_receipt_object_key(key);
+                let store = self.devices[0].store();
+                // The queue may already be ahead of its acknowledgement.
+                if (store.location_of(key).is_none() && store.location_of(receipt).is_none())
+                    || self.check_raw_pool_checkpoint_projection(key, |bytes| {
+                        !files.contains(&key) || permits_file_payload(key, bytes)
+                    })?.is_some()
+                {
+                    verified.push((key, receipt));
+                }
+            }
+            if verified.len() == plan.omitted_keys().len()
+                && named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok())
+            {
+                return self.install_raw_retirement(plan, files);
+            }
+        } else if named.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        // If a named batch is incomplete, it cannot spend its nomination
+        // history. A separately verified file pair can still advance.
+        if !named.is_empty() {
+            authorities.truncate(auxiliary_len);
+            verified.retain(|(key, _)| !named.contains(key));
+        }
+        let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified)? else {
+            return Ok((0, Vec::new()));
+        };
+        self.install_raw_retirement(plan, files)
+    }
+
+    fn install_raw_retirement(
+        &mut self,
+        plan: crate::store::RawCheckpointPlan,
+        files: &[ObjectKey],
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        let mut retired = Vec::new();
+        let (bytes, _) = self.devices[0].store_mut().install_raw_checkpoint(plan, &mut retired)?;
+        retired.retain(|key| files.contains(key));
+        Ok((bytes, retired))
     }
 
     fn plan_raw_pool_checkpoint_projection(

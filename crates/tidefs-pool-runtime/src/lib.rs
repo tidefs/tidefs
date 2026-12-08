@@ -34,6 +34,7 @@ use tidefs_local_object_store::{
 
 mod replicated_volume;
 mod volume_ranges;
+mod volume_retirement;
 mod volume_snapshot_scrub;
 pub use volume_snapshot_scrub::{VolumeSnapshotScrub, VolumeSnapshotScrubReport};
 pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
@@ -2336,6 +2337,18 @@ impl PoolRuntime {
             .iter()
             .map(|cursor| cursor.candidate_count.saturating_sub(cursor.next_index))
             .sum()
+    }
+
+    /// Nominate obsolete named-volume objects from verified superseded Pool
+    /// roots and select the existing raw inventory under this same owner.
+    /// A complete scan is required before spending its nomination history.
+    pub fn checkpoint_mounted_raw_retirement(
+        &mut self,
+        latest: Option<ObjectKey>,
+        files: &[ObjectKey],
+        permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        volume_retirement::checkpoint(self, latest, files, permits_file_payload)
     }
 
     fn stage_volume_reclaim(

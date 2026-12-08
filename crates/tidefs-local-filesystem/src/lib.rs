@@ -7348,8 +7348,7 @@ impl PoolDatasetOwner {
             before_mutation();
             match self
                 .store
-                .pool_mut()
-                .checkpoint_one_raw_member_online_with_retirement(
+                .checkpoint_mounted_raw_retirement(
                     Some(queue_key),
                     &candidates,
                     |key, bytes| {

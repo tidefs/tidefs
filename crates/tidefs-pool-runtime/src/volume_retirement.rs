@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+
+use super::*;
+
+// Bound a single scan independently of inode count or media capacity. Exhaustion
+// leaves canonical nomination history intact and permits independent file work.
+const MAX_ROOT_BIRTHS: usize = 1024;
+const MAX_GRAPH_KEYS: usize = 32_768;
+
+pub(super) fn checkpoint(
+    runtime: &mut PoolRuntime,
+    latest: Option<ObjectKey>,
+    files: &[ObjectKey],
+    permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+) -> Result<(u64, Vec<ObjectKey>)> {
+    if runtime.external_mutation_deadline.is_some() || runtime.root.replicated_volume.is_some() {
+        return Ok((0, Vec::new()));
+    }
+    runtime.ensure_publishable()?;
+    if runtime.pending_metadata.is_some() || !runtime.pool.has_raw_online_checkpoint_work() {
+        return Ok((0, Vec::new()));
+    }
+    if !runtime.pool.has_single_raw_checkpoint_inventory() {
+        return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);
+    }
+    let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+    let mut permits_file_payload = permits_file_payload;
+    match select(runtime, expected, latest, files, &mut permits_file_payload) {
+        Ok(Some(report)) => Ok(report),
+        Ok(None) | Err(VolumeRetirementScanError::Deferred) => {
+            runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into)
+        }
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+    }
+}
+
+fn select(
+    runtime: &mut PoolRuntime,
+    expected: [u8; 32],
+    latest: Option<ObjectKey>,
+    files: &[ObjectKey],
+    permits_file_payload: &mut impl FnMut(ObjectKey, &[u8]) -> bool,
+) -> RetirementScanResult<Option<(u64, Vec<ObjectKey>)>> {
+    let mut protected = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
+    protected.add_roots(&runtime.pool, &runtime.root, false)?;
+    for cursor in &runtime.root.volume_reclaim_cursors {
+        protected.nominate(cursor.plan.object_key)?;
+        // A separate durable lifecycle still owns this plan. Do not spend its
+        // nominations by treating a pending lifecycle object as named debt.
+        if cursor.next_index < cursor.candidate_count {
+            for key in load_volume_reclaim_plan(&runtime.pool, cursor.plan)? {
+                protected.nominate(key)?;
+            }
+        }
+    }
+    // Exact read pins do not follow the latest root. Until their selection
+    // witness can survive a sparse inventory without a format change, keep
+    // the whole canonical nomination history. Dropping a pin only makes
+    // this check conservative; opening or advancing it needs this owner.
+    if runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .roots.values().any(|pin| !protected.volume_roots.contains(&pin.object_key))
+    {
+        return Ok(None);
+    }
+    let mut historical = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
+    let generation = runtime.root.generation;
+    let selection = runtime.pool.begin_raw_named_retirement(
+        MAX_ROOT_BIRTHS,
+        expected,
+        |pool, bytes| -> RetirementScanResult<()> {
+            let root = decode_pool_root(bytes)?;
+            if root.generation >= generation || root.replicated_volume.is_some() {
+                return Err(PoolRuntimeError::CorruptRoot("unexpected historical Pool root").into());
+            }
+            historical.add_roots(pool, &root, true)
+        },
+    )?;
+    let Some(selection) = selection else { return Ok(None); };
+    historical.keys.retain(|key| !protected.keys.contains(key));
+    Ok(Some(selection.select(&historical.keys, latest, files, permits_file_payload)?))
+}
+
+enum VolumeRetirementScanError {
+    Deferred,
+    Untrusted(PoolRuntimeError),
+}
+
+impl From<PoolRuntimeError> for VolumeRetirementScanError {
+    fn from(error: PoolRuntimeError) -> Self {
+        Self::Untrusted(error)
+    }
+}
+
+impl From<StoreError> for VolumeRetirementScanError {
+    fn from(error: StoreError) -> Self {
+        Self::Untrusted(error.into())
+    }
+}
+
+type RetirementScanResult<T> = std::result::Result<T, VolumeRetirementScanError>;
+
+struct DatasetRetirementGraph {
+    key_limit: usize,
+    keys: BTreeSet<ObjectKey>,
+    volume_roots: BTreeSet<ObjectKey>,
+    seen: BTreeMap<ObjectKey, [u8; 32]>,
+}
+
+impl DatasetRetirementGraph {
+    fn new(key_limit: usize) -> Self {
+        Self { key_limit, keys: BTreeSet::new(), volume_roots: BTreeSet::new(), seen: BTreeMap::new() }
+    }
+
+    fn nominate(&mut self, key: ObjectKey) -> RetirementScanResult<()> {
+        if self.keys.insert(key) && self.keys.len() > self.key_limit {
+            return Err(VolumeRetirementScanError::Deferred);
+        }
+        Ok(())
+    }
+
+    fn add_roots(&mut self, pool: &Pool, root: &CanonicalPoolRoot, historical: bool) -> RetirementScanResult<()> {
+        for r in root.dataset_roots.values().copied() {
+            match r.kind {
+                DatasetRootKind::Filesystem => {
+                    // Neither file objects nor their lifecycle belong to this scan.
+                    if !historical {
+                        self.nominate(r.object_key)?;
+                    }
+                }
+                DatasetRootKind::Volume => self.add_volume(pool, r, historical)?,
+                DatasetRootKind::Snapshot => {
+                    let Some(bytes) = self.metadata(pool, r.object_key, r.digest, historical)? else {
+                        continue;
+                    };
+                    let source = decode_snapshot_root(&bytes)?.source_reference;
+                    match source.kind {
+                        DatasetRootKind::Volume => self.add_volume(pool, source, historical)?,
+                        DatasetRootKind::Filesystem => {
+                            if historical {
+                                self.keys.remove(&r.object_key);
+                            } else {
+                                self.nominate(source.object_key)?;
+                            }
+                        }
+                        DatasetRootKind::Snapshot => return Err(PoolRuntimeError::CorruptRoot(
+                            "snapshot retained another snapshot descriptor",
+                        ).into()),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn metadata(
+        &mut self, pool: &Pool, key: ObjectKey, digest: [u8; 32], historical: bool,
+    ) -> RetirementScanResult<Option<Vec<u8>>> {
+        if let Some(&known) = self.seen.get(&key) {
+            if known != digest {
+                return Err(PoolRuntimeError::CorruptRoot("retirement reference digest differs").into());
+            }
+            return Ok(None);
+        }
+        if self.seen.len() == self.key_limit {
+            return Err(VolumeRetirementScanError::Deferred);
+        }
+        self.seen.insert(key, digest);
+        let Some((bytes, actual)) = pool.get_with_payload_digest(DeviceIoClass::Data, key)? else {
+            // Lifecycle reclaim may already have removed this older graph.
+            return if historical { Ok(None) } else {
+                Err(PoolRuntimeError::CorruptRoot("retained retirement graph object is missing").into())
+            };
+        };
+        if actual != digest {
+            return Err(PoolRuntimeError::CorruptRoot("retirement metadata digest differs").into());
+        }
+        self.nominate(key)?;
+        Ok(Some(bytes))
+    }
+
+    fn add_volume(&mut self, pool: &Pool, r: DatasetRootRef, historical: bool) -> RetirementScanResult<()> {
+        self.volume_roots.insert(r.object_key);
+        let Some(bytes) = self.metadata(pool, r.object_key, r.digest, historical)? else {
+            return Ok(());
+        };
+        let volume = decode_volume_root(&bytes)?;
+        if let Some(map) = volume.map_root {
+            self.add_map(pool, map, volume.geometry.map_level(), historical)?;
+        }
+        Ok(())
+    }
+
+    fn add_map(&mut self, pool: &Pool, r: ImmutableObjectRef, level: u8, historical: bool) -> RetirementScanResult<()> {
+        let Some(bytes) = self.metadata(pool, r.object_key, r.digest, historical)? else {
+            return Ok(());
+        };
+        let node = decode_volume_map_node(&bytes)?;
+        if node.level != level {
+            return Err(PoolRuntimeError::CorruptRoot("retirement map level differs").into());
+        }
+        for &child in node.children.values() {
+            if level != 0 {
+                self.add_map(pool, child, level - 1, historical)?;
+                continue;
+            }
+            let Some(leaf) = self.metadata(pool, child.object_key, child.digest, historical)? else {
+                continue;
+            };
+            for span in volume_ranges::decode(&leaf)? {
+                self.nominate(span.reference.object_key)?;
+            }
+        }
+        Ok(())
+    }
+}
