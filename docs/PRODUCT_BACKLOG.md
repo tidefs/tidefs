@@ -538,11 +538,13 @@ still waits with one more 4 KiB dirty block. Both carriers reopened with
 exact bytes, including the volume's surrounding holes. The two credits,
 live capacity and predecessor checks, and single publisher are unchanged.
 
-**Taken — copy admitted mounted ublk writes outside the Pool owner (snajpagent):**
-keep mapping checks and capacity reservation under the owner, then release
-it before copying into the export's private dirty map. Check an unrelated
-FUSE sync during the copy, exact readback and reopen, and unchanged refusal
-without credit. No change to flush, intents or standalone exports.
+**Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
+its mapping and reserves capacity before releasing the owner. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while a block write was held before the copy. On `4367c5893`
+it waited. The write did not reply early; its exact bytes were readable
+before block `fsync` and after reopen. A capacity refusal still leaves
+earlier dirty bytes and sibling claims intact. Flush and replay are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
