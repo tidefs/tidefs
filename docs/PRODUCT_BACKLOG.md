@@ -1687,8 +1687,26 @@ The failed orphan-fix checkpoint still indexed about 28 MiB of file chunks
 and the filesystem reclaim queue held 312 entries. The successful 320 MiB
 runs are not a reliable floor. The mounted idle path returns immediately
 after each successful checkpoint, so repeated checkpoints can prevent the
-bounded authenticated unlink handoff from running. Session three is testing
-a reclaim turn between checkpoints without changing protection or selection.
+bounded authenticated unlink handoff from running.
+
+`6d74d10c` gives the unlink handoff a turn between checkpoints without
+changing protection or selection. The regression catches the old scheduling
+order; the integrated build passed the 320 MiB FUSE owner-loss case and all
+three named ublk checks. The landed `e29b7b6e` build also passed both mounted
+orphan and snapshot-retirement cases. The longer guest run still hit `ENOSPC`
+after 447 synced MiB and did not reach its crash marker. Its last selected
+checkpoint held 42 filesystem reclaim entries rather than 312. Replaying the
+framed suffix on a read-only copy left about 2.4 MB in the append window; even
+a projection dropping every explicitly retired record had no larger aligned
+hole. Repeated filesystem commits had left thousands of superseded root,
+manifest, inode, directory and extent-map records plus their placement state.
+
+Session three owns filesystem transaction metadata retirement. Derive exact
+candidates from authenticated predecessor/successor roots, retain root and
+snapshot protection, and give the Pool checkpoint only the lifetimes it may
+omit after selecting the new inventory. Do not infer death from a magic
+string, a physical address, or a gap in a transaction counter. Named-volume
+retirement and replicated retry keep their existing owners.
 
 Named-volume overwrites still do not retire superseded payloads. Sustained
 mixed workloads need bounded retirement and reclaim work before this can
