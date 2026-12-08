@@ -460,6 +460,12 @@ credit was released, the queued volume synced while the first hash was
 still paused. All bytes matched after reopen. Ineligible flushes keep
 the guarded path; no standalone, intent or on-disk change.
 
+**Taken — cold FUSE reads during a mounted ublk member barrier (snajpagent):**
+keep already admitted attached-filesystem views during the small, append-only
+singleton volume publication. Withdraw before the unscoped fallback and on
+error. Hold the actual member sync and check exact cold bytes and reopen.
+No change to the allocator, receipt selection, or standalone ublk.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
