@@ -16,7 +16,8 @@ use plan::{plan, Action};
 fn linux_sectors(bytes: u64) -> Result<u64, Error> {
     tidefs_local_member::linux_block_sectors(bytes).ok_or(Error::ProfileLimit)
 }
-fn volume_serial(pool: [u8; 16], volume: DatasetId) -> [u8; 20] {
+/// Stable guest identity derived from the canonical pool and dataset.
+pub fn volume_serial(pool: [u8; 16], volume: DatasetId) -> [u8; 20] {
     let mut hash = blake3::Hasher::new_derive_key("TideFS virtio-blk serial v1");
     hash.update(&pool);
     hash.update(&volume.0);
@@ -95,13 +96,15 @@ impl ReadOnlyExport {
             self.volume.capacity(),
             self.flush,
         );
-        answer(action, self.serial, |at, len| self.volume.read(at, len))
+        answer(action, self.serial, |at, len| {
+            self.volume.read(at, len).map_err(io::Error::other)
+        })
     }
 }
 fn answer(
     action: Action,
     serial: [u8; 20],
-    read: impl FnOnce(u64, usize) -> Result<Vec<u8>, Error>,
+    read: impl FnOnce(u64, usize) -> io::Result<Vec<u8>>,
 ) -> Reply {
     match action {
         Action::Read(at, len) => match read(at, len as usize) {
@@ -230,30 +233,60 @@ impl StableExport {
         ring.serve_one(|r| Ok(self.handle(r)))
     }
     fn handle(&mut self, r: Request) -> Reply {
-        let capacity = self.capacity();
         let Ok(mut volume) = self.volume.lock() else {
             return Reply::IoError;
         };
-        if r.kind == 1 {
-            let Action::Read(at, _) = include!("write_address.inc") else {
-                return Reply::IoError;
-            };
-            // No guest payload or success status has been published at this point.
-            let result = volume.write(at, &r.input);
-            return include!("stable_reply.inc");
-        }
-        let action = plan(
-            r.kind,
-            r.sector,
-            r.input.len() as u64,
-            r.output_len as u64,
-            capacity,
-            self.flush,
-        );
-        if let Action::Empty = action {
-            let result = volume.flush();
-            return include!("stable_reply.inc");
-        }
-        answer(action, self.serial, |at, len| volume.read(at, len))
+        stable_request(r, self.capacity(), self.serial, self.flush, &mut *volume)
     }
+}
+
+/// The carrier does not cache or acknowledge writes. Implementations must not
+/// return success before a stable receipt and must refuse an unsettled flush.
+pub trait StableIo {
+    fn read_at(&mut self, at: u64, len: usize) -> io::Result<Vec<u8>>;
+    fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()>;
+    fn flush(&mut self) -> io::Result<()>;
+}
+impl StableIo for AttachedVolume {
+    fn read_at(&mut self, at: u64, len: usize) -> io::Result<Vec<u8>> {
+        self.read(at, len).map_err(io::Error::other)
+    }
+    fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.write(at, bytes).map(|_| ()).map_err(io::Error::other)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        AttachedVolume::flush(self)
+            .map(|_| ())
+            .map_err(io::Error::other)
+    }
+}
+/// Use the same checked descriptor-to-operation mapping as a local writer.
+pub fn stable_request(
+    r: Request,
+    capacity: u64,
+    serial: [u8; 20],
+    flush: bool,
+    backend: &mut dyn StableIo,
+) -> Reply {
+    if r.kind == 1 {
+        let Action::Read(at, _) = include!("write_address.inc") else {
+            return Reply::IoError;
+        };
+        // No guest payload or success status has been published at this point.
+        let result = backend.write_at(at, &r.input);
+        return include!("stable_reply.inc");
+    }
+    let action = plan(
+        r.kind,
+        r.sector,
+        r.input.len() as u64,
+        r.output_len as u64,
+        capacity,
+        flush,
+    );
+    if let Action::Empty = action {
+        let result = backend.flush();
+        return include!("stable_reply.inc");
+    }
+    answer(action, serial, |at, len| backend.read_at(at, len))
 }

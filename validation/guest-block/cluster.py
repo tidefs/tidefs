@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Exercise the installed vhost-user-blk writer and three real CLI voters."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import signal
+import socket
+import subprocess as sp
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+certificates = runpy.run_path(str(HERE.parent / 'clustered-ublk-cut/run.py'))['certificates']
+BYTES = 64 << 20
+WRITERS = [f'{n:02x}' * 16 for n in (71, 72)]
+
+
+def require(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def run(opts, base):
+    require(shutil.disk_usage(base).free > (600 << 20), 'insufficient disposable media space')
+    certs = base / 'certs'
+    certs.mkdir()
+    certificates(certs)
+    seed = base / 'seed'
+    with seed.open('xb') as f:
+        f.truncate(128 << 20)
+    cli = opts.cli
+    target = 'guestseed/test'
+    sp.run([cli, 'pool', 'create', 'guestseed', '--no-mount', '--file-devices', '--devices', seed], check=True)
+    sp.run([cli, 'volume', 'create', target, '--size', str(BYTES), '--devices', seed], check=True)
+    report = json.loads(sp.check_output([cli, 'cluster', 'volume-seed', target, '--devices', seed]))
+    pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
+    require(report['volume_bytes'] == BYTES, 'wrong seeded volume size')
+    target = f'{pool}/{dataset}'
+    with ExitStack() as stack:
+        six = [stack.enter_context(socket.socket()) for _ in range(6)]
+        for s in six:
+            s.bind(('127.0.0.1', 0))
+        addrs = [f'127.0.0.1:{s.getsockname()[1]}' for s in six]
+    peers = range(1, 4)
+    ca = certs / 'ca.der'
+    processes = []
+
+    def start(name, argv):
+        log = opts.logs / (name + '.log')
+        with log.open('xb') as f:
+            p = sp.Popen(argv, stdin=sp.PIPE, stdout=f, stderr=sp.STDOUT, start_new_session=True)
+        processes.append(p)
+        return p, log
+
+    def lines(job):
+        return job[1].read_text(errors='replace').splitlines()
+
+    def wait(job, prefix, seconds=45):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            match = next((line for line in lines(job) if line.startswith(prefix)), None)
+            if match is not None:
+                return match
+            if job[0].poll() is not None:
+                break
+            time.sleep(.025)
+        raise RuntimeError(f'{job[1]}: expected {prefix!r}')
+
+    def send(job, msg):
+        job[0].stdin.write((msg + '\n').encode())
+        job[0].stdin.flush()
+
+    def voter(i):
+        home = base / f'v{i}'
+        home.mkdir()
+        disk = home / 'pool'
+        sp.run(['cp', '--sparse=always', seed, disk], check=True)
+        return start(f'voter{i}', ['unshare', '--mount', '--propagation', 'private',
+            'sh', '-ec', 'mount -t tmpfs -o mode=0700 tmpfs /run/tidefs/import; exec "$@"',
+            'voter', cli, 'cluster', 'voter', '--create', '--slot', str(i),
+            '--state-dir', home / 'state', '--pool-id', pool, '--dataset-id', dataset,
+            '--root', genesis, '--volume', 'test', '--devices', disk, '--ca', ca,
+            '--private-key', certs / f'v{i}.key', '--peer-address', *addrs[:3],
+            '--peer-name', *[f'v{j}' for j in peers], '--peer-incarnation', '1', '1', '1',
+            '--peer-certificate', *[certs / f'v{j}.der' for j in peers],
+            '--holder-service-address', addrs[i + 2], '--holder-service-incarnation', '1',
+            '--holder-service-certificate', certs / f's{i}.der', '--holder-service-key', certs / f's{i}.key',
+            '--writer-id', *WRITERS, '--writer-incarnation', '1', '1',
+            '--writer-certificate', certs / 'w1.der', certs / 'w2.der'])
+
+    def holder(n):
+        home = base / f'h{n}'
+        home.mkdir()
+        sock = home / 's'
+        config = dict(genesis=genesis, volume_bytes=BYTES, ca=str(ca),
+            peers=[dict(address=addrs[j+2], name=f's{j}', incarnation=1,
+                certificate=str(certs / f's{j}.der')) for j in peers],
+            writer_id=WRITERS[n-1], writer_incarnation=1,
+            writer_certificate=str(certs / f'w{n}.der'), writer_key=str(certs / f'w{n}.key'),
+            state_dir=str(home), socket=str(sock))
+        conf = home / 'cli.json'
+        conf.write_text(json.dumps(config))
+        return start(f'holder{n}', [cli, 'block', 'cluster-guest', target, '--quorum-config', conf]), sock
+
+    try:
+        voters = {i: voter(i) for i in peers}
+        for i, job in voters.items():
+            wait(job, f'cluster voter {i}: holder service on')
+        until = time.monotonic() + 30
+        elected = []
+        while not elected and time.monotonic() < until:
+            elected = [i for i, j in voters.items() if f'cluster voter {i}: confirmed a fresh majority' in lines(j)]
+            time.sleep(.025)
+        require(len(elected) == 1, 'did not observe exactly one ready leader')
+        for n in (1, 2):
+            owner, sock = holder(n)
+            if n == 2 and opts.no_confirm:
+                wait(owner, 'tidefsctl block cluster-guest: writer grant busy; no device attached')
+                require(owner[0].wait(timeout=10) == 1 and not sock.exists(), 'unfenced grant exposed another socket')
+                print('guest block: unconfirmed fence prevented fresh attach', flush=True)
+                return
+            wait(owner, 'cluster guest block: writer serving; voter=')
+            until = time.monotonic() + 10
+            while not sock.is_socket() and owner[0].poll() is None and time.monotonic() < until:
+                time.sleep(.025)
+            require(sock.is_socket(), 'guest socket not bound')
+            mode = 'cluster-write' if n == 1 else 'cluster-reopen'
+            vm = start(f'guest{n}', [HERE / 'run-vmm.sh', opts.kernel, opts.initrd, sock, f'tidefs_probe={mode}'])
+            if n == 1:
+                print(wait(vm, 'cluster guest: first write and flush completed'), flush=True)
+                leader = voters[elected[0]][0]
+                require(leader.poll() is None, 'voter stopped before its scheduled cut')
+                leader.kill()
+                require(leader.wait(timeout=5) == -signal.SIGKILL, 'leader not killed')
+                send(vm, 'VOTER STOPPED')
+                print(wait(vm, 'cluster guest: second write and flush completed'), flush=True)
+                print(wait(vm, 'cluster guest: driver rebind verified'), flush=True)
+            else:
+                print(wait(vm, 'cluster guest: fresh attachment verified'), flush=True)
+            require(vm[0].wait(timeout=45) == 0, 'VMM did not exit cleanly')
+            require(wait(vm, 'guest-block probe exit=') == 'guest-block probe exit=0', 'guest probe failed')
+            marker = 'Confirm consumer fencing on stdin: '
+            token = wait(owner, marker)[len(marker):]
+            require(not sock.exists(), 'old socket still present after drain')
+            if not opts.no_confirm:
+                # The sole VMM has exited. No snapshot or frontend restart shares this mapping.
+                send(owner, token)
+            owner[0].stdin.close()
+            require(owner[0].wait(timeout=45) == int(opts.no_confirm), 'unexpected grant return')
+            if opts.no_confirm:
+                wait(owner, 'tidefsctl block cluster-guest: controller did not attest')
+            else:
+                print(wait(owner, 'cluster guest block: writer grant returned at committed index'), flush=True)
+    finally:
+        for p in reversed(processes):
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            p.wait(timeout=10)
+            if not p.stdin.closed:
+                p.stdin.close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--no-confirm', action='store_true')
+    for arg in ('cli', 'kernel', 'initrd', 'logs'):
+        p.add_argument(arg, type=lambda s: Path(s).resolve())
+    opts = p.parse_args()
+    os.umask(0o077)
+    opts.logs.mkdir()
+    with tempfile.TemporaryDirectory(prefix='guest-', dir=opts.logs.parent) as tmp:
+        run(opts, Path(tmp))
+
+
+if __name__ == '__main__':
+    main()

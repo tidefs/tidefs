@@ -39,6 +39,38 @@ struct WriterConfig {
 }
 
 pub(super) fn attach(target: &str, path: &Path, handoff: Option<u64>) -> Result<(), String> {
+    launch_writer(
+        target,
+        path,
+        handoff,
+        "cluster block attach",
+        ManagedEndpoint::bind,
+        |endpoint, client, holder, offer, id, shutdown| {
+            endpoint.run_writer(client, holder, offer, id, shutdown)
+        },
+    )
+}
+
+#[cfg(target_endian = "little")]
+pub(super) fn attach_guest(target: &str, path: &Path) -> Result<(), String> {
+    launch_writer(
+        target,
+        path,
+        None,
+        "cluster guest block",
+        tidefs_guest_block::check_writer_socket,
+        super::clustered_guest::run,
+    )
+}
+
+fn launch_writer<S>(
+    target: &str,
+    path: &Path,
+    handoff: Option<u64>,
+    log_prefix: &'static str,
+    prepare: impl FnOnce(PathBuf) -> io::Result<S>,
+    serve: impl FnOnce(S, &Client, &Holder, GrantOffer, u64, Arc<AtomicBool>) -> io::Result<()>,
+) -> Result<(), String> {
     let result = (|| {
         let config: WriterConfig = serde_json::from_slice(&read_der(path, true)?)?;
         let quorum = Quorum {
@@ -57,12 +89,12 @@ pub(super) fn attach(target: &str, path: &Path, handoff: Option<u64>) -> Result<
                 state_dir: config.state_dir,
             },
         )?;
-        let endpoint = ManagedEndpoint::bind(config.socket)?;
+        let endpoint = prepare(config.socket)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let shutdown = Arc::new(AtomicBool::new(false));
-        let signal = install_signal_shutdown_thread("cluster block attach", shutdown.clone())
+        let signal = install_signal_shutdown_thread(log_prefix, shutdown.clone())
             .map_err(io::Error::other)?;
         let result = (|| {
             let (client, holder) = owner.start()?;
@@ -75,9 +107,9 @@ pub(super) fn attach(target: &str, path: &Path, handoff: Option<u64>) -> Result<
                     Duration::from_secs(seconds),
                 ))?,
             };
-            endpoint.run_writer(&client, &holder, offer, id, shutdown)?;
+            serve(endpoint, &client, &holder, offer, id, shutdown)?;
             let committed = rt.block_on(return_grant(&client, &holder, offer, id))?;
-            eprintln!("cluster block attach: writer grant returned at committed index {committed}");
+            eprintln!("{log_prefix}: writer grant returned at committed index {committed}");
             Ok(())
         })();
         signal.finish();

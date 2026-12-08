@@ -170,6 +170,20 @@ fn serve_observed(
     shutdown: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
 ) -> io::Result<()> {
+    observe_writer_recall(client, h, o, first, shutdown, |stop| {
+        run_delegated_ublk_device(dev, stop, ready).map_err(io::Error::other)
+    })
+}
+
+/// Observe recall independently. Stopping is not a consumer-fencing receipt.
+pub fn observe_writer_recall<T>(
+    client: &Client,
+    h: &Holder,
+    o: GrantOffer,
+    first: u64,
+    shutdown: Arc<AtomicBool>,
+    serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
+) -> io::Result<T> {
     let observer = runtime()?;
     // Poll independently of the blocking kernel fetch loop. Draining is a request
     // to stop the device, never evidence that its last completion has run.
@@ -198,7 +212,7 @@ fn serve_observed(
                 thread::sleep(Duration::from_millis(100));
             }
         });
-        let result = run_delegated_ublk_device(dev, shutdown, ready).map_err(io::Error::other);
+        let result = serve(shutdown);
         drop(guard);
         result
     })

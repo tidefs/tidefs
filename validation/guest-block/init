@@ -34,6 +34,44 @@ device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
 case "${tidefs_probe:-read-only}" in
+cluster-write|cluster-reopen)
+    [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 131072 ]
+    [ "$(cat "$sys/queue/logical_block_size")" = 4096 ]
+    [ "$(cat "$sys/queue/max_segments")" = 1 ]
+    dd_direct() { /bin/busybox dd "$@" bs=4096 count=1; }
+    /bin/busybox dd if=/dev/zero bs=4096 count=1 | /bin/busybox tr '\000' 'A' >/first
+    /bin/busybox dd if=/dev/zero bs=4096 count=1 | /bin/busybox tr '\000' 'B' >/second
+    /bin/busybox dd if=/dev/zero of=/hole bs=4096 count=1
+    check_cluster() {
+        dd_direct if=/dev/vda of=/got iflag=direct skip="$2"
+        /bin/busybox cmp "$1" /got
+    }
+    write_cluster() {
+        set -- "$1" "$2" $(cat "$sys/stat"); [ "$#" -ge 18 ]; flushes=${18}
+        dd_direct if="$1" of=/dev/vda seek="$2" oflag=direct conv=notrunc,fsync
+        set -- $(cat "$sys/stat"); [ "${16}" -gt "$flushes" ]
+    }
+    exec 7<>/dev/vda
+    if [ "$tidefs_probe" = cluster-write ]; then
+        write_cluster /first 1
+        echo 'cluster guest: first write and flush completed'
+        IFS= read -r line && [ "$line" = 'VOTER STOPPED' ]
+        write_cluster /second 2
+        echo 'cluster guest: second write and flush completed'
+    fi
+    check_cluster /first 1; check_cluster /second 2; check_cluster /hole 0
+    exec 7>&-
+    if [ "$tidefs_probe" = cluster-write ]; then
+        printf '%s' "$id" >"$driver/unbind"
+        [ ! -e "$device/driver" ] && [ ! -e "$sys" ] && [ ! -b /dev/vda ]
+        printf '%s' "$id" >"$driver/bind"
+        wait_disk
+        check_cluster /first 1; check_cluster /second 2; check_cluster /hole 0
+        echo 'cluster guest: driver rebind verified both blocks and hole'
+    else
+        echo 'cluster guest: fresh attachment verified both blocks and hole'
+    fi
+    exit 0;;
 reset|reset-inflight)
     [ "$(cat "$sys/ro")" = 0 ]
     if [ "$tidefs_probe" = reset-inflight ]; then set -- inflight; else set --; fi

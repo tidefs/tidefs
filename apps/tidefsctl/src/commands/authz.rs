@@ -119,6 +119,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "block attach",
     #[cfg(all(feature = "cluster", target_os = "linux"))]
     "block attach-reader",
+    #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
+    "block cluster-guest",
     #[cfg(target_os = "linux")]
     "block pack-move",
     #[cfg(target_os = "linux")]
@@ -219,7 +221,14 @@ pub(crate) fn command_admission(command: &str) -> Option<CommandAdmission> {
 }
 
 fn command_is_enabled(command: &str) -> bool {
-    if command == "block attach-reader" {
+    if command == "block cluster-guest" {
+        cfg!(all(
+            feature = "block-volume",
+            feature = "cluster",
+            target_os = "linux",
+            target_endian = "little"
+        ))
+    } else if command == "block attach-reader" {
         cfg!(all(
             feature = "block-volume",
             feature = "cluster",
@@ -432,6 +441,13 @@ mod tests {
             "block attach",
             #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux"))]
             "block attach-reader",
+            #[cfg(all(
+                feature = "block-volume",
+                feature = "cluster",
+                target_os = "linux",
+                target_endian = "little"
+            ))]
+            "block cluster-guest",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]
             "block pack-move",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]

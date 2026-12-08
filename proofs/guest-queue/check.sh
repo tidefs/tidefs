@@ -10,9 +10,10 @@ rocq compile -q -Q . TideGuest TicketGuard.v
 rocq compile -q -Q . TideGuest RegisterStep.v
 rocq compile -q -Q . TideGuest Completion.v
 rocq compile -q -Q . TideGuest Descriptor.v
-rocq check -silent -Q . TideGuest TideGuest.QueueLifetime TideGuest.QueueCases TideGuest.TicketGuard TideGuest.RegisterStep TideGuest.Completion TideGuest.Descriptor
+rocq compile -q -Q . TideGuest ClusterWriter.v
+rocq check -silent -Q . TideGuest TideGuest.QueueLifetime TideGuest.QueueCases TideGuest.TicketGuard TideGuest.RegisterStep TideGuest.Completion TideGuest.Descriptor TideGuest.ClusterWriter
 cat >Audit.v <<'END'
-From TideGuest Require Import QueueLifetime QueueCases TicketGuard RegisterStep Completion Descriptor.
+From TideGuest Require Import QueueLifetime QueueCases TicketGuard RegisterStep Completion Descriptor ClusterWriter.
 Print Assumptions dispatch_exact.
 Print Assumptions calls_refine.
 Print Assumptions publish_iff_success.
@@ -32,6 +33,9 @@ Print Assumptions response_writes_only_grants.
 Print Assumptions collect_grants.
 Print Assumptions walked_response_authorized.
 
+Print Assumptions ClusterWriter.no_successor_without_fence.
+Print Assumptions ClusterWriter.fault_retains_pin.
+Print Assumptions ClusterWriter.flush_requires_settled.
 Print Assumptions guard_touch.
 Print Assumptions guard_finish.
 Print Assumptions eval_exact.
@@ -43,4 +47,4 @@ Print Assumptions finish_excludes_duplicate.
 END
 rocq compile -q -Q . TideGuest Audit.v >audit.log
 cat audit.log
-[ "$(grep -cx 'Closed under the global context' audit.log)" = 26 ]
+[ "$(grep -cx 'Closed under the global context' audit.log)" = 29 ]

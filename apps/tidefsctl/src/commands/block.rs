@@ -27,6 +27,9 @@ use std::sync::Arc;
 use clap::Subcommand;
 use tidefs_vfs_engine::LivePoolAdminArg;
 
+#[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
+#[path = "clustered_guest_block.rs"]
+mod clustered_guest;
 #[cfg(feature = "cluster")]
 #[path = "block_quorum.rs"]
 mod quorum;
@@ -129,6 +132,16 @@ pub enum BlockCommand {
         quorum_config: PathBuf,
     },
 
+    /// Serve a quorum-owned writer to one local vhost-user-blk VMM.
+    #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
+    ClusterGuest {
+        /// Exact POOL_ID/VOLUME_ID (32 hex digits each).
+        target: String,
+        /// Private writer JSON, with a guest socket instead of a ublk socket.
+        #[arg(long, value_name = "PATH")]
+        quorum_config: PathBuf,
+    },
+
     /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     GuestReadOnly {
@@ -194,6 +207,17 @@ pub enum BlockCommand {
 /// Route a [`BlockCommand`] to the appropriate handler.
 pub fn handle_block(cmd: BlockCommand) {
     match cmd {
+        #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
+        BlockCommand::ClusterGuest {
+            target,
+            quorum_config,
+        } => {
+            let _guard = super::authz::require_local_only("block cluster-guest");
+            if let Err(e) = quorum::attach_guest(&target, &quorum_config) {
+                eprintln!("tidefsctl block cluster-guest: {e}");
+                process::exit(1);
+            }
+        }
         #[cfg(all(target_os = "linux", feature = "cluster"))]
         BlockCommand::AttachReader {
             target,

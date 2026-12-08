@@ -577,6 +577,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "attach a read-only clustered volume with quorum authority and RDMA payloads",
     },
+    #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
+        path: "block cluster-guest",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "serve a quorum-owned writer to one local vhost-user-blk VMM",
+    },
     #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
     CommandSurface {
         path: "block guest-read-only",

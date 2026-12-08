@@ -143,3 +143,27 @@ pack after each successful write. The host checks refusal before socket
 publication, exclusive custody, fixed member size, reuse of occupied slots,
 unchanged pack bytes, and exact final live and snapshot contents. This checks
 reuse while carrying a packed row, not publication of a new packed row.
+
+## Clustered writer and fenced handoff
+
+`block cluster-guest POOL_ID/VOLUME_ID --quorum-config PATH` accepts the
+private clustered ublk writer JSON, with `socket` naming a fresh absolute
+vhost-user-blk socket in an owner-only directory. It uses the voter-owned
+Pool, not local member media on the holder. One Linux VMM may connect;
+the guest disk handles aligned 4 KiB data requests and flushes. The
+supervisor must fence the old VMM and all other consumers before writing
+the printed `quiesced ...` line to the holder's stdin. A dropped socket,
+queue reset, or driver unbind is not a sufficient fence. If a write is
+unresolved or the fence is not confirmed, the CLI does not return the grant.
+
+`cluster.py CLI ARM64_KERNEL INITRD NEW_LOG_DIR` creates a disposable Pool
+and three CLI voters on separate copies of the member using private loopback
+addresses, then boots Linux with only the vhost-user-blk disk. Use a disposable
+Linux test host with mount namespace support and `/run/tidefs/import`
+available; run as root with that directory isolated in a private mount
+namespace. Build the initrd from this checkout with `mkinitrd.sh` and a matching
+static BusyBox. The fixture checks direct writes and real guest flushes on
+both sides of a leader process kill, driver rebind, exact blocks and a hole
+in a fresh VMM, and committed grant return. `--no-confirm` instead checks
+that a second holder is refused with no socket. This does not substitute for
+cross-kernel voter cuts, clustered guest performance, or in-flight QMP reset.

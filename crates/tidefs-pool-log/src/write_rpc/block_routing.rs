@@ -33,6 +33,31 @@ impl BlockQueue<'_> {
     ) -> io::Result<(u64, WriteOutcome)> {
         let slots = voter_slots(first)?;
         self.stage(block, bytes)?;
+        self.route_saved(slots).await
+    }
+    /// A guest request can span an election. Resume exactly the saved request.
+    pub async fn write_guest(
+        &mut self,
+        first: u64,
+        block: usize,
+        bytes: &[u8],
+    ) -> io::Result<(u64, WriteOutcome)> {
+        let slots = voter_slots(first)?;
+        self.stage(block, bytes)?;
+        tokio::time::timeout(std::time::Duration::from_secs(22), async {
+            loop {
+                match self.route_saved(slots).await {
+                    Err(e) if self.pending() && interrupted(&e) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+    }
+    async fn route_saved(&mut self, slots: [u64; 3]) -> io::Result<(u64, WriteOutcome)> {
         let mut last = io::Error::from(io::ErrorKind::WouldBlock);
         for id in slots {
             match self.submit_saved(id).await {

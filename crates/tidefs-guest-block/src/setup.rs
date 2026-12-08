@@ -14,6 +14,7 @@ struct Region {
 #[derive(Default)]
 pub(super) struct Setup {
     writable: bool,
+    pub(super) single_block: bool,
     owner: bool,
     pub(super) features: u64,
     protocol: u64,
@@ -136,7 +137,10 @@ impl Setup {
             }
             4 => {
                 empty()?;
-                *self = Self::new(self.writable);
+                *self = Self {
+                    single_block: self.single_block,
+                    ..Self::new(self.writable)
+                };
             }
             5 => {
                 require(
@@ -242,8 +246,13 @@ impl Setup {
                 )?;
                 let mut config = [0; 256];
                 config[..8].copy_from_slice(&sectors.to_le_bytes());
-                config[8..12].copy_from_slice(&(MAX_DATA_BYTES / MAX_DATA_SEGMENTS).to_le_bytes());
-                config[12..16].copy_from_slice(&MAX_DATA_SEGMENTS.to_le_bytes());
+                let (size, segs) = if self.single_block {
+                    (4096, 1)
+                } else {
+                    (MAX_DATA_BYTES / MAX_DATA_SEGMENTS, MAX_DATA_SEGMENTS)
+                };
+                config[8..12].copy_from_slice(&size.to_le_bytes());
+                config[12..16].copy_from_slice(&segs.to_le_bytes());
                 config[20..24].copy_from_slice(&4096u32.to_le_bytes());
                 let bytes = config
                     .get(off..off.checked_add(n).ok_or_else(|| bad("config overflow"))?)
@@ -323,6 +332,7 @@ mod unbound_stop_tests {
             let (call, call_peer) = UnixStream::pair().unwrap();
             let backing = tempfile::tempfile().unwrap();
             let mut s = Setup {
+                single_block: false,
                 writable: false,
                 owner,
                 base: present.then_some(65534),

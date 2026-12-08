@@ -14,10 +14,13 @@ use std::{
         fs::MetadataExt,
         net::{UnixListener, UnixStream},
     },
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 use tidefs_guest_ring::with_mapping;
-use tidefs_guest_volume::{ReadOnlyExport, StableExport};
+pub use tidefs_guest_volume::StableIo;
+use tidefs_guest_volume::{stable_request, volume_serial, ReadOnlyExport, StableExport};
 use tidefs_local_member::{DatasetId, MemberIdentity, RootExpectation};
 type Result<T> = io::Result<T>;
 fn bad(s: &'static str) -> io::Error {
@@ -134,6 +137,74 @@ fn serve_writer<'a>(
     let (disk, (listener, _cleanup)) = open().map_err(tidefs_local_member::Error::into_io)?;
     accept(listener, Disk::Writer(disk))
 }
+/// Refuse an unusable path before acquiring a distributed grant. A second
+/// check and exclusive bind happen after the grant is live.
+pub fn check_writer_socket(socket: PathBuf) -> Result<PathBuf> {
+    require(socket.is_absolute(), "expected an absolute socket path")?;
+    private_dir(&socket)?;
+    match fs::symlink_metadata(&socket) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(socket),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
+/// Serve a single external stable writer, which accepts exactly one aligned
+/// 4 KiB block per data operation. Return only after dropping the peer socket,
+/// queue binding and shared mapping; that is not proof of guest cache fencing.
+/// The trusted caller owns the backend's authority before binding and after
+/// disconnect. `stop` does not cancel admitted I/O or permit grant release.
+pub fn serve_block_writer(
+    socket: &Path,
+    id: ([u8; 16], DatasetId),
+    bytes: u64,
+    io: &mut dyn StableIo,
+    stop: &AtomicBool,
+) -> Result<()> {
+    require(socket.is_absolute(), "expected an absolute socket path")?;
+    private_dir(socket)?;
+    require(
+        bytes > 0 && bytes % 4096 == 0,
+        "expected aligned nonempty block volume",
+    )?;
+    let (listen, _cleanup) = reserve_socket(socket)?;
+    while !stopping(Some(stop)) {
+        let mut fds = [PollFd::new(&listen, PollFlags::IN)];
+        poll_retry(&mut fds, Some(&POLL_TICK))?;
+        if !fds[0].revents().is_empty() && !stopping(Some(stop)) {
+            let (stream, _) = listen.accept()?;
+            drop(listen);
+            peer(&stream)?;
+            // Bound stalls in a partially sent frontend control message.
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            return run_with(
+                stream,
+                Disk::Mediated {
+                    io,
+                    bytes,
+                    serial: volume_serial(id.0, id.1),
+                    flush: false,
+                },
+                Some(stop),
+            );
+        }
+    }
+    Ok(())
+}
+const POLL_TICK: rustix::time::Timespec = rustix::time::Timespec {
+    tv_sec: 0,
+    tv_nsec: 100_000_000,
+};
+fn stopping(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|s| s.load(Ordering::Acquire))
+}
+fn poll_retry(fds: &mut [PollFd<'_>], timeout: Option<&rustix::time::Timespec>) -> Result<()> {
+    match poll(fds, timeout) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
 struct Cleanup<'a>(&'a Path);
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
@@ -151,38 +222,55 @@ fn private_dir(socket: &Path) -> Result<()> {
         "socket directory must be private and owned by the serving uid",
     )
 }
-enum Disk {
+enum Disk<'a> {
     Pinned(ReadOnlyExport),
     Writer(StableExport),
+    Mediated {
+        io: &'a mut dyn StableIo,
+        bytes: u64,
+        serial: [u8; 20],
+        flush: bool,
+    },
 }
-impl Disk {
+impl Disk<'_> {
     fn sectors(&self) -> u64 {
         match self {
             Self::Pinned(d) => d.sectors(),
             Self::Writer(d) => d.sectors(),
+            Self::Mediated { bytes, .. } => bytes / 512,
         }
     }
     fn negotiate_flush(&mut self, enabled: bool) {
         match self {
             Self::Pinned(d) => d.negotiate_flush(enabled),
             Self::Writer(d) => d.negotiate_flush(enabled),
+            Self::Mediated { flush, .. } => *flush = enabled,
         }
     }
     fn serve_one(&mut self, ring: &mut tidefs_guest_ring::Binding<'_>) -> Result<bool> {
         match self {
             Self::Pinned(d) => d.serve_one(ring),
             Self::Writer(d) => d.serve_one(ring),
+            Self::Mediated {
+                io,
+                bytes,
+                serial,
+                flush,
+            } => ring.serve_one(|r| Ok(stable_request(r, *bytes, *serial, *flush, *io))),
         }
     }
 }
-fn accept(listener: UnixListener, disk: Disk) -> Result<()> {
+fn accept(listener: UnixListener, disk: Disk<'_>) -> Result<()> {
     let (stream, _) = listener.accept()?;
     drop(listener);
-    require(
-        rustix::net::sockopt::socket_peercred(&stream)?.uid == rustix::process::geteuid(),
-        "untrusted socket peer",
-    )?;
+    peer(&stream)?;
     run(stream, disk)
+}
+fn peer(stream: &UnixStream) -> Result<()> {
+    require(
+        rustix::net::sockopt::socket_peercred(stream)?.uid == rustix::process::geteuid(),
+        "untrusted socket peer",
+    )
 }
 fn send(sock: &mut UnixStream, code: u32, b: &[u8]) -> Result<()> {
     sock.write_all(
@@ -208,10 +296,24 @@ fn stop_reply(
 ) -> Result<()> {
     include!("stop-rule.inc")
 }
-fn run(mut socket: UnixStream, mut disk: Disk) -> Result<()> {
-    let mut s = setup::Setup::new(matches!(disk, Disk::Writer(_)));
+fn run(socket: UnixStream, disk: Disk<'_>) -> Result<()> {
+    run_with(socket, disk, None)
+}
+fn run_with(mut socket: UnixStream, mut disk: Disk<'_>, stop: Option<&AtomicBool>) -> Result<()> {
+    let mut s = setup::Setup::new(!matches!(disk, Disk::Pinned(_)));
+    s.single_block = matches!(disk, Disk::Mediated { .. });
     loop {
+        if stopping(stop) {
+            return Ok(());
+        }
         if !s.ready() {
+            if stop.is_some() {
+                let mut fds = [PollFd::new(&socket, PollFlags::IN)];
+                poll_retry(&mut fds, Some(&POLL_TICK))?;
+                if stopping(stop) || fds[0].revents().is_empty() {
+                    continue;
+                }
+            }
             let Some(m) = wire::Message::receive(&mut socket)? else {
                 return Ok(());
             };
@@ -224,6 +326,9 @@ fn run(mut socket: UnixStream, mut disk: Disk) -> Result<()> {
             // Start checks for existing work; a frontend need not inject a kick.
             let mut work = true;
             loop {
+                if stopping(stop) {
+                    return Ok(true);
+                }
                 let mut fds = vec![PollFd::new(&socket, PollFlags::IN)];
                 if s.enabled {
                     fds.push(PollFd::new(
@@ -235,7 +340,14 @@ fn run(mut socket: UnixStream, mut disk: Disk) -> Result<()> {
                     tv_sec: 0,
                     tv_nsec: 0,
                 };
-                match poll(&mut fds, if work && s.enabled { Some(&zero) } else { None }) {
+                match poll(
+                    &mut fds,
+                    if work && s.enabled {
+                        Some(&zero)
+                    } else {
+                        stop.map(|_| &POLL_TICK)
+                    },
+                ) {
                     Err(rustix::io::Errno::INTR) => continue,
                     r => r?,
                 };
@@ -281,7 +393,10 @@ fn run(mut socket: UnixStream, mut disk: Disk) -> Result<()> {
                 }
                 if work && s.enabled {
                     let mut count = 0;
-                    while count < usize::from(s.n.unwrap()) && disk.serve_one(&mut ring)? {
+                    while count < usize::from(s.n.unwrap())
+                        && !stopping(stop)
+                        && disk.serve_one(&mut ring)?
+                    {
                         count += 1;
                     }
                     if count > 0 {
