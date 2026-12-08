@@ -877,6 +877,17 @@ The same default output installed offline into a new Nix profile. The
 profile resolved both executables to the built output, and its `tidefsctl
 --version` reported `0.421.0`. Both kernel modules loaded in their VM tests.
 
+The M2 correspondence checks also passed on this exact source revision:
+Coq 8.20.1 checked the rotation and acknowledgement-floor proofs and nine
+closed producer theorems; Verus checked the production rotation guard.
+The extracted Kôika histories, 186 simulated frame-check cases and 24
+clocked RTL frame hashes agreed with the Rust-generated vectors. The
+scheduled replay also accepted the matching receipts from a live file-backed
+producer. The run log SHA-256 is
+`92dde5b6e56062a5409c8e62ed6ed5eacf95c2d6780b85d6f93a844af2c3bd11`.
+This adds correspondence to the VM-cut results, not a physical power cut or
+on-board FPGA evidence.
+
 On the exact candidate source, Rocq 9.3.0 with Stdlib 9.2.0 checked all
 26 queue assumptions and the emitted completion, block transport, read-only
 and stable-write rules. Verus `0.2026.11.29.f823b28` (Rust 1.100.0) checked
