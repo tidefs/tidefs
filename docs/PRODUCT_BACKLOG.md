@@ -481,6 +481,11 @@ the old build refused the pending removal. The fixed build recovered all
 key refused before recovery and retained the removal markers. The fixture
 cuts the owner process, not power to the guest.
 
+**Taken — mounted evacuation payloads (snajpagent):** compare bounded raw
+payload reads on the mounted relocation lane with the recovered serial path.
+Keep receipt selection and writes ordered; check refusal and restart before
+claiming the worker path. This does not claim inventory or close batching.
+
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
