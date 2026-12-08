@@ -4487,15 +4487,24 @@ named ext4 check: a wrong member was refused unchanged, `e2fsck` was clean,
 and both fsynced files reopened exactly. There is no on-disk change or claim
 about the failed resize's final outcome or physical power loss.
 
-**Taken — ordinary named ublk intent acknowledgment:** test one bounded
-aligned-write intent window under the existing Pool Runtime on a direct raw
-singleton. The same owner must reserve space for application, expose the
-stable bytes and fold or replay the exact prefix before crossing any root,
-snapshot, geometry or reclaim boundary. Reuse the canonical intent wire
-and receipt checks where they agree; do not attach through the separate
-canonical-member catalog. Keep raw Pool ownership, native intent admission,
-cluster apply and the checkpoint prepare changes separate. A single sync
-only qualifies if real named ublk cuts and matched timings pass.
+**Taken — session 926a, per-dataset intent for ordinary named ublk.** The
+standalone singleton experiment measures the durable-write path; its one
+shared window is not the product layout. Bind a log and replay frontier to
+each dataset’s stable ID under the existing Pool owner. A shared physical
+arena is allowed, but writes or a fold for one dataset must not consume or
+invalidate a sibling’s acknowledged prefix. Reserve bounded fold and replay
+space. Prove isolation across close, rename, snapshot, reclamation and cold
+recovery. Reuse the canonical receipt checks where they agree; do not add a
+second owner. Keep native intent, standalone reboot custody and cluster
+admission in their own lanes.
+
+**Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
+remains the default. An explicit dataset setting may acknowledge FLUSH and
+FUA without persisting the new writes; those writes may be lost in a crash.
+Keep background checkpointing, clean shutdown and runtime write fencing in
+force. Drain previously acknowledged durable intent before switching policy.
+Do not treat this opt-out as durable-write parity. Other carriers must fail
+closed on unsupported policy rather than silently changing the contract.
 
 The installed shared-prepare candidate `655345aca` against its exact parent
 `8ea37b019` removed one backing flush per durable overwrite without changing
