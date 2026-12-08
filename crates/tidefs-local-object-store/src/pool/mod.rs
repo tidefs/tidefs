@@ -1905,9 +1905,19 @@ impl PreparedMemberReads {
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
+        self.read_map(workers, |_, payload, _| payload)
+    }
+
+    /// Check exact member bytes, then evaluate one independent consumer
+    /// operation per verified position. No consumer runs for a failed read.
+    pub fn read_map<T: Send>(
+        self,
+        workers: Option<&rayon::ThreadPool>,
+        consume: impl Fn(usize, Vec<u8>, &PlacementReceipt) -> T + Sync,
+    ) -> Option<Vec<Result<T>>> {
         use rayon::prelude::*;
 
-        let read = |plan: &PreparedMemberRead| {
+        let read = |(index, plan): (usize, &PreparedMemberRead)| {
             let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
                 return Ok(None);
             };
@@ -1926,12 +1936,12 @@ impl PreparedMemberReads {
                     reason: "detached read placement receipt copy changed",
                 });
             }
-            Ok(Some(payload))
+            Ok(Some(consume(index, payload, &plan.receipt)))
         };
         let rows: Vec<_> = if let Some(workers) = workers {
-            workers.install(|| self.plans.par_iter().map(read).collect())
+            workers.install(|| self.plans.par_iter().enumerate().map(read).collect())
         } else {
-            self.plans.iter().map(read).collect()
+            self.plans.iter().enumerate().map(read).collect()
         };
         rows.into_iter().map(Result::transpose).collect()
     }

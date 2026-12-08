@@ -21,7 +21,7 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::content::{
     read_mounted_content_scrub_block_in_keyspace, validate_content_manifest,
-    MountedContentScrubReadTarget,
+    verify_scrub_chunk, MountedContentScrubReadTarget,
 };
 use crate::encoding::{decode_content_manifest, split_inline_checksum};
 use crate::object_keys::FilesystemObjectKeyspace;
@@ -594,37 +594,50 @@ where
             outcome: ScrubBlockOutcome::Clean,
             evidence: evidence_from_authority_read(read, expected_plaintext_len),
         },
-        Err(err) => {
-            let (checksum_layer, lower_reason) = checksum_evidence();
-            let outcome = corrupt_outcome_from_checksum(&checksum_layer)
-                .unwrap_or_else(|| ScrubBlockOutcome::Unreadable(err.to_string()));
-            let mut reason = Some(err.to_string());
-            if let Some(lower_reason) = lower_reason {
-                reason = Some(format!("{err}; {lower_reason}"));
-            }
+        Err(err) => scrub_failure(
+            inode_id, record, target, expected_plaintext_len, object_key, pool, err,
+            checksum_evidence(),
+        ),
+    }
+}
 
-            ScrubbedBlock {
-                outcome,
-                evidence: ScrubBlockEvidence {
-                    plaintext_identity: ScrubPlaintextIdentity {
-                        block_id: block_id_for_target(inode_id, record, target),
-                        expected_plaintext_len,
-                        observed_plaintext_len: None,
-                    },
-                    checksum_layer,
-                    placement_evidence: placement_evidence_for_content_key(
-                        pool,
-                        object_key,
-                        inode_id.get(),
-                        expected_receipt_generation_for_target(target),
-                    ),
-                    raw_media_diagnostic: ScrubRawMediaDiagnostic {
-                        object_key_hex: object_key.map(ObjectKey::short_hex),
-                        reason,
-                    },
-                },
-            }
-        }
+fn scrub_failure(
+    inode_id: InodeId,
+    record: &InodeRecord,
+    target: MountedContentScrubReadTarget<'_>,
+    expected_plaintext_len: u64,
+    object_key: Option<ObjectKey>,
+    pool: Option<&Pool>,
+    err: crate::error::FileSystemError,
+    (checksum_layer, lower_reason): (Option<MountedContentChecksumEvidence>, Option<String>),
+) -> ScrubbedBlock {
+    let outcome = corrupt_outcome_from_checksum(&checksum_layer)
+        .unwrap_or_else(|| ScrubBlockOutcome::Unreadable(err.to_string()));
+    let mut reason = Some(err.to_string());
+    if let Some(lower_reason) = lower_reason {
+        reason = Some(format!("{err}; {lower_reason}"));
+    }
+
+    ScrubbedBlock {
+        outcome,
+        evidence: ScrubBlockEvidence {
+            plaintext_identity: ScrubPlaintextIdentity {
+                block_id: block_id_for_target(inode_id, record, target),
+                expected_plaintext_len,
+                observed_plaintext_len: None,
+            },
+            checksum_layer,
+            placement_evidence: placement_evidence_for_content_key(
+                pool,
+                object_key,
+                inode_id.get(),
+                expected_receipt_generation_for_target(target),
+            ),
+            raw_media_diagnostic: ScrubRawMediaDiagnostic {
+                object_key_hex: object_key.map(ObjectKey::short_hex),
+                reason,
+            },
+        },
     }
 }
 
@@ -933,6 +946,27 @@ pub(crate) fn scrub_inodes_content_with_pool_in_keyspace(
     pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<ScrubReport> {
+    scrub_inodes_inner(store, inodes, pool, keyspace, None)
+}
+
+/// The ordinary mounted CLI supplies a Pool-owned lane. Other scan callers
+/// keep their prior settings and ordering.
+pub(crate) fn scrub_inodes_on_worker_lane(
+    pool: &Pool,
+    inodes: &BTreeMap<InodeId, InodeRecord>,
+    keyspace: FilesystemObjectKeyspace,
+    workers: Option<&std::sync::OnceLock<Option<rayon::ThreadPool>>>,
+) -> Result<ScrubReport> {
+    scrub_inodes_inner(pool.raw_primary_store(), inodes, Some(pool), keyspace, workers)
+}
+
+fn scrub_inodes_inner(
+    store: &LocalObjectStore,
+    inodes: &BTreeMap<InodeId, InodeRecord>,
+    pool: Option<&Pool>,
+    keyspace: FilesystemObjectKeyspace,
+    workers: Option<&std::sync::OnceLock<Option<rayon::ThreadPool>>>,
+) -> Result<ScrubReport> {
     let mut report = ScrubReport::empty();
 
     for (inode_id, record) in inodes {
@@ -953,14 +987,17 @@ pub(crate) fn scrub_inodes_content_with_pool_in_keyspace(
                 report.blocks_scanned += 1; // manifest
                 report.blocks_clean += 1; // manifest is clean if parsed successfully
 
-                for chunk_ref in &manifest.chunks {
-                    report.blocks_scanned += 1;
-                    record_scrubbed_block(
-                        &mut report,
-                        scrub_content_chunk_with_pool(
-                            store, *inode_id, record, chunk_ref, pool, keyspace,
-                        ),
-                    );
+                for wave in manifest.chunks.chunks(8) {
+                    let mut batch = pool.zip(workers).and_then(|(pool, workers)| {
+                        scrub_plain_wave(pool, *inode_id, record, wave, keyspace, workers)
+                    });
+                    for (index, chunk_ref) in wave.iter().enumerate() {
+                        report.blocks_scanned += 1;
+                        let scrubbed = batch.as_mut().and_then(|rows| rows[index].take());
+                        record_scrubbed_block(&mut report, scrubbed.unwrap_or_else(|| {
+                            scrub_content_chunk_with_pool(store, *inode_id, record, chunk_ref, pool, keyspace)
+                        }));
+                    }
                 }
             }
             Ok(None) => {
@@ -984,6 +1021,74 @@ pub(crate) fn scrub_inodes_content_with_pool_in_keyspace(
     }
 
     Ok(report)
+}
+
+fn scrub_plain_wave(
+    pool: &Pool,
+    inode: InodeId,
+    record: &InodeRecord,
+    wave: &[ContentChunkRef],
+    keyspace: FilesystemObjectKeyspace,
+    workers: &std::sync::OnceLock<Option<rayon::ThreadPool>>,
+) -> Option<Vec<Option<ScrubbedBlock>>> {
+    let keys: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).map(|chunk| {
+        let key = keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index);
+        let plain_len = crate::types::CONTENT_CHUNK_MAGIC.len() as u64 + 36 + u64::from(chunk.len);
+        (key, chunk.placement_receipt_generation, plain_len)
+    }).collect();
+    if !(4..=8).contains(&keys.len()) || keys.iter().map(|key| key.2).sum::<u64>() < 512 * 1024 {
+        return None;
+    }
+    let plan = pool.prepare_member_reads(&keys).ok()??;
+    let workers = workers.get_or_init(|| {
+        if std::thread::available_parallelism().ok()?.get() < 2 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .thread_name(|id| format!("tidefs-scrub-{id}"))
+            .build().ok()
+    }).as_ref()?;
+    let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
+    let mut rows = plan.read_map(Some(workers), |i, bytes, receipt| {
+        let chunk = chunks[i];
+        let algorithm = crate::types::CONTENT_CHUNK_MAGIC.len() + 2;
+        if !bytes.starts_with(&crate::types::CONTENT_CHUNK_MAGIC)
+            || bytes.get(algorithm..algorithm + 2) != Some(&[0_u8, 0][..])
+        {
+            return None;
+        }
+        Some(verify_scrub_chunk(inode, chunk, keys[i].0, &bytes, Some(receipt), |_| Ok(None)))
+    })?.into_iter();
+    Some(wave.iter().map(|chunk| {
+        if chunk.is_hole() {
+            return None;
+        }
+        match rows.next()? {
+            Ok(Some(Ok(read))) => Some(ScrubbedBlock {
+                outcome: ScrubBlockOutcome::Clean,
+                evidence: evidence_from_authority_read(read, u64::from(chunk.len)),
+            }),
+            Ok(None) => None,
+            Ok(Some(Err(error))) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error)),
+            Err(error) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error.into())),
+        }
+    }).collect())
+}
+
+fn scrub_chunk_failure(
+    pool: &Pool,
+    inode: InodeId,
+    record: &InodeRecord,
+    chunk: &ContentChunkRef,
+    keyspace: FilesystemObjectKeyspace,
+    error: crate::error::FileSystemError,
+) -> ScrubbedBlock {
+    let key = Some(keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index));
+    scrub_failure(
+        inode, record, MountedContentScrubReadTarget::ContentChunk(chunk), u64::from(chunk.len), key,
+        Some(pool), error, chunk_checksum_evidence(pool.raw_primary_store(), key, chunk),
+    )
 }
 
 // ── Resolver skeleton ─────────────────────────────────────────────────

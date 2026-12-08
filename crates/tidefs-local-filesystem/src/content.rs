@@ -532,8 +532,27 @@ fn read_mounted_chunk_content_scrub_block(
         key,
         "mounted content scrub authority missing content chunk object",
     )?;
+    verify_scrub_chunk(inode_id, chunk_ref, key, &encoded, receipt.as_ref(), |canonical_key| {
+        let canonical_key = keyspace.scope(canonical_key);
+        if let Some(pool) = pool {
+            Ok(pool.get_with_current_receipt(DeviceIoClass::Data, canonical_key)?.map(|(bytes, _)| bytes))
+        } else {
+            Ok(store.get(canonical_key)?)
+        }
+    })
+}
+
+pub(crate) fn verify_scrub_chunk(
+    inode_id: InodeId,
+    chunk_ref: &ContentChunkRef,
+    key: ObjectKey,
+    encoded: &[u8],
+    receipt: Option<&PlacementReceipt>,
+    canonical: impl FnOnce(ObjectKey) -> Result<Option<Vec<u8>>>,
+) -> Result<MountedContentScrubRead> {
+    let expected_generation = chunk_ref.placement_receipt_generation;
     let placement_evidence = mounted_scrub_placement_evidence(
-        receipt.as_ref(),
+        receipt,
         key,
         inode_id.get(),
         nonzero_receipt_generation(expected_generation),
@@ -541,7 +560,7 @@ fn read_mounted_chunk_content_scrub_block(
     let checksum_evidence = MountedContentChecksumEvidence {
         layer: MountedContentChecksumLayer::EncodedContentChunk,
         expected: Some(chunk_ref.checksum),
-        actual: checksum64(&encoded),
+        actual: checksum64(encoded),
         encoded_len: encoded.len() as u64,
     };
     if !checksum_evidence.matches_expected() {
@@ -550,20 +569,7 @@ fn read_mounted_chunk_content_scrub_block(
         });
     }
 
-    let validated = match pool {
-        Some(pool) => {
-            try_validate_chunk_bytes_with_get(inode_id, chunk_ref, &encoded, |canonical_key| {
-                Ok(pool
-                    .get_with_current_receipt(DeviceIoClass::Data, keyspace.scope(canonical_key))?
-                    .map(|(canonical, _receipt)| canonical))
-            })?
-        }
-        None => {
-            try_validate_chunk_bytes_with_get(inode_id, chunk_ref, &encoded, |canonical_key| {
-                Ok(store.get(keyspace.scope(canonical_key))?)
-            })?
-        }
-    };
+    let validated = try_validate_chunk_bytes_with_get(inode_id, chunk_ref, encoded, canonical)?;
     let (chunk, resolved_via_dedup) = validated.ok_or(FileSystemError::CorruptState {
         reason: "mounted content scrub authority chunk decode mismatch",
     })?;

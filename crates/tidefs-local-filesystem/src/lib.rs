@@ -2061,6 +2061,7 @@ pub struct PoolDatasetOwner {
     secondary_mountpoints: BTreeMap<[u8; 16], String>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
+    scrub_workers: std::sync::OnceLock<Option<rayon::ThreadPool>>,
 }
 
 /// Membership through a set of exact, immutable, canonical roots. Never
@@ -5407,6 +5408,7 @@ impl PoolDatasetOwner {
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
             write_chunk_workers: content::WriteChunkWorkers::default(),
+            scrub_workers: std::sync::OnceLock::new(),
             secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
         };
@@ -6251,13 +6253,11 @@ impl PoolDatasetOwner {
     /// not schedule repair work, mutate the suspect log, or write replacement
     /// content.
     pub(crate) fn scrub_mounted_content(&self) -> Result<crate::scrub::ScrubReport> {
-        let keyspace = self.object_keyspace();
-        let pool = self.store.pool();
-        crate::scrub::scrub_inodes_content_with_pool_in_keyspace(
-            pool.raw_primary_store(),
+        crate::scrub::scrub_inodes_on_worker_lane(
+            self.store.pool(),
             &self.filesystem.state.inodes,
-            Some(pool),
-            keyspace,
+            self.object_keyspace(),
+            Some(&self.scrub_workers),
         )
     }
 
