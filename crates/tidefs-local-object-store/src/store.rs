@@ -878,7 +878,7 @@ pub struct LocalObjectStore {
     pool_bound_block_member: bool,
     raw_span: Option<raw_span::Active>,
     raw_span_transition_uncertain: bool,
-    raw_checkpoint_attempt: Option<u64>,
+    raw_checkpoint_attempt: Option<(u64, u64)>,
     raw_read_generation: Arc<AtomicU64>,
 }
 pub trait ObjectStore {
@@ -8659,19 +8659,20 @@ impl LocalObjectStore {
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
+        let Some(active) = self.raw_span else {
+            return false;
+        };
         !self.read_only
             && !self.raw_span_transition_uncertain
             && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::HELD == 0
             && self.supports_raw_retirement()
-            && self.raw_checkpoint_attempt != Some(self.next_sequence)
-            && self
-                .raw_span
-                .is_some_and(|active| !active.has_empty_checkpoint(self.current_offset))
+            && self.raw_checkpoint_attempt != Some((self.next_sequence, active.epoch()))
             && self
                 .pool_member_append_capacity()
                 .is_some_and(|(capacity, left)| {
-                    left <= capacity / 2
-                        && (!self.retired_raw_births.is_empty() || left <= raw_span::TARGET)
+                    active.has_empty_checkpoint(self.current_offset)
+                        || (left <= capacity / 2
+                            && (!self.retired_raw_births.is_empty() || left <= raw_span::TARGET))
                 })
     }
 
@@ -8688,7 +8689,9 @@ impl LocalObjectStore {
         if !self.raw_online_checkpoint_due() {
             return Ok((0, Vec::new()));
         }
-        self.raw_checkpoint_attempt = Some(self.next_sequence);
+        self.raw_checkpoint_attempt = self
+            .raw_span
+            .map(|active| (self.next_sequence, active.epoch()));
         let mut retired = Vec::new();
         let (bytes, _) =
             self.checkpoint_raw_inventory(&[], true, latest, unreachable, &mut retired)?;
@@ -8714,7 +8717,8 @@ impl LocalObjectStore {
         {
             return Ok((0, 0));
         }
-        if active.has_empty_checkpoint(self.current_offset) {
+        let empty = active.has_empty_checkpoint(self.current_offset);
+        if empty && !online {
             return Ok((0, 0));
         }
         // A live lease and a new append window may never overlap. Parked
@@ -8820,82 +8824,99 @@ impl LocalObjectStore {
         else {
             return Ok((0, 0));
         };
-        let Some(staging) = active.checkpoint_staging_gap(
+        let limit = self.capacity_bytes();
+        let staging = active.checkpoint_staging_gaps(
             self.current_offset,
-            self.capacity_bytes(),
+            limit,
             self.raw_checkpoint_locations(&self.history)?,
-        )?
-        else {
-            return Ok((0, 0));
-        };
-        let Some(descriptor) =
-            raw_span::Active::checkpoint_metadata_start(&staging, payload.len() as u64)
+        )?;
+        let payload_len = payload.len() as u64;
+        let Some(descriptor) = raw_span::largest_gap(&staging)
+            .and_then(|gap| raw_span::Active::checkpoint_metadata_start(&gap, payload_len))
         else {
             return Ok((0, 0));
         };
         let minimum = active.end.saturating_sub(self.current_offset);
         let mut transition = active.prepare_checkpoint(
-            self.capacity_bytes(),
+            limit,
             payload,
             descriptor,
             self.raw_checkpoint_locations(&projected)?,
         )?;
+        let direct = transition.as_ref().map_or(0, |t| t.next.end - t.next.start);
         let mut copies = Vec::new();
-        if online
-            && transition
-                .as_ref()
-                .is_none_or(|t| t.next.end - t.next.start < minimum)
-        {
-            // Pack retained PUTs immediately before the inventory. Start only
-            // if the complete copy fits in predecessor-free space. Preserve
-            // every held address and old record birth, including receipts.
-            let mut end = descriptor;
-            for (key, records) in &mut projected {
-                if self
+        if online && (empty || direct < minimum) {
+            // Once the dead data has been retired, an empty append window
+            // can still be split by a few small surviving records. Move only
+            // an affordable pack into predecessor-free space and preserve
+            // every held address. Never copy a large live set on an idle retry.
+            let mut fixed = Vec::new();
+            let mut movable_bytes = Some(0_u64);
+            for (key, records) in &projected {
+                let pinned = self
                     .snapshot_extent_pin_set
-                    .is_pinned(&ReclaimObjectKey(*key.as_bytes()))
-                {
-                    continue;
-                }
-                for record in records.iter_mut() {
-                    let original = *record;
-                    if exact.contains(&original) {
-                        continue;
+                    .is_pinned(&ReclaimObjectKey(*key.as_bytes()));
+                for record in records {
+                    let len = Self::checked_record_total_len_u64(record.payload_len);
+                    if pinned || exact.contains(record) {
+                        fixed.push(record.record_offset..record.record_offset + len);
+                    } else {
+                        movable_bytes = movable_bytes.and_then(|total| total.checked_add(len));
                     }
-                    let len = Self::checked_record_total_len_u64(original.payload_len);
-                    let Some(start) = end.checked_sub(len).filter(|&start| start >= staging.start)
-                    else {
-                        return Ok((0, 0));
-                    };
-                    end = start;
-                    record.record_offset = start;
-                    record.payload_offset = start + RECORD_HEADER_LEN_U64;
-                    if projected_index.get(key) == Some(&original) {
-                        projected_index.insert(*key, *record);
-                    }
-                    copies.push((original, *record));
                 }
             }
-            let Some(payload) = raw_inventory::encode(
-                &projected_index,
-                &projected,
-                &retained_retirements,
-                self.next_sequence,
-            )?
-            else {
-                return Ok((0, 0));
-            };
-            transition = active.prepare_checkpoint(
-                self.capacity_bytes(),
-                payload,
-                descriptor,
-                self.raw_checkpoint_locations(&projected)?,
-            )?;
+            let pack = movable_bytes
+                .filter(|&bytes| !empty || bytes <= raw_span::TARGET)
+                .and_then(|bytes| bytes.checked_next_multiple_of(raw_span::ALIGN))
+                .and_then(|records| {
+                    let bytes = records.checked_add(
+                        raw_span::Active::checkpoint_metadata_bytes(payload_len)?,
+                    )?;
+                    let (start, remaining) =
+                        raw_span::checkpoint_pack_start(limit, &staging, fixed, bytes)?;
+                    (remaining > direct && remaining >= minimum && (!empty || remaining > minimum))
+                        .then_some((start, start + records))
+                });
+            if let Some((mut start, descriptor)) = pack {
+                for (key, records) in &mut projected {
+                    if self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes())) {
+                        continue;
+                    }
+                    for record in records {
+                        let original = *record;
+                        if exact.contains(&original) {
+                            continue;
+                        }
+                        record.record_offset = start;
+                        record.payload_offset = start + RECORD_HEADER_LEN_U64;
+                        start += Self::checked_record_total_len_u64(original.payload_len);
+                        if projected_index.get(key) == Some(&original) {
+                            projected_index.insert(*key, *record);
+                        }
+                        copies.push((original, *record));
+                    }
+                }
+                let Some(payload) = raw_inventory::encode(
+                    &projected_index,
+                    &projected,
+                    &retained_retirements,
+                    self.next_sequence,
+                )? else {
+                    return Ok((0, 0));
+                };
+                transition = active.prepare_checkpoint(
+                    limit,
+                    payload,
+                    descriptor,
+                    self.raw_checkpoint_locations(&projected)?,
+                )?;
+            }
         }
         let Some(transition) = transition else {
             return Ok((0, 0));
         };
-        if online && transition.next.end - transition.next.start < minimum {
+        let successor = transition.next.end - transition.next.start;
+        if online && (successor < minimum || (empty && successor == minimum)) {
             return Ok((0, 0));
         }
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
@@ -8907,7 +8928,11 @@ impl LocalObjectStore {
         self.current_file
             .sync_data()
             .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
-        self.verify_block_device_tail_terminator(self.current_offset)?;
+        if !empty {
+            self.verify_block_device_tail_terminator(self.current_offset)?;
+        }
+        // In an untouched checkpoint window the old header may be stale,
+        // not zero. Replay below verifies that it cannot belong to this epoch.
         let (selected, sealed, previous) = raw_span::Active::recover(
             &self.current_file,
             &self.root,

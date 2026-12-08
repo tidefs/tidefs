@@ -323,12 +323,12 @@ impl Active {
             .map(Some)
     }
 
-    pub(super) fn checkpoint_staging_gap(
+    pub(super) fn checkpoint_staging_gaps(
         self,
         cursor: u64,
         limit: u64,
         mut held: Vec<Range<u64>>,
-    ) -> Result<Option<Range<u64>>> {
+    ) -> Result<Vec<Range<u64>>> {
         let stop = cursor
             .checked_add(RECORD_HEADER_LEN_U64)
             .filter(|&stop| self.start <= cursor && stop <= self.end)
@@ -339,14 +339,18 @@ impl Active {
         } else {
             held.push(DATA_START..stop);
         }
-        Ok(largest_gap(limit, held))
+        Ok(free_gaps(limit, held))
     }
 
     pub(super) fn checkpoint_metadata_start(staging: &Range<u64>, payload_len: u64) -> Option<u64> {
         staging
             .end
-            .checked_sub(inventory_end(0, payload_len)?)
+            .checked_sub(Self::checkpoint_metadata_bytes(payload_len)?)
             .filter(|&start| start >= staging.start)
+    }
+
+    pub(super) fn checkpoint_metadata_bytes(payload_len: u64) -> Option<u64> {
+        inventory_end(0, payload_len)
     }
 
     pub(super) fn prepare_checkpoint(
@@ -363,7 +367,7 @@ impl Active {
             return Ok(None);
         };
         retained.push(descriptor..end);
-        let Some(window) = largest_gap(limit, retained) else {
+        let Some(window) = largest_gap(&free_gaps(limit, retained)) else {
             return Ok(None);
         };
         self.transition(descriptor, window.clone(), window, payload)
@@ -445,23 +449,59 @@ fn valid_window(start: u64, end: u64, limit: u64) -> bool {
         && end.checked_sub(start).is_some_and(|len| len >= ALIGN)
 }
 
-fn largest_gap(limit: u64, mut held: Vec<Range<u64>>) -> Option<Range<u64>> {
-    let mut best: Option<Range<u64>> = None;
+fn free_gaps(limit: u64, mut held: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    let mut gaps = Vec::new();
     let mut cursor = DATA_START;
     held.sort_unstable_by_key(|range| range.start);
     for next in held.into_iter().chain([limit..limit]) {
-        let start = cursor.checked_next_multiple_of(ALIGN)?;
+        let Some(start) = cursor.checked_next_multiple_of(ALIGN) else {
+            break;
+        };
         let end = next.start.min(limit) / ALIGN * ALIGN;
-        if valid_window(start, end, limit)
-            && best
-                .as_ref()
-                .is_none_or(|window| window.end - window.start < end - start)
-        {
-            best = Some(start..end);
+        if valid_window(start, end, limit) {
+            gaps.push(start..end);
         }
         cursor = cursor.max(next.end);
     }
-    best
+    gaps
+}
+
+pub(super) fn largest_gap(gaps: &[Range<u64>]) -> Option<Range<u64>> {
+    gaps.iter()
+        .max_by_key(|gap| (gap.end - gap.start, std::cmp::Reverse(gap.start)))
+        .cloned()
+}
+
+/// Place the entire pack in one predecessor-free gap. For a fixed gap the
+/// surviving space on either side is maximized at one of its two ends.
+/// A pack outside the largest successor gap leaves that gap intact.
+pub(super) fn checkpoint_pack_start(
+    limit: u64,
+    staging: &[Range<u64>],
+    mut fixed: Vec<Range<u64>>,
+    bytes: u64,
+) -> Option<(u64, u64)> {
+    let largest = largest_gap(&free_gaps(limit, fixed.clone()))?;
+    fixed.push(largest.clone());
+    let runner_up = largest_gap(&free_gaps(limit, fixed)).map_or(0, |gap| gap.end - gap.start);
+    staging
+        .iter()
+        .filter_map(|gap| {
+            let high = gap.end.checked_sub(bytes).filter(|&high| high >= gap.start)?;
+            Some([gap.start, high])
+        })
+        .flatten()
+        .map(|start| {
+            let end = start + bytes;
+            let remaining = if end <= largest.start || largest.end <= start {
+                largest.end - largest.start
+            } else {
+                debug_assert!(largest.start <= start && end <= largest.end);
+                runner_up.max(start - largest.start).max(largest.end - end)
+            };
+            (start, remaining)
+        })
+        .max_by_key(|&(start, remaining)| (remaining, std::cmp::Reverse(start)))
 }
 
 pub(super) struct Checkpoint {
@@ -572,9 +612,7 @@ mod checkpoint_activation_tests {
         let cursor = DATA_START + 58 * ALIGN;
         let original = [0x73; RECORD_HEADER_LEN_U64 as usize];
         file.write_all_at(&original, DATA_START).unwrap();
-        let staging = old
-            .checkpoint_staging_gap(cursor, limit, Vec::new())
-            .unwrap()
+        let staging = largest_gap(&old.checkpoint_staging_gaps(cursor, limit, Vec::new()).unwrap())
             .unwrap();
         let payload = vec![0x31; ALIGN as usize];
         let descriptor = Active::checkpoint_metadata_start(&staging, payload.len() as u64).unwrap();
