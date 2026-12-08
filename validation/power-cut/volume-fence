@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /retry.log /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /retry.log /scrub.out /scrub.err /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -28,6 +28,79 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+snapshot-scrub-*)
+    arm=${phase#snapshot-scrub-}
+    target="$volume@before"
+    mount_fs() {
+        tidefsctl pool mount "$pool" /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & mount_owner=$!
+        tries=0
+        until mounted; do
+            kill -0 "$mount_owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+        done
+    }
+    export_fs() {
+        tidefsctl pool export "$pool"
+        wait "$mount_owner"
+        ! mounted
+    }
+    if [ "$arm" = seed ] || [ "$arm" = blocked ]; then
+        tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+        attach
+        m2-consumer volume-sibling-write /dev/ublkb0 G
+        close_disk
+        tidefsctl snapshot create "$target" --devices /dev/vda
+        attach
+        m2-consumer volume-sibling-write /dev/ublkb0 M
+        close_disk
+        if [ "$arm" = seed ]; then
+            mount_fs
+            echo guard >/mnt/guard
+            $bb sync
+            tidefsctl snapshot create "$pool@fs-guard"
+            export_fs
+        fi
+    fi
+    scrub() {
+        if tidefsctl snapshot scrub "$target" --json > /scrub.out 2>/scrub.err; then code=0; else code=$?; fi
+        $bb cat /scrub.out /scrub.err
+        case "$arm" in
+        blocked) [ "$code" -ne 0 ]; $bb grep -qi 'unsupported' /scrub.err /scrub.out ;;
+        seed)
+            [ "$code" = 0 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub.out
+            $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
+            ;;
+        damaged)
+            [ "$code" = 1 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*false' /scrub.out
+            $bb grep -Eqi 'checksum|corrupt|digest' /scrub.out
+            if tidefsctl snapshot scrub "$target" >/scrub-text.out 2>&1; then exit 1; fi
+            $bb grep -q 'pass: no' /scrub-text.out
+            ;;
+        esac
+    }
+    attach
+    ! mounted
+    seq=$($bb cat /sys/class/block/ublkb0/diskseq)
+    before=$($bb sha256sum /dev/vda)
+    scrub
+    [ "$before" = "$($bb sha256sum /dev/vda)" ]
+    [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
+    m2-consumer volume-sibling-check /dev/ublkb0 M
+    close_disk
+    echo "M2:volume-snapshot-scrub-$arm-standalone"
+    [ "$arm" != blocked ] || exit 0
+    mount_fs --read-only
+    before=$($bb sha256sum /dev/vda)
+    scrub
+    tidefsctl snapshot scrub "$pool@fs-guard" --json > /scrub-fs.out
+    $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub-fs.out
+    $bb grep -q 'source_transaction_id' /scrub-fs.out
+    [ "guard" = "$($bb cat /mnt/guard)" ]
+    [ "$before" = "$($bb sha256sum /dev/vda)" ]
+    export_fs
+    echo "M2:volume-snapshot-scrub-$arm-fuse"
+    exit 0
+    ;;
 startup-*)
     cut=${phase#startup-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda

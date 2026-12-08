@@ -258,6 +258,19 @@ export to fail, then attach by name in the same boot. The new disk sequence
 must differ; the new disk must return the last synced page and its unchanged
 guard, and the next export must succeed.
 
+## Named volume snapshot scrub
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --volume-snapshot-scrub verify
+```
+
+Compare the exact retained snapshot before and after a one-byte error in
+its old-only payload. In both guests, run `snapshot scrub` through the
+standalone ublk owner and then the FUSE owner. Require a failing exit and
+report for the damaged capture, unchanged member hashes across scrub, exact
+live block bytes without replacing the Linux disk, and a passing filesystem
+snapshot on the same Pool. No repair is attempted.
+
 ## Interrupted standalone ublk startup
 
 ```sh

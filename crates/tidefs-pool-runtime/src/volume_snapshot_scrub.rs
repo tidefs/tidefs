@@ -121,3 +121,51 @@ impl VolumeSnapshotScrub {
         Ok((self.pending.is_empty() && self.payloads.is_empty()).then_some(self.report))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_snapshot_scrub_finishes_the_exact_pinned_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "vol", 42);
+        owner
+            .resize_volume("vol", 257 * VOLUME_CHUNK_SIZE as u64)
+            .unwrap();
+        let tail = 256 * u64::from(volume_ranges::BLOCKS);
+        let mut volume = owner.open_volume("vol").unwrap();
+        let old_page = vec![0x47; 4096];
+        volume.write_blocks(&owner, 0, &old_page).unwrap();
+        volume.write_blocks(&owner, tail, &old_page).unwrap();
+        volume.flush(&mut owner).unwrap();
+        drop(volume);
+        let old = owner.create_volume_snapshot("vol@old").unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        let new_page = vec![0x58; 4096];
+        volume.write_blocks(&owner, 0, &new_page).unwrap();
+        volume.write_blocks(&owner, tail, &new_page).unwrap();
+        volume.flush(&mut owner).unwrap();
+
+        let mut scrub = owner
+            .begin_volume_snapshot_scrub("vol@old")
+            .unwrap()
+            .unwrap();
+        assert_eq!(scrub.step(&owner).unwrap(), None);
+        owner.destroy_volume_snapshot("vol@old").unwrap();
+        assert!(owner.begin_volume_snapshot_scrub("vol@old").is_err());
+        let report = loop {
+            if let Some(report) = scrub.step(&owner).unwrap() {
+                break report;
+            }
+        };
+        assert_eq!(report.snapshot_generation, old.snapshot_generation);
+        assert_eq!(report.volume_generation, old.source_generation);
+        assert_eq!(
+            (report.map_nodes, report.span_leaves, report.payloads),
+            (3, 2, 2)
+        );
+        assert_eq!(volume.read_blocks(&owner, tail, 1).unwrap(), new_page);
+    }
+}

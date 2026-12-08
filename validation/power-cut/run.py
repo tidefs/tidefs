@@ -60,7 +60,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup:
+        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
@@ -98,7 +98,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup
+    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -391,6 +391,8 @@ def main():
                        help='count exact backing payload reads of a fragmented named-volume range')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
+    modes.add_argument('--volume-snapshot-scrub', choices=('verify', 'blocked'),
+                       help='scrub a retained volume before and after damaging its old-only payload')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked'),
                        help='kill a standalone named ublk owner before disk publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error'),
@@ -510,6 +512,31 @@ def main():
         return
     if opts.mixed_export:
         mixed_export(opts)
+        return
+    if opts.volume_snapshot_scrub:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        if opts.volume_snapshot_scrub == 'blocked':
+            boot(opts, 'volume-fence-snapshot-scrub-blocked', disk,
+                 expect=('M2:volume-snapshot-scrub-blocked-standalone',))
+        else:
+            boot(opts, 'volume-fence-snapshot-scrub-seed', disk,
+                 expect=('M2:volume-snapshot-scrub-seed-standalone',
+                         'M2:volume-snapshot-scrub-seed-fuse'))
+            # Only the first old page is damaged; the other old page and
+            # both live pages carry different bytes. Require one exact hit.
+            import mmap
+            with disk.open('r+b') as image, mmap.mmap(image.fileno(), 0) as writer:
+                needle = b'G' * 4096
+                offset = writer.find(needle)
+                if offset < 0 or writer.find(needle, offset + 1) != -1:
+                    raise RuntimeError('retained volume payload does not have one exact raw location')
+                writer[offset + 2048] ^= 1
+                writer.flush()
+            boot(opts, 'volume-fence-snapshot-scrub-damaged', disk,
+                 expect=('M2:volume-snapshot-scrub-damaged-standalone',
+                         'M2:volume-snapshot-scrub-damaged-fuse'))
         return
     if opts.ordinary_ublk_startup:
         disk = dst / 'singleton.raw'
