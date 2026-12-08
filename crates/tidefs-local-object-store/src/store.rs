@@ -806,13 +806,10 @@ impl RawReadLease {
     {
         assert!(self.held);
         let location = record.location;
-        let (header, mut tail) = bytes.split_at(RECORD_HEADER_LEN);
-        let header = header.try_into().expect("admitted record header");
-        let found = decode_header(&header, location.segment_id, location.record_offset)?;
-        validate_location_header(location, found)?;
-        let decoded = decode_stored_record_after_header(&mut tail, &self.path,
-            location.segment_id, location.record_offset, self.data_end, header)?;
-        self.verify_read_result(record, decoded.payload, found.compression_algorithm)
+        let (payload, compression) = LocalObjectStore::decode_bound_raw_window(
+            &self.path, location, self.data_end, bytes,
+        )?;
+        self.verify_read_result(record, payload, compression)
     }
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
@@ -11222,57 +11219,55 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        Self::try_read_small_raw_record(host_io, file, path, location, data_end)
-            .unwrap_or_else(|| Self::read_raw_record(host_io, file, path, data_end, location))
+        let len = Self::checked_record_total_len_u64(location.payload_len);
+        if let Ok(len) = usize::try_from(len) {
+            if location.record_offset.checked_add(len as u64).is_some_and(|end| end <= data_end) {
+                // The exact index bounds the frame before any bytes cross the
+                // host lane. Don't pay two socket round trips for one record.
+                #[cfg(target_os = "linux")]
+                if let Some(client) = host_io {
+                    if (1025..=crate::host_foreground_io::MAX_BYTES).contains(&len) {
+                        let mut bytes = vec![0; len];
+                        client.read_exact_at(file, &mut bytes, location.record_offset)
+                            .map_err(|source| io_error("read positioned member window", path, source))?;
+                        return Self::decode_bound_raw_window(path, location, data_end, &bytes);
+                    }
+                }
+                if len <= 1024 {
+                    let mut window = [0; 1024];
+                    let bytes = &mut window[..len];
+                    match positioned_read_exact(host_io, file, bytes, location.record_offset) {
+                        Ok(()) => return Self::decode_bound_raw_window(path, location, data_end, bytes),
+                        Err(error) => {
+                            #[cfg(target_os = "linux")]
+                            if host_io.is_some() {
+                                return Err(io_error("read positioned member window", path, error));
+                            }
+                            let _ = error;
+                            // Older formats may fit the member's exact
+                            // record extent but not the conservative window.
+                        }
+                    }
+                }
+            }
+        }
+        Self::read_raw_record(host_io, file, path, data_end, location)
     }
 
-    fn try_read_small_raw_record(
-        host_io: &HostIo,
-        file: &File,
+    fn decode_bound_raw_window(
         path: &Path,
         location: ObjectLocation,
         data_end: u64,
-    ) -> Option<Result<(Vec<u8>, u8)>> {
-        const MAX_WINDOW: usize = 1024;
-        let len = Self::checked_record_total_len_u64(location.payload_len);
-        if len > MAX_WINDOW as u64 || location.record_offset.checked_add(len)? > data_end {
-            return None;
-        }
-        let mut bytes = [0_u8; MAX_WINDOW];
-        let bytes = &mut bytes[..len as usize];
-        // Older records may end before the end of the window. Only their
-        // decoded record participates in verification; on a failed window
-        // read, retry via the existing exact-range reader.
-        if let Err(_error) = positioned_read_exact(host_io, file, bytes, location.record_offset) {
-            #[cfg(target_os = "linux")]
-            if host_io.is_some() {
-                return Some(Err(io_error("read positioned member window", path, _error)));
-            }
-            return None;
-        }
-        let mut header = [0_u8; RECORD_HEADER_LEN];
-        header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
-        Some((|| {
-            let record = decode_header(&header, location.segment_id, location.record_offset)?;
-            // Bound the decoder allocation by the indexed size, not the
-            // potentially damaged length in the just-read header.
-            if record.payload_len != location.payload_len {
-                return Err(StoreError::CorruptHeader {
-                    segment_id: location.segment_id,
-                    offset: location.record_offset,
-                    reason: "header no longer matches the in-memory location index",
-                });
-            }
-            let decoded = decode_stored_record_after_header(
-                &mut &bytes[RECORD_HEADER_LEN..],
-                path,
-                location.segment_id,
-                location.record_offset,
-                data_end,
-                header,
-            )?;
-            validate_location_record(location, decoded)
-        })())
+        bytes: &[u8],
+    ) -> Result<(Vec<u8>, u8)> {
+        let (header, mut tail) = bytes.split_at(RECORD_HEADER_LEN);
+        let header = header.try_into().expect("admitted record header");
+        let record = decode_header(&header, location.segment_id, location.record_offset)?;
+        validate_location_header(location, record)?;
+        let decoded = decode_stored_record_after_header(
+            &mut tail, path, location.segment_id, location.record_offset, data_end, header,
+        )?;
+        Ok((decoded.payload, record.compression_algorithm))
     }
 
     fn read_raw_record(
