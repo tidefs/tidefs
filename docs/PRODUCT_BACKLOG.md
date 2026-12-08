@@ -6899,6 +6899,14 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered FUSE EOF after replay:**
+The installed resize fixture on Linux `7.0.0-44-generic` exposed an
+incorrect append offset after `fsync` recovered an uncertain growth:
+`pwritev2(RWF_APPEND)` overwrote bytes at the kernel's old EOF unless a
+stat refreshed the attributes first. Keep the mount fenced until an
+operation that can publish the selected inode size resolves the reply.
+Do not enable `O_APPEND` until the pinned Linux behavior is qualified.
+
 A clustered FUSE writer can extend an existing file with `pwrite` or
 `truncate`, shrink it through a path or descriptor, and open it with atomic
 `O_TRUNC`. Gaps and extensions read as zeroes; shrink preserves the retained
