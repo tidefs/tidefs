@@ -112,13 +112,16 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
-**Taken — session four, ordinary named-volume geometry:** independently
-check the installed `tidefsctl` and Linux ublk path on disposable members.
-Require resize refusal while the volume is exported. After a clean detach,
-shrink and regrow it, checking capacity, retained sectors, and zeroes in the
-removed tail on fresh attachments. This covers host-side geometry and its
-refusal, not canonical-member projections, online resize, clustered ublk,
-or named-volume reclaim implementation.
+The [ordinary named-volume geometry check](../validation/named-ublk-geometry/README.md)
+passed on installed `0c780270` with Linux `7.0.0-44-generic`. With the block
+device open, the live owner refused resize; the same disk incarnation still
+exposed the same 64 MiB capacity and all three synced markers. After clean
+detach, the next incarnation exposed precisely 1,052,672 bytes and end of
+device. After regrowth, a third incarnation exposed precisely 4,194,304
+bytes, with the retained marker and a zeroed removed tail. All three
+exports closed cleanly. The checked `VolumeResize` and `VolumeRange` models
+cover logical growth and hole reads, not kernel device lifecycle. Online
+resize, discard, crash recovery of resize, and performance remain separate.
 
 ### Locking and concurrency follow-ups
 
