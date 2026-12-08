@@ -1383,8 +1383,10 @@ can collect its completed read even when the lane is full and another Pool
 is stalled. This is a model of accounting, not an I/O progress result.
 A [Linux backend probe](design/local-fuse-concurrency.md#linux-backend-drain-probe)
 observed exact reads on one queue while another queue was suspended. After
-the requester exited, the probe waited for the held read's completion
-before reusing its buffer. The mounted executor and its Pool-owner tests
+the requester exited, cancel returned `ENOENT`, but the held read still
+completed after resume. In a socket control, cancel succeeded before the
+receive completed with `ECANCELED`. Reuse waited for the original
+completion in both cases. The mounted executor and its Pool-owner tests
 have not landed. This is not a Linux 7.0 selftests/OpenZFS comparison.
 
 The local owner now runs independent encoding and checksums for complete

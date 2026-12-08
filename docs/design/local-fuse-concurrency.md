@@ -352,11 +352,25 @@ completion only after resuming the target, discarded that result, and
 reused the same buffer for a different range and tag. All three reads of
 that second range returned exact bytes.
 
-This checks that the backend can deliver independent completions in this
-setup. The images share guest storage; they are not independent physical
-failure domains. The probe did not cancel the held request, exercise a
-mounted Pool owner, enforce lane credits, or measure performance. Retain the
-mounted test for buffer custody, same-mount progress, and Pool isolation.
+Three follow-up runs on the same setup gave each asynchronous cancellation
+its own completion tag. Cancellation of the held block read reported
+`ENOENT` while the original read was still outstanding. It completed with
+exact bytes after the target resumed. A pending Unix socket receive served
+as a positive control: the successful cancel completion arrived before the
+receive's separate `ECANCELED` completion in all three runs. Both buffers
+were reused only after their original request completed, and each reuse
+returned exact bytes.
+
+For this single-shot backend, match the original request's completion before
+releasing its buffer. Do not treat either a successful cancel result or
+`ENOENT` as proof that the original completion has arrived. The
+[liburing cancellation guide](https://github.com/axboe/liburing/blob/master/man/io_uring_cancelation.7)
+describes the two completions and why their order is not guaranteed.
+
+The images share guest storage; they are not independent physical failure
+domains. Neither probe used a mounted Pool owner, enforced lane credits,
+or measured performance. Mounted buffer custody, same-mount progress,
+and Pool isolation still need carrier tests.
 
 ## How to measure and qualify it
 
