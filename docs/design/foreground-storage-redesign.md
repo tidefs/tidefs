@@ -85,21 +85,21 @@ required predecessor. Unrelated requests may continue to prepare and read.
    handles, overlapping writes, append position, truncation, snapshot/view
    changes and multi-object namespace updates before joining a commit.
    A stale image is discarded or reprepared, never published through the
-   changed view. Use operation tickets so `fsync`, directory `fsync`,
-   `syncfs`, and a named-volume flush wait for the required durable set,
-   not unrelated later work. Before publication, a failed operation may be
-   excluded only when no included operation depends on it. Do not treat
-   an uncertain selector or barrier as such a clean refusal.
+   changed view. Use operation tickets so an explicit barrier waits for
+   its required durable set, not unrelated later work. Before publication,
+   a failed operation may be excluded only when no included operation
+   depends on it. Do not treat an uncertain selector or barrier as such a
+   clean refusal.
 3. **Make one durable commit chain the source of visibility.** A selected
    commit names the predecessor, incarnation, authenticated data and
    metadata roots or their bounded deltas, and allocation/protection changes.
    New immutable extents are discovered from those references, not by
    scanning past a hole in a member tail. Persist and verify the referenced
    set before issuing publication according to the device and roster
-   contract; acknowledge only after successful durable publication. A
-   compact synchronous commit can be an authenticated delta of the *same*
-   chain, later folded into a checkpoint. Do not build a second journal
-   that independently decides what was acknowledged. A commit record with
+   contract; acknowledge durability only after successful durable
+   publication. A compact synchronous commit can be an authenticated delta
+   of the *same* chain, later folded into a checkpoint. Do not build a second
+   journal that independently decides what was acknowledged. A commit record with
    external extents cannot skip the dependency persistence boundary; a
    single-flush inline representation needs its own complete-record and
    power-cut evidence before adoption. The number of barriers is a measured
@@ -134,6 +134,55 @@ should adopt that separation, not copy its on-disk format or add a second
 recovery authority to imitate its intent log. The current TideFS
 contract remains the test oracle for ordinary close vs. explicit sync,
 atomic namespace operations, snapshots, redundancy and recovery.
+
+### Match the reply to its acknowledgement floor
+
+Keep ordinary buffered write, dirty close, explicit sync, and final-layout
+completion separate. The first direct-placement slice preserves the
+installed callbacks and failure boundaries:
+
+| Request | What must complete before success |
+| --- | --- |
+| Buffered write | Admit the exact returned prefix under ordered live visibility. Reserve enough to carry the accepted bytes and their metadata to a commit or surface a failure. |
+| Dirty close (`FLUSH`) | Complete the required materialization and report its write or barrier failure on that close. The mounted path can also publish under its commit policy; close alone does not promise that every dirty dependency is recoverable. `RELEASE` is not a substitute for reporting the error. |
+| Explicit sync or synchronous write | Establish recoverability of the exact effects covered by the operation, including the metadata needed to find the bytes, under the requested and supported failure policy. In the first slice, verify dependencies and their selection through the existing Pool commit. |
+| Explicit final-layout requirement | Also verify that the required protection and placement are selected. Recoverability via replay alone does not qualify. |
+
+Capture the exact accepted bytes or namespace effects at admission, including
+the count on a short write. Bind the evidence to that operation, cut, owner
+epoch, and policy revision. File sync must cover its file dependencies;
+directory sync must cover the required namespace changes. Do not assume the
+ordinary FUSE mount forwards Linux `syncfs` or that a local result proves a
+remote copy. Test each exposed barrier through its own carrier. A later
+commit can answer an earlier waiter only with evidence for that waiter's
+exact covered effects. Missing or uncertain evidence cannot turn into a
+weaker success. A preselection refusal leaves the prior live state intact;
+uncertain selection requires fencing and recovery, not a clean retry.
+
+[ForegroundAcknowledgement.v](../../proofs/local-root/ForegroundAcknowledgement.v)
+checks the reply against exact evidence and the requested floor. It keeps
+close error checks separate from recovery, and requires both recovery and
+selection for a final-layout reply.
+[MountedAcknowledgedPrefix.v](../../proofs/local-root/MountedAcknowledgedPrefix.v)
+separately models preservation of earlier accepted live work on refusal.
+Neither model supplies the evidence or proves a carrier's failure policy.
+
+Rebake can change the layout of an already committed representation only
+through the same publisher, after verifying the replacement against the
+protected input and its policy. It cannot retroactively earn an earlier
+sync reply or free a still-pinned source. A future replayable ingest path
+must commit the replayable effects under that same authority; do not make
+it the ordinary close fast path by dropping close's error checks or
+switching durability policies during saturation.
+
+Start with short, bounded admission and direct placement on software-only
+hosts. For wide checkpoint bursts, group independently ready operations
+without waiting for a full group or serializing their preparation; still
+measure how many commits and barriers the publisher can sustain. Compare
+matched OpenZFS or Ceph workloads through explicit sync and the same
+recoverable cut. For a replayable candidate, also charge drain, deferred
+writes, and retirement until both arms reach the same final protection.
+A faster close or an unbounded deferred backlog is not a win.
 
 ### Authenticate an exact extent with one payload hash
 
