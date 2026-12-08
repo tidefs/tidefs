@@ -1763,6 +1763,13 @@ release package.
 
 ### Exact-package M2–M4 VM run
 
+**Taken — release integration agent:** qualify the same freshly installed
+master package and its pinned Linux modules through the M2 VM crash and
+M3 same-member host handoffs, including a busy standalone Linux volume
+export and the writable native replay gate. Exercise M4 guest handback
+with these same host package bytes. Do not treat VM cuts as physical
+power or qualify the older evidence against the new package.
+
 The sandboxed Nix build at `a35b87039398f88d0a934e39d8e8a51076d03d1a` produced `.#default`,
 `.#tidefsBlockKmod`, and `.#tidefsPosixVfsKmod`. The default output contains
 both `tidefsctl` and `tidefs-virtiofs-worker`. The module tests booted the
