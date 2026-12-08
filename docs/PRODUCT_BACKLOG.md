@@ -2312,11 +2312,15 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — adaptive pool delivery, mounted checkpoint fan-in:** compare serial
-file `fsync` and eight pre-staged independent file `fsync` calls on ordinary
-`2+1` FUSE and matched OpenZFS RAIDZ1. Use existing paths and verify each
-file after reopen. This is separate from close batching, worker admission,
-selector work, and the native or clustered comparisons.
+On `tidefs/tidefs@c9563fc79`, eight independent files with writes staged
+before concurrent `fsync` shortened TideFS's median 8 MiB checkpoint from
+33.52 to 9.15 s. Matched OpenZFS RAIDZ1 went from 2.44 to 0.40 s. Median
+run p95 for TideFS `fsync` rose from 1.55 to 2.22 s; OpenZFS fell from
+0.159 to 0.115 s. Three runs per configuration used 32 file syncs and a
+final directory sync; all 12 returned exact bytes after clean reopen.
+Use the existing ready-write drain rather than adding a waiter queue for
+this workload. This healthy file-backed result does not isolate publication
+counts, qualify fault recovery, or pass the OpenZFS gate.
 
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
