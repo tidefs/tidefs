@@ -28,6 +28,9 @@ serde = { version = "1", features = ["derive"] }
 blake3 = "=1.5.5"
 serde_json = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [features]
 default = []
 distributed-repair = ["dep:tidefs-replication-model", "dep:tidefs-membership-epoch"]

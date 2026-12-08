@@ -3436,6 +3436,7 @@ name = "tidefs-pool-scan"
 version = "0.421.0"
 dependencies = [
  "blake3",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

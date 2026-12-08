@@ -1629,6 +1629,114 @@ fn blkgetsize64_from_path(_path: &Path) -> Option<u64> {
     None
 }
 
+/// Coordinate system of a member's half-open range on Linux.
+#[cfg(target_os = "linux")]
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+pub enum LinuxRangeBacking {
+    BlockParent(PathBuf),
+    File(u64, u64),
+}
+
+/// Resolve the byte range of a retained Linux block member, checking the
+/// kernel geometry against the admitted capacity. File-backed loops share
+/// coordinates with other mappings of the same backing inode.
+#[cfg(target_os = "linux")]
+pub fn linux_block_member_range(
+    file: &fs::File,
+    capacity_bytes: u64,
+) -> std::io::Result<(LinuxRangeBacking, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_block_device() {
+        return Err(invalid("not an open block device"));
+    }
+    let dev = metadata.rdev();
+    let number = format!("{}:{}", rustix::fs::major(dev), rustix::fs::minor(dev));
+    let node = Path::new("/sys/dev/block").join(&number).canonicalize()?;
+    let read = |name| std::fs::read_to_string(node.join(name));
+    // Linux reports block start and size in 512-byte sectors. Check the
+    // resulting length against the capacity of this retained handle.
+    let to_bytes = |value: &str| {
+        value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .and_then(|sectors| sectors.checked_mul(512))
+            .ok_or_else(|| invalid("invalid block geometry"))
+    };
+    if read("dev")?.trim() != number || to_bytes(&read("size")?)? != capacity_bytes {
+        return Err(invalid("block geometry does not match the open member"));
+    }
+    // A loop partition may have a dynamic device major; inspect its
+    // actual block parent, but query identity on the retained descriptor.
+    let (parent, parent_major, start) = if node.join("partition").try_exists()? {
+        let parent = node
+            .parent()
+            .ok_or_else(|| invalid("partition has no block parent"))?;
+        let parent_dev = std::fs::read_to_string(parent.join("dev"))?;
+        let parent_major = parent_dev
+            .trim()
+            .split_once(':')
+            .and_then(|(major, minor)| {
+                minor.parse::<u32>().ok()?;
+                major.parse::<u32>().ok()
+            })
+            .ok_or_else(|| invalid("invalid block parent identity"))?;
+        (
+            parent.to_path_buf(),
+            parent_major,
+            to_bytes(&read("start")?)?,
+        )
+    } else {
+        (node, rustix::fs::major(dev), 0)
+    };
+    const LOOP_MAJOR: u32 = 7;
+    let backing_file = if parent_major == LOOP_MAJOR {
+        linux_loop_file_backing(file)?
+    } else {
+        None
+    };
+    let (backing, start) = match backing_file {
+        Some((dev, ino, offset)) => (
+            LinuxRangeBacking::File(dev, ino),
+            offset
+                .checked_add(start)
+                .ok_or_else(|| invalid("loop backing range overflows"))?,
+        ),
+        None => (LinuxRangeBacking::BlockParent(parent), start),
+    };
+    let end = start
+        .checked_add(capacity_bytes)
+        .ok_or_else(|| invalid("block range overflows"))?;
+    Ok((backing, start, end))
+}
+
+/// Identity and byte offset of the backing file of an open Linux loop device.
+/// Non-file backing (another block device) has no file range to compare.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn linux_loop_file_backing(file: &fs::File) -> std::io::Result<Option<(u64, u64, u64)>> {
+    use rustix::ioctl::{ioctl, Getter, Opcode};
+
+    // Linux UAPI loop_info64. Only the leading identity and offset are used.
+    #[repr(C)]
+    struct LoopInfo64 {
+        device: u64,
+        inode: u64,
+        rdevice: u64,
+        offset: u64,
+        _unused: [u8; 200],
+    }
+    const LOOP_GET_STATUS64: Opcode = 0x4c05;
+    const _: () = assert!(std::mem::size_of::<LoopInfo64>() == 232);
+    // SAFETY: LOOP_GET_STATUS64 initializes a complete loop_info64 on success.
+    // The ioctl is issued only on an opened loop device or its partition.
+    let info = unsafe { ioctl(file, Getter::<LOOP_GET_STATUS64, LoopInfo64>::new()) }?;
+    Ok((info.rdevice == 0).then_some((info.device, info.inode, info.offset)))
+}
+
 /// Format a byte count as a human-readable string.
 fn format_size(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB", "PiB"];

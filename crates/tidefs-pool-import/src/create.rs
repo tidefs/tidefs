@@ -316,64 +316,45 @@ struct CreationDevice {
 }
 
 #[cfg(target_os = "linux")]
-fn validate_block_creation_ranges(handles: &[CreationDevice]) -> Result<(), CreateError> {
-    let block_members = handles
-        .iter()
-        .filter(|handle| matches!(handle.backing, PoolDeviceBacking::BlockDevice));
-    if block_members.clone().take(2).count() < 2 {
+fn validate_creation_ranges(handles: &[CreationDevice]) -> Result<(), CreateError> {
+    if handles.len() < 2
+        || !handles
+            .iter()
+            .any(|member| member.backing == PoolDeviceBacking::BlockDevice)
+    {
         return Ok(());
     }
-    let mut ranges = Vec::new();
-    for member in block_members {
+    use tidefs_pool_scan::{linux_block_member_range, LinuxRangeBacking};
+    let mut ranges = Vec::with_capacity(handles.len());
+    for member in handles {
+        if member.backing == PoolDeviceBacking::RegularFileDev {
+            let (_, dev, ino) = member.media_identity;
+            ranges.push((
+                LinuxRangeBacking::File(dev, ino),
+                0,
+                member.capacity_bytes,
+                &member.device_path,
+            ));
+            continue;
+        }
         let ambiguous = |reason| CreateError::AmbiguousMedia {
             device_path: member.device_path.clone(),
             reason,
         };
-        let unavailable = |error: std::io::Error| {
-            ambiguous(format!("cannot verify block geometry: {error}"))
-        };
-        let dev = member.media_identity.1;
-        let number = format!("{}:{}", rustix::fs::major(dev), rustix::fs::minor(dev));
-        let node = Path::new("/sys/dev/block")
-            .join(&number)
-            .canonicalize()
-            .map_err(unavailable)?;
-        let read = |name| std::fs::read_to_string(node.join(name)).map_err(unavailable);
-        // Linux reports block start and size in 512-byte sectors. Check the
-        // resulting length against the capacity of this retained handle.
-        let to_bytes = |value: &str| {
-            value
-                .trim()
-                .parse::<u64>()
-                .ok()
-                .and_then(|sectors| sectors.checked_mul(512))
-                .ok_or_else(|| ambiguous("invalid block geometry".into()))
-        };
-        if read("dev")?.trim() != number || to_bytes(&read("size")?)? != member.capacity_bytes {
-            return Err(ambiguous("block geometry does not match the open member".into()));
-        }
-        let (parent, start) = if node.join("partition").try_exists().map_err(unavailable)? {
-            let parent = node
-                .parent()
-                .ok_or_else(|| ambiguous("partition has no block parent".into()))?;
-            (parent.to_path_buf(), to_bytes(&read("start")?)?)
-        } else {
-            (node, 0)
-        };
-        let end = start
-            .checked_add(member.capacity_bytes)
-            .ok_or_else(|| ambiguous("block range overflows".into()))?;
-        ranges.push((parent, start, end, &member.device_path));
+        let (backing, start, end) =
+            linux_block_member_range(&member.file, member.capacity_bytes)
+                .map_err(|error| ambiguous(format!("cannot verify block geometry: {error}")))?;
+        ranges.push((backing, start, end, &member.device_path));
     }
     ranges.sort_unstable();
     for pair in ranges.windows(2) {
-        let [(parent_a, _, end_a, path_a), (parent_b, start_b, _, path_b)] = pair else {
+        let [(backing_a, _, end_a, path_a), (backing_b, start_b, _, path_b)] = pair else {
             unreachable!("two adjacent ranges");
         };
-        if parent_a == parent_b && start_b < end_a {
+        if backing_a == backing_b && start_b < end_a {
             return Err(CreateError::AmbiguousMedia {
                 device_path: (*path_b).clone(),
-                reason: format!("overlapping block ranges with {}", path_a.display()),
+                reason: format!("overlapping member ranges with {}", path_a.display()),
             });
         }
     }
@@ -816,7 +797,7 @@ impl PoolCreator {
             handles.push(handle);
         }
         #[cfg(target_os = "linux")]
-        validate_block_creation_ranges(&handles)?;
+        validate_creation_ranges(&handles)?;
         let label_states: Vec<_> = handles
             .iter_mut()
             .map(inspect_creation_labels)
