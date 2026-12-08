@@ -4265,6 +4265,23 @@ matched runs recovered exact bytes; TideFS reached 24.462 MiB/s and
 landed build reached 23.080 MiB/s and 105.455 ms p95. The required
 performance baseline still fails.
 
+On the exact landed `fb923da5f`, TideFS reached 24.502 MiB/s and
+102.607 ms p95, versus OpenZFS 502.786 MiB/s and 5.034 ms p95. All
+six arms recovered exact bytes.
+
+**Taken — session three, mounted overwrite durability without per-sync root folding.**
+The remaining gap is about 20×. Test an authenticated, bounded successor
+batch for overwrites of already allocated file bytes on the ordinary raw
+singleton mounted path. Reuse the current Pool placement seal and root
+fold rather than add another payload store. A selected batch must be
+readable without a repair write; recovery must validate the exact base,
+receipts and ordering, including when a later root already covers it.
+Unadmitted mutations still take the existing full path. Prove selection
+and retirement order before relying on them. Compare ordinary, pressured,
+and owner/guest-cut recovery with the installed path, including read-only
+reopen and snapshot bytes. This does not claim metadata-close batching,
+EC, block intent windows, reservation recovery, or device lifecycle.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
