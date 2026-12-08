@@ -7483,6 +7483,13 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, raw clustered filesystem voters:**
+Check the installed seed, enrollment, and voter open against a dedicated
+Linux block device containing the exact canonical append-only member.
+Keep the existing root and journal checks and test local custody and VM
+recovery. No ordinary Pool storage changes, device formatting, or claim
+of a controller fence or physical power-loss acceptance.
+
 Clustered filesystem observations reuse a bounded TLS connection to the
 same authenticated voter. The old EOF-delimited protocol is replaced by
 `tidefs-filesystem-observe/2`; holder and voters must run the same package.
