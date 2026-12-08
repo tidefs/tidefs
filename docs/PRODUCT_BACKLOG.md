@@ -7088,6 +7088,27 @@ planner another turn does not remove this limit. First bring ordinary named
 retirement into the existing checked Pool projection; the older held-witness
 failure after selecting an inventory is a separate regression.
 
+A no-format-change candidate on `fec85d82b` added ordinary named retirement
+under the same Pool checkpoint that handles file pairs. On one 16 MiB raw
+member with Linux `7.0.0-44-generic`, it completed 12,288 synced 4 KiB ublk
+writes and 1,536 synced 4 KiB FUSE writes. A new block allocated after
+8,192 writes was exact on the original attachment. After SIGKILL of the
+whole guest, a fresh guest recovered the live volume (including the new
+block), clone, restored snapshot, and live file byte-for-byte. The raw
+image taken before cold boot had inventory epoch 49, with 1.65 MB of
+framed inventory records and a 10.29 MB append tail. The inventory still
+held 1,519 old filesystem root descriptors. A detached older volume view
+still defers named retirement rather than advancing with a sparse witness.
+
+The Linux Pool regression excluded an unselected prepare and showed that a
+blocked named pair retains its nomination history while a separate file
+pair retires. The candidate code is local (`e3e4c0c1b`); the tested CLI
+SHA-256 was `98d667b33fdca2a183bf3ee8eff21dc8bf6a1a0391411f0f9b1ea3a07e943e78`.
+The verified output manifest SHA-256 was
+`fe4eab04e2bb8bcdd162e31a4e39f2605dd4f774f5d337cefc5f5f7a5665ef09`.
+This run does not qualify steady-state reuse, selector cuts at individual
+barriers, or OpenZFS throughput/p95 parity on the integrated revision.
+
 Unmerged `b4a1eacaf` preserves exact held witnesses in the inventory without
 restoring the missing links or treating staged receipts as selected. On one
 16 MiB Linux guest member it completed 12,288 synced 4 KiB ublk overwrites
