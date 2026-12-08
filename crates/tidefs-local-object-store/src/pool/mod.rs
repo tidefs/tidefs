@@ -6248,6 +6248,7 @@ impl Pool {
             && indices == [0, 1, 2]
             && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1);
         let mut verified_wire = None;
+        let mut absent = false;
 
         for &idx in indices {
             let device = &self.devices[idx];
@@ -6263,6 +6264,7 @@ impl Pool {
             } else {
                 (None, device.placement_receipt_candidates_for_key(receipt_key)?)
             };
+            absent |= single.is_none() && copies.is_empty();
             for raw in single.into_iter().chain(copies) {
                 // This member was read and verified by the store. Only exact
                 // equality to this phase's fully checked wire bytes can skip
@@ -6311,7 +6313,10 @@ impl Pool {
             }
         }
 
-        if receipts.len() > 1 {
+        if receipts.len() > 1
+            || (absent && !receipts.is_empty()
+                && self.has_complete_raw_canonical_roster(IoClass::Data, key, indices))
+        {
             return Err(StoreError::InvalidOptions {
                 reason: "strict read found heterogeneous placement receipt versions",
             });
@@ -6563,12 +6568,18 @@ impl Pool {
     ) -> Result<()> {
         self.ensure_writable("select canonical roster receipt")?;
         self.canonical_root_selection_uncertain = true;
-        for &(idx, birth) in prepared {
-            self.devices[idx].store_mut().select_raw_canonical_prepare(birth, encoded)?;
+        let result = (|| {
+            for &(idx, birth) in prepared {
+                self.devices[idx].store_mut().select_raw_canonical_prepare(birth, encoded)?;
+            }
+            self.verify_placement_receipt_publication(indices, receipt)
+        })();
+        if result.is_ok() {
+            self.canonical_root_selection_uncertain = false;
+        } else {
+            self.raw_store_mutation_allowed.store(false, Ordering::Release);
         }
-        self.verify_placement_receipt_publication(indices, receipt)?;
-        self.canonical_root_selection_uncertain = false;
-        Ok(())
+        result
     }
 
     fn verify_canonical_roster_targets(&self, receipt: &PlacementReceipt) -> Result<Vec<u8>> {
@@ -9233,32 +9244,38 @@ impl Pool {
         }
         let choices = indices.iter().map(|&idx| self.devices[idx].store().read_raw_canonical_choice())
             .collect::<Result<Vec<_>>>()?;
-        // Find an exact successor that directly extends every older current
-        // member; the generation is merely a bound on a validated candidate.
+        // A selected prepare is a candidate only if its immediate parent
+        // is actually current elsewhere. Require exactly one such wire image;
+        // a higher receipt generation by itself conveys no recovery authority.
         let mut next = None;
         for choice in choices.iter().flatten().filter(|choice| choice.roster_prepared) {
-            let receipt = PlacementReceipt::decode(&choice.bytes).ok_or(StoreError::InvalidOptions {
-                reason: "strict read found invalid canonical roster receipt",
-            })?;
-            if receipt.object_key != key || receipt.epoch != self.placement_epoch
-                || receipt.generation == 0 || receipt.generation > self.reserved_placement_receipt_generation_through
-                || receipt.policy != self.properties.redundancy_policy
-            {
+            let Some(parent) = &choice.parent else { continue };
+            if !choices.iter().any(|other| other.as_ref().map(|other| &other.bytes) == parent.as_ref()) {
+                continue;
+            }
+            if next.is_some_and(|existing: &crate::store::RawCanonicalReceiptChoice| existing.bytes != choice.bytes) {
                 return Err(failure);
             }
-            self.ensure_receipt_replay_authority(&receipt)?;
-            validate_strict_receipt_structure(&receipt)?;
-            if next.as_ref().is_none_or(|(selected, _): &(PlacementReceipt, _)| receipt.generation > selected.generation) {
-                next = Some((receipt, choice));
-            }
+            next = Some(choice);
         }
-        let Some((receipt, selected)) = next else { return Err(failure); };
-        let Some(parent) = selected.parent.as_ref() else { return Err(failure); };
+        let Some(selected) = next else { return Err(failure) };
+        let parent = selected.parent.as_ref().expect("observed exact current parent");
+        let receipt = PlacementReceipt::decode(&selected.bytes).ok_or(StoreError::InvalidOptions {
+            reason: "strict read found invalid canonical roster receipt",
+        })?;
+        if receipt.object_key != key || receipt.epoch != self.placement_epoch
+            || receipt.generation == 0 || receipt.generation > self.reserved_placement_receipt_generation_through
+            || receipt.policy != self.properties.redundancy_policy
+        {
+            return Err(failure);
+        }
+        self.ensure_receipt_replay_authority(&receipt)?;
+        validate_strict_receipt_structure(&receipt)?;
         if let Some(parent) = parent {
             let parent = PlacementReceipt::decode(parent).ok_or(StoreError::InvalidOptions {
                 reason: "strict read found invalid canonical roster parent",
             })?;
-            if parent.object_key != key || parent.generation >= receipt.generation || parent.epoch > receipt.epoch {
+            if parent.object_key != key || parent.generation == 0 || !receipt_supersedes(&receipt, &parent)? {
                 return Err(failure);
             }
             self.ensure_receipt_replay_authority(&parent)?;
@@ -9268,11 +9285,15 @@ impl Pool {
         for (&idx, choice) in indices.iter().zip(&choices) {
             if let Some(choice) = choice {
                 if choice.bytes == selected.bytes {
-                    if !choice.roster_prepared || choice.parent.as_ref() != Some(parent) { return Err(failure); }
+                    if !choice.roster_prepared || choice.parent.as_ref() != Some(parent) {
+                        return Err(failure);
+                    }
                     continue;
                 }
             }
-            if choice.as_ref().map(|choice| &choice.bytes) != parent.as_ref() { return Err(failure); }
+            if choice.as_ref().map(|choice| &choice.bytes) != parent.as_ref() {
+                return Err(failure);
+            }
             let Some(birth) = self.devices[idx].store().find_raw_canonical_prepare(&selected.bytes)? else {
                 return Err(failure);
             };
@@ -9289,6 +9310,14 @@ impl Pool {
         if self.read_only { return Ok(()); }
         let indices = self.class_map.get(IoClass::Data).to_vec();
         self.validate_receipt_generation_high_water()?;
+        let (_, observed) = self.read_canonical_root_for_open()?;
+        if !observed.is_some_and(|observed| observed.receipt == pending.receipt
+            && observed.lagging == pending.lagging)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical roster selection changed during open",
+            });
+        }
         let encoded = pending.receipt.encode()?;
         self.select_canonical_roster_receipt(&indices, &pending.receipt, &encoded, &pending.lagging)?;
         self.sync_all()
@@ -25968,6 +25997,52 @@ mod tests {
                 Some(payload.to_vec())
             );
         }
+    }
+
+    #[test]
+    fn canonical_roster_recovers_a_partially_selected_first_root_without_writing_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        // Only one payload target, but both members still own receipt copies.
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let payload = b"first authoritative composition";
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let mut receipt = pool.plan_pool_wide_placement(IoClass::Data, key, payload.len(), &[0, 1]).unwrap();
+        receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
+        receipt.payload_digest = digest32(payload);
+        receipt.targets[0].stored_digest = receipt.payload_digest;
+        let target = pool.resolve_receipt_target(&receipt.targets[0]).unwrap();
+        pool.devices[target].put_pool_internal(key, payload).unwrap();
+        let encoded = receipt.encode().unwrap();
+        let first = pool.devices[target].store_mut().stage_raw_canonical_receipt(&encoded).unwrap();
+        pool.devices[1 - target].store_mut().stage_raw_canonical_receipt(&encoded).unwrap();
+        for device in &mut pool.devices { device.sync_strict_pool_authority().unwrap(); }
+        assert_eq!(pool.read_canonical_root_for_open().unwrap().0, None);
+        pool.devices[target].store_mut().select_raw_canonical_prepare(first, &encoded).unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
+        let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
+        assert_eq!(bytes.as_deref(), Some(&payload[..]));
+        pool.finish_canonical_root_open(pending.unwrap()).unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert!(pool.devices[1 - target].store().has_unselected_raw_genesis());
+        let (_, pending) = pool.read_canonical_root_for_open().unwrap();
+        pool.finish_canonical_root_open(pending.unwrap()).unwrap();
+        drop(pool);
+
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
+        assert_eq!(bytes.as_deref(), Some(&payload[..]));
+        assert!(pending.is_none());
     }
 
     #[test]
