@@ -2353,10 +2353,14 @@ impl PoolRuntime {
     }
 
     fn ensure_publishable(&self) -> Result<()> {
+        self.ensure_writable_owner("canonical Pool publication")
+    }
+
+    fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
         if self.publication_requires_reopen {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
-        self.ensure_external_mutation_authority("canonical Pool publication")
+        self.ensure_external_mutation_authority(operation)
     }
 
     fn validate_snapshot_roots(&self) -> Result<()> {
@@ -2696,7 +2700,7 @@ impl PoolVolume {
         start_block: u64,
         payload: &[u8],
     ) -> Result<()> {
-        runtime.ensure_external_mutation_authority("volume write")?;
+        runtime.ensure_writable_owner("volume write")?;
         let block_size = usize::try_from(self.root.geometry.block_size_bytes)
             .map_err(|_| PoolRuntimeError::Bounds)?;
         if payload.is_empty() || payload.len() % block_size != 0 {
@@ -2719,7 +2723,7 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<()> {
-        runtime.ensure_external_mutation_authority("volume zero or discard")?;
+        runtime.ensure_writable_owner("volume zero or discard")?;
         self.check_range(start_block, block_count)?;
         let size = u64::from(self.root.geometry.block_size_bytes);
         let offset = start_block
@@ -2921,7 +2925,8 @@ impl PoolVolume {
                 "replicated volume requires the voter quorum",
             ));
         }
-        runtime.ensure_external_mutation_authority("volume flush")?;
+        // The Pool fence applies before either the clean barrier or a publish.
+        runtime.ensure_writable_owner("volume flush")?;
         self.claim.check_owner(runtime, self.dataset_id)?;
         match &self.export_pin {
             Some(pin)
@@ -2955,8 +2960,6 @@ impl PoolVolume {
             return Ok(());
         }
 
-        // An unknown publication outcome must fence dependency appends too.
-        runtime.ensure_publishable()?;
         if runtime.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume flush",
