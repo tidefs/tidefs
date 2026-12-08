@@ -205,6 +205,13 @@ both 4 KiB pages and the unwritten hole from a fresh guest. This test loses
 the reply while the leader is running; it does not kill the leader during
 an ambiguous write or restart the old holder.
 
+Add `--cut-receipt-leader` to `--receipt-cut` to withhold the second
+write's full reply, stop the elected voter's VM, and only then let the
+holder see the missing reply. Require a receipt lookup to a survivor,
+exactly two write submissions total, successful guest write and flush,
+and exact cold readback. This cuts the leader after the complete reply
+reaches the test relay, not before the leader forms a committed reply.
+
 Add `--receipt-cut --host-ublk` to test handoff in both directions. The x86
 kernel must include ublk. After voter restart, a separate Linux host VM with
 no member disks attaches the same volume through `block attach --cluster`.

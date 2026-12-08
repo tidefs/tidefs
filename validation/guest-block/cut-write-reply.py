@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private fixture relay: withhold the second write reply without terminating TLS."""
+import argparse
 import asyncio
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess as sp
+import sys
 
 OFFER = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'clustered-ublk-cut/run.py'))['offers_alpn']
 BIND = '192.0.2.254'
@@ -19,8 +21,9 @@ WRITE_FLOOR = 3072
 
 
 class Relay:
-    def __init__(self):
+    def __init__(self, release):
         self.writes = 0
+        self.release = release
 
     async def stream(self, slot, front, client):
         back = None
@@ -73,11 +76,17 @@ class Relay:
                 async with asyncio.TaskGroup() as group:
                     group.create_task(upload())
                     group.create_task(download())
+            if receipt and request_eof and response_eof:
+                print(f'RELAY-RECEIPT-EXCHANGE {slot}', flush=True)
             if number is not None:
                 if not (request_eof and response_eof and uploaded > 4096 and response_size > 0):
                     raise RuntimeError('write stream did not contain a complete exchange')
                 print(f'RELAY-WRITE-REPLY {number} {slot} {response_size} {dropped}', flush=True)
                 if cut:
+                    if self.release is not None:
+                        if await asyncio.wait_for(self.release.readline(), 2) != b'LEADER CUT\n':
+                            raise RuntimeError('missing leader cut confirmation')
+                        print(f'RELAY-LOSS-RELEASED {slot}', flush=True)
                     client.write_eof()
         except (ConnectionError, asyncio.IncompleteReadError, ExceptionGroup) as e:
             print(f'RELAY-CONNECTION {slot}: {e!r}', flush=True)
@@ -95,7 +104,15 @@ async def main():
     if (os.readlink('/proc/self/ns/net') == os.readlink('/proc/1/ns/net')
             or {link['ifname'] for link in links} not in (expected, expected | {'nodetap4'})):
         raise SystemExit('refusing to run outside the isolated guest-block test bridge')
-    relay = Relay()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--await-leader-cut', action='store_true',
+                   help='require cut confirmation on stdin before releasing the lost reply')
+    release = None
+    if p.parse_args().await_leader_cut:
+        release = asyncio.StreamReader(limit=32)
+        await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(release), sys.stdin.buffer)
+    relay = Relay(release)
     listeners = []
     for i in (1, 2, 3):
         listeners.append(await asyncio.start_server(

@@ -325,8 +325,12 @@ class Lab:
 
     def receipt_history(self, leader, boot):
         relay = 'reply-relay'
-        self.spawn(relay, [sys.executable, HERE / 'cut-write-reply.py'])
-        self.jobs[relay][0].stdin.close()
+        command = [sys.executable, HERE / 'cut-write-reply.py']
+        if self.opts.cut_receipt_leader:
+            command.append('--await-leader-cut')
+        self.spawn(relay, command)
+        if not self.opts.cut_receipt_leader:
+            self.jobs[relay][0].stdin.close()
         self.wait(relay, 'RELAY-READY')
         vm, owner, sock = self.guest(1, 'cluster-receipt', via_relay=True)
         print(self.wait(vm, 'cluster guest: first write and flush completed'), flush=True)
@@ -336,21 +340,37 @@ class Lab:
         size = int(first[3])
         require(size > 0 and int(first[4]) == 0, 'guard write reply was not delivered')
         self.send(vm, 'LOSE REPLY')
-        print(self.wait(vm, 'cluster guest: second write and flush completed'), flush=True)
         lost = self.wait(relay, f'RELAY-WRITE-REPLY 2 {leader} ')
         require([int(n) for n in lost.split()[3:]] == [size, size],
                 'did not withhold the full leader reply (compared to the guard write)')
-        query = self.wait(relay, 'RELAY-RECEIPT-QUERY ')
+        boundary = lost
+        if self.opts.cut_receipt_leader:
+            self.cut(leader)
+            print(f'voter {leader}: killed QEMU before releasing the lost reply', flush=True)
+            self.send(relay, 'LEADER CUT')
+            boundary = self.wait(relay, f'RELAY-LOSS-RELEASED {leader}')
+        print(self.wait(vm, 'cluster guest: second write and flush completed'), flush=True)
         self.return_grant(vm, owner, sock)
         lines = self.lines(relay)
         writes = [line for line in lines if line.startswith('RELAY-WRITE ')]
+        queries = [i for i, line in enumerate(lines) if line.startswith('RELAY-RECEIPT-QUERY ')]
         require(writes == [f'RELAY-WRITE {i} {leader}' for i in (1, 2)], 'unexpected write submission')
-        require(lines.index(lost) < lines.index(query), 'receipt lookup did not follow reply loss')
+        require(queries and lines.index(boundary) < queries[0], 'receipt lookup did not follow reply loss')
+        if self.opts.cut_receipt_leader:
+            # The original route may still be tried: TCP can accept an upload
+            # locally while its remote VM is gone. Require a completed TLS
+            # exchange with a survivor, not absence of retry attempts.
+            exchanges = {f'RELAY-RECEIPT-EXCHANGE {i}' for i in VOTERS if i != leader}
+            require(exchanges.intersection(lines[lines.index(boundary) + 1:]),
+                    'no receipt exchange with a surviving voter')
+            self.elected([i for i in VOTERS if i != leader])
         require(not any(line.startswith('RELAY-FAIL ') for line in lines), 'reply relay failed')
         print(f'withheld {size} reply bytes from voter {leader}; two data submissions and a receipt lookup',
               flush=True)
         for i in VOTERS:
-            self.cut(i)
+            if i != leader or not self.opts.cut_receipt_leader:
+                self.cut(i)
+        for i in VOTERS:
             self.voter(i, 'reopen')
         new = {self.booted(i) for i in VOTERS}
         require(len(new) == 3 and not new.intersection(boot.values()), 'not three fresh voter boots')
@@ -377,6 +397,8 @@ class Lab:
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--receipt-cut', action='store_true', help='drop the second write reply and recover its receipt')
+    p.add_argument('--cut-receipt-leader', action='store_true',
+                   help='kill the leader before allowing loss of its withheld reply')
     p.add_argument('--host-ublk', action='store_true', help='hand off to a Linux host with built-in ublk')
     for arg in ('cli', 'voter_kernel', 'busybox', 'guest_kernel', 'initrd', 'logs'):
         p.add_argument(arg, type=lambda s: Path(s).resolve())
@@ -384,8 +406,8 @@ def main():
     os.umask(0o077)
     require(',' not in str(opts.logs), 'image paths cannot contain comma')
     require(shutil.disk_usage(opts.logs.parent).free > (2048 << 20), 'insufficient image space')
-    if opts.host_ublk and not opts.receipt_cut:
-        p.error('--host-ublk requires --receipt-cut')
+    if (opts.host_ublk or opts.cut_receipt_leader) and not opts.receipt_cut:
+        p.error('--host-ublk and --cut-receipt-leader require --receipt-cut')
     network(opts.host_ublk)
     opts.logs.mkdir()
     with (opts.logs / 'inputs.sha256').open('x') as out:
