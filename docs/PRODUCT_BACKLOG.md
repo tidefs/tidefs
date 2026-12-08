@@ -2092,6 +2092,40 @@ session four will recheck the copy-chain row and acknowledged rename
 recovery on the resulting installed revision. Phase summary SHA-256:
 `0008dc8d51eac66e170ba5e20f0e7b2780911fd1f6f784ce90c3aa027f4909f7`.
 
+**Mirror reclaim is faster, but the copy-chain gate still fails.** On
+`7.4.0-070400rc6-generic`, the installed combined QA build
+`tidefs/tidefs@7206a3c5` includes the mirror reclaim change and the local
+rename fence. Three alternating pairs each completed the pinned row and
+its independent copy check on two 1 GiB loop members. Median row plus
+filesystem drain was **120.98 s** on TideFS and **6.54 s** on ext4 RAID1
+(**18.50×**, limit **1.25×**), down from **24.03×** on the earlier build.
+The same new binary completed a traced Linux FUSE `syncfs` request, then
+recovered two exact files on fresh read-only import after owner loss.
+The durability probe ran outside the timed series. Neither test was a
+physical power cut. Session four continues to own the copy-chain gap;
+shared reclaim remains with session three.
+
+Paired log SHA-256:
+`e430133f6d67f5037c3ea51270cdacd9243facec97d79db3802fd9e5adf8911d`.
+
+A separate loss-free trace on the same installed binary joined all 200
+successful, nonoverlapping renames and all 1,807 successful copy requests.
+Of 74.12 s in rename requests, 48.92 s were inside foreground reclaim,
+including 2.05 s in the canonical protection walk. Root preparation and
+publication took another 13.63 s; the final sync took 0.76 s. The namespace
+edit took 0.04 s. The copy requests totaled 37.13 s, with 36.21 s inside
+content cloning and no entry into the streamed-copy batch path. Request
+totals are not CPU time. The trace ran separately from the benchmark.
+
+**Taken — session four, mounted whole-file copy:** identify the remaining
+cost in the VFS content-clone path and verify any change against the same
+copy row and recovery contract. The 48.92 s remaining in reclaim still
+needs the shared work owned by session three; these two costs require
+separate changes. Trace summary SHA-256:
+`1ceb95deb10224e2b4414206576fd85ee079db5c9128a5f101aaa5d945a213bb`.
+
+
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
