@@ -6,7 +6,8 @@ import signal
 import sys
 from pathlib import Path
 
-kind, mount, *owner = sys.argv[1:]
+stage, kind, mount, *owner = sys.argv[1:]
+assert stage in {'write', 'barrier'}
 root = Path(mount)
 assert root.is_mount()
 marker = b's8-raw-member-fail-this-one-append-only'
@@ -23,31 +24,54 @@ def sync(path, flags=os.O_RDONLY):
         os.close(fd)
 
 
-if kind == 'write':
-    (root/'guard').write_bytes(contents['guard'])
-    sync(root/'guard')
-    sync(root, os.O_RDONLY | os.O_DIRECTORY)
-    fd = os.open(root/'fault', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    assert os.write(fd, contents['fault']) == 4096
+def expect_eio(operation, call):
     try:
-        os.close(fd)
-    except OSError as e:
-        print(f'target close errno={e.errno}', flush=True)
-        assert e.errno == errno.EIO
+        call()
+    except OSError as error:
+        assert error.errno == errno.EIO, (operation, error)
+        print(f'{operation}: EIO', flush=True)
     else:
-        raise AssertionError('target close acknowledged a failed raw write')
-    assert (root/'fault').read_bytes() == contents['fault']
-    (root/'next').write_bytes(contents['next'])
-    sync(root/'fault')
-    sync(root/'next')
+        raise AssertionError(f'{operation} succeeded despite member failure')
+
+
+if kind == 'write':
+    guard, fault, nxt = (root/name for name in ('guard', 'fault', 'next'))
+    guard.write_bytes(contents['guard'])
+    sync(guard)
     sync(root, os.O_RDONLY | os.O_DIRECTORY)
+    if stage == 'barrier':
+        # Open before injection so the probes exercise the actual sync calls.
+        guard_fd = os.open(guard, os.O_RDONLY)
+        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(fault, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    assert os.write(fd, contents['fault']) == 4096
+    expect_eio('target close', lambda: os.close(fd))
+    if stage == 'write':
+        assert fault.read_bytes() == contents['fault']
+        nxt.write_bytes(contents['next'])
+        sync(fault)
+        sync(nxt)
+        sync(root, os.O_RDONLY | os.O_DIRECTORY)
+    else:
+        expect_eio('read failed file', fault.read_bytes)
+        expect_eio('file fsync before reopen', lambda: os.fsync(guard_fd))
+        expect_eio('directory fsync before reopen', lambda: os.fsync(dir_fd))
+        expect_eio('independent create before reopen',
+                   lambda: os.open(nxt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
     os.kill(int(owner[0]), signal.SIGKILL)
 else:
     assert kind == 'verify'
+    expected = contents if stage == 'write' else {'guard': contents['guard']}
     for i in range(2):
-        assert {p.name for p in root.iterdir()} == set(contents)
-        for name, data in contents.items():
+        names = {p.name for p in root.iterdir()}
+        if stage == 'write':
+            assert names == set(expected), names
+        else:
+            # The fault entry itself never had successful synchronization.
+            assert set(expected) <= names <= {'guard', 'fault'}, names
+        for name, data in expected.items():
             p = root/name
             assert p.stat().st_size == len(data)
             assert p.read_bytes() == data
-        print(f'pass {i+1}: exact 3 paths and 12288 bytes', flush=True)
+        checked = sum(map(len, expected.values()))
+        print(f'pass {i+1}: exact {len(expected)} acknowledged files and {checked} bytes', flush=True)

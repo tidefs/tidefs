@@ -572,11 +572,17 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
-**Taken — session eight, close failure validation:** extend the existing
-mounted close fixture to require `EIO` and a reopen after a failed raw
-member barrier following a successful append. Preserve the separate
-rejected-write path and verify earlier acknowledged data after owner loss.
-This covers the validation fixture, not changes to Pool publication.
+**Keep both mounted close failure checks.** The
+[fixture](../validation/mounted-close-member-write-failure/README.md) runs
+on fresh file-backed raw members using the installed default FUSE mount.
+A rejected member write must reach `close` as `EIO` without losing the live
+bytes or failing the next independent close. A failed member barrier after
+an actual append must reach `close` as `EIO` and require a reopen; file and
+directory `fsync` on already-open descriptors must not acknowledge it. The
+owner is killed, and two fresh-mount passes check the earlier acknowledged
+bytes; the barrier test does not assume the unacknowledged target survives.
+Both cases passed on the installed `bba7e001` package. This covers one failure
+at a time, not grouped error attribution or physical power loss.
 
 **Ready close groups exist on the ordinary mount.** An 840-file, 4 KiB
 close-wave fixture separates previously accepted writes from their closes.

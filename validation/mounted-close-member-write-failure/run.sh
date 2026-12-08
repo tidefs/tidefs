@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -euo pipefail
-if [[ $# != 2 || $EUID != 0 ]]; then
-    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT" >&2
+if [[ $# -lt 2 || $# -gt 3 || $EUID != 0 ]]; then
+    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier]" >&2
     exit 2
 fi
+stage=${3:-write}
+case $stage in
+    write) injected=S8_INJECTED_PWRITE64 ;;
+    barrier) injected=S8_INJECTED_MEMBER_BARRIER ;;
+    *) echo "unknown member failure stage: $stage" >&2; exit 2 ;;
+esac
 umask 077
 ctl=$(realpath -- "$1"); test -x "$ctl"
 src=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -34,7 +40,8 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(od -An -N32 -tx1 /dev/urandom | tr -
 test "${#TIDEFS_ROOT_AUTHENTICATION_KEY_HEX}" -eq 64
 mount_tidefs(){
     if [[ $1 == fault ]]; then
-        env LD_PRELOAD="$work/fail.so" S8_FAULT_MEMBER="$member" "$ctl" pool mount "$pool" "$mountpoint" --devices "$member" >"$work/fault.log" 2>&1 &
+        env LD_PRELOAD="$work/fail.so" S8_FAULT_MEMBER="$member" S8_FAULT_STAGE="$stage" \
+            "$ctl" pool mount "$pool" "$mountpoint" --devices "$member" >"$work/fault.log" 2>&1 &
     else
         "$ctl" pool mount "$pool" "$mountpoint" --devices "$member" >"$work/reopen.log" 2>&1 &
     fi
@@ -51,13 +58,13 @@ sha256sum "$ctl"
 truncate -s 256M -- "$member"
 timeout 60 "$ctl" pool create --no-mount "$pool" --file-devices --devices "$member" >"$work/create.log"
 mount_tidefs fault
-timeout -k 5 30 python3 "$src/client.py" write "$mountpoint" "$worker"
+timeout -k 5 30 python3 "$src/client.py" "$stage" write "$mountpoint" "$worker"
 rc=0; wait "$worker" || rc=$?; worker=
 test "$rc" = 137
-test "$(grep -c '^S8_INJECTED_PWRITE64' "$work/fault.log")" = 1
-grep '^S8_INJECTED_PWRITE64' "$work/fault.log"
+test "$(grep -c '^S8_INJECTED_' "$work/fault.log")" = 1
+grep "^$injected " "$work/fault.log"
 umount -- "$mountpoint"; ! ismounted
 mount_tidefs reopen
-timeout -k 5 30 python3 "$src/client.py" verify "$mountpoint"
+timeout -k 5 30 python3 "$src/client.py" "$stage" verify "$mountpoint"
 timeout -k 5 30 "$ctl" pool export "$pool"
 wait "$worker"; worker=; ! ismounted
