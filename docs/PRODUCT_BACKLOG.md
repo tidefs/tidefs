@@ -2032,7 +2032,27 @@ next, uncached 4 KiB read returned EIO without bytes or new RoCEv2 traffic;
 control packets still passed between reader and surviving voter. Neither
 read grant returned on the minority. Console archive SHA-256:
 `c6e0100293ea5497cb62f17ae3e957b0ff531a0f94e721fd928b0d229deed407`.
-This does not cover recovery of those grants or warm-cache reads in minority.
+That run did not cover recovery of those grants or warm-cache reads.
+
+The [warm minority case](../validation/clustered-ublk-cut/README.md) ran on
+an uninstrumented full CLI built from `286a4461f` (SHA-256
+`6d91c73e7cf48a1dea7c8300fbbfb97d7e2a9ed8c39090d7bc25233ed04069f0`).
+Two of three Linux `7.0.0-44-generic` KVM runs passed. Each pass read eight
+exact 4 KiB blocks twice on one managed read-only ublk attachment. The cold
+sweeps took 6.480 and 3.399 s and exchanged 352 forward and 22 reverse
+RoCEv2 datagrams each. The warm sweeps took 0.129 and 0.258 s and contacted
+the voters without new RoCEv2 traffic. Cutting both non-source voters then
+caused the last, cached block to refuse without payload or a committed
+return. The other run stopped before reader attachment: the writer's
+readback returned EIO after its flush. This is not a stable latency baseline,
+grant recovery, packaged acceptance, or physical RNIC coverage.
+
+**Taken — Pool cache delivery:** isolate a transient canonical reader
+control lookup failure before any peer receive is posted. A startup scan
+failed with TLS EOF and retired the read-only ublk device on a diagnostic
+run. Preserve fresh quorum and the exact grant on every attempt. Keep the
+existing refusal and drain behavior after a provider post, and prove that
+the same attachment can read exactly after a transient pre-I/O refusal.
 
 The paired durable-write comparison on release build `afd3a1521` missed
 the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote

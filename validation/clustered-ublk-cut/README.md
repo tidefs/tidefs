@@ -157,3 +157,13 @@ between two reads on one live device. The first read must be exact over RXE;
 the second must refuse a different, uncached block while the source voter
 is still reachable. No new RoCEv2 datagrams or committed returns are allowed
 in minority. The test stops the guest only after observing refusal.
+
+Use `--warm-minority-read --blocks 8` with `--rxe-root` to read the same
+blocks twice over one managed ublk attachment. The cold pass must exchange
+RoCEv2 traffic; the warm pass must return exact bytes without any new
+RoCEv2 datagrams while still contacting the voters. The runner then cuts
+both non-source voters and requests the last block again. It requires a
+refusal without payload or a committed return. The workload is limited to
+16 blocks because each cached block occupies two of the holder's 32 frame
+slots. The reported sweep times diagnose this path; they are not a matched
+OpenZFS or RNIC hardware benchmark.
