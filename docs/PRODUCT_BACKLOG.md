@@ -3595,15 +3595,33 @@ and 4.891 ms. The change removed much of the foreground reclaim stall;
 median throughput is still about 134 times lower and p95 about 72 times
 higher than OpenZFS on this fixture. Both acceptance gates stay open.
 
-**Taken — session three, retained chunks in singleton file publication:**
-Partial `fsync` on a large inode re-verifies payloads for all its chunks,
-including those unaffected by the write. Keep strict validation of changed
-references and every cold, scrub and recovery read. Evaluate reuse only
-for a previously verified full chunk reference whose exact selected
-payload, receipt and dedup target identities remain current in the same
-open Pool. Keep metadata queue publication, no-op handoff scheduling and
-small-file close batching with session eight. Use matched mounted tests
-with exact cold readback and reject a replaced birth before publication.
+`a6f6e23e6` avoids re-reading an unchanged direct chunk during partial
+file publication when the authenticated predecessor still names it and its
+full reference and selected payload/receipt births match a prior strict
+check in the same open Pool. Redirects, changed or absent witnesses, and
+cold reads still check strictly. Rocq checks the abstract equality rule;
+`50591b0dd` exercises changed length, receipt replacement under identical
+bytes, and a replaced dedup target against the real raw writer/reader.
+
+One candidate run (CLI SHA-256
+`f6a62cf959ca6ee23730a95ac2e7d93d6941ad6a772c9960a9fc3ed9fbea23ca`)
+completed all 512 ordinary mounted overwrites and recovered every byte
+in the guard, live file and snapshot. It reached 6.827 MiB/s at p95
+224.313 ms; ordinary 32-write medians dropped from roughly 152 ms to
+25 ms. The same CLI passed a whole-guest `SIGKILL` after all 512 syncs
+on the half-live geometry, with exact recovery and export on a new boot.
+The rebased installed owner-cut test passed at 256 MiB, and the focused
+and manifest tests passed. This is not a parity or physical-power result.
+
+**Taken — session three, obsolete plain filesystem data at raw selection:**
+The remaining mounted tail clusters in reclaim. Separate repeated per-object
+logical deletion from authenticated root walks and the raw checkpoint itself.
+Use the existing exact successor inventory for retiring proven-unreachable
+plain objects together if it can conservatively preserve append credit,
+reopen rules, and the dedup handoff. No new selector, no lower receipt/batch
+changes for named volumes, and no filesystem queue encoding change. Compare
+sustained mounted syncs against the landed path and verify a cut around
+selection before claiming space or latency improvements.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
