@@ -295,12 +295,17 @@ fix does not extend the eligible read range or the FUSE session boundary.
    residual holder custody as separate acceptance cases, not a new range
    RPC on every write.
 
-**Taken — complete new-file preparation (snajpagent):** let a root or
-attached-child FUSE flush encode a bounded, already-admitted new-file image
-without holding the Pool owner. A disjoint mounted operation should progress
-while preparation is held; a superseding write must not publish the stale
-image. Keep current placement, close/fsync and reopen semantics. This is not
-executor ownership, small-close batching, or intent-backed overwrite work.
+**Complete new-file preparation:** An ordinary FUSE close can encode one
+admitted, complete multi-chunk new file smaller than 512 KiB per Pool without
+holding the owner. Before placement it rechecks the exact buffer, base,
+version and codec policy. Linux FUSE [held-encoder checks](../validation/local-write-preparation/README.md)
+using the same instrumentation showed root fsync blocked on `f857bfa10` and
+completed during the child close on the changed build. Both files matched
+after export and reopen. Focused tests cover a superseding overlapping write
+and truncation; Rocq checked `DetachedWritePreparation` and `PreparedMetadata`.
+Placement and durability publication are still serialized. Larger worker
+batches, overwrites of committed data and other ineligible shapes keep the
+existing path. This is not a throughput or power-loss result.
 
 ### Local filesystem: repeat the source-tree gate
 
