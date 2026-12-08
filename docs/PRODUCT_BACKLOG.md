@@ -112,6 +112,14 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+**Taken — session four, ordinary named-volume geometry:** independently
+check the installed `tidefsctl` and Linux ublk path on disposable members.
+Require resize refusal while the volume is exported. After a clean detach,
+shrink and regrow it, checking capacity, retained sectors, and zeroes in the
+removed tail on fresh attachments. This covers host-side geometry and its
+refusal, not canonical-member projections, online resize, clustered ublk,
+or named-volume reclaim implementation.
+
 ### Locking and concurrency follow-ups
 
 The [source audit](design/locking-audit.md) and
