@@ -173,6 +173,12 @@ match the selected frame reference and pass frame verification, or the reader
 uses the member. A missing mapped frame is not a hole. Neither sealing nor
 unlinking changes the member root, grants a free member slot or satisfies a flush.
 
+On Linux, the destination must support anonymous temporary files and a
+working `/proc/self/fd`. The job writes and syncs the complete pack before
+linking its final name without replacement. A failure before the link
+leaves no named partial pack. A cut after the link can leave a complete pack
+without an installed receipt; the next session still does not adopt it.
+
 Only the last in-process pin on an object created by this directory session can
 queue its inode for retirement. `PackRetire.v` emits the inode, link count, size
 and header checks. Space is reported retired only after unlink and directory

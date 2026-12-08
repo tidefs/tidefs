@@ -159,12 +159,54 @@ impl PackDirectory {
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let h = crate::pack_header::encode(pool, nonce, frames)?;
         let id = PackId(*blake3::hash(&h).as_bytes());
+        // On Linux an interrupted prepare must not leave a named partial
+        // object that no subsequent directory session can safely retire.
+        #[cfg(target_os = "linux")]
+        let f = File::from(
+            openat(
+                &self.dir,
+                ".",
+                OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o600),
+            )
+            .map_err(io::Error::from)?,
+        );
+        #[cfg(not(target_os = "linux"))]
         let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;
-        for (i, (_, b)) in frames.iter().enumerate() {
-            f.write_all_at(b, (i as u64 + 1) * BLOCK)?;
+        enum Part {
+            Body,
+            Header,
+            Sync,
+            Link,
         }
-        f.write_all_at(&h, 0)?;
-        f.sync_all()?;
+        for part in include!("pack_prepare_order.in") {
+            match part {
+                Part::Body => {
+                    for (i, (_, b)) in frames.iter().enumerate() {
+                        f.write_all_at(b, (i as u64 + 1) * BLOCK)?;
+                    }
+                }
+                Part::Header => f.write_all_at(&h, 0)?,
+                Part::Sync => f.sync_all()?,
+                Part::Link => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        use rustix::fs::{linkat, AtFlags, CWD};
+                        use std::os::fd::AsRawFd;
+                        // Publish without replacing a name. The proc fd bridge
+                        // works without CAP_DAC_READ_SEARCH.
+                        linkat(
+                            CWD,
+                            format!("/proc/self/fd/{}", f.as_raw_fd()),
+                            &self.dir,
+                            id.name(),
+                            AtFlags::SYMLINK_FOLLOW,
+                        )
+                        .map_err(io::Error::from)?;
+                    }
+                }
+            }
+        }
         self.dir.sync_all()?;
         let original = f;
         // Reopen the object by its final identity. A successful write is not a
