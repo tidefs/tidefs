@@ -3306,6 +3306,13 @@ frames. A zero limit serves verified private results without retaining
 payload; neither policy changes voter or read-grant checks. The model checks
 `retain_at_most_limit` and `zero_limit_retains_nothing`.
 
+**Taken — Pool cache delivery, witnessed payload admission:** the managed
+peer reader copies fetched bytes into cache allocations before publication
+even when residency is disabled. Defer those copies until the existing
+publish gate and actual space admission. Keep the private verified block
+and return/drain behavior unchanged. This covers the managed sink cache,
+not voter transport, cluster lease allocation, or other read routes.
+
 On Linux 7.0.0-44 with nested KVM, real managed ublk and RXE, the same
 optimized CLI seeded and read three exact blocks. With two frames, probing
 the last, first, then last block produced 0/0, 32/2, and 32/2 forward/reverse
