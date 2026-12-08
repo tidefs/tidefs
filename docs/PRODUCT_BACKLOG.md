@@ -530,11 +530,13 @@ the block payload read and a separate FUSE member sync were held. The
 baseline `5989beef8` waited. Both files and the volume reopened exactly.
 Exclusive readers and the raw reuse fence are unchanged.
 
-**Taken — bounded two-leaf preparation on mounted ublk (snajpagent):**
-allow a small flush spanning two volume leaves to pack its existing dirty
-image before taking the Pool owner. Keep the 64 KiB payload cap, two
-preparation credits and single publisher. Check FUSE progress, exact
-reopen, and a larger flush that still uses the guarded path.
+**Bounded two-leaf preparation on mounted ublk:** a 64 KiB write across
+the 1 MiB leaf boundary can prepare outside the Pool owner. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while the payload hash was held. On `4e2af157c` it waited; it
+still waits with one more 4 KiB dirty block. Both carriers reopened with
+exact bytes, including the volume's surrounding holes. The two credits,
+live capacity and predecessor checks, and single publisher are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
