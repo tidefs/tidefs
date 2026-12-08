@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::ops::Bound::{Excluded, Included, Unbounded};
+use std::sync::Arc;
 
 /// Configuration for the write-buffer coalescing byte threshold.
 #[derive(Debug, Clone)]
@@ -27,8 +28,36 @@ impl Default for WriteBufferConfig {
 #[derive(Debug, Clone)]
 pub struct WriteBuffer {
     config: WriteBufferConfig,
-    segments: BTreeMap<u64, Vec<u8>>,
+    segments: BTreeMap<u64, DirtyBytes>,
     total_bytes: usize,
+}
+
+// Keep dirty writes as Vecs until a flush needs to retain one outside
+// the owner. Later edits to a pinned segment fork it before mutating bytes.
+#[derive(Debug, Clone)]
+enum DirtyBytes {
+    Local(Vec<u8>),
+    Pinned(Arc<Vec<u8>>),
+}
+
+impl DirtyBytes {
+    fn make_mut(&mut self) -> &mut Vec<u8> {
+        match self {
+            Self::Local(bytes) => bytes,
+            Self::Pinned(bytes) => Arc::make_mut(bytes),
+        }
+    }
+}
+
+impl std::ops::Deref for DirtyBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Local(bytes) => bytes,
+            Self::Pinned(bytes) => bytes.as_slice(),
+        }
+    }
 }
 
 impl WriteBuffer {
@@ -98,7 +127,7 @@ impl WriteBuffer {
         }
 
         if candidate_starts.is_empty() {
-            self.segments.insert(offset, buf.to_vec());
+            self.segments.insert(offset, DirtyBytes::Local(buf.to_vec()));
             self.total_bytes = self.total_bytes.saturating_add(buf.len());
             return self.total_bytes.saturating_sub(before_total);
         }
@@ -109,6 +138,7 @@ impl WriteBuffer {
                 if let Some(data) = self.segments.get_mut(&segment_start) {
                     let segment_end = Self::segment_end(segment_start, data);
                     if offset <= segment_end {
+                        let data = data.make_mut();
                         let dst = (offset - segment_start) as usize;
                         let overlap_len = data.len().saturating_sub(dst).min(buf.len());
                         if overlap_len > 0 {
@@ -141,7 +171,7 @@ impl WriteBuffer {
         let write_dst = (offset - merged_start) as usize;
         merged[write_dst..write_dst + buf.len()].copy_from_slice(buf);
         self.total_bytes = self.total_bytes.saturating_add(merged.len());
-        self.segments.insert(merged_start, merged);
+        self.segments.insert(merged_start, DirtyBytes::Local(merged));
         self.total_bytes.saturating_sub(before_total)
     }
 
@@ -220,14 +250,39 @@ impl WriteBuffer {
     pub(crate) fn segments(&self) -> impl ExactSizeIterator<Item = (u64, &[u8])> {
         self.segments
             .iter()
-            .map(|(&offset, bytes)| (offset, bytes.as_slice()))
+            .map(|(&offset, bytes)| (offset, &**bytes))
+    }
+
+    pub(crate) fn pin_complete(&mut self, len: usize) -> Option<Arc<Vec<u8>>> {
+        if self.segments.len() != 1 || self.total_bytes != len {
+            return None;
+        }
+        let segment = self.segments.get_mut(&0)?;
+        if let DirtyBytes::Local(bytes) = segment {
+            *segment = DirtyBytes::Pinned(Arc::new(std::mem::take(bytes)));
+        }
+        match segment {
+            DirtyBytes::Pinned(bytes) => Some(Arc::clone(bytes)),
+            DirtyBytes::Local(_) => unreachable!(),
+        }
+    }
+
+    pub(crate) fn still_pins(&self, pin: &Arc<Vec<u8>>) -> bool {
+        self.segments.len() == 1 && matches!(self.segments.get(&0),
+            Some(DirtyBytes::Pinned(bytes)) if Arc::ptr_eq(bytes, pin))
     }
 
     /// Drain all segments, returning `(offset, data)` pairs and resetting
     /// internal state.
     #[cfg(test)]
     pub fn drain(&mut self) -> Vec<(u64, Vec<u8>)> {
-        let result: Vec<_> = std::mem::take(&mut self.segments).into_iter().collect();
+        let result = std::mem::take(&mut self.segments).into_iter().map(|(offset, bytes)| {
+            let bytes = match bytes {
+                DirtyBytes::Local(bytes) => bytes,
+                DirtyBytes::Pinned(bytes) => Arc::unwrap_or_clone(bytes),
+            };
+            (offset, bytes)
+        }).collect();
         self.total_bytes = 0;
         result
     }
@@ -246,11 +301,11 @@ impl WriteBuffer {
             let seg_end = Self::segment_end(offset, data);
             if seg_end > size {
                 let keep = (size - offset) as usize;
-                data.truncate(keep);
+                data.make_mut().truncate(keep);
             }
             true
         });
-        self.total_bytes = self.segments.values().map(Vec::len).sum();
+        self.total_bytes = self.segments.values().map(|data| data.len()).sum();
         before_total.saturating_sub(self.total_bytes)
     }
 
@@ -278,17 +333,17 @@ impl WriteBuffer {
 
             if segment_start < clear_start {
                 let left_len = (clear_start - segment_start) as usize;
-                kept.insert(segment_start, data[..left_len].to_vec());
+                kept.insert(segment_start, DirtyBytes::Local(data[..left_len].to_vec()));
             }
 
             if clear_end < segment_end {
                 let right_start = (clear_end - segment_start) as usize;
-                kept.insert(clear_end, data[right_start..].to_vec());
+                kept.insert(clear_end, DirtyBytes::Local(data[right_start..].to_vec()));
             }
         }
 
         self.segments = kept;
-        self.total_bytes = self.segments.values().map(Vec::len).sum();
+        self.total_bytes = self.segments.values().map(|data| data.len()).sum();
         cleared
     }
 
@@ -433,6 +488,23 @@ impl WriteBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_complete_image_keeps_its_exact_bytes_through_overwrite_and_truncate() {
+        let mut buffer = WriteBuffer::new(WriteBufferConfig::default());
+        buffer.ingest(b"old bytes", 0);
+        let old = buffer.pin_complete(9).unwrap();
+        assert!(buffer.still_pins(&old));
+
+        buffer.ingest(b"new", 0);
+        assert!(!buffer.still_pins(&old));
+        assert_eq!(&old[..], b"old bytes");
+        let new = buffer.pin_complete(9).unwrap();
+        buffer.truncate(3);
+        assert!(!buffer.still_pins(&new));
+        assert_eq!(&new[..], b"new bytes");
+        assert_eq!(buffer.drain(), [(0, b"new".to_vec())]);
+    }
 
     fn test_config() -> WriteBufferConfig {
         WriteBufferConfig {

@@ -49,6 +49,37 @@ fn cleanup(root: &Path) {
     let _ = fs::remove_dir_all(root);
 }
 
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
+    let root = tempfile::tempdir().unwrap();
+    let member = root.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        root.path(),
+        &[member],
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .unwrap();
+    fs.create_file("/file", 0o600).unwrap();
+    let inode = fs.stat("/file").unwrap().inode_id;
+    let mut bytes = vec![0x31; 384 << 10];
+    fs.write_file_by_inode(inode, 0, &bytes).unwrap();
+    let image = fs.pin_new_file(inode).unwrap();
+    let _prepared = PreparedNewFile::encode(&image.record, &image.bytes, &image.policy).unwrap();
+    assert!(fs.new_file_image_is_current(inode, &image));
+
+    let replacement = [0x42; 4096];
+    fs.write_file_by_inode(inode, 4096, &replacement).unwrap();
+    assert!(!fs.new_file_image_is_current(inode, &image));
+    assert_eq!(&image.bytes[4096..8192], &[0x31; 4096]);
+    fs.flush_write_buffer(inode).unwrap();
+    fs.sync_inode(inode).unwrap();
+    bytes[4096..8192].copy_from_slice(&replacement);
+    assert_eq!(fs.read_file("/file").unwrap(), bytes);
+}
+
 fn explicit_test_file_record(inode_id: InodeId, generation: Generation) -> InodeRecord {
     InodeRecord {
         rdev: 0,

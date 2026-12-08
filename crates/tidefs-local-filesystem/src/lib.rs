@@ -2424,6 +2424,13 @@ impl SharedPoolOwnerGuard<'_> {
     }
 }
 
+struct NewFileImage {
+    base_version: u64,
+    record: InodeRecord,
+    bytes: Arc<Vec<u8>>,
+    policy: ContentCompressionPolicy,
+}
+
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -2436,6 +2443,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_read: Arc<Mutex<Option<Arc<OpenFileRead>>>>,
+    new_file_preparation: Arc<Mutex<()>>,
     attached: bool,
 }
 
@@ -2470,6 +2478,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_read: Arc::new(Mutex::new(None)),
+            new_file_preparation: Arc::new(Mutex::new(())),
             attached: false,
             dataset,
         }
@@ -2596,7 +2605,16 @@ impl SharedPoolDatasetOwner {
         synchronized_file: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
-        let mut owner = self.borrow();
+        self.root_file_change_locked(self.lock_selected(), synchronized_file, f)
+    }
+
+    fn root_file_change_locked<T>(
+        &self,
+        owner: MutexGuard<'_, PoolDatasetOwner>,
+        synchronized_file: bool,
+        f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
+    ) -> Result<T> {
+        let mut owner = SharedPoolOwnerGuard { owner, open_read: &self.open_file_read };
         if self.attached || self.dataset != ROOT_DATASET_ID {
             self.open_file_read.lock().unwrap().take();
         }
@@ -2637,7 +2655,25 @@ impl SharedPoolDatasetOwner {
     }
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
-        self.root_file_change(false, |owner| owner.flush_write_buffer(inode))
+        // Bound pinned/encoded bytes per Pool. Contention keeps the current
+        // path, never waits for a permit under the Pool owner.
+        let Ok(_permit) = self.new_file_preparation.try_lock() else {
+            return self.root_file_change(false, |owner| owner.flush_write_buffer(inode));
+        };
+        let mut owner = self.lock_selected();
+        let Some(image) = owner.pin_new_file(inode) else {
+            return self.root_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
+        };
+        drop(owner);
+        let prepared = PreparedNewFile::encode(&image.record, &image.bytes, &image.policy);
+        self.root_file_change(false, |owner| {
+            let prepared = if owner.new_file_image_is_current(inode, &image) {
+                Some(prepared?)
+            } else {
+                None
+            };
+            owner.flush_write_buffer_with_prepared(inode, prepared)
+        })
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
@@ -2739,6 +2775,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_read: Arc::clone(&self.open_file_read),
+            new_file_preparation: Arc::clone(&self.new_file_preparation),
             attached: true,
             dataset,
         })
@@ -10627,6 +10664,7 @@ impl PoolDatasetOwner {
         patches: &[CoalescedBufferedWritePatch<'_>],
         new_size: u64,
         pending_record: Option<InodeRecord>,
+        mut detached: Option<PreparedNewFile>,
     ) -> Result<InodeRecord> {
         let uses_pending_version = pending_record.is_some();
         let planned_tick = pending_record.as_ref().map_or_else(
@@ -10706,6 +10744,7 @@ impl PoolDatasetOwner {
                             workers: Some(&mut self.write_chunk_workers),
                     },
                     &predecessor,
+                    detached.take(),
                 );
                 drop(dedup);
                 match attempt {
@@ -10793,7 +10832,55 @@ impl PoolDatasetOwner {
         Ok(committed)
     }
 
-    fn materialize_write_buffer(&mut self, inode_id: InodeId) -> Result<bool> {
+    fn can_prepare_new_file(&self) -> bool {
+        #[cfg(feature = "quorum-write")]
+        if self.filesystem.quorum_store.is_some() {
+            return false;
+        }
+        !self.filesystem.dedup_enabled && !cfg!(feature = "policy-observation")
+    }
+
+    fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
+        if !self.can_prepare_new_file() {
+            return None;
+        }
+        let base = self.filesystem.buffered_write_base_records.get(&inode)?;
+        let record = self.filesystem.state.inodes.get(&inode)?;
+        // Work already handled by parallel workers keeps that path. This
+        // slice moves at most 512 KiB of otherwise-inline preparation.
+        if base.size != 0 || !matches!(record.kind(), NodeKind::File)
+            || record.data_version == base.data_version
+            || record.size <= u64::from(content_chunk_size()) || record.size >= 512 * 1024
+        {
+            return None;
+        }
+        let bytes = self.filesystem.write_buffers.get_mut(&inode)?.pin_complete(record.size as usize)?;
+        Some(NewFileImage {
+            base_version: base.data_version,
+            record: record.clone(),
+            bytes,
+            policy: self.filesystem.content_compression_policy.clone(),
+        })
+    }
+
+    fn new_file_image_is_current(&self, inode: InodeId, image: &NewFileImage) -> bool {
+        self.can_prepare_new_file()
+            && self.filesystem.content_compression_policy == image.policy
+            && self.filesystem.buffered_write_base_records.get(&inode)
+                .is_some_and(|base| base.size == 0 && base.data_version == image.base_version)
+            && self.filesystem.state.inodes.get(&inode).is_some_and(|record| {
+                record.kind() == NodeKind::File && record.data_version == image.record.data_version
+                    && record.size == image.record.size
+            })
+            && self.filesystem.write_buffers.get(&inode)
+                .is_some_and(|buffer| buffer.still_pins(&image.bytes))
+    }
+
+    fn materialize_write_buffer(
+        &mut self,
+        inode_id: InodeId,
+        prepared: Option<PreparedNewFile>,
+    ) -> Result<bool> {
         self.ensure_mutation_allowed("flush inode write buffer")?;
         self.snapshot_write_buffers_for_rollback();
         let buffer = self.filesystem.write_buffers.remove(&inode_id);
@@ -10835,6 +10922,7 @@ impl PoolDatasetOwner {
                 &patches,
                 pending.size,
                 Some(pending),
+                prepared,
             )?;
             Ok(true)
         })();
@@ -10876,7 +10964,15 @@ impl PoolDatasetOwner {
 
     /// Flush buffered writes for a single inode to the object store.
     pub fn flush_write_buffer(&mut self, inode_id: InodeId) -> Result<()> {
-        if self.materialize_write_buffer(inode_id)? {
+        self.flush_write_buffer_with_prepared(inode_id, None)
+    }
+
+    fn flush_write_buffer_with_prepared(
+        &mut self,
+        inode_id: InodeId,
+        prepared: Option<PreparedNewFile>,
+    ) -> Result<()> {
+        if self.materialize_write_buffer(inode_id, prepared)? {
             // Accepted buffered bytes already belong to this commit group.
             // Decide whether to publish only after their Pool content and
             // extent state are complete. `do_commit()` uses the internal
@@ -10895,7 +10991,7 @@ impl PoolDatasetOwner {
         while let Some(&inode_id) = inodes.get(next) {
             let grouped = self.materialize_small_file_group(&inodes[next..])?;
             if grouped == 0 {
-                self.materialize_write_buffer(inode_id)?;
+                self.materialize_write_buffer(inode_id, None)?;
                 next += 1;
             } else {
                 next += grouped;
@@ -12181,7 +12277,7 @@ impl PoolDatasetOwner {
         self.filesystem.in_transaction = true;
         self.filesystem.max_uncommitted_mutations = u64::MAX;
         let result =
-            self.rewrite_content_with_patch_batch(inode_id, base_record, &patches, new_size, None);
+            self.rewrite_content_with_patch_batch(inode_id, base_record, &patches, new_size, None, None);
         self.filesystem.max_uncommitted_mutations = was_max_uncommitted_mutations;
         self.filesystem.in_transaction = was_in_transaction;
         self.filesystem.auto_commit = was_auto_commit;

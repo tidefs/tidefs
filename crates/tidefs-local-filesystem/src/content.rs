@@ -2383,6 +2383,32 @@ impl Drop for WriteChunkWorkers {
 type ChunkPayload = (ObjectKey, Vec<u8>);
 type ChunkDescriptor = (u64, u32, IntegrityDigest64);
 
+pub(crate) struct PreparedNewFile {
+    batch: Vec<ChunkPayload>,
+    descriptors: Vec<ChunkDescriptor>,
+}
+
+impl PreparedNewFile {
+    pub(crate) fn encode(
+        record: &InodeRecord,
+        bytes: &[u8],
+        policy: &ContentCompressionPolicy,
+    ) -> Result<Self> {
+        let chunk_size = content_chunk_size() as usize;
+        let mut batch = Vec::new();
+        let mut descriptors = Vec::new();
+        for (index, chunk) in bytes.chunks(chunk_size).enumerate() {
+            if let Some((payload, descriptor)) =
+                prepare_complete_sparse_chunk(record, index as u64, chunk, policy)?
+            {
+                batch.push(payload);
+                descriptors.push(descriptor);
+            }
+        }
+        Ok(Self { batch, descriptors })
+    }
+}
+
 // The input is a complete new-file image already owned by writeback. No
 // worker reads or mutates the Pool, handles a receipt, or copies the input.
 fn prepare_complete_sparse_batch(
@@ -3058,6 +3084,7 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
+    prepared: Option<PreparedNewFile>,
 ) -> Result<ContentWriteOutcome> {
     if request.store.keyspace() != predecessor.keyspace
         || request.inode_id != predecessor.inode_id
@@ -3068,6 +3095,21 @@ pub(crate) fn write_mounted_content_with_patch_batch(
         return Err(FileSystemError::CorruptState {
             reason: "mounted patch predecessor no longer matches the write authority",
         });
+    }
+    if let Some(prepared) = prepared {
+        // Check the committed predecessor before using detached work.
+        if matches!(predecessor.layout(), ContentLayout::Chunked(old) if old.chunks.is_empty()) {
+            return publish_sparse_patch_batch(
+                request.dedup_index,
+                request.store,
+                request.new_record,
+                BTreeMap::new(),
+                prepared.batch,
+                prepared.descriptors,
+                #[cfg(feature = "quorum-write")]
+                None,
+            );
+        }
     }
     write_chunked_content_with_patch_batch_from_layout(request, predecessor.layout())
 }
