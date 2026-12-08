@@ -1449,7 +1449,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-34 current model mappings cover selected observations; the remaining rows
+38 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
@@ -1496,6 +1496,13 @@ recovered exact sets of 3,002 and 3,003 names after a file-only `fsync`
 and owner kill. All aliases reported the original inode and correct link
 count; removing them left the original file and its bytes intact. The
 pinned device-mapper write drop and native K7 remain unverified.
+
+The [recovered range and dense file models](../proofs/xfstests/README.md#recovered-ranges-and-dense-files-generic042-through-generic045)
+add `generic/042`–`045`. Mounted FUSE owner-loss companions verified no
+foreign bytes in the preexisting sparse targets, exact acknowledged range
+images, and 999 dense file images per row on writeback. The pinned forced
+shutdown, scratch filesystem checks, and native K7 remain open. `SEEK_DATA`
+and `SEEK_HOLE` observations do not qualify FIEMAP.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted

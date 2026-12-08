@@ -47,6 +47,10 @@ MODELS = {
     "generic/039": "DirRecovery.v,Links.v",
     "generic/040": "AliasReplay.v",
     "generic/041": "AliasReplay.v",
+    "generic/042": "CrashRanges.v",
+    "generic/043": "CrashRanges.v",
+    "generic/044": "CrashRanges.v",
+    "generic/045": "CrashRanges.v",
     "generic/486": "Xattr.v",
 }
 
@@ -101,6 +105,10 @@ def prerequisite_gaps(text, fstype):
                 gaps.append(gap)
         if re.search(r"^_init_flakey[ \t]*$", text, re.M):
             gaps.append("dm-flakey-scratch")
+        if re.search(r'^_require_local_device[ \t]+(?:\$SCRATCH_DEV|"\$SCRATCH_DEV")[ \t]*$', text, re.M):
+            gaps.append("local-scratch-device")
+    if fstype in {"fuse", "tidefs"} and re.search(r"^_require_scratch_shutdown[ \t]*$", text, re.M):
+        gaps.append("scratch-shutdown")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):
         gaps.append("sized-scratch")
     return ",".join(gaps) or "-"

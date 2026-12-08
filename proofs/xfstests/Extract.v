@@ -51,3 +51,6 @@ Extraction "namespace_oracle.ml" DirRecovery.accept Rename.accepts_held_replace
   DirRecovery.accept_survivor Xattr.accept_reads.
 Require AliasReplay.
 Extraction "alias_replay.ml" AliasReplay.plan AliasReplay.keys AliasReplay.expected AliasReplay.accepts.
+Require CrashRanges.
+Extraction "crash_ranges.ml" CrashRanges.no_foreign_bytes CrashRanges.range_image
+  CrashRanges.covered CrashRanges.durable_dense SparseTruncate.read.

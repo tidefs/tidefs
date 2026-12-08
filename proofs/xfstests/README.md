@@ -41,13 +41,17 @@ not upstream rows.
 The prerequisite-gap columns report known carrier limitations for direct,
 unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
 insert range. Its scratch device is a FUSE mount label, not a block device
-on which the pinned `_init_flakey` can drop writes. The pinned
-`_scratch_mkfs_sized` has no branch for `fuse` or `tidefs`. These columns do
+on which the pinned `_init_flakey` can drop writes, and it cannot satisfy
+`_require_local_device $SCRATCH_DEV`. The pinned `_scratch_mkfs_sized` has
+no branch for `fuse` or `tidefs`. The `godown -f` shutdown probe returns
+`EOPNOTSUPP` on both tested FUSE profiles. Native K7 intentionally does not
+register `super_operations.shutdown` until it can quiesce the engine and
+refuse new work; this is a source-level gap, not a mounted K7 result. These columns do
 not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **34 rows to observation models** and leaves **1,856 unmapped**.
+The TSV maps **38 rows to observation models** and leaves **1,852 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -189,6 +193,46 @@ open. Fresh owners recovered exactly 3,002 names in `040` and 3,003 in
 and omitted the deleted one. Removing every alias left one link and the
 original exact bytes. This is owner-loss evidence, not the pinned
 device-mapper write drop, a power cut, or native K7 conformance.
+
+## Recovered ranges and dense files: generic/042 through generic/045
+
+`CrashRanges.v` separates byte provenance, logical size, and extent
+coverage. For `042`, a recovered byte in the bounded cut model is either
+an initialized zero or a byte from the file's logical image. Rocq proves
+that neither choice exposes the old storage's `0xcd` marker. A successful
+keep-size reservation preserves all 65,536 bytes; punch and keep-size zero
+clear only the last 4,096 bytes and preserve EOF. The extracted checker
+also rejects foreign bytes directly. The pinned row instead pipes `od -tx1`
+through a case-sensitive `grep "CD"`; the control's `od` prints `cd`, so
+that filter is not a reliable sentinel detector.
+
+For `043` through `045`, the pinned rows permit missing and empty files.
+They require each retained nonempty file to have an extent and no holes;
+they do not compare its bytes or demand the final size. The model checks
+positive, contiguous non-hole spans covering the entire observed nonzero
+size, and rejects missing spans, holes, and truncated reports. In a separate
+acknowledged case, Rocq proves that the byte oracle accepts only the full
+expected `0xff` image at the required size. These checks do not model
+journal encoding, allocator reuse, or `_check_scratch_fs`.
+
+Mounted owner-loss companions on TideFS `63bf9a7`:
+
+- `042`: strict and writeback FUSE wrote, read, and deleted a separate
+  synced `0xcd` file, then exercised the pinned write and range operation
+  against a synced sparse target. All six no-new-sync cuts recovered
+  65,536 bytes containing only zeros or the write pattern. Acknowledged
+  companions recovered the same inode, exact bytes and EOF after file
+  and directory `fsync`. This does not establish physical block reuse.
+- `043` through `045`: writeback FUSE recovered all 999 files per row after
+  file and directory `fsync` and owner kill, with the original inode, exact
+  `0xff` bytes and EOF (64 KiB, 64 KiB and 32 KiB). `SEEK_DATA` returned zero
+  and `SEEK_HOLE` returned EOF on each file; these are not FIEMAP results.
+  The 512 MiB trial hit `ENOSPC` before the cut. The 2 GiB repeat used a
+  90-second mount deadline because the 15-second trial expired during import.
+
+These companions do not substitute for the pinned forced shutdown, `042`'s
+nested scratch format, `043`–`045`'s filesystem checker or no-new-sync
+schedule, a power cut, or native K7.
 
 ## Extended attributes: generic/020 and generic/486
 

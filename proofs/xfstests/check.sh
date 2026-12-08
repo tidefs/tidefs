@@ -33,6 +33,7 @@ cp "$src/MmapTruncate.v" "$src/check_mmap_image.ml" "$work/"
 cp "$src/ByteRanges.v" "$src/check_byte_ranges.ml" "$work/"
 cp "$src/DirRecovery.v" "$src/check_namespace.ml" "$work/"
 cp "$src/AliasReplay.v" "$src/check_alias_replay.ml" "$work/"
+cp "$src/CrashRanges.v" "$src/check_crash_ranges.ml" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -58,7 +59,8 @@ rocq c -q MmapTruncate.v
 rocq c -q ByteRanges.v
 rocq c -q DirRecovery.v
 rocq c -q AliasReplay.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q CrashRanges.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 ocamlopt -o check-mmap-image mmap_image.mli mmap_image.ml check_mmap_image.ml
@@ -69,6 +71,8 @@ ocamlopt -o check-namespace namespace_oracle.mli namespace_oracle.ml check_names
 ./check-namespace
 ocamlopt -o check-alias-replay alias_replay.mli alias_replay.ml check_alias_replay.ml
 ./check-alias-replay
+ocamlopt -o check-crash-ranges crash_ranges.mli crash_ranges.ml check_crash_ranges.ml
+./check-crash-ranges
 cp "$src/compare_extraction.ml" .
 ocamlc -I +compiler-libs -o compare-extraction ocamlcommon.cma compare_extraction.ml
 sh "$src/test_extraction_comparison.sh" ./compare-extraction
