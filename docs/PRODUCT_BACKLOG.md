@@ -6742,6 +6742,13 @@ named ext4 check: a wrong member was refused unchanged, `e2fsck` was clean,
 and both fsynced files reopened exactly. There is no on-disk change or claim
 about the failed resize's final outcome or physical power loss.
 
+**Taken — session six, ordinary named-volume fragmented reads.**
+Within one range read, authenticate an immutable payload only once when
+separated logical spans refer to it. Do not retain bytes or skip integrity
+checks across requests. Keep the existing Pool owner, span encoding,
+write acknowledgement and publication paths. Measure the actual Linux ublk
+carrier against the installed predecessor with the same synced history.
+
 **Taken — session 926a, per-dataset intent for ordinary named ublk.** The
 standalone singleton experiment measures the durable-write path; its one
 shared window is not the product layout. Bind a log and replay frontier to
