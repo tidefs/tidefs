@@ -250,6 +250,7 @@ pub fn run_ublk_live_device(
         reconnect_device.map(PoolUblkDisk::Recover),
         backend,
         shutdown,
+        None,
         io_uring_enabled,
         nr_hw_queues,
         queue_depth,
@@ -1270,7 +1271,6 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     .record_completion_submit_failed(
                                                                         q_id, tag, result,
                                                                     );
-                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                                 break 'io_loop;
                                                             }
                                                         }
