@@ -667,6 +667,14 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### M4: recover one canonical volume across guest reset
+
+**Taken — release integration agent:** use a real Linux vhost-user-blk
+consumer to issue a write and actual flush, reset the guest, and verify
+fenced detach and same-volume reopen. This covers the block socket and its
+attachment lifetime, not virtiofs or clustered ownership. First reproduce
+with the already installed CLI; exact-package acceptance remains separate.
+
 ### M3: exact-package native handoff gate
 
 **Taken — release integration agent:** make the same-member FUSE/native VFS
