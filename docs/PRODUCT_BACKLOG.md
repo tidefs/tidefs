@@ -6735,13 +6735,28 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered filesystem byte writes:**
-replicate an in-place write to an open file through the canonical filesystem
-quorum and installed FUSE carrier. Bind the exact inode, offset and bytes to
-the prior logical root and durable operation history; verify reply loss,
-replay, and refusal without quorum. Own the filesystem-specific apply,
-member, holder RPC and mounted validation paths, not block write admission
-or local filesystem throughput.
+A clustered FUSE writer can overwrite an in-bounds range of an existing
+file. The quorum binds the exact inode, offset and bytes to the issued grant,
+operation ID and selected root. An identical-byte write changes the durable
+apply history without changing the logical root. The installed mount refused
+out-of-bounds writes and writes in a minority. After a lost reply, `fsync`
+on the existing descriptor recovered the committed result without appending
+or republishing it. Unmounting without resolving the reply kept a replacement
+writer fenced.
+
+Both overwrite VM cuts (after acknowledgement and before reply delivery)
+passed, as did both rename regressions. All three member/journal pairs
+verified exactly one committed mutation after cold reopen. The original
+descriptor and the next writer after committed return read the exact bytes.
+This does not extend files or implement append, truncate, create, or rename
+replacing a distinct inode. It does not qualify physical power loss.
+
+- Tested package source: `b1ac92cc5a3cb0bc4ad20c7e45a635824c373d52`.
+- Installed CLI SHA-256: `758f54edfc6f1873e438f310a234320fe73a1c8dd68c9c9b7d8204022e3393f6`.
+- Mounted retry log SHA-256: `781a02d635242d0140889f51ac18a26186b6a4182e34607ed6485bda1e09e9ac`.
+- Mounted abandonment log SHA-256: `8f144de9cf240c77d414c05342e146a27e3cee75b2892c35f5c53c447ee7bd8f`.
+- Acknowledged overwrite VM-cut log SHA-256: `d86f3ee68d50f3065cf94cc5eb6a23dcb9f8a376e60ddb50732b5fec15e3e8cd`.
+- Lost overwrite reply VM-cut log SHA-256: `bea33c78acc0a2148f27b968b245d91cd3cac70a87a462f8b65482bc53499c51`.
 
 The clustered FUSE mount can enumerate the verified root. An already-open
 directory retains its captured name order and cookies across a rename;
@@ -6820,7 +6835,8 @@ and cluster-delegation Rocq suites passed too.
 - Mounted workload log SHA-256: `b07f61fb08ffb264ff4a4af02856cadf79350a2c3097042f36242a8c41ad9161`.
 
 This baseline did not yet include directory enumeration. The current
-mount still does not admit file writes or rename over a different live inode.
+mount now admits in-place file overwrites, but not rename over a different
+live inode.
 This baseline predates the reply-loss checks above. The full clustered
 and FPGA gates remain open.
 
