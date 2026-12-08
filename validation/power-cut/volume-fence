@@ -29,6 +29,8 @@ if [ "$phase" = retired-reopen ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
 attach
 case "$phase" in
 fua-write|fua-fail)
+    # Keep kernel I/O error printk from splitting structured serial markers.
+    $bb dmesg -n 1
     m2-consumer volume-fence-seed /dev/ublkb0
     if [ "$phase" = fua-write ]; then m2-consumer volume-fence-zero /dev/ublkb0; fi
     before=$($bb awk '{ print $16 }' /sys/block/vda/stat)
