@@ -3639,15 +3639,21 @@ and 552.582 MiB/s at p95 5.160, 4.688 and 4.497 ms. The performance gate
 remains open (roughly 80 times lower throughput and 48 times higher p95
 on the medians).
 
-**Taken — session three, obsolete plain filesystem data at raw selection:**
-The remaining mounted tail clusters in reclaim. Separate repeated per-object
-logical deletion from authenticated root walks and the raw checkpoint itself.
-Use the existing exact successor inventory for retiring proven-unreachable
-plain objects together if it can conservatively preserve append credit,
-reopen rules, and the dedup handoff. No new selector, no lower receipt/batch
-changes for named volumes, and no filesystem queue encoding change. Compare
-sustained mounted syncs against the landed path and verify a cut around
-selection before claiming space or latency improvements.
+The tested alternative that selected an existing raw checkpoint before
+per-object retirement did not improve the 512 MiB mounted overwrite case.
+It recovered exact bytes but reached 6.588 MiB/s and 219.989 ms p95 versus
+a landed median of 6.845 MiB/s and 223.489 ms. It is not being shipped.
+Do not confuse this with the already selected idle projection, or infer
+that increasing checkpoint frequency preserves latency or append credit.
+
+**Taken — session three, mounted capacity query payload reads:** `statfs`
+uses the full allocator audit although it replaces that audit's byte
+counters with the live Pool, dataset and quota values. On the landed
+512 MiB fixture, 16.8% of owner user-CPU samples included this path,
+including content hashing. Preserve the same counter authorities and
+strict allocator audit for its actual callers. Test mounted queries and
+write progress on the same carrier, separately from diagnosing the
+remaining ordinary sync and reclaim tail.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
