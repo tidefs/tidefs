@@ -540,10 +540,23 @@ alternating 8 MiB Linux trials took 3.27 vs. 3.22 s at the median for the
 write and both syncs (`b2a4bfd23` vs. `cd6e8dae6`). The runs varied too
 widely to claim a speedup or OpenZFS parity.
 
-**Taken — mounted worker admission (snajpagent):** let one mounted owner
-bound concurrently active read, write, scrub/repair, checksum and parity
-workers without sharing their executors or serializing their owner calls.
-This does not claim host-wide reservations across owner processes.
+`pool mount --active-worker-limit N` caps concurrent extra read, write,
+scrub/repair, checksum readback, and parity workers under one mounted Pool
+owner. The lanes keep separate executors. If a batch cannot reserve its
+slots, it runs inline without waiting for another lane. The default keeps
+existing per-lane limits; zero keeps these jobs inline. Attached filesystems
+share the owner's budget and cannot override it.
+
+The [held child read fixture](../validation/local-read-progress/README.md#shared-worker-admission)
+showed that a parent write finished inline while a child read held both
+slots. After the read joined, a second write and a later scrub each started
+their own workers. The zero-limit run completed without worker threads in
+those lanes. A 3+1 erasure run with limit zero also stayed inline, verified
+exact data after reopen, and refused a damaged shard. The same-parent scrub
+comparison without a limit had widely varying results; it establishes no
+speedup. The limit covers admitted activity, not idle threads, total process
+threads, or multiple owners on a host. Node-wide cluster accounting remains
+open.
 
 `perf.parity-workers` and `pool mount --node-parity-workers` bound the
 local parity lane. On the mounted 3+2 fixture, the lane grew from two to
