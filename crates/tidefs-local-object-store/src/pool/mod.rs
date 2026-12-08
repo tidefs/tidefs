@@ -10251,16 +10251,6 @@ impl Pool {
                 reason: "strict read payload length does not match placement receipt",
             });
         }
-        // EC reconstruction already checked these same owned bytes against
-        // the receipt's logical payload digest, after truncating stripe padding.
-        if matches!(receipt.policy, PoolRedundancyPolicy::Replicated { .. })
-            && digest32(&payload) != receipt.payload_digest
-        {
-            return Err(StoreError::InvalidOptions {
-                reason: "strict read payload digest does not match placement receipt",
-            });
-        }
-
         let (current, exact_targets) = map_strict_read_object_io(
             self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
             "strict read could not inspect every placement receipt copy",
@@ -10282,6 +10272,9 @@ impl Pool {
         }
     }
 
+    // Both branches verify the exact returned bytes against the logical
+    // payload digest. Replica reads do so for each returned candidate,
+    // including the raw predecessor; EC does so after removing padding.
     fn get_with_receipt_strict(&self, receipt: &PlacementReceipt) -> Result<Option<Vec<u8>>> {
         match receipt.policy {
             PoolRedundancyPolicy::Replicated { .. } => {
