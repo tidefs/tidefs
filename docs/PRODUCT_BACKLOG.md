@@ -2302,13 +2302,26 @@ real clean checkpoint distinct from a lower filesystem sync.
 
 ### M3/M7: initialize file-backed replayable intent windows at create
 
-**Taken — release integration agent:** materialize only the dormant intent
-ranges before a new replayable singleton file member becomes visible.
-An exact-byte KVM diagnostic reduced intent-related ext4 journal commits
-from 24 to zero, backing sectors from 2,872 to 1,712, and flushes from 123
-to 99 after filling label holes. No receipt or lower error handling changes.
-Scope: local-member creation, shared intent bounds, and the same-member
-native cut/comparison; no in-place changes to existing members.
+Landed in `11aa0f9c8`. New replayable singleton file members
+materialize the two intent banks per mirror as zero bytes before publishing
+labels. This allocates 768 KiB of data at creation instead of on first use.
+There is no wire change, in-place migration, or relaxation of a barrier.
+
+Linux 7.0.0-44 KVM, archive `241528783`: two native replay cut cases,
+seven ublk replay/uncertainty cuts, tight append budget and append-only
+smokes passed. The local-root proof suite and touched library tests passed.
+The trace found zero intent-related ext4 commits (was 24) and one seal
+commit, with every TideFS barrier still present. All six matched cut runs
+verified every sector. Native now issued 1,720 backing sectors and 99
+flushes versus OpenZFS at 1,240–1,280 sectors and 51–52 flushes per run.
+Median native throughput and p95 were 4.172 MiB/s and 0.839 ms versus
+5.696 MiB/s and 0.716 ms. Native throughput/p95 spread was 3.50%/25.92%;
+zvol spread was 8.74%/9.89%. Matched log SHA-256:
+`3d6fc7221de1a095334e2a6ee04d9cd6e28e127aa8e50d9df8df735626e46aa5`.
+
+Still below the performance gate; this is neither a packaged result nor
+physical-power evidence. The matched clean run still needs to fold and
+verify the final outstanding window without redefining a block flush.
 
 ### M5: integrate clustered vhost-user-blk on master
 
