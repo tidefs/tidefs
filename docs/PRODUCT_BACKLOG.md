@@ -5300,6 +5300,11 @@ exact bytes. An uncertain unlink or directory sync stops cleanup without
 counting those bytes as retired. Owner loss still leaves unknown objects
 alone. This is not a cache quota or a performance result.
 
+**Taken — Pool cache delivery, canonical auxiliary pack range I/O:**
+measure bounded reads of adjacent, requested frames in one checked pack.
+Keep exact live-map selection, per-frame verification and member/S3
+fallback. No change to ordinary FUSE, raw refill, or pack authority.
+
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
 7.0.0-44, three alternating pairs of direct 4 KiB overwrite plus `fdatasync`
