@@ -581,6 +581,12 @@ speedup. The limit covers admitted activity, not idle threads, total process
 threads, or multiple owners on a host. Node-wide cluster accounting remains
 open.
 
+**Taken — same-node worker admission witness (snajpagent):** exercise two
+independent mounted FUSE owners with a held worker batch in each. Show
+whether an owner-local limit can bound their combined work, and verify
+that a second owner completes independently. This is a measurement of
+the existing path, not cluster mount, a new worker policy, or publication.
+
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
