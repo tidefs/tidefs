@@ -347,6 +347,29 @@ succeeded. Do not add a queue family index or an early return for this workload
 on that evidence. The rotating handoff still needs strict root protection;
 session three owns reducing its cost when there is actual work.
 
+**Matched OpenZFS comparison on the 32,768-file slice.** The installed
+default TideFS package from master `237594bd` ran between two OpenZFS 2.2.2
+runs on the same guest. Each started with a new 12 GiB file-backed member,
+the same warmed archive input, and explicit fsync of every file and directory.
+OpenZFS used `sync=standard`, cache flushes enabled, 128 KiB records, and no
+compression, deduplication, or atime updates. Guest caches were not dropped.
+
+| Carrier | Extract (s) | File fsyncs (s) | Directory fsyncs (s) | Total through sync (s) | First / second byte pass (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OpenZFS before TideFS | 3.47 | 2.41 | 0.08 | 5.96 | 11.31 / 5.11 |
+| TideFS | 171.76 | 19.07 | 9.61 | 200.44 | 26.17 / 26.74 |
+| OpenZFS after TideFS | 3.52 | 2.20 | 0.08 | 5.80 | 10.69 / 5.02 |
+
+All rows verified names, types, modes, sizes, 239,782,833 file bytes, and
+eight symlink targets across 34,582 paths on both passes. TideFS took 34.87 s
+to remount after its owner was killed immediately after the final directory
+fsync. Its third pass after clean export and reopen also matched. OpenZFS
+read tests followed clean export and import, not an abrupt cut. This compares
+elapsed time through the application fsync boundary; it is not a matched
+crash or power-loss test. TideFS took 33.6–34.5 times as long through sync,
+so the performance gate fails at this scale. Do not retry the full archive
+without credible evidence that it can finish within 600 seconds.
+
 **Read-side profile on the 32,768-file source-tree slice.** The installed
 `79fc1a5` default build took 208.20 s through all file and directory fsyncs
 before its owner was killed. Fresh mount took 35.68 s. Both passes and the
