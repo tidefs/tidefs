@@ -7469,6 +7469,27 @@ impl PoolDatasetOwner {
             let mut completed_keys = BTreeSet::new();
             let mut performed_logical_handoff = false;
 
+            let mut batched = BTreeSet::new();
+            if rotate && checkpoint_retirement_enabled(self.store.pool()) {
+                let plain: Vec<_> = strict_preflight
+                    .iter()
+                    .filter_map(|(&key, preflight)| {
+                        matches!(preflight, StrictReclaimPreflight::Plain).then_some(key)
+                    })
+                    .collect();
+                for keys in plain.chunks(64) {
+                    match self.store.pool_mut().try_delete_unreachable_raw_batch(keys) {
+                        Ok(true) => batched.extend(keys.iter().copied()),
+                        Ok(false) => {}
+                        Err(error) if self.store.pool().requires_receipt_authority_recovery() => {
+                            self.arm_mutation_reopen_fence();
+                            return Err(error.into());
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+
             for (object_key, _) in &batch {
                 let local_key = tidefs_local_object_store::ObjectKey::from_bytes(object_key.0);
                 let Some(preflight) = strict_preflight.get(&local_key) else {
@@ -7479,10 +7500,9 @@ impl PoolDatasetOwner {
                     continue;
                 }
 
-                if !matches!(
-                    self.store.pool_mut().delete_unreachable_data(local_key),
-                    Ok(true)
-                ) {
+                if !batched.contains(&local_key)
+                    && !matches!(self.store.pool_mut().delete_unreachable_data(local_key), Ok(true))
+                {
                     continue;
                 }
                 completed_keys.insert(*object_key);

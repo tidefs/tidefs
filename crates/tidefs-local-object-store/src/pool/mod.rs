@@ -10291,6 +10291,123 @@ impl Pool {
         self.delete_with_retirement(IoClass::Data, key, true)
     }
 
+    /// Hand off a bounded set of unheld immutable Data objects on one direct
+    /// raw member. The caller must protect every selectable root and exclude
+    /// anything with independent cleanup (such as a dedup redirect).
+    /// `false` leaves media and logical authority unchanged for serial fallback.
+    /// Once the raw append starts, any error requires reopen, not fallback.
+    pub fn try_delete_unreachable_raw_batch(&mut self, keys: &[ObjectKey]) -> Result<bool> {
+        const MAX_DELETIONS: usize = 64;
+        if !(2..=MAX_DELETIONS).contains(&keys.len())
+            || !self.has_single_raw_checkpoint_inventory()
+            || self.devices[0].status().state != DeviceState::Online
+            || self.device_guids != self.durable_device_guids
+            || self.device_label_indices.as_slice() != [0]
+            || self.missing_member_rebuild_active
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("batch singleton raw deletions")?;
+        self.validate_receipt_generation_high_water()?;
+        let mut planned = Vec::with_capacity(keys.len());
+        let mut retire = Vec::with_capacity(3 * keys.len());
+        let mut unique = BTreeSet::new();
+        let mut bound = 0u64;
+        for &key in keys {
+            if key == Self::canonical_root_key()
+                || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_pool_pending_deletion_key(key)
+                || self.pending_deletions.values().any(|p| p.receipt.object_key == key)
+            {
+                return Ok(false);
+            }
+            let Some((_, receipt)) = self.get_with_current_receipt(IoClass::Data, key)? else {
+                return Ok(false);
+            };
+            if receipt.epoch != self.placement_epoch
+                || receipt.policy != self.properties.redundancy_policy
+                || receipt.targets.len() != 1
+                || self.resolve_receipt_target(&receipt.targets[0]) != Some(0)
+            {
+                return Ok(false);
+            }
+            let mut pending = PoolPendingDeletion {
+                pool_guid: self.pool_guid,
+                class: IoClass::Data,
+                receipt,
+                receipt_carrier_guids: vec![self.device_guids[0]],
+                phase: PendingDeletionPhase::Prepared,
+                retire_raw: true,
+            };
+            let handoff = pending.object_key();
+            let receipt = placement_receipt_object_key(key);
+            if ![key, receipt, handoff].into_iter().all(|k| unique.insert(k))
+                || self.devices[0].store().contains_key(handoff)
+            {
+                return Ok(false);
+            }
+            let prepared = pending.encode()?;
+            pending.phase = PendingDeletionPhase::Committed;
+            let committed = pending.encode()?;
+            for bytes in [&prepared, &committed] {
+                bound += LocalObjectStore::checked_record_total_len_u64(bytes.len() as u64);
+            }
+            bound += 3 * LocalObjectStore::checked_record_total_len_u64(0);
+            retire.extend([key, receipt, handoff]);
+            planned.push((handoff, prepared, committed));
+        }
+
+        let store = self.devices[0].store_mut();
+        if !store.can_share_raw_checkpoint_prefix(bound) {
+            return Ok(false);
+        }
+        let result = (|| {
+            // Every Prepared row precedes the first Committed row. Every
+            // Committed row precedes the first physical retirement. Open can
+            // therefore replay even a proper persisted prefix of any phase.
+            for committed_phase in [false, true] {
+                let first = store.raw_member_next_record().expect("direct raw batch");
+                let end = first.checked_add(keys.len() as u64).ok_or(StoreError::NoSpace)?;
+                store.begin_prepublication_append_batch();
+                for (key, prepared, committed) in &planned {
+                    store.put_prepublication_pool_internal(
+                        *key, if committed_phase { committed } else { prepared },
+                    )?;
+                }
+                store.sync_prepublication_batch()?;
+                store.verify_raw_checkpoint_prefix(first, end)?;
+                for (key, prepared, committed) in &planned {
+                    if !store.verify_prepublication_batch_payload(
+                        *key, if committed_phase { committed } else { prepared },
+                    )? {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "raw deletion handoff lost its persisted phase",
+                        });
+                    }
+                }
+            }
+            // Each handoff disappears *after* its exact payload and receipt
+            // tombstones. Nothing consumes these records before readback.
+            let first = store.raw_member_next_record().expect("direct raw batch");
+            store.begin_prepublication_append_batch();
+            for &key in &retire {
+                if !store.delete_and_retire_raw_current(key)? {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "raw deletion handoff lost a planned record",
+                    });
+                }
+            }
+            store.sync_prepublication_batch()?;
+            store.verify_raw_retirement_prefix(first, &retire)
+        })();
+        store.clear_prepublication_batch_readback();
+        if result.is_err() {
+            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+            self.canonical_root_selection_uncertain = true;
+        }
+        result.map(|()| true)
+    }
+
     fn delete_with_retirement(
         &mut self,
         class: IoClass,

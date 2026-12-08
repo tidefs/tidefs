@@ -6647,7 +6647,7 @@ impl LocalObjectStore {
             });
         }
         if self.prepublication_tail_verification_deferred
-            && key == crate::pool::Pool::canonical_root_key()
+            && (key == crate::pool::Pool::canonical_root_key() || is_pool_pending_deletion_key(key))
             && effective_payload.as_ref() != payload
         {
             let domain = DomainTag::ReadVerify.derive_key();
@@ -6892,6 +6892,10 @@ impl LocalObjectStore {
     /// payload checksum, footer, integrity trailer, location identity and
     /// configured read checksum from these persisted bytes.
     pub(crate) fn load_prepublication_batch_readback(&mut self) -> Result<()> {
+        self.load_prepublication_readback(RecordKind::Put)
+    }
+
+    fn load_prepublication_readback(&mut self, kind: RecordKind) -> Result<()> {
         self.prepublication_readback_bytes.clear();
         self.prepublication_readback_records.clear();
         let mut first_error = None;
@@ -6924,7 +6928,7 @@ impl LocalObjectStore {
                         source,
                     ));
                 } else {
-                    match self.index_prepublication_batch_readback(start, len) {
+                    match self.index_prepublication_batch_readback(start, len, kind) {
                         Ok(records) => self.prepublication_readback_records = records,
                         Err(error) => {
                             self.prepublication_readback_bytes.clear();
@@ -6935,7 +6939,7 @@ impl LocalObjectStore {
             }
         }
         for replica in &mut self.replicas {
-            if let Err(error) = replica.load_prepublication_batch_readback() {
+            if let Err(error) = replica.load_prepublication_readback(kind) {
                 first_error.get_or_insert(error);
             }
         }
@@ -6946,6 +6950,7 @@ impl LocalObjectStore {
         &self,
         start: u64,
         len: usize,
+        kind: RecordKind,
     ) -> Result<Vec<PrepublicationReadbackRecord>> {
         let records_len = len
             .checked_sub(RECORD_HEADER_LEN)
@@ -6990,11 +6995,16 @@ impl LocalObjectStore {
             let mut header_bytes = [0_u8; RECORD_HEADER_LEN];
             header_bytes.copy_from_slice(header_slice);
             let header = decode_header(&header_bytes, self.current_segment_id, record_offset)?;
-            if header.kind != RecordKind::Put {
+            if header.kind != kind
+                || (kind == RecordKind::Retire
+                    && (header.payload_len != 0
+                        || header.compression_algorithm != 0
+                        || header.format_version != RECORD_FORMAT_VERSION))
+            {
                 return Err(StoreError::CorruptHeader {
                     segment_id: self.current_segment_id,
                     offset: record_offset,
-                    reason: "prepublication readback contains a non-put record",
+                    reason: "prepublication readback contains an unexpected record kind or framing",
                 });
             }
             let range = checked_record_range(header, self.current_segment_id, record_offset)?;
@@ -7747,7 +7757,26 @@ impl LocalObjectStore {
     /// same contiguous births observed by the staging writer. The readback
     /// range must exist: individually valid records do not fill a prefix gap.
     pub(crate) fn verify_raw_checkpoint_prefix(&mut self, first: u64, end: u64) -> Result<()> {
-        self.load_prepublication_batch_readback()?;
+        self.verify_raw_append_prefix(first, end, RecordKind::Put, None)
+    }
+
+    pub(crate) fn verify_raw_retirement_prefix(
+        &mut self,
+        first: u64,
+        keys: &[ObjectKey],
+    ) -> Result<()> {
+        let end = first.checked_add(keys.len() as u64).ok_or(StoreError::NoSpace)?;
+        self.verify_raw_append_prefix(first, end, RecordKind::Retire, Some(keys))
+    }
+
+    fn verify_raw_append_prefix(
+        &mut self,
+        first: u64,
+        end: u64,
+        kind: RecordKind,
+        keys: Option<&[ObjectKey]>,
+    ) -> Result<()> {
+        self.load_prepublication_readback(kind)?;
         let count = u64::try_from(self.prepublication_readback_records.len()).ok();
         let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
         if count == Some(0) || end.checked_sub(first) != count
@@ -7755,10 +7784,11 @@ impl LocalObjectStore {
             || self.prepublication_readback_records.iter().enumerate().any(|(i, checked)| {
                 first.checked_add(i as u64) != Some(checked.location.sequence)
                     || checked.raw_window_epoch != epoch
+                    || keys.is_some_and(|expected| expected.get(i) != Some(&checked.location.key))
             })
         {
             return Err(StoreError::InvalidOptions {
-                reason: "canonical checkpoint prepare did not verify its exact record prefix",
+                reason: "raw append did not verify its exact record prefix",
             });
         }
         Ok(())
