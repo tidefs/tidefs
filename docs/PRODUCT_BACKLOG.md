@@ -1886,6 +1886,32 @@ must check the proper placement invariant under the existing pinned-reader
 custody, and refuse rather than repair or publish. Native writes and native
 VFS remain outside this handoff.
 
+`6b919d0bb` enables read-only native block attachment for clean,
+snapshot-free replayable members. It never uses the plain descriptor offsets
+for this profile. It observes both mirrors of all three slots, requires
+matching headers and complete primary arena data for the newest root and
+its retained predecessor, validates the retained graph with replayable
+allocation generations, and refuses a nonempty or invalid intent window.
+Native VFS and native write admission still require append-only members.
+
+An exact source archive (`66e6ba281d71d28baa5da13d7595a5304db18f3f`) passed the native handoff and
+five userspace replayable cuts plus the append-only flat read and write
+regressions on Ubuntu `7.0.0-44-generic`. The live ublk request returned
+before the VM cut. Before replay, native returned `EUCLEAN` for the pending
+base without publishing a disk or changing the member. After ublk replay
+and detach, native refused a stale digest and writable admission, then
+returned the recovered bytes and a hole from `/dev/tidefs` at the new
+digest. A whole-member hash was unchanged across the native attempts.
+Outer log SHA-256
+`49d0b9ef449f479bea66e2465be9de31f8d25dffc2b938510a631b1c6d3174e7`.
+Coq 8.20.1 checked the three `NativeGraphAdmission.native_replayable_*`
+properties and the full local-root flush checker.
+
+Next: scope native replayable writes to the still-failing matched sync
+workload. Model and verify ordered intent receipts, bounded checkpoint
+capacity, error fencing, and restart on the same member before enabling
+writes. This handoff is neither a performance result nor release acceptance.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
