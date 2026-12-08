@@ -4293,6 +4293,18 @@ selection. After the cut, a new owner recovered the prior acknowledged bytes,
 accepted a distinct rewrite, and recovered it exactly again. These are VM and
 process tests, not physical power-loss evidence.
 
+The later default package at `tidefs/tidefs@50591b0` also passed on nested KVM
+with Linux `7.0.0-44-generic`. It acknowledged a file and named volume,
+then lost the whole VM after the next shared dependencies were durable but
+before checkpoint selection or a second acknowledgement. A fresh owner
+recovered both predecessor images and synced a distinct successor. The final
+boot recovered that successor exactly, and both recovery boots exported
+cleanly. This checks the ordinary path, not replayable archive recovery or
+physical power loss. Installed CLI SHA-256
+`a1898433037585d041f87f18a97f6c62825378434cb66dceff654d4e99037ce1`;
+run log SHA-256
+`dad30016699db6bf5b2d334f1697a4f3fba55c8b390546ebe9672439cd0dc12a`.
+
 With the same Linux `7.0.0-44-generic` guest, 1 GiB loop member, 64 MiB volume
 and queue-depth-one 4 KiB direct overwrite plus `fsync`, four interleaved pairs
 against exact pre-change `e4159a164` used **640 vs 800** backing flushes and
