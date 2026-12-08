@@ -730,20 +730,26 @@ from 34 to 443 ms across run medians. That scope includes work and wait,
 not just queue time. The uninstrumented control also ran slower with the
 worker path enabled (176 vs. 283 ms, median of run p50s).
 
-**Taken — mounted codec runnable wait (snajpagent):** repeat the matched
-scrub comparison with exact member reads and measure worker scheduling
-wait separately from decode CPU time. No default, worker, or publication
-change in this measurement.
+A comparison with the same exact member reads and receipt checks measured
+451 ms when decoding on the scrub read workers versus 366 ms when using
+separate codec workers (median of run p50s). Run-to-run variation and guest
+CPU steal prevented an attribution to the handoff.
 
-A second comparison kept the exact member-read and receipt checks the
-same. Decoding on the read workers instead of handing off to separate
-codec workers put median command p50 at 451 vs. 366 ms. The runs
-varied widely, with substantial guest CPU steal. Removing the handoff did
-not reliably improve elapsed time, and the measurements do not identify
-a single cause for the slow runs. Keep the existing write-preparation
-and scrub lanes. Before proposing a default shared codec lane, repeat on
-a less contended host and track worker runnable wait separately from CPU
-and member I/O.
+A repeat on the same diagnostic prototype (`tidefs/tidefs@c1539122d`)
+sampled Linux per-thread scheduling counters after a warm-up. In three
+alternating pairs of seven 12 MiB scans, command p50 medians were 520 ms
+on the scrub read workers and 378 ms with separate codec workers. Separate
+codec workers were faster in two pairs. All 42 measured scans passed live
+Pool scrub; selected direct reads after reopen returned exact bytes.
+
+Summed guest runnable wait across the scrub and codec workers was 0.23
+versus 0.43 ms per scan (median of run medians). The split path reported
+39.5 ms of summed submit-to-start delay; this is not a critical-path time
+or a measure of guest runnable wait. The guest reported 36–39% CPU steal
+while timing the scans, and even matched member-read CPU times varied.
+The run does not isolate a handoff cost or qualify a default change. Keep
+existing lanes and repeat on less contended capacity before promoting a
+shared codec pool.
 
 Live `pool repair` uses the scrub/repair lane to compare two exact raw
 mirror payloads when both records can be leased and each is 64–256 KiB.
