@@ -91,6 +91,7 @@ pub enum Error {
     InvalidPackTarget,
     InvalidPack,
     StalePackCopy,
+    UnconfirmedPackRetirement,
     InvalidCapacity,
     LabelMismatch {
         offset: u64,
@@ -263,6 +264,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "member I/O: {e}"),
+            Self::UnconfirmedPackRetirement => {
+                f.write_str("auxiliary pack retirement could not be confirmed")
+            }
             Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
                 "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
             Self::ConflictingFrameContents { generation, revision, offset } => write!(f,

@@ -47,6 +47,21 @@ Theorem prepare_receipt_requires_sync_and_check owned synced checked n :
   owned = true /\ synced = true /\ checked = true.
 Proof. destruct owned, synced, checked; simpl; intuition discriminate. Qed.
 
+(* The online worker may advance past a confirmed retirement, but must
+   not keep writing after losing proof of custody or durability. *)
+Inductive retire_result := NoCandidate | Confirmed | MissingName | Conflict | FailedSync.
+Inductive follow_action := Stage | Account | Stop.
+Definition next_follow r :=
+  match r with NoCandidate => Stage | Confirmed => Account | _ => Stop end.
+
+Theorem unconfirmed_retirement_stops_follow r :
+  r <> NoCandidate -> r <> Confirmed -> next_follow r = Stop.
+Proof. destruct r; simpl; intuition. Qed.
+
+Theorem only_confirmed_retirement_is_accounted r :
+  next_follow r = Account -> r = Confirmed.
+Proof. destruct r; discriminate || reflexivity. Qed.
+
 Inductive check := SameInode | SoleLink | ExactSize | HeaderIdentity.
 Definition required := [SameInode;SoleLink;ExactSize;HeaderIdentity].
 Definition allowed (holds:check->bool) := forallb holds required.
