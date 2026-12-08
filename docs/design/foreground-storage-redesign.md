@@ -202,6 +202,49 @@ budget. The real-carrier trial must account for publication and scrub work,
 preserve exact recovery and corruption refusal, and include first and repeat
 reads. No parity or scale claim follows from the model.
 
+### Reuse one authenticated mapping leaf for adjacent reads
+
+Keep at most one decoded leaf per admitted sequential cursor, charged against
+both the Pool and host metadata budgets. Do not allocate a leaf for every open
+file or pin the full tree. On a miss, use the authorized read view to resolve
+one leaf. Authenticate it against the reference selected by its parent,
+check its encoded and decoded size bounds, and reject overlapping or unordered
+ranges before installing it. A leaf's own checksum cannot authorize it.
+
+Tag the retained leaf with the Pool incarnation, exact view, dataset, inode,
+file version, and authenticated leaf identity. While serving adjacent ranges,
+reuse that leaf without another parent walk only if the owner still authorizes
+the admitted view and the request fits the leaf's verified bounds. Crossing
+those bounds or changing the view requires a new lookup. In the first design,
+do not retag an old leaf when a newer view selects unchanged bytes. A missing
+entry or invalidated leaf cannot supply a hole or an EOF; use the authoritative
+path for those. A leaf that fails authentication under the selected parent is
+an integrity failure, not a miss that allows fallback to an older view.
+
+Keep metadata residency separate from physical custody. Retaining a decoded
+leaf does not pin the extents it names; each read still leases and verifies its
+exact extent. Before delivery, recheck the selected view and dirty-range
+eligibility under the owner's authority. A write that dirties the range while
+a read is in flight cannot be hidden behind a cached clean mapping. Under
+pressure, decline new retention or evict unpinned metadata; keep its charge
+until the last user has released it.
+
+[AuthenticatedMappingPage.v](../../proofs/local-root/AuthenticatedMappingPage.v)
+checks the one-slot decoded entry bound and exact whole-extent lookup. It
+composes lookup with extent verification at completion and demonstrates reuse
+for two adjacent ranges, but not after a leaf or view change. The model assumes
+real parent authentication and a current clean-range decision; it does not
+prove the parser, tree lookup, or aggregate byte accounting.
+
+This avoids a metadata read and parse per chunk when adjacent requests share a
+leaf, without requiring read-ahead or more worker threads. A small host can
+bound both resident metadata and in-flight verification. On wide hosts, keep
+cursors local to read lanes rather than funneling hits through one global cache
+lock. Test long streams and interleaved cursors alongside sparse reads and
+truncate or overwrite during I/O. Count parent walks, leaf reads, and metadata
+bytes on both sides; a lower lookup count must improve end-to-end throughput
+and tail latency at the same guarantees before it qualifies the read path.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted

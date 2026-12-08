@@ -1541,9 +1541,11 @@ selected reference's digest to those bytes, not to staged bytes or a previous
 attempt. Provider evidence, framing and carrier tests remain open. No runtime,
 format or receipt checks changed.
 
-**Taken — adaptive storage, authenticated mapping page reuse:** model
-bounded reuse of metadata for adjacent reads in the future extent path.
-Design only; no changes to the existing FUSE cache, raw installer, or format.
+The [authenticated mapping leaf model](design/foreground-storage-redesign.md#reuse-one-authenticated-mapping-leaf-for-adjacent-reads)
+checks bounded metadata reuse across adjacent whole-extent reads. Completion
+still requires the exact selected leaf, a clean range, and verification of the
+admitted extent. Retaining metadata does not pin payload extents. No changes
+to the existing FUSE cache, raw installer, or format.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
