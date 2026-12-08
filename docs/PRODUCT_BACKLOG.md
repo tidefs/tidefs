@@ -522,11 +522,13 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
-**Taken — shared raw read pins for mounted ublk and FUSE (snajpagent):**
-a clean read of one volume allocation can take one of the existing two
-shared pins. Hold the block payload read and a separate FUSE member sync;
-check that the cold child read still finishes. Leave exclusive readers,
-saturated admission, and raw reuse fencing unchanged.
+**Shared raw read pins for mounted ublk and FUSE:** a clean read of one
+volume allocation uses one of the two existing shared pins. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+the cold child returned its exact 1 MiB range at offset 1 MiB while both
+the block payload read and a separate FUSE member sync were held. The
+baseline `5989beef8` waited. Both files and the volume reopened exactly.
+Exclusive readers and the raw reuse fence are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
