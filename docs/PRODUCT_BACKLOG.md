@@ -1734,11 +1734,19 @@ keeps one Pool root and uses bounded changed mapping and allocation pages.
 It does not take over append-range search and reuse, mounted admission
 retries, or the authenticated read design. No ordinary writes switched.
 
-The next experiment replaces fixture-assigned body offsets with bounded
-member reservations held through positioned install, readback and publication.
-Checkpoint planning and installation must both exclude the exact live ranges;
-appends stay within their selected window. This does not claim free-space
-refill, authenticated leaf encoding, or activation of physical discard.
+The Linux pilot `f0221db39` replaced fixture-assigned body offsets with
+two bounded reservations on a file-backed raw member. The Pool supplied
+births from its durable receipt-generation reservation without consuming
+raw replay sequence numbers. B installed with A's range still held; a
+normal append and a non-overlapping checkpoint both made progress. An
+overlapping checkpoint was refused before media writes. Readback matched
+before and after selection, and a newly admitted birth after reopen exceeded
+the published one. The distinct birth test and 16 checkpoint regressions
+passed. Keep the pilot off `master`: it still seeds the free region in the
+fixture, scans retained history at admission, and does not restore durable
+allocation ownership on reopen. A read of the selected mapping alone does
+not protect its range from a subsequent checkpoint or reuse. No mounted
+write, physical discard, or durable allocation policy changed.
 
 A second Linux release test (`ccad5ddef`, landed as `2c08389fb`) used the
 existing Pool root receipt to select a 96-byte test mapping after installing,
