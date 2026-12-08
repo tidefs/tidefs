@@ -119,6 +119,13 @@ the last block then requires a refill. Use `--reader-cache-frames 0` to
 check that all three probes use the peer. Both modes require voter contact
 on the same ublk device and refuse the final block in minority.
 
+With `--reader-cache-frames 2`, add `--reader-host-ram free` to check the
+same hit/refill pattern using a real host reservation. Use
+`--reader-host-ram full` to keep that attachment's configuration but hold
+the only host slot exclusively. The reader must report bypass and fetch
+all three probes over RXE. Both still require fresh voter contact and
+refuse in minority. See [host policy](../mounted-ram-admission/README.md).
+
 With `--rxe-root`, add `--rxe-cut` to drop only peer RoCEv2 datagrams once
 the sink is live, just before an uncached read. The fixture still allows
 Raft and TLS control traffic. It requires a bounded refusal with no payload,

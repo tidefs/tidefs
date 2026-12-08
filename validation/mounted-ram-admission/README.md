@@ -3,17 +3,23 @@
 An ordinary Linux FUSE Pool owner can reserve one 40 MiB envelope from a
 host policy: 32 MiB for whole-file payload copies and 8 MiB for inode ARC
 record weights. The respective per-dataset limits are 16 MiB and 4 MiB.
-The host limit is the number of slots times 40 MiB, even when some owners
-use only part of their reservation. It does not account for process RSS,
+Managed Linux `block attach-reader` attachments use the same policy. An
+attachment reserves one 128 KiB subdivision, not a whole slot. A slot can
+hold a FUSE Pool or up to 320 peer readers, never both. On one host, at most
+one attachment can reserve peer payload for a given Pool and dataset.
+The host limit is the number of slots times 40 MiB, even when a reservation
+is only partly used. It does not account for process RSS,
 the kernel page cache, dirty data, transient replies, or the live namespace.
 
 Before mounting any participating Pool, create `/run/tidefs/cache-ram` on a
 host-local filesystem, set `limit` to the number of owner slots (`0..=32`),
 and create empty regular files `slot-0` through `slot-(limit - 1)`. The parent,
 policy directory, limit file, and slot files must be owned by root and not
-writable by group or others. Do not use symlinks or hard links for slots.
-All participating owners must see the same policy and slot inodes. Stop all
-participating mounts before enabling, disabling or editing the policy. Never
+writable by group or others. Do not use symlinks or hard links. Managed
+readers need permission to open both `limit` and the slot files read-write
+for Linux range locks; they do not write to the files. All participants
+must see the same policy and slot inodes. Stop all participating mounts and
+attachments before enabling, disabling or editing the policy. Never
 replace a slot inode while an owner is running. Recreate the policy before
 mounting after a reboot if `/run` is volatile.
 
@@ -21,9 +27,15 @@ mounting after a reboot if `/run` is volatile.
 `bypassed`, or `not_configured`. Valid but full, zero, or broken policy means
 no retention for that mount; reads return authoritative data as before. If
 the policy is absent, existing owner-local limits apply. A live bypassed
-owner does not retake an available slot until remounted. Nonparticipating
-mount namespaces, older versions, snapshot exports, clustered FUSE,
-rebuild-only mounts, native mounts and block owners are outside this policy.
+owner does not retake an available slot until remounted. Managed readers
+log admission and use the same zero-retention path when denied. A hash
+collision between different dataset identities can also deny retention;
+it cannot let a second attachment bypass the dataset cap. An explicitly
+zero-frame reader does not reserve anything. Neither admission nor local
+reservation release changes quorum, grant return, or frame validation.
+Nonparticipating mount namespaces, older versions, snapshot exports,
+clustered FUSE, rebuild-only mounts, native mounts and other block paths
+are outside this policy. It is not a cluster-wide limit.
 
 ## Verify on Linux FUSE
 
