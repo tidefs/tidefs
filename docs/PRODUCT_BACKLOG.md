@@ -5393,14 +5393,32 @@ all 32 overwritten pages and a guard exact. TideFS wrote 11,648 512-byte
 sectors and issued 960 backing flushes per arm; OpenZFS wrote 3,384–3,408
 sectors and issued 162 flushes. OpenZFS-class performance is not met.
 
-**Taken — session six, final barrier after a shared singleton checkpoint:**
-Keep both selector copies' independent writes, barriers and verification.
-Test whether their completed publication also satisfies the final Pool barrier
-on the unchanged direct raw member with no pending metadata, repair or span
-work. Preserve the full barrier elsewhere. Compare matched named ublk writes
-and the OpenZFS zvol at the same durability; retain the cut before selection,
-post-acknowledgement recovery and exact readback. This does not claim general
-clean flush omission, per-dataset intent, mounted evacuation or raw reclaim.
+`bd73b3310` lets the second selector sync cover the final Pool barrier
+for a shared singleton volume checkpoint. Both selector copies still have
+independent writes, syncs and exact readback. The Pool checks receipt
+authority, and uses the full barrier if the raw member has pending metadata,
+selector repair, or a span transition. The
+[model](../proofs/local-root/SingletonPreparePrefix.v) checks the decision;
+it does not prove that the Linux device honors the sync.
+
+The exact default Nix install from `bd73b331033956630dd4311c746a36b47745fc33`
+(CLI SHA-256 `683f5e357d6c8989316b7788695859b669de95adf5cac4fbc9901ff257eb42fc`)
+passed the ordinary named ublk cut before selection, recovery of acknowledged
+predecessor bytes, exact successor reopen, the owner fence and retired-slot
+recovery, and the ordinary FUSE receipt cut. All four checks ran on Linux
+`7.0.0-44-generic` in a disposable guest. This is not a physical power cut.
+
+On the same Linux guest, four interleaved pairs of 160 direct 4 KiB QD1
+writes with `fsync` used **480 vs 640** backing flushes against unchanged
+`e17bde708`; both wrote 9,008 sectors. The landed build reached 74.75–145.16
+ops/s at 8.15–21.77 ms p95; the control reached 90.43–140.04 ops/s at
+8.27–14.54 ms p95. Two pairs improved; two regressed. The OpenZFS
+`sync=standard` zvol averaged 352.99 and 482.98 ops/s in its two runs
+(4.64 and 2.37 ms p95, 162 backing flushes each). All ten runs reopened
+with all 32 pages and the independent guard exact. The flush reduction is
+repeatable; the timing improvement is not. Log SHA-256:
+`516556f5480f0190424303574972192c1bc4985b144aa37c610ad04ce4084d54`.
+OpenZFS parity still requires more than the checkpoint flush reduction.
 
 Do not put the two live selector copies behind one flush: a cut can tear
 both. Writing a disjoint pair avoids that cut, but must also invalidate
