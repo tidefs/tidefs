@@ -537,11 +537,28 @@ it does not prove the implementation or storage durability.
 - Local recovery log SHA-256: `750d6622f34fad97ee7221b3dce92737b7d3feaa621ff0eb76825f35c3a35ed6`.
 - Mixed carrier sequence SHA-256: `f88d63495a2475a50da396902c50f5e4408c543436228772a3d6c00eef60e5a4`.
 
-**Taken — session four, combined root-format validation:** repeat the
-installed checks on the landed package and qualify the clustered carriers
-separately. The older changed-record receive tests are not end-to-end
-replication qualification: implicit holes within EOF need a real sparse
-receive check, and canonical reopen still needs separate coverage.
+**Installed checks on the landed root format.** The default Nix package from
+`tidefs/tidefs@960d26d4` recovered all 24 sparse files and restored their
+snapshot. Both superseded layouts were refused without changing either
+image. Overlap admission, interrupted rebuild, mixed FUSE/ublk guest cuts,
+and the named ublk volume-map resize and restore passed on that package.
+
+On Linux `7.0.0-44-generic`, independent voter VMs recovered the committed
+FUSE rename after the leader was cut. When the leader was cut before its
+TLS reply reached FUSE, retry and handback also passed. All three reopened
+members showed exactly one committed rename in each run. Separately, the
+clustered ublk holder read all 1,024 expected blocks after all three voter
+VMs restarted. These cuts do not qualify physical power loss, sustained
+performance, or later changes on `master`.
+
+- Installed CLI SHA-256: `b2dbe7948d137c804bfd5adec45dc5ce2fc7d812b38b8ba63019fe704cb8e31e`.
+- Installed local recovery SHA-256: `750d6622f34fad97ee7221b3dce92737b7d3feaa621ff0eb76825f35c3a35ed6`.
+- Mixed guest cut SHA-256: `b99a92eb95c49637ba45616d2ac6f30ca647b2f18ca33d9421a536bedae292ca`.
+- Cluster gate SHA-256: `c1223b8bd83824edb95dda3fea5f42cbabe4bb78a6fa5b9f1845fd8865d9e17c`.
+
+The older changed-record receive tests are not end-to-end replication
+qualification: implicit holes within EOF need a real sparse receive check,
+and canonical reopen still needs separate coverage.
 
 The installed `24efed1d` baseline and `b26694d9` candidate ran in baseline,
 candidate, candidate, baseline order on equal fresh 12 GiB sparse ext4
@@ -1846,8 +1863,15 @@ mirrored writeback FUSE with installed `tidefs/tidefs@55b680cb` and Linux
 sent no `FUSE_SYNCFS`. The trace recorded neither per-file flush nor fsync
 for the outstanding batch. Corrected negative-control log SHA-256:
 `42f49fcc2e380dd6505558ff317fd6a73d86dc3f89ac4f9e961b4c625f546796`.
-Verify a successful `FUSE_SYNCFS` and exact owner-cut readback without a
-separate per-file barrier on the installed package before timing the row.
+On the installed `tidefs/tidefs@960d26d4` package with two equal loop
+members and Linux `7.4.0-070400rc6-generic`, the corrected probe sent one
+`FUSE_SYNCFS` request and matched its successful completion. The trace
+showed no separate file or directory barrier for the batch. With both
+writer descriptors still open, the probe killed and reaped the owner.
+After a fresh read-only mount both names and byte images matched exactly.
+This verifies an owner cut, not a VM or power cut, on the same package and
+kernel as the paired run. Positive-control log SHA-256:
+`8a8005e6d518b34d0a070b4a7463d35483d698e208dc88eb8be6ea54dc4715a6`.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
