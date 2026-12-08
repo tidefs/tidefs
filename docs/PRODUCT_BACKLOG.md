@@ -4195,6 +4195,13 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
+**Taken — session six, export of a FUSE-owned Pool serving local ublk:**
+Check shutdown with a delegated volume and an open Linux block descriptor.
+Refuse before unmounting FUSE or signalling any carrier if the block
+attachment has not returned custody. After the block attachment stops, a
+normal Pool export must complete and both carriers must reopen exact.
+Keep standalone safe-stop and raw-space reuse in their existing scopes.
+
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
 with an opener held, and the export command timed out. The default Nix CLI
