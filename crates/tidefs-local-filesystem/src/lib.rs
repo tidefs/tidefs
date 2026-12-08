@@ -16580,6 +16580,17 @@ impl PoolDatasetOwner {
     }
 
     pub(crate) fn do_commit(&mut self) -> Result<()> {
+        let mut published = false;
+        let result = self.do_commit_inner(&mut published);
+        if published && result.is_err() && !self.filesystem.mutation_requires_reopen {
+            // The selected root cannot be rolled back. Dirty tracking may
+            // already be clear, but the live commit did not finish.
+            self.arm_mutation_reopen_fence();
+        }
+        result
+    }
+
+    fn do_commit_inner(&mut self, published: &mut bool) -> Result<()> {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
         #[cfg(not(feature = "data-policy"))]
         if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
@@ -16722,14 +16733,14 @@ impl PoolDatasetOwner {
                     reason: "canonical Pool root selected a different filesystem commit",
                 });
             }
+            *published = true;
             // The canonical Pool root now contains every authorized snapshot
-            // successor. Later fallible maintenance may be retried, but must
-            // not attempt the same predecessor transition again.
+            // successor. Do not attempt the same predecessor transition again.
             self.filesystem.pending_snapshot_root_rewrites.clear();
             // The new root is now durable and has passed the same Pool-backed
             // validation as mount.  Revoke caller-side rollback authority
-            // before any fallible post-commit maintenance: later failures can
-            // be retried, but must not restore live state behind this root.
+            // before any fallible post-commit maintenance: an error must not
+            // restore live state behind this root.
             self.discard_mutation_delta();
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
             self.mark_metalogue_committed(
