@@ -678,11 +678,6 @@ reopen. These process cuts do not cover erasure, clustered rebuild, or
 physical power loss. Log SHA-256:
 `e8ced72b01b763e95b8cf26f9d30330f1f08a536f75869555a981202bba0fbf9`.
 
-**Taken — mounted evacuation publication costs (snajpagent):** split the
-measured survivor publication interval into payload, receipt and rollback
-work on the single-copy live removal carrier. Do not change publication,
-recovery, or worker dispatch.
-
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
@@ -714,11 +709,32 @@ Values are medians of separate stages, not parts of a single run. Source
 reads took less than one tenth of command time in each profiled trial.
 The publication stage includes payload writes, receipt writes, and their
 per-object durability work. The final survivor sync column does not
-measure those earlier barriers. Measure inside publication before trying
-another worker lane. The absent-object append batch does not authorize
-replacing existing receipts during removal: keep predecessor recovery,
-manifest reconciliation, and detach order intact. Named-volume retirement
-and standalone rebake are separate.
+measure those earlier barriers.
+
+A second diagnostic release build (`tidefs/tidefs@5499d3119`) split
+survivor publication on the same carrier. Three trials per size alternated
+with three controls on the same binary without stage logging. All twelve
+verified exact bytes and passed Pool and snapshot scrub after reopening
+on the survivor.
+
+| Live file | Command, profile off / on | Survivor publication | Payload write | Receipt append | Receipt sync |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 MiB | 5.97 / 6.50 s | 2.17 s | 1.27 s | 0.49 s | 0.44 s |
+| 20 MiB | 13.68 / 14.71 s | 6.08 s | 3.32 s | 1.51 s | 1.05 s |
+
+Payload writes, receipt appends, and explicit receipt syncs consumed more
+than 93% of publication time in each profiled run. Reading predecessor
+payloads and receipts for rollback took under 2 ms in every profiled
+20 MiB run. The write and append timings include any flushes within those
+calls. The diagnostic build does not qualify a speedup or a worker change.
+
+Investigate reusing an exact, successful receipt append flush for this
+single-survivor path only if that flush covers all pending authority work
+that the explicit barrier would persist. The final survivor barrier,
+predecessor recovery, manifest reconciliation, and detach order remain
+required. The absent-object append batch does not authorize replacing
+existing receipts during removal. Named-volume retirement and standalone
+rebake are separate.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
