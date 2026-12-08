@@ -1779,6 +1779,28 @@ native redo writer before native admission and real same-member recovery
 can be tested. Scope: native block, the portable codec it needs, and
 same-member handoff; not further Pool ublk intake, FUSE, or reclaim work.
 
+The portable codec landed in `ccd25fcaf`. It moves the existing wire format
+and its checked placement rules into `tidefs-canonical-frame`; `LocalPool`
+still owns all intent writing, barriers and recovery. No label, slot or
+receipt format changed. Coq 8.20.1 checked the intent/redo models and the
+full flush artifact check. Both focused crate suites and the volume pool
+suite passed. Source `ccd25fcaf06a33e7ca121c891de90e4e9dec85ab` passed the five
+`validation/pack-power/run.py --replayable` KVM cuts on Ubuntu
+`7.0.0-44-generic`: before publication, partial intent, after write receipt,
+and both interrupted checkpoint shapes. Every cold boot checked the exact
+root, live bytes and snapshot bytes and performed another ublk write.
+Development CLI SHA-256
+`0702c0a12a7c8c072d0143e78801ad110eec5874117513e4d2e48ac111bb1161`;
+run log `865a871694b0beee660e26efd5ffcec745aab99842cb82720be46bbdf15ad806`.
+
+This does not enable native replayable attach. Replayable members select
+using the three-slot redo envelope, not the alternating plain descriptors.
+Native must authenticate that selector and its retained roots; a root-only
+native open must refuse if replay is pending or the required arena bytes
+cannot be authenticated. Next: share the redo selector observation under
+that guard, and exercise refusal followed by userspace recovery and native
+reopen on the same member. Do not bend the format to use both selectors.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
