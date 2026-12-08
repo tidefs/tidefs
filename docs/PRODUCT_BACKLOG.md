@@ -1693,6 +1693,10 @@ leaf key because it did not match the digest in the selected root. The test
 uses ordinary Pool dependencies, not detached physical references or the
 mounted filesystem mapping. No runtime or format changed.
 
+**Taken — adaptive storage, foreground acknowledgement floors:** distinguish
+mounted close error reporting, explicit sync, and rebake completion in
+the foreground design. No close batching, intent, or runtime changes.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
