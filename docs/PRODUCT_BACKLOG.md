@@ -4363,7 +4363,7 @@ The mixed busy-export, shared checkpoint cut and standalone fence/recovery
 checks also passed. Owner-loss log SHA-256:
 `58fd44ebedf45da32f0d612e4657aa657320777bddfcfe9277de9b2665e07596`.
 
-**Open — mounted ublk crash slot retirement.** Linux retained the old dead
+**Taken — session six, mounted ublk crash slot retirement.** Linux retained the old dead
 control slot in the owner-loss check. Repeated owner losses can therefore
 consume slots on the same boot. Verify bounded slot reuse under repeated
 owner loss without deleting a live, recoverable, or reassigned incarnation.
