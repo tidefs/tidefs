@@ -3883,6 +3883,62 @@ mod tests {
     }
 
     #[test]
+    fn patch_batch_full_last_overlay_needs_no_predecessor_bytes() {
+        let chunk = content_chunk_size() as usize;
+        let old_record = test_record(2, 1, (chunk + 13) as u64);
+        let new_record = test_record(2, 2, (chunk + 13) as u64);
+        let old_key = content_chunk_object_key_for_version(old_record.inode_id, 1, 1);
+        let mut store = RoutedReadStore {
+            raw: temp_store("refused-predecessor-bytes"),
+            routed: BTreeMap::new(),
+            read_error_key: Some(old_key),
+        };
+        let prior = ContentManifestObject {
+            inode_id: old_record.inode_id,
+            data_version: old_record.data_version,
+            file_size: old_record.size,
+            chunk_size: content_chunk_size(),
+            chunks: vec![ContentChunkRef {
+                chunk_index: 1,
+                data_version: old_record.data_version,
+                len: 13,
+                checksum: checksum64(b"some old data"),
+                placement_receipt_generation: 1,
+            }],
+        };
+        let layout = ContentLayout::Chunked(prior.clone());
+        let mut patch = |patches: &[ContentOverlayPatch<'_>]| {
+            write_sparse_patch_batch(
+                false,
+                &mut store,
+                &layout,
+                &prior,
+                &old_record,
+                &new_record,
+                patches,
+                &mut DedupIndex::new(),
+                #[cfg(feature = "quorum-write")]
+                None,
+                &ContentCompressionPolicy::off(),
+            )
+        };
+        // Missing the final byte cannot succeed by silently zeroing it.
+        assert!(matches!(patch(&[ContentOverlayPatch {
+            offset: chunk as u64,
+            bytes: b"abcdefghijkl",
+        }]), Err(FileSystemError::CorruptState { reason: "routed canonical read failure" })));
+        // Patch starts outside the final chunk and crosses the boundary.
+        // Earlier partial data must lose to the later complete overlay.
+        let result = patch(&[
+            ContentOverlayPatch { offset: chunk as u64 + 3, bytes: b"prior" },
+            ContentOverlayPatch { offset: chunk as u64 - 2, bytes: b"xy0123456789ABC" },
+        ]).unwrap();
+        let ContentLayout::Chunked(manifest) = result.layout else { panic!("expected chunks") };
+        let replacement = read_content_chunk_from_write_store(&store, new_record.inode_id, &manifest.chunks[1]).unwrap();
+        assert_eq!(replacement.bytes, b"0123456789ABC");
+    }
+
+    #[test]
     #[cfg(feature = "data-policy")]
     fn inline_dedup_helper_routes_duplicate_chunk_through_dedup_authority() {
         let mut store = temp_store("inline-dedup-authority");
