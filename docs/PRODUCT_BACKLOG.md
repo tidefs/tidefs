@@ -5907,13 +5907,36 @@ Pools reopened without crossing disks, and an 8 MiB Pool returned `ENOSPC`
 on write 495 and preserved the previous flushed data and guard after owner
 loss. The VM cuts do not establish physical power-loss behavior.
 
-**Taken — session six, capacity-sized named volume map.** Remove the
-fixed eight-node path from newly published volume maps. Derive a single
-canonical depth from committed geometry, including after growth and shrink;
-old snapshots retain their own geometry. Keep payload/receipt authority,
-holes and write fencing unchanged. Test exact resize, snapshot and crash
-recovery and compare I/O amplification at equal durability. This owns the
-volume tree, not the per-dataset intent, FUSE extent map or physical reuse.
+**Capacity-sized named volume map.** `eeaeefb18` derives the radix depth
+from committed volume capacity instead of rewriting eight map nodes at
+any capacity. Resize and retained snapshot roots use their own geometry;
+publication and barriers are unchanged. The existing on-disk encoding
+changes in place with no legacy reader. Recreate disposable development
+Pools with volumes. The [model](../proofs/local-root/VolumeMapDepth.v)
+proves the radix coverage and zero-parent indexing rules; 54 Runtime
+unit tests passed, including resize and snapshot restore across the
+256 MiB boundary.
+
+The default Nix install from `fdebfb88975b06e8ad154ef6b4147439922e6502`
+(CLI SHA-256 `8bb66e74418d64ccc33982f603a94a7a1c3328595f2bb42692bb31db47b4d778`)
+passed ordinary ublk recovery after a Linux `7.0.0-44-generic` VM cut with
+acknowledged writes on either side of the growth boundary. It verified
+holes after shrinking and regrowing, exact snapshot rollback, clean
+close and reopen, shared FUSE/ublk checkpoint recovery, repeated mixed
+owner loss and standalone sync-error fencing. The map cut log SHA-256
+is `78d5f52b3383bd08628cd3d5e08d6a9192fc5a28d1f73db3bc5a5905a081051f`.
+
+In the matched nested-guest comparison, candidate `c7599d1d7` and fixed-depth
+parent `72cb7fdbe` each ran two arms of 160 direct 4 KiB overwrites followed
+by `fsync`, on fresh 64 MiB volumes using the same 1 GiB loop member size.
+Backing writes fell from 9,008 to 7,208 sectors per arm (20%); backing
+flushes stayed at 480. The candidate reached 149.7–165.2 ops/s (p95
+7.23–8.00 ms); the parent reached 134.3–146.6 (p95 8.07–8.58 ms). The
+matched OpenZFS zvol reached 426.4–495.1 (p95 2.22–2.86 ms), with
+3,384–3,408 sectors and 162 flushes. All six arms reopened with all 32
+updated pages and the independent guard exact. This shows lower write
+amplification, not OpenZFS-class durability performance. Comparison
+log SHA-256: `3eb463bd2dbb268115c5f50e96b6700b8c120a89a0a67ad2cd4aee7268de04e6`.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
