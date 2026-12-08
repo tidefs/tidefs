@@ -608,6 +608,17 @@ the old build refused the pending removal. The fixed build recovered all
 key refused before recovery and retained the removal markers. The fixture
 cuts the owner process, not power to the guest.
 
+The default install of `tidefs/tidefs@e82ba8d3` repeated this removal
+recovery and both [missing-mirror rebuild cuts](../validation/missing-mirror-rebuild/README.md).
+Removal kept all 5 MiB and passed Pool and snapshot scrub on the survivor.
+In each rebuild, the fresh recovery-only mount read the live file before
+retrying, refused a different target without changing the members, and
+verified all 37 receipts after rebuilding onto the original target. The
+live file, retained snapshot and subsequent synced file survived a clean
+reopen. These process cuts do not cover erasure, clustered rebuild, or
+physical power loss. Log SHA-256:
+`e8ced72b01b763e95b8cf26f9d30330f1f08a536f75869555a981202bba0fbf9`.
+
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
