@@ -2623,7 +2623,17 @@ pages and the live and snapshotted file, and clean export. A 16,384-write run
 also passed an owner-only cut. This verifies fixed-working-set reuse on the
 integrated candidate, not physical-drive power loss, changing-metadata
 saturation, or the matched OpenZFS throughput/p95 gate. The named retirement
-series must still be integrated and this workload rerun there.
+series must still land on `master`.
+
+The independently rebased VM build `a3eb575b` (CLI SHA-256
+`267ed2f1028022bf574eef17e5791bc1eeeb33600762023e9b44c945e29f5d09`)
+repeated the 65,536 ublk and 8,192 FUSE syncs without a refusal. Both pins
+and both live views were exact after a whole-guest cut and fresh boot. The
+last sampled window was 15,749,120 bytes at selector generation 193.
+The ordinary CLI lifecycle regression also passed with a separate
+16,384-block/2,048-file owner-only cut. Session three will publish that
+regression with the named retirement series; the live-packs owner retains
+the named selection and scheduling changes.
 
 **Taken — live-packs delivery agent:** connect ordinary named-volume
 overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
