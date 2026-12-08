@@ -12,6 +12,7 @@ import runpy
 import shutil
 import signal
 import subprocess as sp
+import sys
 import tempfile
 import time
 
@@ -195,12 +196,15 @@ class Lab:
             time.sleep(.05)
         raise RuntimeError('no voter confirmed a fresh majority')
 
-    def holder(self, n, suffix=''):
-        home = self.tmp / f'h{n}{suffix}'
+    def holder(self, n, *, via_relay=False):
+        home = self.tmp / f'h{n}'
         home.mkdir()
         sock, certs = home / 's', self.tmp / 'certs'
+        def address(i):
+            return f'192.0.2.254:{19300 + i}' if via_relay else f'192.0.2.{i}:19202'
+
         cfg = dict(genesis=self.report['root'], volume_bytes=BYTES, ca=str(certs / 'ca.der'),
-                   peers=[dict(address=f'192.0.2.{i}:19202', name=f's{i}', incarnation=1,
+                   peers=[dict(address=address(i), name=f's{i}', incarnation=1,
                                certificate=str(certs / f's{i}.der')) for i in VOTERS],
                    writer_id=WRITERS[n-1], writer_incarnation=1,
                    writer_certificate=str(certs / f'w{n}.der'), writer_key=str(certs / f'w{n}.key'),
@@ -208,12 +212,12 @@ class Lab:
         p = home / 'config.json'
         p.write_text(json.dumps(cfg))
         target = self.report['pool_id'] + '/' + self.report['dataset_id']
-        name = f'holder{n}{suffix}'
+        name = f'holder{n}'
         self.spawn(name, [self.opts.cli, 'block', 'cluster-guest', target, '--quorum-config', p])
         return name, sock
 
-    def guest(self, n, mode):
-        owner, sock = self.holder(n)
+    def guest(self, n, mode, *, via_relay=False):
+        owner, sock = self.holder(n, via_relay=via_relay)
         self.wait(owner, 'cluster guest block: writer serving; voter=')
         deadline = time.monotonic() + 10
         while not sock.is_socket() and self.jobs[owner][0].poll() is None and time.monotonic() < deadline:
@@ -243,6 +247,9 @@ class Lab:
         boot = {i: self.booted(i) for i in VOTERS}
         require(len(set(boot.values())) == 3, 'voters did not boot distinct Linux kernels')
         leader = self.elected(VOTERS)
+        if self.opts.receipt_cut:
+            self.receipt_history(leader, boot)
+            return
         vm, owner, sock = self.guest(1, 'cluster-write')
         print(self.wait(vm, 'cluster guest: first write and flush completed'), flush=True)
         self.cut(leader)
@@ -297,8 +304,46 @@ class Lab:
         print('cluster guest: healed majority retained faulted grant', flush=True)
 
 
+    def receipt_history(self, leader, boot):
+        relay = 'reply-relay'
+        self.spawn(relay, [sys.executable, HERE / 'cut-write-reply.py'])
+        self.jobs[relay][0].stdin.close()
+        self.wait(relay, 'RELAY-READY')
+        vm, owner, sock = self.guest(1, 'cluster-receipt', via_relay=True)
+        print(self.wait(vm, 'cluster guest: first write and flush completed'), flush=True)
+        require(self.wait(relay, 'RELAY-WRITE ') == f'RELAY-WRITE 1 {leader}',
+                'first settled write did not go to the observed leader')
+        first = self.wait(relay, f'RELAY-WRITE-REPLY 1 {leader} ').split()
+        size = int(first[3])
+        require(size > 0 and int(first[4]) == 0, 'guard write reply was not delivered')
+        self.send(vm, 'LOSE REPLY')
+        print(self.wait(vm, 'cluster guest: second write and flush completed'), flush=True)
+        lost = self.wait(relay, f'RELAY-WRITE-REPLY 2 {leader} ')
+        require([int(n) for n in lost.split()[3:]] == [size, size],
+                'did not withhold the full leader reply (compared to the guard write)')
+        query = self.wait(relay, 'RELAY-RECEIPT-QUERY ')
+        self.return_grant(vm, owner, sock)
+        lines = self.lines(relay)
+        writes = [line for line in lines if line.startswith('RELAY-WRITE ')]
+        require(writes == [f'RELAY-WRITE {i} {leader}' for i in (1, 2)], 'unexpected write submission')
+        require(lines.index(lost) < lines.index(query), 'receipt lookup did not follow reply loss')
+        require(not any(line.startswith('RELAY-FAIL ') for line in lines), 'reply relay failed')
+        print(f'withheld {size} reply bytes from voter {leader}; two data submissions and a receipt lookup',
+              flush=True)
+        for i in VOTERS:
+            self.cut(i)
+            self.voter(i, 'reopen')
+        new = {self.booted(i) for i in VOTERS}
+        require(len(new) == 3 and not new.intersection(boot.values()), 'not three fresh voter boots')
+        self.elected(VOTERS)
+        vm, owner, sock = self.guest(2, 'cluster-reopen')
+        print(self.wait(vm, 'cluster guest: fresh attachment verified'), flush=True)
+        self.return_grant(vm, owner, sock)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--receipt-cut', action='store_true', help='drop the second write reply and recover its receipt')
     for arg in ('cli', 'voter_kernel', 'busybox', 'guest_kernel', 'initrd', 'logs'):
         p.add_argument(arg, type=lambda s: Path(s).resolve())
     opts = p.parse_args()

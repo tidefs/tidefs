@@ -34,7 +34,7 @@ device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
 case "${tidefs_probe:-read-only}" in
-cluster-write|cluster-reopen|cluster-minority)
+cluster-write|cluster-receipt|cluster-reopen|cluster-minority)
     [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 131072 ]
     [ "$(cat "$sys/queue/logical_block_size")" = 4096 ]
     [ "$(cat "$sys/queue/max_segments")" = 1 ]
@@ -68,10 +68,14 @@ cluster-write|cluster-reopen|cluster-minority)
         echo 'cluster guest: minority write returned EIO'
         exit 0
     fi
-    if [ "$tidefs_probe" = cluster-write ]; then
+    if [ "$tidefs_probe" = cluster-write ] || [ "$tidefs_probe" = cluster-receipt ]; then
         write_cluster /first 1
         echo 'cluster guest: first write and flush completed'
-        IFS= read -r line && [ "$line" = 'VOTER STOPPED' ]
+        case "$tidefs_probe" in
+            cluster-write) expected='VOTER STOPPED';;
+            cluster-receipt) expected='LOSE REPLY';;
+        esac
+        IFS= read -r line && [ "$line" = "$expected" ]
         write_cluster /second 2
         echo 'cluster guest: second write and flush completed'
     fi

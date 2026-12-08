@@ -1237,12 +1237,24 @@ changed. The minority drill does not inspect the failed range after recovery.
 
 ### M5: recover a lost clustered guest block write reply
 
-**Taken — release integration agent:** use the independent voter kernel
-fixture to withhold one authenticated write reply from `block cluster-guest`.
-Require the Linux guest to flush that write after the same operation's
-receipt is recovered, with no second data submission, then fence and read
-back through a fresh attachment. Scope: guest-block validation only unless
-it reproduces a carrier defect. The clustered ublk gate is separate.
+`validation/guest-block/cluster-nodes.py --receipt-cut` passed twice using the
+installed Nix package from `57d2f544dc00c94ee8e364d41990e5743b9894c7`
+(CLI SHA-256 `43b4499b4fc6963bededb78b5e084dbd07109c7eb5c783108b98f824e581b989`).
+The relay withheld the 245-byte encrypted reply after sending the second
+write to the elected voter. The Linux guest completed the write and flush
+via an authenticated receipt lookup, with exactly two write submissions
+across the two guest writes. The old guest exited and its grant return
+committed before all three voter VMs were cut. On their original media the
+newly booted majority served both exact 4 KiB pages and the hole to a fresh
+guest. The default leader-cut and minority gate also passed with this package.
+Receipt run-log SHA-256:
+`f0e10ae6873a3b540a1dde4b0688f403a82085f3c50b3844910f6deca22c240f`,
+`ab0d32a4505e0f6ce82b7220ca1e0709d3aed6716698f7437f046738b3b54d40`.
+
+This checks losing a reply from a still-running leader, not the combined
+cut during an ambiguous request. It does not show that an already faulted
+holder's unresolved grant can be recovered. The package source predates the
+runner and is not cumulative M1–M7 evidence.
 
 ### Clustered block: durable recovery and write cost
 

@@ -193,3 +193,14 @@ holder specifically because the old grant is busy, not because of a stale
 activation or a transport error. This drill does not resolve that grant,
 read the failed range after the partition, or inject a lost reply after
 commit.
+
+Add `--receipt-cut` before the positional arguments to run a separate
+lost-reply test. The private relay forwards TLS without decrypting it. It
+lets the first write complete, then drops the second write's full reply,
+checking its length against the first. The guest must flush successfully;
+the trace must show a receipt lookup after the cut and exactly two write
+submissions total. After the old guest exits and its grant return commits,
+the fixture kills all three voter VMs, reopens the same disks, and checks
+both 4 KiB pages and the unwritten hole from a fresh guest. This test loses
+the reply while the leader is running; it does not kill the leader during
+an ambiguous write or restart the old holder.
