@@ -2262,6 +2262,14 @@ traffic before changing sync/error semantics, and measure a separate
 end-to-end clean checkpoint that actually folds the last window.
 
 
+### M3/M7: attribute native replayable backing flushes
+
+**Taken — release integration agent:** account for backing requests on
+`/dev/tidefs` during the same 48 synchronized indexed overwrites, separating
+the intent pair, window seal and standalone barriers. Scope: native
+replayable block and `validation/ublk-to-native`; no changes to other
+writers or to the required lower error reporting.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
