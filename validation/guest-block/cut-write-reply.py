@@ -91,8 +91,9 @@ class Relay:
 
 async def main():
     links = json.loads(sp.check_output(['ip', '-j', 'link', 'show']))
+    expected = {'lo', 'nodebr', 'nodetap1', 'nodetap2', 'nodetap3'}
     if (os.readlink('/proc/self/ns/net') == os.readlink('/proc/1/ns/net')
-            or {link['ifname'] for link in links} != {'lo', 'nodebr', 'nodetap1', 'nodetap2', 'nodetap3'}):
+            or {link['ifname'] for link in links} not in (expected, expected | {'nodetap4'})):
         raise SystemExit('refusing to run outside the isolated guest-block test bridge')
     relay = Relay()
     listeners = []

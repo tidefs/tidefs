@@ -204,3 +204,14 @@ the fixture kills all three voter VMs, reopens the same disks, and checks
 both 4 KiB pages and the unwritten hole from a fresh guest. This test loses
 the reply while the leader is running; it does not kill the leader during
 an ambiguous write or restart the old holder.
+
+Add `--receipt-cut --host-ublk` to test handoff in both directions. The x86
+kernel must include ublk. After voter restart, a separate Linux host VM with
+no member disks attaches the same volume through `block attach --cluster`.
+It checks both guest pages and the zero hole through `/dev/ublkb0`, writes a
+third page with direct I/O, and calls `fsync`. The kernel reports this device
+as write-through, so `fsync` need not emit a separate cache-flush request.
+The host exits only after Linux removes the block device and the quorum
+acknowledges the grant return. A new ARM64 guest checks all three pages and
+the zero hole through vhost-user-blk. This is orderly carrier handoff after
+voter failure, not a cut of the ublk host during its write.

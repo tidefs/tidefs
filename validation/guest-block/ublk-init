@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# A distinct host carrier VM, with no direct path to any voter member.
+set -eu
+export PATH=/bin LC_ALL=C
+umask 077
+bb=/bin/busybox
+trap 'rc=$?; echo "cluster ublk: exit=$rc"; poweroff -f' EXIT
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+. /role.env
+[ "$slot" = 4 ]
+[ ! -e /sys/class/block/vda ] && [ ! -e /sys/class/block/ublkb0 ]
+[ -c /dev/ublk-control ]
+iface=
+for link in /sys/class/net/en* /sys/class/net/eth*; do
+    [ -e "$link" ] || continue
+    [ -z "$iface" ]
+    iface=${link##*/}
+done
+[ -n "$iface" ]
+ip link set lo up
+ip address add 192.0.2.4/24 dev "$iface"
+ip link set "$iface" up
+printf 'UBLK-BOOT %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
+mkdir -p /state/private
+chmod 0700 /state/private
+sock=/state/private/block.sock
+sys=/sys/class/block/ublkb0
+disk=/dev/ublkb0
+tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
+pid=$!
+i=0
+until [ -b "$disk" ] && grep -q '^managed block endpoint serving ' /holder.log; do
+    i=$((i+1))
+    [ "$i" -lt 400 ] && kill -0 "$pid" || { cat /holder.log; exit 1; }
+    "$bb" sleep .1
+done
+[ -S "$sock" ] && [ "$(cat "$sys/size")" = 131072 ] && [ "$(cat "$sys/ro")" = 0 ]
+[ "$(cat "$sys/queue/logical_block_size")" = 4096 ]
+[ "$(cat "$sys/queue/write_cache")" = 'write through' ]
+[ "$(cat "$sys/queue/fua")" = 0 ]
+"$bb" dd if=/dev/zero of=/hole bs=4096 count=1
+for c in A B C; do "$bb" tr '\000' "$c" </hole >"/$c"; done
+check() {
+    "$bb" dd if="$disk" of=/got bs=4096 count=1 skip="$2" iflag=direct
+    "$bb" cmp "$1" /got
+}
+check /A 1; check /B 2; check /hole 0; check /hole 3
+echo 'cluster ublk: read both guest blocks and hole'
+# The managed kernel queue is write-through. fsync must succeed, but Linux
+# need not emit a separate cache flush on this device. Test the actual fd.
+"$bb" dd if=/C of="$disk" bs=4096 count=1 seek=3 oflag=direct conv=notrunc,fsync
+check /C 3
+echo 'cluster ublk: direct third write and fsync completed'
+kill -TERM "$pid"
+wait "$pid" || { cat /holder.log; exit 1; }
+cat /holder.log
+grep -q '^cluster block attach: writer grant returned at committed index ' /holder.log
+[ ! -e "$sys" ] && [ ! -e "$disk" ] && [ ! -S "$sock" ]
+echo 'cluster ublk: detached after committed return'

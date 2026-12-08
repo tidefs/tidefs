@@ -37,7 +37,7 @@ def links():
     return {link['ifname'] for link in json.loads(sp.check_output(['ip', '-j', 'link', 'show']))}
 
 
-def network():
+def network(host_ublk):
     require(os.geteuid() == 0 and links() == {'lo'}, 'require root in a fresh private network namespace')
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
             'require a private mount namespace')
@@ -48,7 +48,7 @@ def network():
     run('ip', 'link', 'add', 'nodebr', 'type', 'bridge')
     run('ip', 'address', 'add', '192.0.2.254/24', 'dev', 'nodebr')
     run('ip', 'link', 'set', 'nodebr', 'up')
-    for i in VOTERS:
+    for i in (*VOTERS, 4) if host_ublk else VOTERS:
         run('ip', 'tuntap', 'add', 'dev', f'nodetap{i}', 'mode', 'tap')
         run('ip', 'link', 'set', f'nodetap{i}', 'master', 'nodebr')
         run('ip', 'link', 'set', f'nodetap{i}', 'up')
@@ -81,7 +81,7 @@ def stage(opts, tmp):
         dst.chmod(0o755)
     common = tmp / 'common.gz'
     STAGING['archive'](base, common)
-    for i in VOTERS:
+    for i in (*VOTERS, 4) if opts.host_ublk else VOTERS:
         role = tmp / f'role{i}'
         keys = role / 'cert'
         keys.mkdir(parents=True)
@@ -89,8 +89,16 @@ def stage(opts, tmp):
         public += [f'w{j}.der' for j in range(1, len(WRITERS) + 1)]
         for name in public:
             shutil.copyfile(certs / name, keys / name)
-        for name, dst in ((f'v{i}.key', 'peer.key'), (f's{i}.key', 'service.key')):
-            shutil.copyfile(certs / name, keys / dst)
+        if i in VOTERS:
+            for name, dst in ((f'v{i}.key', 'peer.key'), (f's{i}.key', 'service.key')):
+                shutil.copyfile(certs / name, keys / dst)
+        else:
+            shutil.copyfile(HERE / 'ublk-init', role / 'init')
+            (role / 'init').chmod(0o755)
+            shutil.copyfile(certs / 'w2.key', keys / 'writer.key')
+            cfg = writer_config(report, 2, Path('/cert'), Path('/state/private'),
+                                Path('/state/private/block.sock'), Path('/cert/writer.key'))
+            (role / 'writer.json').write_text(json.dumps(cfg))
         (role / 'role.env').write_text(
             f'slot={i}\npool={report["pool_id"]}\ndataset={report["dataset_id"]}\ngenesis={report["root"]}\n'
             + ''.join(f'writer{n}={WRITERS[n-1]}\n' for n in range(1, len(WRITERS) + 1)))
@@ -100,11 +108,25 @@ def stage(opts, tmp):
             for path in (common, overlay):
                 with path.open('rb') as src:
                     shutil.copyfileobj(src, out)
+        if i not in VOTERS:
+            continue
         with (tmp / f'journal{i}').open('xb') as f:
             f.truncate(384 << 20)
         run('mkfs.ext4', '-q', '-F', tmp / f'journal{i}')
         run('cp', '--sparse=always', seed, tmp / f'member{i}')
     return report
+
+
+def writer_config(report, n, certs, home, sock, key, *, via_relay=False):
+    def address(i):
+        return f'192.0.2.254:{19300 + i}' if via_relay else f'192.0.2.{i}:19202'
+
+    return dict(genesis=report['root'], volume_bytes=BYTES, ca=str(certs / 'ca.der'),
+                peers=[dict(address=address(i), name=f's{i}', incarnation=1,
+                            certificate=str(certs / f's{i}.der')) for i in VOTERS],
+                writer_id=WRITERS[n-1], writer_incarnation=1,
+                writer_certificate=str(certs / f'w{n}.der'), writer_key=str(key),
+                state_dir=str(home), socket=str(sock))
 
 
 class Lab:
@@ -152,9 +174,8 @@ class Lab:
         stream.write((value + '\n').encode())
         stream.flush()
 
-    def voter(self, slot, mode, suffix=''):
+    def linux_command(self, slot, mode):
         opts, tmp = self.opts, self.tmp
-        name = f'voter{slot}-{mode}{suffix}'
         argv = ['qemu-system-x86_64', '-nodefaults', '-no-user-config', '-no-reboot',
                 '-machine', 'q35,accel=kvm', '-cpu', 'host', '-m', '640M', '-smp', '2',
                 '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
@@ -162,6 +183,12 @@ class Lab:
                 '-append', f'console=ttyS0 rdinit=/init panic=-1 loglevel=3 tidefs_node={mode}',
                 '-netdev', f'tap,id=lan,ifname=nodetap{slot},script=no,downscript=no',
                 '-device', f'virtio-net-pci,netdev=lan,mac=02:00:00:00:0c:{slot:02x}']
+        return argv
+
+    def voter(self, slot, mode, suffix=''):
+        name = f'voter{slot}-{mode}{suffix}'
+        argv = self.linux_command(slot, mode)
+        tmp = self.tmp
         for disk in ('journal', 'member'):
             argv += ['-drive', f'if=none,id={disk},file={tmp / (disk + str(slot))},format=raw,cache=none',
                      '-device', f'virtio-blk-pci,drive={disk},serial=tidefs-node-{disk}']
@@ -200,15 +227,7 @@ class Lab:
         home = self.tmp / f'h{n}'
         home.mkdir()
         sock, certs = home / 's', self.tmp / 'certs'
-        def address(i):
-            return f'192.0.2.254:{19300 + i}' if via_relay else f'192.0.2.{i}:19202'
-
-        cfg = dict(genesis=self.report['root'], volume_bytes=BYTES, ca=str(certs / 'ca.der'),
-                   peers=[dict(address=address(i), name=f's{i}', incarnation=1,
-                               certificate=str(certs / f's{i}.der')) for i in VOTERS],
-                   writer_id=WRITERS[n-1], writer_incarnation=1,
-                   writer_certificate=str(certs / f'w{n}.der'), writer_key=str(certs / f'w{n}.key'),
-                   state_dir=str(home), socket=str(sock))
+        cfg = writer_config(self.report, n, certs, home, sock, certs / f'w{n}.key', via_relay=via_relay)
         p = home / 'config.json'
         p.write_text(json.dumps(cfg))
         target = self.report['pool_id'] + '/' + self.report['dataset_id']
@@ -336,21 +355,38 @@ class Lab:
         new = {self.booted(i) for i in VOTERS}
         require(len(new) == 3 and not new.intersection(boot.values()), 'not three fresh voter boots')
         self.elected(VOTERS)
-        vm, owner, sock = self.guest(2, 'cluster-reopen')
-        print(self.wait(vm, 'cluster guest: fresh attachment verified'), flush=True)
+        if self.opts.host_ublk:
+            vm = 'host-ublk'
+            host = self.spawn(vm, self.linux_command(4, 'host-ublk'))
+            boot_id = self.wait(vm, 'UBLK-BOOT ').split()[-1]
+            require(re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', boot_id)
+                    and boot_id not in new and boot_id not in boot.values(), 'invalid or reused host boot id')
+            for marker in ('read both guest blocks and hole', 'direct third write and fsync completed',
+                           'detached after committed return'):
+                print(self.wait(vm, 'cluster ublk: ' + marker), flush=True)
+            require(host.wait(timeout=45) == 0 and self.wait(vm, 'cluster ublk: exit=') == 'cluster ublk: exit=0',
+                    'ublk host did not shut down successfully')
+            vm, owner, sock = self.guest(3, 'cluster-after-ublk')
+            print(self.wait(vm, 'cluster guest: verified ublk block'), flush=True)
+        else:
+            vm, owner, sock = self.guest(2, 'cluster-reopen')
+            print(self.wait(vm, 'cluster guest: fresh attachment verified'), flush=True)
         self.return_grant(vm, owner, sock)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--receipt-cut', action='store_true', help='drop the second write reply and recover its receipt')
+    p.add_argument('--host-ublk', action='store_true', help='hand off to a Linux host with built-in ublk')
     for arg in ('cli', 'voter_kernel', 'busybox', 'guest_kernel', 'initrd', 'logs'):
         p.add_argument(arg, type=lambda s: Path(s).resolve())
     opts = p.parse_args()
     os.umask(0o077)
     require(',' not in str(opts.logs), 'image paths cannot contain comma')
     require(shutil.disk_usage(opts.logs.parent).free > (2048 << 20), 'insufficient image space')
-    network()
+    if opts.host_ublk and not opts.receipt_cut:
+        p.error('--host-ublk requires --receipt-cut')
+    network(opts.host_ublk)
     opts.logs.mkdir()
     with (opts.logs / 'inputs.sha256').open('x') as out:
         for file in (opts.cli, opts.voter_kernel, opts.busybox, opts.guest_kernel, opts.initrd):

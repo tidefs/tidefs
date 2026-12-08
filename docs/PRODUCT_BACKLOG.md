@@ -1269,12 +1269,28 @@ runner and is not cumulative M1–M7 evidence.
 
 ### M5: clustered guest block and host ublk handoff
 
-**Taken — release integration agent:** qualify cross-carrier block custody
-on the installed `block cluster-guest` and managed `block attach --cluster`
-paths. Read the guest's acknowledged blocks and hole through a real ublk
-block device after rebooting the voter kernels. Flush a third block through
-ublk and check all blocks from a new guest after a committed ublk return.
-Validation only; does not change the local detach or ambiguous ublk cut tests.
+`validation/guest-block/cluster-nodes.py --receipt-cut --host-ublk` passed
+twice on the installed Nix package from
+`7a3d82c79e826b5c2cdefcb8fa30c2590b03fc33` (CLI SHA-256
+`012a035ea8222e04dd4419d244da923921e961fb56043d9271efc153c5cca99a`).
+The first ARM64 guest flushed two exact pages, including the write with a
+lost reply, and returned its grant. All three Linux 7.0.0 voter VMs were
+killed and rebooted on their original media. A separate Linux 7.0.0 host
+with no member disks read both pages and the hole through `/dev/ublkb0`.
+The host used direct I/O to write a third page and successfully called
+`fsync` on the write-through ublk device. It removed the Linux device and
+returned the grant at committed index 10. A new ARM64 guest read all three
+pages and the unchanged hole before its return at index 13.
+
+Run-log SHA-256:
+`8b3b386725c04983032462dceffef1283860010fa2ee01e1cbbfe3b03d9ba3b0`,
+`c9843755a19df3b8fa38e806166e67620a1b4e74374cc7ed8b39c400417bbb1a`.
+The round trip also passed after rebasing the runner to include `9e77dade0`:
+`dc4eabdb2ffc3b1e0fc942c215bfa9e07697086b536a99a356e14dc9f3b5741b`.
+The default leader-cut and minority gate also passed with this package.
+The fixture does not test a ublk host cut during the third write, a native
+block handoff, or matched performance. Product code is unchanged and the
+package source predates the runner; this is not cumulative M1–M7 evidence.
 
 ### Clustered block: durable recovery and write cost
 

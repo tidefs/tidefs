@@ -34,7 +34,7 @@ device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
 case "${tidefs_probe:-read-only}" in
-cluster-write|cluster-receipt|cluster-reopen|cluster-minority)
+cluster-write|cluster-receipt|cluster-reopen|cluster-after-ublk|cluster-minority)
     [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 131072 ]
     [ "$(cat "$sys/queue/logical_block_size")" = 4096 ]
     [ "$(cat "$sys/queue/max_segments")" = 1 ]
@@ -80,6 +80,11 @@ cluster-write|cluster-receipt|cluster-reopen|cluster-minority)
         echo 'cluster guest: second write and flush completed'
     fi
     check_cluster /first 1; check_cluster /second 2; check_cluster /hole 0
+    if [ "$tidefs_probe" = cluster-after-ublk ]; then
+        /bin/busybox tr '\000' 'C' </hole >/third
+        check_cluster /third 3
+        echo 'cluster guest: verified ublk block with both prior pages and hole'
+    fi
     exec 7>&-
     if [ "$tidefs_probe" = cluster-write ]; then
         printf '%s' "$id" >"$driver/unbind"
