@@ -1397,6 +1397,16 @@ fn read_only_volume_beside_retirement_returns_live_bytes_and_holes() {
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
 fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
+    aux_pack_prepare_failure(false);
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn auxiliary_linked_pack_sync_failure_retires_only_the_created_pack() {
+    aux_pack_prepare_failure(true);
+}
+
+fn aux_pack_prepare_failure(fail_directory_sync: bool) {
     use std::{
         os::{
             fd::AsRawFd,
@@ -1414,11 +1424,15 @@ fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
     let member = t.path().join("member");
     let packs = t.path().join("packs");
     fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
-    let library = t.path().join("fail_pack_body.so");
+    let foreign = packs.join(format!("{}.tpack", "ab".repeat(32)));
+    if fail_directory_sync {
+        fs::write(&foreign, b"preexisting output").unwrap();
+    }
+    let library = t.path().join("fail_pack_prepare.so");
     assert!(Command::new("cc")
         .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
         .arg(&library)
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/canonical_block/fail_pack_body.c"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/canonical_block/fail_pack_prepare.c"))
         .arg("-ldl")
         .status()
         .unwrap()
@@ -1429,7 +1443,7 @@ fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
     let floor = pool.write_volume(VOL, 0, &sent.0).unwrap().generation.get();
     drop(pool);
 
-    let notice = t.path().join("body-failed");
+    let notice = t.path().join("prepare-failed");
     let log = t.path().join("attach.log");
     let mut command = export_command(&member, VOL, floor, None);
     command
@@ -1440,6 +1454,9 @@ fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
         .env("TIDEFS_TEST_AUX_PACK_DIR", packs.canonicalize().unwrap())
         .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice)
         .stderr(Stdio::from(File::create(&log).unwrap()));
+    if fail_directory_sync {
+        command.env("TIDEFS_TEST_AUX_PACK_SYNC_FAULT", "1");
+    }
     let (server, dev, _) = wait_for_device(Server(command.spawn().unwrap()), true);
     let end = Instant::now() + Duration::from_secs(8);
     while !notice.exists() {
@@ -1449,6 +1466,15 @@ fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
             fs::read_to_string(&log).unwrap()
         );
         thread::sleep(Duration::from_millis(10));
+    }
+    if fail_directory_sync {
+        let files = fs::read_dir(&packs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path != &foreign)
+            .collect::<Vec<_>>();
+        assert_eq!(files.len(), 1, "failure must follow publication of a name");
+        assert_eq!(fs::metadata(&files[0]).unwrap().len(), 12288);
     }
     let direct = OpenOptions::new()
         .read(true)
@@ -1463,11 +1489,19 @@ fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
     stop_export(server);
     let events = fs::read_to_string(log).unwrap();
     assert!(events.contains("Input/output error"), "{events}");
+    assert!(events.contains("auxiliary pack reads=0 "), "{events}");
+    if fail_directory_sync {
+        assert_eq!(fs::read(&foreign).unwrap(), b"preexisting output");
+    }
     assert_eq!(
         fs::read_dir(&packs).unwrap().count(),
-        0,
-        "a failed prepare left a named partial pack"
+        usize::from(fail_directory_sync),
+        "a failed prepare left a new pack after clean detach"
     );
+    if fail_directory_sync {
+        assert!(events.contains(" retired=1 "), "{events}");
+    }
+    assert!(!events.contains("detach retirement stopped:"), "{events}");
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let view = reader.recover_pool(floor).unwrap();
     assert!(view.read_volume(VOL, 0, sent.0.len()).unwrap() == sent.0);

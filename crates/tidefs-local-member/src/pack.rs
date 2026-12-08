@@ -207,21 +207,20 @@ impl PackDirectory {
                 }
             }
         }
+        // The name is now ours, even if directory sync or readback fails.
+        // Keep the create-time inode for exact retirement before any more
+        // fallible operations. This is custody, not a verified receipt.
+        let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK);
         self.dir.sync_all()?;
-        let original = f;
         // Reopen the object by its final identity. A successful write is not a
         // verified copy. No receipt is returned on partial or uncertain I/O.
         let (f, actual) = self.checked(id)?;
         if count != actual {
             return Err(Error::InvalidPack);
         }
-        use std::os::unix::fs::MetadataExt;
-        let a = original.metadata()?;
-        let b = f.metadata()?;
-        if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+        if !pin.same_file(&f)? {
             return Err(Error::InvalidPack);
         }
-        let pin = self.pin(id, original, (u64::from(count) + 1) * BLOCK);
         let mut receipts = Vec::with_capacity(frames.len());
         let mut observed = blake3::Hasher::new();
         for (index, (expected, _)) in frames.iter().enumerate() {

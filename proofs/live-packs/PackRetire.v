@@ -32,6 +32,21 @@ Theorem only_owned_follow_pack_on_clean_detach_can_be_queued follow clean own n 
   follow = true /\ clean = true /\ own = true /\ n = 0.
 Proof. destruct follow, clean, own, n; simpl; intuition discriminate. Qed.
 
+(* Successful create/link establishes cleanup custody before directory sync
+   and readback. A failed prepare cannot issue a read receipt. *)
+Definition prepare_end owned synced checked : option life :=
+  if owned then Some (if synced && checked then Live 0 else Queued) else None.
+
+Theorem failed_prepare_custody owned synced checked :
+  synced && checked = false ->
+  (prepare_end owned synced checked = Some Queued <-> owned = true).
+Proof. intro H. unfold prepare_end. rewrite H. destruct owned; intuition discriminate. Qed.
+
+Theorem prepare_receipt_requires_sync_and_check owned synced checked n :
+  prepare_end owned synced checked = Some (Live n) ->
+  owned = true /\ synced = true /\ checked = true.
+Proof. destruct owned, synced, checked; simpl; intuition discriminate. Qed.
+
 Inductive check := SameInode | SoleLink | ExactSize | HeaderIdentity.
 Definition required := [SameInode;SoleLink;ExactSize;HeaderIdentity].
 Definition allowed (holds:check->bool) := forallb holds required.
