@@ -482,10 +482,12 @@ guarded flush. The file and volume reopened byte-for-byte. The general
 fallback and failures still withdraw views; placement, receipt selection,
 and standalone ublk are unchanged.
 
-**Taken — clean directory sync and cold FUSE reads (snajpagent):** keep
-admitted views after a mounted directory `fsync` that finds no pending
-work. Preserve the existing fences and withdraw before the dirty path.
-Check an exact cold child read during a later unrelated member sync.
+**Clean directory sync preserves cold FUSE reads:** after syncing the
+reader's clean directory, the [Linux FUSE regression](../validation/local-read-progress/README.md)
+returned exact bytes at offset 1 MiB during an unrelated member sync.
+The baseline `5d5984314` waited. Dirty directory sync still withdraws
+views before its commit, and a same-file rewrite still returns only the
+replacement bytes. The namespace and file bytes matched after reopen.
 
 ### Local filesystem: repeat the source-tree gate
 
