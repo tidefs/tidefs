@@ -144,6 +144,12 @@ enum BlockFormatHeaderState {
     Current(BlockFormatHeader),
 }
 
+/// Raw append bytes available to Data, excluding the metadata and recovery
+/// reserve. Data admission, statfs, and checkpoint scheduling share this bound.
+pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
+    remaining.saturating_sub((capacity / 32).min(8 * 1024 * 1024))
+}
+
 /// Offset where the pool commit-record region ends and the object-store
 /// data region begins.  The commit-record region occupies bytes
 /// [8192, 8192 + 256 KiB) = [8192, 270336).  Object records start
@@ -7832,6 +7838,21 @@ impl LocalObjectStore {
             && self.raw_receipt_selection.is_some_and(raw_receipt_selection::Selection::is_virgin)
     }
 
+    pub(crate) fn raw_evidence_locations(
+        &self,
+        key: ObjectKey,
+        receipt: ObjectKey,
+    ) -> Option<(ObjectLocation, ObjectLocation)> {
+        if self.raw_span.is_none()
+            || self.raw_span_transition_uncertain
+            || self.prepublication_append_start.is_some()
+            || self.prepublication_tail_verification_deferred
+        {
+            return None;
+        }
+        Some((self.location_of(key)?, self.location_of(receipt)?))
+    }
+
     /// Pool has committed a logical deletion backed by a complete
     /// retained-root check. On a standalone raw member the tombstone is
     /// itself durable, exact retirement evidence; no separate queue round-trip
@@ -9003,7 +9024,8 @@ impl LocalObjectStore {
                 .is_some_and(|(capacity, left)| {
                     active.has_empty_checkpoint(self.current_offset)
                         || (left <= capacity / 2
-                            && (!self.retired_raw_births.is_empty() || left <= raw_span::TARGET))
+                            && (!self.retired_raw_births.is_empty()
+                                || data_append_credit(capacity, left) <= raw_span::TARGET))
                 })
     }
 

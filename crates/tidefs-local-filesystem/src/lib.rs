@@ -2143,6 +2143,7 @@ pub struct FilesystemDatasetEngine {
     checkpoint_reclaim_cursor: Option<ReclaimObjectKey>,
     idle_reclaim_protection: Option<IdleReclaimProtection>,
     idle_reclaim_preparation: Option<IdleReclaimPreparation>,
+    idle_reclaim_evidence: recovery::ReclaimEntryEvidence,
     idle_reclaim_error: Option<FileSystemError>,
     idle_reclaim_turn_owed: bool,
     #[cfg(feature = "quorum-write")]
@@ -2386,9 +2387,10 @@ impl SharedPoolOwnerGuard<'_> {
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
         let parked = self.parked;
-        self.owner.idle_reclaim_slice_with_barrier(max_items, max_checks, max_check_time, || {
-            parked.lock().unwrap().take();
-        })
+        self.owner.idle_reclaim_slice_with_barrier(
+            max_items, max_checks, max_checks, max_check_time,
+            || { parked.lock().unwrap().take(); },
+        )
     }
 
     /// Run one checkpoint handoff at a clean file durability boundary.
@@ -2401,9 +2403,14 @@ impl SharedPoolOwnerGuard<'_> {
             return;
         }
         // Each slice authenticates at most one manifest or visits at most
-        // 256 entries. Stop at the first possible durable handoff.
+        // 256 strict entry reads. Cached identity checks have their own
+        // visit budget. Stop at the first possible durable handoff.
+        let parked = self.parked;
         for _ in 0..8 {
-            let Ok(turn) = self.idle_reclaim_slice(16, 256, Duration::MAX) else {
+            let Ok(turn) = self.owner.idle_reclaim_slice_with_barrier(
+                16, 256, 4096, Duration::MAX,
+                || { parked.lock().unwrap().take(); },
+            ) else {
                 // The completed file sync is still valid. Idle reclaim has
                 // fenced the owner if a later durable handoff is uncertain.
                 return;
@@ -6121,6 +6128,7 @@ impl PoolDatasetOwner {
             checkpoint_reclaim_cursor: None,
             idle_reclaim_protection: None,
             idle_reclaim_preparation: None,
+            idle_reclaim_evidence: recovery::ReclaimEntryEvidence::default(),
             idle_reclaim_error: None,
             idle_reclaim_turn_owed: false,
             #[cfg(feature = "quorum-write")]
@@ -7021,13 +7029,14 @@ impl PoolDatasetOwner {
         max_checks: usize,
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
-        self.idle_reclaim_slice_with_barrier(max_items, max_checks, max_check_time, || {})
+        self.idle_reclaim_slice_with_barrier(max_items, max_checks, max_checks, max_check_time, || {})
     }
 
     fn idle_reclaim_slice_with_barrier(
         &mut self,
         max_items: usize,
         max_checks: usize,
+        max_visits: usize,
         max_check_time: Duration,
         mut before_mutation: impl FnMut(),
     ) -> Result<IdleReclaimSlice> {
@@ -7040,6 +7049,7 @@ impl PoolDatasetOwner {
         if recovery::has_raw_recovery_slot_history(self.store.pool().raw_primary_store()) {
             self.filesystem.idle_reclaim_preparation = None;
             self.filesystem.idle_reclaim_protection = None;
+            self.filesystem.idle_reclaim_evidence.clear();
             return Ok(IdleReclaimSlice::default());
         }
         let checkpoint_due = self.store.pool().has_raw_online_checkpoint_work();
@@ -7168,7 +7178,9 @@ impl PoolDatasetOwner {
             }
         }
         self.filesystem.idle_reclaim_protection = None;
-        match self.advance_idle_reclaim_protection(pool_generation, max_checks, max_check_time) {
+        match self.advance_idle_reclaim_protection(
+            pool_generation, max_checks, max_visits, max_check_time,
+        ) {
             Ok(entries_checked) => Ok(IdleReclaimSlice {
                 entries_checked,
                 preparing: true,
@@ -7178,6 +7190,7 @@ impl PoolDatasetOwner {
                 // No partial result is authoritative. Do not lose or mutate
                 // a queued obligation when a protected read is uncertain.
                 self.filesystem.idle_reclaim_preparation = None;
+                self.filesystem.idle_reclaim_evidence.clear();
                 self.filesystem.idle_reclaim_turn_owed = false;
                 eprintln!("background-reclaim: root protection is uncertain; keeping obligations pending: {error}");
                 Ok(IdleReclaimSlice::default())
@@ -7206,6 +7219,7 @@ impl PoolDatasetOwner {
         &mut self,
         pool_generation: u64,
         max_checks: usize,
+        max_visits: usize,
         max_check_time: Duration,
     ) -> Result<usize> {
         if self
@@ -7259,14 +7273,27 @@ impl PoolDatasetOwner {
         let start = Instant::now();
         let walk = plan.current_walk.as_mut().expect("opened above");
         let mut checked = 0;
-        while checked < max_checks && start.elapsed() < max_check_time {
-            if !walk.advance(self.store.pool(), &mut plan.keys)? {
-                plan.current_walk = None;
-                break;
+        let mut visits = 0;
+        while checked < max_checks
+            && visits < max_visits
+            && start.elapsed() < max_check_time
+        {
+            match walk.advance(
+                self.store.pool(),
+                &mut plan.keys,
+                &mut self.filesystem.idle_reclaim_evidence,
+            )? {
+                None => {
+                    plan.current_walk = None;
+                    break;
+                }
+                Some(read) => {
+                    checked += usize::from(read);
+                    visits += 1;
+                }
             }
-            checked += 1;
         }
-        Ok(checked)
+        Ok(visits)
     }
 
     /// Drain entries from the local B+tree reclaim queue and hand them off
@@ -20007,7 +20034,7 @@ mod orphan_index_integration_tests {
                 }
             }
             assert!(
-                fs.advance_idle_reclaim_protection(generation, 1, Duration::MAX)
+                fs.advance_idle_reclaim_protection(generation, 1, 1, Duration::MAX)
                     .unwrap()
                     <= 1
             );
@@ -20281,7 +20308,7 @@ mod orphan_index_integration_tests {
         // root. It must not be completed or consumed under the new epoch.
         fs.filesystem.idle_reclaim_protection = None;
         let prior_generation = fs.store.generation();
-        fs.advance_idle_reclaim_protection(prior_generation, 1, Duration::MAX)
+        fs.advance_idle_reclaim_protection(prior_generation, 1, 1, Duration::MAX)
             .unwrap();
         assert!(fs.filesystem.idle_reclaim_preparation.is_some());
         fs.create_file("/second", 0o644).unwrap();

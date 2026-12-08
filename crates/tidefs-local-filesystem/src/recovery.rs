@@ -7,7 +7,7 @@ use tidefs_local_object_store::{
     checksum64,
     pool::{
         is_strict_read_authority_error, PendingReplicatedRepairRecoveryEvidence, PlacementReceipt,
-        Pool, ReplicatedTargetReadOutcome,
+        Pool, RawReceiptIdentity, ReplicatedTargetReadOutcome,
     },
     CrashInjectionPoint, DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey,
     ObjectLocation, StoreError,
@@ -1687,6 +1687,92 @@ fn pool_retained_chunk_dependencies(
     ]))
 }
 
+/// Work already checked for exactly these manifest bytes and receipt-backed
+/// objects. Root changes do not grant deletion authority: a new walk must
+/// authenticate the new manifest and enumerate all of its current edges.
+#[derive(Debug, Default)]
+pub(crate) struct ReclaimEntryEvidence {
+    entries: HashMap<ObjectKey, CheckedReclaimEntry>,
+}
+
+#[derive(Debug)]
+struct CheckedReclaimEntry {
+    keyspace: FilesystemObjectKeyspace,
+    role: TransactionManifestObjectRole,
+    checksum: IntegrityDigest64,
+    identity: RawReceiptIdentity,
+    dedup: Option<([ObjectKey; 2], RawReceiptIdentity)>,
+}
+
+impl ReclaimEntryEvidence {
+    const MAX_ENTRIES: usize = 65_536;
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn entry_class(role: TransactionManifestObjectRole) -> Option<DeviceIoClass> {
+        match role {
+            TransactionManifestObjectRole::TransactionInode
+            | TransactionManifestObjectRole::TransactionDirectory
+            | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
+            | TransactionManifestObjectRole::TransactionExtentMap => Some(DeviceIoClass::Metadata),
+            TransactionManifestObjectRole::VersionedContentChunk => Some(DeviceIoClass::Data),
+            // Superblock role/key matching must consult the root of this walk.
+            _ => None,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        pool: &Pool,
+        entry: &TransactionManifestEntry,
+        root: &RootCommitRecord,
+        keyspace: FilesystemObjectKeyspace,
+    ) -> Result<(Option<[ObjectKey; 2]>, bool)> {
+        let identity = Self::entry_class(entry.role)
+            .filter(|_| entry.object_key != keyspace.transaction_superblock(root.transaction_id))
+            .and_then(|class| pool.raw_receipt_identity(class, entry.object_key));
+        if let Some(identity) = identity {
+            if let Some(prior) = self.entries.get(&entry.object_key) {
+                if prior.keyspace == keyspace
+                    && prior.role == entry.role
+                    && prior.checksum == entry.checksum
+                    && prior.identity == identity
+                    && prior.dedup.is_none_or(|(keys, canonical)| {
+                        pool.raw_receipt_identity(DeviceIoClass::Data, keys[0]) == Some(canonical)
+                    })
+                {
+                    return Ok((prior.dedup.map(|(keys, _)| keys), false));
+                }
+            }
+        }
+        validate_pool_transaction_metadata_entry(pool, entry, root, keyspace)?;
+        let dependencies = pool_retained_chunk_dependencies(pool, keyspace, entry)?;
+        if let Some(identity) = identity {
+            let dedup = dependencies.and_then(|keys| {
+                pool.raw_receipt_identity(DeviceIoClass::Data, keys[0])
+                    .map(|identity| (keys, identity))
+            });
+            if dependencies.is_none() || dedup.is_some() {
+                // Direct bound on resident work; it is not an authoritative
+                // index. Replacing an entry at capacity is still useful.
+                if self.entries.len() >= Self::MAX_ENTRIES
+                    && !self.entries.contains_key(&entry.object_key)
+                {
+                    self.entries.clear();
+                }
+                self.entries.insert(
+                    entry.object_key,
+                    CheckedReclaimEntry { keyspace, role: entry.role, checksum: entry.checksum, identity, dedup },
+                );
+            }
+        }
+        // Conservatively charge all uncached work, including structural checks.
+        Ok((dependencies, true))
+    }
+}
+
 /// One exact canonical filesystem graph. Dropping this cursor grants no
 /// deletion authority. Every entry must be checked before its set is usable.
 #[derive(Debug)]
@@ -1721,22 +1807,23 @@ impl CanonicalReclaimWalk {
         })
     }
 
-    /// Check one manifest entry and add any exact dedup dependencies.
-    /// A false return means every entry was checked.
+    /// Check one edge. A cache miss consumes the strict-check budget;
+    /// every edge consumes the visit budget. `None` means the manifest ended.
     pub(crate) fn advance(
         &mut self,
         pool: &Pool,
         keys: &mut std::collections::HashSet<ObjectKey>,
-    ) -> Result<bool> {
+        evidence: &mut ReclaimEntryEvidence,
+    ) -> Result<Option<bool>> {
         let Some(entry) = self.entries.next() else {
-            return Ok(false);
+            return Ok(None);
         };
-        validate_pool_transaction_metadata_entry(pool, &entry, &self.root, self.keyspace)?;
-        if let Some(dependencies) = pool_retained_chunk_dependencies(pool, self.keyspace, &entry)? {
+        let (dependencies, read) = evidence.observe(pool, &entry, &self.root, self.keyspace)?;
+        if let Some(dependencies) = dependencies {
             keys.extend(dependencies);
         }
         keys.insert(entry.object_key);
-        Ok(true)
+        Ok(Some(read))
     }
 }
 

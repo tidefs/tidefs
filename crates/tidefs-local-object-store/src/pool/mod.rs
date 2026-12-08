@@ -50,6 +50,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
+use crate::store::data_append_credit;
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -80,10 +81,6 @@ const RECEIPT_GENERATION_HIGH_WATER_MAGIC: [u8; 8] = *b"TFSPGH1\0";
 const RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN: usize = 64;
 const RECEIPT_GENERATION_RESERVATION_SIZE: u64 = 4096;
 
-fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
-    // Same containment reserve for advertised and exactly preflighted writes.
-    remaining.saturating_sub((capacity / 32).min(8 * 1024 * 1024))
-}
 const PENDING_DELETION_MAGIC: [u8; 8] = *b"TFSPDH1\0";
 const PENDING_DELETION_CONTEXT: &str = "TideFS pool pending deletion object key v1";
 
@@ -731,6 +728,17 @@ pub struct PlacementReceiptTarget {
     pub role: PlacementTargetRole,
     /// BLAKE3 digest of the bytes stored on this target.
     pub stored_digest: [u8; 32],
+}
+
+/// Live-process identity of an ordinary receipted object on a raw singleton.
+/// This compares already checked evidence; it does not authorize a read,
+/// publication, or deletion on its own. Never persist or transfer it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RawReceiptIdentity {
+    member: [u8; 16],
+    topology: u64,
+    payload: ObjectLocation,
+    receipt: ObjectLocation,
 }
 
 /// Persisted object/stripe locator authority.
@@ -13310,6 +13318,32 @@ impl Pool {
                 .is_none()
     }
 
+    /// Identify an unchanged payload and receipt from the live slot index.
+    /// A caller must first verify the bytes and keep the same imported Pool.
+    /// Canonical roots use a separate selector and must not use this identity.
+    #[must_use]
+    pub fn raw_receipt_identity(&self, class: IoClass, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        if !self.has_single_raw_checkpoint_inventory()
+            || self.devices[0].status().state != DeviceState::Online
+            || key == Self::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(key)
+            || self.pending_deletions.values().any(|entry| {
+                entry.class == class && entry.receipt.object_key == key
+            })
+        {
+            return None;
+        }
+        let store = self.raw_primary_store();
+        let (payload, receipt) =
+            store.raw_evidence_locations(key, placement_receipt_object_key(key))?;
+        Some(RawReceiptIdentity {
+            member: self.device_guids[0],
+            topology: self.placement_epoch,
+            payload,
+            receipt,
+        })
+    }
+
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
         self.checkpoint_one_raw_member_online_with_retirement(None, &[])
             .map(|report| report.0)
@@ -18226,6 +18260,36 @@ mod tests {
             pool.get_with_current_receipt(IoClass::Data, key),
             "receiptless raw payload",
         );
+    }
+
+    #[test]
+    fn raw_receipt_evidence_expires_on_either_object_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            single_regular_file_pool_config(dir.path()),
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        ).unwrap();
+        let key = ObjectKey::from_name(b"raw reclaim evidence fixture");
+        let payload = b"immutable checked bytes";
+        let class = IoClass::Data;
+        assert_eq!(pool.raw_receipt_identity(class, key), None);
+        pool.put_with_receipt(class, key, payload).unwrap();
+        assert_eq!(pool.get_with_current_receipt(class, key).unwrap().unwrap().0, payload);
+        let original = pool.raw_receipt_identity(class, key).unwrap();
+        let receipt_key = placement_receipt_object_key(key);
+        let encoded = pool.devices[0].get(receipt_key).unwrap().unwrap();
+        pool.devices[0].put_pool_internal(receipt_key, &encoded).unwrap();
+        let reissued = pool.raw_receipt_identity(class, key).unwrap();
+        assert_eq!(reissued.payload, original.payload);
+        assert_ne!(reissued, original, "identical receipt bytes are a new birth");
+        pool.devices[0].put(key, payload).unwrap();
+        let replaced = pool.raw_receipt_identity(class, key).unwrap();
+        assert_eq!(replaced.receipt, reissued.receipt);
+        assert_ne!(replaced, reissued, "identical payload bytes are a new birth");
+        pool.devices[0].delete_pool_internal(receipt_key).unwrap();
+        assert_eq!(pool.raw_receipt_identity(class, key), None);
+        assert_eq!(pool.raw_receipt_identity(class, Pool::canonical_root_key()), None);
     }
 
     #[test]
