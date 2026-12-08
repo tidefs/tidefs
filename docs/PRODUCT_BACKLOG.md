@@ -413,10 +413,17 @@ was high. These builds do not qualify a default codec lane. The next
 comparison needs per-stage CPU and wait time, rather than a larger batch
 alone. The existing write-preparation and scrub lanes remain enabled.
 
-**Taken — mounted repair comparison (snajpagent):** use the dedicated
-scrub/repair lane for the two exact receipted payloads on ordinary raw
-mirrors. Keep final validation, repair writeback and reconciliation with
-the live owner. Do not change erasure receipt observation or offline repair.
+Live `pool repair` uses the scrub/repair lane to compare two exact raw
+mirror payloads when both records can be leased and each is 64–256 KiB.
+Receipt selection, final validation, repair writeback, and reconciliation
+stay with the owner. The [mounted fixture](../validation/mounted-repair-workers/README.md)
+checked clean refusal, one damaged target, a replacement receipt, and
+byte-exact live data and clean snapshot scrub after reopening. In five
+alternating runs (`fbb129d4b` vs. `ed9262cfa`), median repair time was 2.53
+vs. 2.45 s. The runs varied too much to claim a speedup. This does not
+establish foreground progress during repair. The separate writer-first
+cold-read overlap fixture also stalled intermittently with and without
+the repair changes; that gap stays open.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
