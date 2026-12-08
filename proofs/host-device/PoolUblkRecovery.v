@@ -182,3 +182,44 @@ Print Assumptions recovery_cannot_create_custody.
 Print Assumptions live_custody_never_replaced.
 Print Assumptions cold_pool_still_admits_both_carriers.
 Print Assumptions ordinary_import_never_interposes_during_recovery.
+
+(* Normal standalone export first asks Linux to stop the exact disk only if
+   it can simultaneously exclude new openers. A busy/unsupported reply is
+   non-destructive; it does not enter the shutdown path. A successful stop
+   still requires a backend barrier, disk deletion and Pool export. *)
+Inductive StopDecision := Busy | Unsupported | Stopped.
+Inductive ClosePhase := LiveDisk | StoppedDisk | DurableDisk | DeletedDisk | ExportedPool.
+Inductive CloseStep : ClosePhase -> ClosePhase -> Prop :=
+  | try_stop : CloseStep LiveDisk StoppedDisk
+  | final_barrier : CloseStep StoppedDisk DurableDisk
+  | delete_disk : CloseStep DurableDisk DeletedDisk
+  | export_pool : CloseStep DeletedDisk ExportedPool.
+
+Definition decide_close (safe_stop has_openers : bool) : StopDecision * ClosePhase :=
+  if safe_stop then
+    if has_openers then (Busy, LiveDisk) else (Stopped, StoppedDisk)
+  else (Unsupported, LiveDisk).
+
+Theorem busy_close_retains_live_disk : decide_close true true = (Busy, LiveDisk).
+Proof. reflexivity. Qed.
+
+Theorem unsupported_close_preserves_disk openers :
+  decide_close false openers = (Unsupported, LiveDisk).
+Proof. reflexivity. Qed.
+
+Theorem successful_close_excludes_openers safe_stop openers :
+  decide_close safe_stop openers = (Stopped, StoppedDisk) ->
+  safe_stop = true /\ openers = false.
+Proof. destruct safe_stop, openers; intuition discriminate. Qed.
+
+Theorem export_requires_disk_deletion p : CloseStep p ExportedPool -> p = DeletedDisk.
+Proof. intros H; inversion H; reflexivity. Qed.
+
+Theorem deletion_requires_final_barrier p : CloseStep p DeletedDisk -> p = DurableDisk.
+Proof. intros H; inversion H; reflexivity. Qed.
+
+Print Assumptions busy_close_retains_live_disk.
+Print Assumptions unsupported_close_preserves_disk.
+Print Assumptions successful_close_excludes_openers.
+Print Assumptions export_requires_disk_deletion.
+Print Assumptions deletion_requires_final_barrier.
