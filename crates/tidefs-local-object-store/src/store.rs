@@ -865,6 +865,8 @@ pub struct LocalObjectStore {
     #[cfg(test)]
     block_device_tail_terminator_verifications: u64,
     #[cfg(test)]
+    block_device_tail_terminator_writes: u64,
+    #[cfg(test)]
     pub(crate) full_sync_calls: u64,
     #[cfg(test)]
     pub(crate) strict_sync_calls: u64,
@@ -2677,6 +2679,8 @@ impl LocalObjectStore {
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
             #[cfg(test)]
+            block_device_tail_terminator_writes: 0,
+            #[cfg(test)]
             full_sync_calls: 0,
             #[cfg(test)]
             strict_sync_calls: 0,
@@ -3037,6 +3041,8 @@ impl LocalObjectStore {
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
+            #[cfg(test)]
+            block_device_tail_terminator_writes: 0,
             #[cfg(test)]
             full_sync_calls: 0,
             #[cfg(test)]
@@ -6627,10 +6633,10 @@ impl LocalObjectStore {
         }
     }
 
-    fn flush_prepublication_append_bytes(&mut self) -> Result<()> {
+    fn flush_prepublication_append_bytes(&mut self) -> Result<bool> {
         if self.prepublication_append_bytes.is_empty() {
             self.prepublication_append_start = None;
-            return Ok(());
+            return Ok(false);
         }
         let start = self
             .prepublication_append_start
@@ -6638,6 +6644,12 @@ impl LocalObjectStore {
                 reason: "prepublication append bytes are missing their block offset",
             })?;
         let readback_len = self.prepublication_append_bytes.len();
+        let includes_current_tail = self
+            .prepublication_append_bytes
+            .strip_suffix(&[0_u8; RECORD_HEADER_LEN])
+            .and_then(|records| u64::try_from(records.len()).ok())
+            .and_then(|len| start.checked_add(len))
+            == Some(self.current_offset);
         self.current_file
             .write_all_at(&self.prepublication_append_bytes, start)
             .map_err(|source| {
@@ -6650,19 +6662,23 @@ impl LocalObjectStore {
         self.prepublication_readback_range = Some((start, readback_len));
         self.prepublication_append_bytes.clear();
         self.prepublication_append_start = None;
-        Ok(())
+        Ok(includes_current_tail)
     }
 
     fn flush_and_verify_prepublication_tail(&mut self) -> Result<()> {
-        if self.block_device_mode {
-            self.flush_prepublication_append_bytes()?;
-            self.write_and_verify_block_device_tail_terminator(self.current_offset)?;
+        if !self.block_device_mode {
+            return Ok(());
         }
-        Ok(())
+        if !self.flush_prepublication_append_bytes()? {
+            // No successful write of this exact tail in this attempt. That
+            // includes an empty batch or a retry after a tail read failed.
+            self.write_block_device_tail_terminator(self.current_offset)?;
+        }
+        self.verify_block_device_tail_terminator(self.current_offset)
     }
 
     /// End a Pool-owned prepublication append batch by installing all staged
-    /// records, then rewriting and reading back their one surviving tail.
+    /// records and reading back their one surviving tail.
     pub(crate) fn finish_prepublication_append_batch(&mut self) -> Result<()> {
         let mut first_error = None;
         if self.prepublication_tail_verification_deferred {
@@ -9917,6 +9933,10 @@ impl LocalObjectStore {
 
     fn write_block_device_tail_terminator(&mut self, offset: u64) -> Result<()> {
         debug_assert!(self.block_device_mode);
+        #[cfg(test)]
+        {
+            self.block_device_tail_terminator_writes += 1;
+        }
         self.current_file
             .write_all_at(&[0_u8; RECORD_HEADER_LEN], offset)
             .map_err(|source| io_error("block_device_compact_clear_tail", &self.root, source))
@@ -14447,6 +14467,7 @@ mod block_device_open_tests {
         let receipt_key = ObjectKey(receipt_key_bytes);
 
         let verifications_before = store.block_device_tail_terminator_verifications;
+        let writes_before = store.block_device_tail_terminator_writes;
         let batch_start = store.current_offset;
         store.begin_prepublication_append_batch();
         store
@@ -14478,7 +14499,11 @@ mod block_device_open_tests {
         assert_eq!(
             store.block_device_tail_terminator_verifications,
             verifications_before + 1,
-            "the final durable tail is rewritten and verified once"
+            "the final tail is still read back once before the barrier"
+        );
+        assert_eq!(
+            store.block_device_tail_terminator_writes, writes_before,
+            "the coalesced write already included this exact tail"
         );
         store
             .put_direct(successor_key, b"successor payload")
@@ -14530,6 +14555,57 @@ mod block_device_open_tests {
                 .get(successor_key)
                 .expect("read successor after reopen"),
             Some(b"successor payload".to_vec())
+        );
+    }
+
+    #[test]
+    fn block_device_prepublication_batch_failure_keeps_staging_and_empty_finish_writes_tail() {
+        let dir = tempdir().expect("tempdir");
+        let image = create_block_image(&dir);
+        let options = block_options(80 * 1024);
+        let mut store = LocalObjectStore::open_block_device_writable_unbound(&image, options)
+            .expect("open block image");
+        let key = ObjectKey::from_name(b"block-device/prepublication/retry");
+        store.begin_prepublication_append_batch();
+        store
+            .put_prepublication_pool_internal(key, b"retry this exact batch")
+            .expect("stage payload");
+        let read_only = File::open(&image).expect("open read-only member descriptor");
+        let writable = std::mem::replace(&mut store.current_file, read_only);
+        let verifications_before = store.block_device_tail_terminator_verifications;
+        let writes_before = store.block_device_tail_terminator_writes;
+        assert!(store.finish_prepublication_append_batch().is_err());
+        assert!(store.prepublication_tail_verification_deferred);
+        assert!(!store.prepublication_append_bytes.is_empty());
+        assert_eq!(
+            store.block_device_tail_terminator_verifications,
+            verifications_before
+        );
+        store.current_file = writable;
+        store
+            .finish_prepublication_append_batch()
+            .expect("finish retry");
+        assert!(!store.prepublication_tail_verification_deferred);
+        assert_eq!(
+            store.get(key).unwrap().as_deref(),
+            Some(&b"retry this exact batch"[..])
+        );
+        assert_eq!(store.block_device_tail_terminator_writes, writes_before);
+
+        // Model the empty-buffer retry: a stale on-device tail still needs a
+        // write, not just a check of the previous batch's write result.
+        store.begin_prepublication_append_batch();
+        store
+            .current_file
+            .write_all_at(&[0xff; RECORD_HEADER_LEN], store.current_offset)
+            .expect("insert a stale stop header");
+        store
+            .finish_prepublication_append_batch()
+            .expect("rewrite the tail of the empty batch");
+        assert_eq!(store.block_device_tail_terminator_writes, writes_before + 1);
+        assert_eq!(
+            store.block_device_tail_terminator_verifications,
+            verifications_before + 2
         );
     }
 

@@ -191,12 +191,22 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
-**Taken — session eight, coalesced raw stop header:** avoid writing the
-final zero scan header twice when the exact successful raw prepublication
-batch already included it. Keep independent on-device header verification,
-real device sync, strict payload and receipt readback, and the existing tail
-write on empty batches and retry. This does not change receipt publication,
-member span selection, explicit fsync, or how close reports errors.
+The raw write batch already includes its final zero scan header. A
+successful coalesced write of that exact header no longer writes it a second
+time. The member still reads the header back, takes the same storage barrier,
+and verifies the payload and receipt records. Empty batches and retries
+without a successful coalesced write still explicitly write the header.
+
+On the 4,096-file Linux archive slice, extraction used 8,237 member writes
+before and 4,139 after, with the same 105,767 reads, 4,133 `fdatasync` and 20
+`fsync` calls. Both traced and both untraced runs verified all 4,322 paths
+and 18,318,872 bytes twice after an immediate owner kill at the acknowledged
+file and directory fsync boundary, and again after clean export and reopen.
+The untraced extract-plus-fsync pair took 22.61 s and
+15.72 s. The traced extraction took
+87.99 s and 88.47 s;
+this establishes less write work, not a repeatable extraction speedup or a
+reduction in syncs. The 600-second full-unpack cutoff remains.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
