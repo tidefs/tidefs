@@ -936,10 +936,20 @@ allowed writable recovery from both members and a byte-exact survivor-only
 reopen. This was a process cut, not power loss. Named-volume retirement
 is separate.
 
-**Taken — mounted evacuation chunk validation (snajpagent):** qualify
-bounded CPU verification of immutable current-file chunks after the owner has
-read their strict receipts. Limit the experiment to mounted removal; keep
-retained-root handling, receipt selection, and publication unchanged.
+A separate mounted removal prototype (`tidefs/tidefs@9e246c817`)
+checked plain current-file chunks in waves of up to eight on two dedicated
+workers. The owner still read strict receipts and published every manifest
+and root. In three alternating pairs per removal direction with a 20 MiB
+file and a retained snapshot, the median current-file reconciliation time
+rose from 1.34 to 2.07 s when retiring member 0, and from 1.38 to 1.49 s when
+retiring member 1. Median command time fell from 12.15 to 10.57 s in the
+first direction but rose from 10.12 to 11.86 s in the second. The times do
+not justify enabling this lane.
+
+All twelve runs verified exact bytes on the survivor and passed Pool and
+snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
+worker limit and writable recovery with a limit of two after an owner kill
+following a survivor receipt flush. The prototype remains unmerged.
 
 [Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
 remains open. The mounted scrub bridge records blocked rebake evidence, but
