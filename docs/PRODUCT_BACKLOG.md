@@ -514,11 +514,13 @@ The baseline `5d5984314` waited. Dirty directory sync still withdraws
 views before its commit, and a same-file rewrite still returns only the
 replacement bytes. The namespace and file bytes matched after reopen.
 
-**Taken — mounted ublk payload read without the Pool owner (snajpagent):**
-select a bounded clean read within one authenticated volume span, then read
-the pinned singleton member without the owner. Check a FUSE sync during
-the held payload read, exact bytes and guarded dirty reads. No standalone,
-clustered, allocation or publication change.
+**Mounted ublk payload read without the Pool owner:** a clean read within
+one authenticated span selects its mapping under the owner, then reads the
+pinned singleton member without it. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE `fsync` finished while the member payload read was held; on `18e0aa7c4`
+it waited. A dirty read still held the owner and returned its pending
+overwrite and the adjacent committed bytes. The file and volume reopened
+byte-for-byte. Standalone and clustered exports are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
