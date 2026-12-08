@@ -126,6 +126,20 @@ directory sync, cleanly export, and read both expected byte strings on a fresh
 read-only mount. This is separate from tests that seed a predecessor catalog
 before cutting a later write.
 
+## Named singleton ublk: cut during shared checkpoint preparation
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-prefix
+```
+
+A named Pool owner hosts both an ordinary FUSE mount and a named ublk
+volume. Seed and acknowledge both, then cut a second VM before the
+consumer's `fsync` returns. The cut requires a completed member barrier
+for one positioned append containing new dependency/receipt pairs, the
+Pool root and its unselected receipt. Verify the prior data, perform a
+new acknowledged write, and check both surfaces after a clean reopen.
+This gate exercises guest interruption; it is not a physical power cut.
+
 ## Pending host requests across owner loss
 
 ```sh

@@ -17,6 +17,7 @@ static _Thread_local int receipt_fd = -1;
 static _Thread_local off_t receipt_offset;
 static _Thread_local uint64_t receipt_generation;
 static _Thread_local int shared_prepare;
+static _Thread_local int shared_dependencies;
 
 static int is_pool_root(const unsigned char *header, size_t len)
 {
@@ -94,18 +95,48 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
                                      off64_t base)
 {
     enum { HEADER = 96, OVERHEAD = HEADER + 16 + 112 };
-    if (count < 2 * OVERHEAD + HEADER || memcmp(buf, "VLOSREC1", 8) ||
-        buf[15] || !is_pool_root(buf + HEADER, count - HEADER)) return;
-    uint64_t root_len = le64_at(buf + 24);
-    if (root_len < 18 || root_len > count - 2 * OVERHEAD - HEADER) return;
-    size_t receipt = OVERHEAD + root_len;
+    if (count < 2 * OVERHEAD + HEADER || memcmp(buf, "VLOSREC1", 8)) return;
+    int want_prefix = access("/mixed-single-prefix", F_OK) == 0;
+    size_t root = 0, records = 0;
+    const unsigned char *dependency = NULL;
+    uint64_t first_birth = le64_at(buf + 16);
+    // Walk only complete physical record frames. A user payload that
+    // contains matching magic cannot arm the checkpoint witness.
+    if (want_prefix) {
+        while (root < count - HEADER) {
+            size_t remaining = count - HEADER - root;
+            const unsigned char *candidate = buf + root;
+            if (remaining < OVERHEAD || memcmp(candidate, "VLOSREC1", 8) ||
+                candidate[15] || le64_at(candidate + 16) != first_birth + records) return;
+            uint64_t len = le64_at(candidate + 24);
+            if (len > remaining - OVERHEAD) return;
+            if (is_pool_root(candidate + HEADER, len)) break;
+            // Every ordinary dependency is immediately followed by its own
+            // receipt. Confirm its key and the encoding at that exact birth.
+            if (records & 1) {
+                if (len < 56 || memcmp(candidate + HEADER, "TFSPRC3\0", 8) ||
+                    memcmp(candidate + HEADER + 8, dependency + 56, 32)) return;
+            } else {
+                dependency = candidate;
+            }
+            root += OVERHEAD + len;
+            ++records;
+        }
+        if (!records || (records & 1) || root > count - 2 * OVERHEAD - HEADER) return;
+    }
+    const unsigned char *root_frame = buf + root;
+    if (root_frame[15] || !is_pool_root(root_frame + HEADER, count - root - HEADER)) return;
+    uint64_t root_len = le64_at(root_frame + 24);
+    if (root_len < 18 || root_len > count - root - 2 * OVERHEAD - HEADER) return;
+    size_t receipt = root + OVERHEAD + root_len;
     const unsigned char *row = buf + receipt;
     uint64_t receipt_len = le64_at(row + 24);
     if (receipt_len < 77 || receipt_len != count - receipt - OVERHEAD - HEADER ||
         memcmp(row, "VLOSREC1", 8) || row[15] != 2 ||
+        le64_at(row + 16) != le64_at(root_frame + 16) + 1 ||
         memcmp(row + 56, "TFSPRCPT", 8) ||
         memcmp(row + HEADER, "TFSPRC3\0", 8) ||
-        memcmp(row + HEADER + 8, buf + 56, 32)) return;
+        memcmp(row + HEADER + 8, root_frame + 56, 32)) return;
     for (size_t i = count - HEADER; i < count; ++i) if (buf[i]) return;
     struct stat target, opened;
     const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
@@ -113,8 +144,9 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     if (opened.st_rdev != target.st_rdev) return;
     if (root_fd != -1) _exit(38);
     root_fd = fd;
-    root_offset = base + HEADER;
-    root_generation = le64_at(buf + HEADER + 10);
+    root_offset = base + root + HEADER;
+    root_generation = le64_at(root_frame + HEADER + 10);
+    shared_dependencies = want_prefix;
     shared_prepare = 1;
     if (!root_generation) _exit(39);
     if (access("/observe-receipt", F_OK) == 0) {
@@ -204,6 +236,7 @@ int fdatasync(int fd)
         !is_pool_root(header, sizeof(header))) _exit(24);
     memcpy(&generation, header + 10, sizeof(generation));
     if (le64toh(generation) != root_generation) _exit(25);
+    if (shared_dependencies) mark("ublk-shared-dependencies-durable", root_offset, root_generation);
     if (shared_prepare) mark("fuse-shared-prepare-durable", root_offset, root_generation);
     mark(access("/mixed-erasure", F_OK) == 0 ? "mixed-root-shard-durable" : "fuse-root-payload-durable",
          root_offset, root_generation);
