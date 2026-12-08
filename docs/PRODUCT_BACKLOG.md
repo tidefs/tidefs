@@ -1259,6 +1259,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, delegated reader RAM:** bring managed Linux
+clustered block read payloads under the same host RAM policy as local FUSE
+without spending a whole Pool reservation on one small attachment. Refuse
+residency, not reads, when the relevant host or dataset allowance is in use.
+Keep voter, holder, frame and publication checks unchanged. This does not
+claim writer, source, transport, or cluster-wide capacity authority.
+
 Ordinary Linux FUSE can reserve one 40 MiB clean-cache envelope per Pool
 from an administrator's shared [host policy](../validation/mounted-ram-admission/README.md).
 The host slot is held until the last reference to the Pool governor is
