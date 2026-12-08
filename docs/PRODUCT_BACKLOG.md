@@ -1983,6 +1983,11 @@ before any reader attached. The diagnostic runner is at `67a1bc158` on
 ordered budget as prerequisites for the observed failure. It does not
 qualify performance or establish a safe retry.
 
+**Taken — Pool cache delivery, sustained clustered reader retest:** run
+the existing exact direct-read workload after the pre-receive connect
+refusal fix, with host retention allowed and disabled. This claims the
+runner and evidence only, not the source, provider, or grant implementation.
+
 The Ceph 19.2.3 block reference passed a carrier check on Linux 7.0. All
 three monitors were in quorum, all PGs were active and clean, and three
 BlueStore OSDs acted for the test object (`size=3`, `min_size=2`). With
