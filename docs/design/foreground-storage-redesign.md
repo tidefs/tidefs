@@ -251,21 +251,52 @@ Use fixed logical leaf spans for the first prototype, not a split by the
 number of present extents. A missing sparse leaf does not shift its neighbors.
 Only authenticated parent or file metadata can establish a hole or EOF.
 For the measured 128 KiB chunks, start with 32 chunk numbers per leaf (a
-4 MiB span), parent fanout up to 64, and a 4 KiB encoded page budget. These
-are trial targets, not a wire layout. If exact references, authentication,
-and framing do not fit, reduce fanout or charge the larger page and recheck
-the bound; do not omit identity fields to meet it.
+4 MiB span), parent fanout 32, and a 4 KiB budget per framed page on one
+raw member. Keep exact references rather than targeting fanout 64 by
+compressing their identities. The trial budget is:
 
-[AuthenticatedMappingGeometry.v](../../proofs/local-root/AuthenticatedMappingGeometry.v)
-checks the range arithmetic. An uninterrupted sequential cursor in one view
-walks once per touched leaf, without assuming shared ancestors stay resident.
-At one parent level, the aligned 8 MiB window from 4 MiB touches two leaves:
-at most four page fetches (16 KiB at the trial page size). An equally long
-unaligned window can touch three leaves (six fetches, 24 KiB). A short read
-straddling a boundary can still need two walks. With seven parent levels,
-three walks cost at most 24 pages (96 KiB); this is a geometry bound, not a
-supported file-size limit. The calculation charges no extra selected-root
-lookup, backing-frame overhead, or retry. Measure those separately.
+| Part | Bytes | Contents |
+| --- | ---: | --- |
+| Shared page fields | 128 | Page kind and level; Pool and member GUIDs, Pool incarnation, topology; dataset, inode, inode incarnation; logical base, chunk size, and present-slot bitmap |
+| Each reference | 104 | Raw key, member offset, allocation birth, raw sequence, frame and payload lengths, raw checksum, and expected payload digest |
+| Raw record envelope | 224 | 96-byte header, 16-byte footer, 112-byte integrity trailer |
+| **Full 32-reference frame** | **3,680** | **416 bytes remain before the 4 KiB limit** |
+
+Use the same reference budget for data in leaves and mapping pages in
+parents. The parent authenticates each child's range, type, and identity;
+bitmap slots have fixed logical ordinals, not file-dependent ranks. Derive
+the logical length from the selected file size and canonical plain chunk
+geometry. Bind the file version and size in the selected file root, not in
+every retained page: that root must authenticate the exact page chain for
+its view. This allows copy-on-write reuse of unchanged pages without
+allowing a cached old view to authorize a new one. If truncation changes
+the last chunk, the publisher must replace or unlink the affected references;
+extending the file later must not expose bytes discarded by truncation. Check
+lengths before narrowing them to the proposed row's 32-bit fields. Do not
+treat this size table as an encoder or a claim that arbitrary redundancy fits.
+
+[AuthenticatedMappingBudget.v](../../proofs/local-root/AuthenticatedMappingBudget.v)
+checks the byte count, including why 64 rows with the same fields need
+7,008 bytes. [AuthenticatedMappingGeometry.v](../../proofs/local-root/AuthenticatedMappingGeometry.v)
+checks the touched ranges. An uninterrupted sequential cursor in one view
+walks once per touched leaf without assuming shared ancestors stay resident.
+The aligned 8 MiB window from 4 MiB covers two leaves. With one parent
+level it costs up to four pages (16 KiB). With fanout 32, the dense 256 MiB
+fixture needs two parent levels, so the same window costs up to six pages
+(24 KiB); an unaligned 8 MiB window can need nine (36 KiB). Nine parent
+levels can cover 64-bit byte offsets and bound an unaligned window to
+30 pages (120 KiB). That is a geometry ceiling, not a supported file-size
+limit. Count the selected-root read, carrier alignment or allocation costs
+beyond the frame budget, decoded scratch, and retries separately.
+
+Choosing 32 over 64 keeps one framed page small enough for a bounded
+software read without giving up the verification fields. The cost is an
+extra walk level sooner on wide files and more paths to update when writes
+are scattered. Batch changed paths in the same Pool commit and reuse a
+verified common ancestor within the bounded traversal if it pays for
+itself. Do not assume either optimization in the page counts or pay for it
+with a global cache lock. Test cold small reads and concurrent checkpoint
+writes as well as streams; one small read can still straddle two leaves.
 
 The installed path requested 0.32–5.00 MiB of manifest payload for the
 same 8 MiB window as file size grew from 16 to 256 MiB. The page calculation
