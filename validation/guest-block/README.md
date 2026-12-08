@@ -57,6 +57,30 @@ cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_
   completed_guest_write_survives_backend_kill_without_guest_flush -- --exact --ignored --nocapture
 ```
 
+## Guest flush and machine reset
+
+On a disposable x86-64 Linux host with KVM, supply a kernel with built-in
+virtio-blk and virtio PCI, a static BusyBox and an installed TideFS CLI.
+Place the new artifact directory on a filesystem that supports canonical
+members (ext4, not tmpfs). The runner uses `/dev/shm` for the initramfs and
+private sockets, and does not attach a raw drive to either nested guest.
+
+```sh
+python3 validation/guest-block/reset.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS"
+```
+
+The first guest writes and reads back one exact page and checks that
+`fsync` completes a Linux block flush. A second writer must get `MemberBusy`
+without creating a socket while the original attachment is live. QEMU then
+resets the machine without a guest shutdown. The rebooted kernel must read
+the page through the same export. After disconnect, the writer must exit
+and remove its socket. A fresh read-only attachment reads the entire volume
+before and after rebinding its driver; the runner compares both hashes with
+an independently generated disk image, including the holes.
+
+This test resets a guest after the flush completed. It does not cut the
+backend or host, hold a completion across reset, or test host ublk handback.
+
 ## Live slot reuse on a guest block device
 
 `block guest-writable` uses the same bounded node cleaner as a canonical ublk

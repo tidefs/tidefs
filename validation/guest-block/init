@@ -34,6 +34,10 @@ device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
 case "${tidefs_probe:-read-only}" in
+reset)
+    [ "$(cat "$sys/ro")" = 0 ]
+    /bin/reset-probe
+    exit 1;;
 reclaim|sealed-pack)
     if [ "$tidefs_probe" = sealed-pack ]; then sectors=40; set -- sealed-pack; else sectors=256; set --; fi
     [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = "$sectors" ] || exit 1

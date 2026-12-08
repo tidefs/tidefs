@@ -686,11 +686,18 @@ release package.
 
 ### M4: recover one canonical volume across guest reset
 
-**Taken — release integration agent:** use a real Linux vhost-user-blk
-consumer to issue a write and actual flush, reset the guest, and verify
-fenced detach and same-volume reopen. This covers the block socket and its
-attachment lifetime, not virtiofs or clustered ownership. First reproduce
-with the already installed CLI; exact-package acceptance remains separate.
+The installed `5670024d0` CLI passed the real Linux vhost-user-blk flush
+and system reset check in QEMU/KVM. The client saw a completed block flush
+and recovered the exact page after reboot. A competing writer got
+`MemberBusy` while the first export was live. Disconnect released its
+socket; a fresh read-only guest read the entire expected volume and holes
+before and after rebinding its driver. The test rejected a deliberately
+wrong expected digest even when both guests ran successfully.
+
+Reproduce with `validation/guest-block/reset.py`. Reset console SHA-256:
+`13b426848ecb73a49cef70d18324403e058eadaf9e30fd58057b08e733a09690`.
+This check does not exercise a completion held across reset, host handback
+after that reset, virtiofs, or the pinned release package.
 
 ### M3: exact-package native handoff gate
 

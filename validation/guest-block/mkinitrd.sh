@@ -12,6 +12,10 @@ if [ -n "${TIDEFS_TEST_GUEST_RECLAIM:-}" ]; then
     cp "$TIDEFS_TEST_GUEST_RECLAIM" "$root/bin/reclaim"
     chmod +x "$root/bin/reclaim"
 fi
+if [ -n "${TIDEFS_TEST_GUEST_RESET:-}" ]; then
+    cp "$TIDEFS_TEST_GUEST_RESET" "$root/bin/reset-probe"
+    chmod +x "$root/bin/reset-probe"
+fi
 chmod +x "$root/init" "$root/bin/busybox"
 for cmd in sh mount sleep basename readlink sha256sum cat insmod; do ln -s busybox "$root/bin/$cmd"; done
 printf 'set -e\n' >"$root/load-virtio"
