@@ -13,13 +13,18 @@ import tempfile
 import time
 
 
-def start(directory, member, offset, length, old):
+def start(directory, member, ranges, old):
     peer = socket.socket(socket.AF_UNIX)
     peer.settimeout(0.8)
     peer.connect(str(directory / 'read'))
     output = None if old else os.memfd_create('foreground-test', os.MFD_CLOEXEC)
     fds = array.array('i', [member] if old else [member, output])
-    frame = struct.pack('<4sIQ', b'TFI1' if old else b'TFI2', length, offset)
+    if old:
+        [(offset, length)] = ranges
+        frame = struct.pack('<4sIQ', b'TFI1', length, offset)
+    else:
+        frame = struct.pack('<4sI', b'TFI3', len(ranges))
+        frame += b''.join(struct.pack('<QQ', *row) for row in ranges)
     assert peer.sendmsg([frame], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)]) == len(frame)
     return peer, output
 
@@ -44,8 +49,11 @@ with tempfile.TemporaryDirectory(prefix='host-read-completion-', dir='/var/tmp')
             while not (directory / 'read').exists():
                 assert worker.poll() is None and time.monotonic() < deadline
                 time.sleep(.025)
-            requests.append(start(directory, member.fileno(), 0, len(data) - 6, old))
-            requests.append(start(directory, member.fileno(), len(data) - 6, 6, old))
+            first_ranges = [(0, len(data) - 6)]
+            if not old:
+                first_ranges = [(len(data) - 6, 6), *first_ranges]
+            requests.append(start(directory, member.fileno(), first_ranges, old))
+            requests.append(start(directory, member.fileno(), [(len(data) - 6, 6)], old))
             first, out1 = requests[0]
             second, out2 = requests[1]
             if old:
@@ -59,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='host-read-completion-', dir='/var/tmp')
                 assert second.recv(4, socket.MSG_WAITALL) == bytes(4)
                 assert os.pread(out2, 6, 0) == b'second'
                 assert first.recv(4, socket.MSG_WAITALL) == bytes(4)
-                assert os.pread(out1, len(data) - 6, 0) == data[:-6]
+                assert os.pread(out1, len(data), 0) == b'second' + data[:-6]
         finally:
             for peer, output in requests:
                 peer.close()
