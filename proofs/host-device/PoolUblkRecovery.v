@@ -322,3 +322,51 @@ Theorem sibling_requires_serving_original serving closing :
 Proof. destruct serving, closing; simpl; intuition discriminate. Qed.
 
 Print Assumptions sibling_requires_serving_original.
+
+(* The PID claim continues to exclude ordinary import throughout this
+   boot-local protocol. Before taking a fresh claim, publish Starting with
+   the boot, exact Pool and volume, and an allocation token. ADD uses only
+   that token. After START, atomically replace Starting with exact disk
+   identity before handing any requests to the storage backend. A crash
+   during replacement leaves either recoverable record, never neither. *)
+Inductive DiskRecord := Missing | Pending (token : nat) | Published (disk : Disk).
+Inductive StartupStep : DiskRecord -> DiskRecord -> Prop :=
+  | arm_allocate token : StartupStep Missing (Pending token)
+  | add_and_start token : StartupStep (Pending token) (Pending token)
+  | retire_and_rearm old next : StartupStep (Pending old) (Pending next)
+  | publish_started token disk : StartupStep (Pending token) (Published disk).
+
+Definition may_dispatch (record : DiskRecord) : bool :=
+  match record with Published _ => true | _ => false end.
+
+Definition retire_candidate (dead_claim same_identity : bool) (record : DiskRecord)
+    (observed_token : nat) : bool :=
+  match record with
+  | Pending expected => dead_claim && same_identity && (expected =? observed_token)
+  | _ => false
+  end.
+
+Theorem no_dispatch_before_disk_publication token :
+  may_dispatch (Pending token) = false.
+Proof. reflexivity. Qed.
+
+Theorem pending_retirement_requires_exact_token dead identity record observed :
+  retire_candidate dead identity record observed = true ->
+  dead = true /\ identity = true /\ record = Pending observed.
+Proof.
+  destruct record as [|token|disk]; simpl; try discriminate.
+  rewrite andb_true_iff, andb_true_iff, Nat.eqb_eq. intros [[-> ->] ->]. auto.
+Qed.
+
+Theorem published_disk_never_uses_pending_retirement dead identity disk observed :
+  retire_candidate dead identity (Published disk) observed = false.
+Proof. reflexivity. Qed.
+
+Theorem startup_replacement_never_loses_record old next :
+  StartupStep old next -> next <> Missing.
+Proof. intros H; inversion H; discriminate. Qed.
+
+Print Assumptions no_dispatch_before_disk_publication.
+Print Assumptions pending_retirement_requires_exact_token.
+Print Assumptions published_disk_never_uses_pending_retirement.
+Print Assumptions startup_replacement_never_loses_record.
