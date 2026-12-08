@@ -91,21 +91,32 @@ pub struct LiveOwnerHandle {
 }
 
 impl LiveOwnerHandle {
-    /// Stop and join any block export sharing this Pool owner.
+    /// Drain the carriers once the mounted owner is shutting down.
     pub fn drain_carriers(&self) -> Result<(), String> {
         #[cfg(target_os = "linux")]
-        if let Some(mounts) = &self.export_completion.state.secondary {
-            mounts
-                .lock()
-                .map_err(|_| "secondary filesystem mount lock poisoned")?
-                .unmount_all()?;
-        }
+        let secondary_result = self.export_completion.state.secondary.as_ref().map_or(
+            Ok(()),
+            |mounts| {
+                mounts
+                    .lock()
+                    .map_err(|_| "secondary filesystem mount lock poisoned".to_string())?
+                    .unmount_all()
+            },
+        );
+        #[cfg(not(target_os = "linux"))]
+        let secondary_result = Ok(());
+
+        // The block carrier shares this owner's filesystem runtime. Return
+        // custody before the primary closes it, even if a FUSE unmount failed.
         #[cfg(feature = "block-volume")]
-        {
+        let block_result = {
             stop_active_block_exports(&self.block_export);
-            wait_for_block_export_stop(&self.block_export)?;
-        }
-        Ok(())
+            wait_for_block_export_stop(&self.block_export)
+        };
+        #[cfg(not(feature = "block-volume"))]
+        let block_result = Ok(());
+
+        combine_completion_results(secondary_result, block_result)
     }
 
     /// Mark the standalone block carrier as stopped before Pool export.
@@ -935,13 +946,13 @@ fn cleanup_endpoint_result(socket_path: &Path, manifest_path: &Path) -> Result<(
 }
 
 fn combine_completion_results(
-    operation: Result<(), String>,
-    endpoint: Result<(), String>,
+    first: Result<(), String>,
+    second: Result<(), String>,
 ) -> Result<(), String> {
-    match (operation, endpoint) {
+    match (first, second) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(endpoint_error)) => Err(format!("{error}; additionally {endpoint_error}")),
+        (Err(error), Err(other)) => Err(format!("{error}; additionally {other}")),
     }
 }
 
