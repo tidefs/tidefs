@@ -13670,6 +13670,42 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_omits_superseded_local_commit_group_anchors() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(raw_span::TARGET);
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let mut store = open().unwrap();
+        let key = committed_root_key();
+        let guard = ObjectKey::from_name(b"ordinary commit-group payload");
+        let mut anchor = |content: &[u8]| {
+            store.put(guard, content).unwrap();
+            store.sync_all().unwrap();
+            store.location_of(key).unwrap()
+        };
+        let held = anchor(b"first");
+        let obsolete = anchor(b"second");
+        let current = anchor(b"third");
+        let bytes = store.get_at_location(current).unwrap();
+        assert_eq!(store.version_locations_of(key), vec![held, obsolete, current]);
+        assert!(store.compact_retaining(&[], &[held]).unwrap().raw_checkpoint_bytes > 0);
+        assert_eq!(store.version_locations_of(key), vec![held, current]);
+        drop(store);
+
+        let disk = OpenOptions::new().write(true).open(&image).unwrap();
+        disk.write_all_at(&[0; 8], obsolete.record_offset).unwrap();
+        disk.sync_all().unwrap();
+        let store = open().unwrap();
+        assert_eq!(store.version_locations_of(key), vec![held, current]);
+        assert_eq!(store.get(key).unwrap().unwrap(), bytes);
+        assert!(CommitGroupManager::decode_root_with_digest(&bytes).is_some());
+        assert_eq!(store.get(guard).unwrap().unwrap(), b"third");
+    }
+
+    #[test]
     fn raw_checkpoint_omits_only_unheld_reclaim_row_versions() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
