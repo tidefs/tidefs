@@ -256,6 +256,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         grep -Fxq "cluster block attach-reader: cache cluster admission $outcome" /holder.log || fail 'wrong cluster RAM allowance'
         disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)
         endpoint=$(stat -Lc '%d:%i' "$socket")
+        noise_pid=
         echo "CUT-RAM-READY $outcome"
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
@@ -264,7 +265,27 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                     kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
                         [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'reader attachment changed'
                     echo "CUT-RAM-EXACT $action";;
+                TIME-HOT)
+                    [ "$slot" = 6 ] || fail 'wrong latency reader'
+                    consumer ram-batch /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact timed reads'; }
+                    kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
+                        [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'timed reader attachment changed'
+                    echo 'CUT-RAM-BATCH-DONE';;
+                START-NOISE)
+                    [ "$slot" = 7 ] && [ -z "$noise_pid" ] || fail 'wrong noise reader'
+                    rm -f /ram-noise-stop
+                    (consumer ram-noise /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact noise reads'; }) &
+                    noise_pid=$!;;
+                STOP-NOISE)
+                    [ -n "$noise_pid" ] || fail 'noise not running'
+                    touch /ram-noise-stop
+                    wait "$noise_pid" || fail 'noise reader did not drain'
+                    kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
+                        [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'noise reader attachment changed'
+                    noise_pid=
+                    echo 'CUT-RAM-NOISE-STOPPED';;
                 RETURN-READER)
+                    [ -z "$noise_pid" ] || fail 'noise still running at return'
                     kill -TERM "$pid" || fail 'signal reader'
                     wait "$pid" || { cat /holder.log; fail 'unclean reader return'; }
                     cat /holder.log

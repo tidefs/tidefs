@@ -17,6 +17,7 @@
 #define BLOCK 4096
 #define CAPACITY (64 * 1024 * 1024 / BLOCK)
 #define FIRST 2049
+#define RAM_SAMPLES 96
 static unsigned char expected[BLOCK], actual[BLOCK];
 static void fail(const char *text, uint64_t block) {
     fprintf(stderr, "managed block %llu: %s (%s)\n", (unsigned long long)block,
@@ -108,6 +109,56 @@ static void direct_block(int fd, uint64_t block, int write, const unsigned char 
         errno = EILSEQ;
         fail("direct readback differs", block);
     }
+}
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) fail("clock_gettime", FIRST);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+static int ram_batch(const char *disk, unsigned long count) {
+    uint64_t block = FIRST + count - 1;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct latency reader", block);
+    pattern(block);
+    uint64_t samples[RAM_SAMPLES];
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    for (unsigned i = 0; i < RAM_SAMPLES; ++i) {
+        uint64_t start = monotonic_ns();
+        ssize_t n = pread(fd, page, sizeof(page), (off_t)(block * BLOCK));
+        int saved = errno;
+        samples[i] = monotonic_ns() - start;
+        if (n != BLOCK || memcmp(page, expected, BLOCK)) {
+            fprintf(stderr, "RAM batch completed %u/%d exact reads\n", i, RAM_SAMPLES);
+            errno = n < 0 ? saved : n != BLOCK ? EIO : EILSEQ;
+            fail("direct latency read", block);
+        }
+    }
+    if (close(fd)) fail("close direct latency reader", block);
+    printf("CUT-RAM-SAMPLES");
+    for (unsigned i = 0; i < RAM_SAMPLES; ++i)
+        printf(" %llu", (unsigned long long)samples[i]);
+    putchar('\n');
+    return fflush(stdout) == EOF;
+}
+static int ram_noise(const char *disk, unsigned long count) {
+    if (count < 2) return 2;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct noise reader", FIRST);
+    uint64_t reads = 0;
+    for (;;) {
+        if (access("/ram-noise-stop", F_OK) == 0) break;
+        if (errno != ENOENT) fail("check noise stop", FIRST);
+        uint64_t block = FIRST + reads % (count - 1);
+        pattern(block);
+        direct_block(fd, block, 0, expected);
+        if (++reads == 1) {
+            puts("CUT-RAM-NOISE-READY");
+            if (fflush(stdout)) fail("publish noise ready", block);
+        }
+    }
+    if (close(fd)) fail("close direct noise reader", FIRST);
+    printf("CUT-RAM-NOISE-DONE %llu\n", (unsigned long long)reads);
+    return fflush(stdout) == EOF;
 }
 static void refuse_direct_read(int fd, uint64_t block) {
     _Alignas(BLOCK) unsigned char page[BLOCK];
@@ -359,18 +410,23 @@ int main(int argc, char **argv) {
     int direct_one = !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
     int direct_refuse = !strcmp(argv[1], "direct-refuse");
+    int batch = !strcmp(argv[1], "ram-batch");
+    int noise = !strcmp(argv[1], "ram-noise");
     int successor_probe = !strcmp(argv[1], "successor-read-probe");
     int minority_write = !strcmp(argv[1], "minority-write");
     int minority_read = !strcmp(argv[1], "minority-reader");
     int reader_leader = !strcmp(argv[1], "reader-leader-cut");
     if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read &&
-        !direct_one && !direct_sweep && !direct_refuse && !successor_probe && !reader_leader &&
+        !direct_one && !direct_sweep && !direct_refuse && !batch && !noise &&
+        !successor_probe && !reader_leader &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
+    if (batch) return ram_batch(path, count);
+    if (noise) return ram_noise(path, count);
     if (successor_probe) return successor_read_probe(path, count);
     if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
     if (reader_leader) return count < 2 ? 2 : reader_leader_cut(path, count);

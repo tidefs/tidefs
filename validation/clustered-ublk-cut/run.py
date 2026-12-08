@@ -248,6 +248,7 @@ class Lab:
         self.vm, self.wire, self.logs, self.lines, self.partial = {}, {}, {}, {}, {}
         self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, opts.guests + 1)}
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
+        self.roce_bytes = Counter()
         self.cut_rxe = False
         self.cut_reader_control = False
         self.read_probe_leader = None
@@ -538,6 +539,7 @@ class Lab:
                             continue
                         if roce:
                             self.roce[slot, dest] += 1
+                            self.roce_bytes[slot, dest] += len(frame)
                         if tcp:
                             self.traffic[slot, dest] += 1
                             if self.opts.minority_write or self.opts.writer_leader_cut:
@@ -629,6 +631,53 @@ def check_successor(lab, slot, mode, blocks):
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
 
 
+def ram_latency(lab, command):
+    def cpu():
+        with open('/proc/stat') as stat:
+            return tuple(map(int, stat.readline().split()[1:9]))
+
+    # Keep both attachments and all three voters running in both arms.
+    # Reverse the order in pair two to separate drift from load effects.
+    for pair in range(3):
+        for loaded in ((False, True) if pair % 2 == 0 else (True, False)):
+            at = len(lab.lines[7])
+            if loaded:
+                command(7, 'START-NOISE')
+                lab.wait('bypassed reader started', lambda: 'CUT-RAM-NOISE-READY' in lab.lines[7][at:], 40)
+            rx, net, tcp = lab.roce.copy(), lab.roce_bytes.copy(), lab.traffic.copy()
+            before = cpu()
+            start = len(lab.lines[6])
+            command(6, 'TIME-HOT')
+            lab.wait('admitted timed reads', lambda: 'CUT-RAM-BATCH-DONE' in lab.lines[6][start:], 120)
+            after = cpu()
+            fwd = lab.roce[3, 7] - rx[3, 7]
+            rev = lab.roce[7, 3] - rx[7, 3]
+            require((fwd >= 32 and rev >= 2) if loaded else fwd == rev == 0,
+                    f'noisy-neighbor RXE not distinguished: {fwd}/{rev}')
+            require(all(lab.roce[6, s] == rx[6, s] and lab.roce[s, 6] == rx[s, 6] for s in (1, 2, 3)),
+                    'admitted reader fetched from a peer in a hot batch')
+            require(any(lab.traffic[s, 6] > tcp[s, 6] for s in (1, 2, 3)), 'no voter response in timed batch')
+            lines = [line for line in lab.lines[6][start:] if line.startswith('CUT-RAM-SAMPLES ')]
+            require(len(lines) == 1, 'missing or duplicated latency sample line')
+            ns = sorted(map(int, lines[0].split()[1:]))
+            require(len(ns) == 96 and ns[0] > 0, 'wrong latency sample count or clock')
+            noisy_bytes = lab.roce_bytes[3, 7] - net[3, 7] + lab.roce_bytes[7, 3] - net[7, 3]
+            reads = 0
+            if loaded:
+                command(7, 'STOP-NOISE')
+                lab.wait('bypassed reader finished', lambda: 'CUT-RAM-NOISE-STOPPED' in lab.lines[7][at:], 45)
+                done = [line for line in lab.lines[7][at:] if line.startswith('CUT-RAM-NOISE-DONE ')]
+                require(len(done) == 1, 'missing or duplicated exact neighbor count')
+                reads = int(done[0].split()[-1])
+                require(reads > 1, 'no second exact neighbor read')
+            ticks = sum(b-a for a, b in zip(before, after))
+            print(f'RAM-TIME pair={pair+1} loaded={int(loaded)} exact={len(ns)} '
+                  f'p50_ms={ns[47]/1e6:.3f} p95_ms={ns[91]/1e6:.3f} '
+                  f'iops={len(ns)*1e9/sum(ns):.3f} host_steal_pct={100*(after[7]-before[7])/ticks:.3f} '
+                  f'neighbor_rxe={fwd}/{rev} neighbor_link_bytes={noisy_bytes} '
+                  f'neighbor_exact_inc_brackets={reads}', flush=True)
+
+
 def ram_contention(lab):
     def command(slot, text):
         serial = lab.vm[slot].stdin
@@ -664,6 +713,8 @@ def ram_contention(lab):
     probe(3, 7, 'READ-COLD', False)
     probe(2, 6, 'READ-WARM', True)
     probe(3, 7, 'READ-WARM', False)
+    if lab.opts.ram_latency:
+        ram_latency(lab, command)
     heard = lambda s: lab.has(s, 'confirmed a fresh majority')
     require({s for s in (1, 2, 3) if heard(s)} == {1}, 'leader is not the independent voter')
     lab.take_down(1, cut=True)
@@ -1394,9 +1445,12 @@ def main():
                         help='compare hard zero or one dataset RAM allowance with a free host slot')
     parser.add_argument('--ram-contention', action='store_true',
                         help='test one peer RAM allowance with two live readers and voter failover')
+    parser.add_argument('--ram-latency', action='store_true',
+                        help='compare hot direct reads with the second reader idle or continuously fetching')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    require(not opts.ram_latency or opts.ram_contention, '--ram-latency requires --ram-contention')
     require(not (opts.source_reply_cut and opts.sink_ready_cut), 'cut either the source reply or the sink READY')
     require(not (opts.source_reply_cut or opts.sink_ready_cut) or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
