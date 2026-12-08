@@ -1657,13 +1657,16 @@ mod tests {
         let geometry = test_geometry();
         let (_dir, mut image) = test_image();
         let mut worker = DataQueueWorker::new(0, geometry);
-        let result = worker
-            .process_one(&mut image, 7, &io_desc(UBLK_IO_OP_WRITE_ZEROES, 0, 0, 8, 0))
-            .expect("write_zeroes should succeed");
-        assert_eq!(result.request_class, BlockVolumeRequestClass::WriteZeroes);
-        assert_eq!(result.io_cmd.result, UBLK_IO_RES_OK);
-        assert_eq!(worker.write_zeroes_ops, 1);
-        assert_eq!(worker.completed_ops, 1);
+        for flags in [0, UBLK_IO_F_FUA] {
+            let result = worker
+                .process_one(&mut image, 7, &io_desc(UBLK_IO_OP_WRITE_ZEROES, flags, 0, 8, 0))
+                .expect("write_zeroes should succeed");
+            assert_eq!(result.request_class, BlockVolumeRequestClass::WriteZeroes);
+            assert_eq!(result.io_cmd.result, UBLK_IO_RES_OK);
+            assert_eq!(worker.barrier_audit.total_entries(), u64::from(flags != 0));
+        }
+        assert_eq!(worker.write_zeroes_ops, 2);
+        assert_eq!(worker.completed_ops, 2);
     }
 
     #[test]
