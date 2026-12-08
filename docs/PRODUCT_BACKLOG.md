@@ -1199,7 +1199,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-22 current model mappings cover selected observations; the remaining rows
+23 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
@@ -1222,13 +1222,17 @@ strict FUSE at `c6debc5`; a separate mount verified every value in the
 1,000-name batch and all 65,536 bytes of the long value. The model assumes
 admission and does not establish native capacity or persistence.
 
-**Taken — session five, xattr refusal:** extend the flagged xattr model and
-fix live local filesystem `setxattr` refusals without rolling back earlier
-acknowledged work. On installed strict FUSE at `f2024c3`, replacing an
+**Session five, xattr refusal:** on strict FUSE at `f2024c3`, replacing an
 absent key returned `ENODATA` but made a newly created open inode stale.
 Creating an existing key returned `EEXIST` but discarded its previously
-acknowledged value. Verify exact name, inode, and value preservation across
-both refusals, and verify ordinary flagged replacement separately.
+acknowledged value. The set path now checks those preconditions, invalid
+flags, and the attribute-count limit without rolling back earlier work.
+The focused regression checks preservation of pending data, inode identity,
+and the earlier attribute, including after a clean sync and reopen. The
+`generic/486` model and mounted companion also distinguish successful
+flagged replacement from unchanged refusals. The pinned C helper passed
+on strict FUSE; the full `generic/486` scratch harness and native K7 were
+not run.
 
 The [rename model](../proofs/xfstests/README.md#rename-results-and-identity-generic023025)
 reproduces the pinned output for `generic/023`–`025` and checks refusal

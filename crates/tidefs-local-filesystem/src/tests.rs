@@ -6489,6 +6489,72 @@ fn set_get_xattr_round_trip() {
 }
 
 #[test]
+fn xattr_refusals_preserve_pending_inode_and_previous_writes() {
+    let root = temp_root("xattr-refused-edit");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
+    fs.set_auto_commit(false).expect("defer mutations");
+    fs.set_max_uncommitted_mutations(1_000_000)
+        .expect("bound uncommitted mutations");
+    let ino = fs.create_file("/f", 0o600).expect("create file").inode_id;
+    let key = b"user.world";
+    let data = b"acknowledged bytes";
+    fs.write_file("/f", 0, data).expect("buffered write");
+    assert!(matches!(
+        fs.set_xattr_by_inode(ino, key, b"refused", 2),
+        Err(FileSystemError::NotFound { .. })
+    ));
+    assert_eq!(
+        fs.stat("/f").expect("inode after refused replace").inode_id,
+        ino
+    );
+    assert_eq!(
+        fs.read_file("/f").expect("data after refused replace"),
+        data
+    );
+    assert_eq!(fs.get_xattr("/f", key).expect("missing attribute"), None);
+
+    fs.set_xattr_by_inode(ino, key, b"previous", 1)
+        .expect("create attribute");
+    assert!(matches!(
+        fs.set_xattr_by_inode(ino, key, b"refused", 1),
+        Err(FileSystemError::AlreadyExists { .. })
+    ));
+    assert!(matches!(
+        fs.set_xattr_by_inode(ino, key, b"refused", 3),
+        Err(FileSystemError::InvalidName { .. })
+    ));
+    assert!(matches!(
+        fs.set_xattr_by_inode_limited(ino, b"user.other", b"refused", 0, 1),
+        Err(FileSystemError::NoSpace { .. })
+    ));
+    assert_eq!(
+        fs.get_xattr("/f", key).expect("previous attribute"),
+        Some(b"previous".to_vec())
+    );
+    assert_eq!(
+        fs.get_xattr("/f", b"user.other")
+            .expect("missing attribute"),
+        None
+    );
+    assert_eq!(fs.read_file("/f").expect("data after refusals"), data);
+    assert!(
+        fs.write_buffers.contains_key(&ino),
+        "refusals must not drain buffered data"
+    );
+    fs.sync_all().expect("sync acknowledged mutations");
+    drop(fs);
+    let fs = LocalFileSystem::open_with_options(&root, options()).expect("reopen fs");
+    assert_eq!(fs.stat("/f").expect("reopened inode").inode_id, ino);
+    assert_eq!(fs.read_file("/f").expect("reopened data"), data);
+    assert_eq!(
+        fs.get_xattr("/f", key).expect("reopened attribute"),
+        Some(b"previous".to_vec())
+    );
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn xattr_mutations_do_not_force_deferred_write_buffer_flush() {
     let root = temp_root("xattr-pending-write-buffer");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");

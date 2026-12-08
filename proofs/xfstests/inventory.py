@@ -36,6 +36,7 @@ MODELS = {
     "generic/023": "Rename.v",
     "generic/024": "Rename.v",
     "generic/025": "Rename.v",
+    "generic/486": "Xattr.v",
 }
 
 

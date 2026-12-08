@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016` and
-`020`–`025`. No mapping covers all filesystem behavior in its row.
+`020`–`025`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -45,7 +45,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **22 rows to observation models** and leaves **1,868 unmapped**.
+The TSV maps **23 rows to observation models** and leaves **1,867 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -53,7 +53,7 @@ is shared, then connect each row's observed success, refusal and recovery
 conditions to the relevant properties. Keep mounted evidence separate for
 each carrier and do not infer it from static admission.
 
-## Extended attributes: generic/020
+## Extended attributes: generic/020 and generic/486
 
 The row exercises the `user.*` namespace: empty and missing queries,
 insert, replace, remove, a batch of numbered attributes, one long binary
@@ -81,6 +81,19 @@ On strict FUSE at `c6debc5`, the pinned row passed without skips. A separate
 fresh mount matched the companion at the full FUSE profile, including the
 surviving anchor and all 65,536 zero bytes, and exported cleanly. This is
 live behavior, not a durability or crash-recovery result.
+
+`generic/486` runs `attr_replace_test` on scratch. It creates a one-byte
+`user.world` with `XATTR_CREATE`, closes and reopens the file, and grows
+the value with `XATTR_REPLACE`. The model proves that the successful
+replacement leaves unrelated bindings untouched, that create-only on a
+present key and replace-only on an absent key leave the map unchanged,
+and that the row's schedule yields the expected values. In the companion,
+`ENODATA` and `EEXIST` must leave the entire user-attribute map unchanged;
+it then checks inode identity across descriptor reopen and compares every
+replacement byte. The original C helper and this stronger companion were
+run separately from the `generic/486` scratch harness on strict FUSE. This
+is not an upstream row pass, a proof of an on-disk format conversion, a
+crash test, or a native-carrier result.
 
 ## Rename results and identity: generic/023–025
 

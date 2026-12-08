@@ -38,4 +38,4 @@ Extraction "sparse_truncate.ml" SparseTruncate.empty SparseTruncate.eof
 Require Rename.
 Extraction "rename_oracle.ml" Rename.schedule Rename.step.
 Require Xattr.
-Extraction "xattr_oracle.ml" Xattr.snapshots.
+Extraction "xattr_oracle.ml" Xattr.snapshots Xattr.replace_images.

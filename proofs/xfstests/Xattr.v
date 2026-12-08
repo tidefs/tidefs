@@ -10,13 +10,23 @@ Context {value : Type}.
 Definition table := nat -> option value.
 Definition vacant : table := fun _ => None.
 Definition assign (s : table) k v : table := fun j => if k =? j then v else s j.
-Inductive edit := Upsert (v : value) | Remove.
-Inductive fault := InvalidName | Missing | Denied.
+Inductive set_mode := Upsert | CreateOnly | ReplaceOnly.
+Inductive edit := SetValue (mode : set_mode) (v : value) | Remove.
+Inductive fault := InvalidName | Missing | Exists | Denied.
+
+Definition set_conflict mode (old : option value) :=
+  match mode, old with
+  | CreateOnly, Some _ => Some Exists
+  | ReplaceOnly, None => Some Missing
+  | _, _ => None
+  end.
 Definition change (s : table) (name : option nat) (action : edit) (admitted : bool) : option fault * table :=
   match name with
   | None => (Some InvalidName, s)
   | Some k => match action with
-    | Upsert v => if admitted then (None, assign s k (Some v)) else (Some Denied, s)
+    | SetValue mode v => match set_conflict mode (s k) with
+      | Some f => (Some f, s)
+      | None => if admitted then (None, assign s k (Some v)) else (Some Denied, s) end
     | Remove => match s k with None => (Some Missing, s)
       | Some _ => if admitted then (None, assign s k None) else (Some Denied, s) end
     end
@@ -24,12 +34,28 @@ Definition change (s : table) (name : option nat) (action : edit) (admitted : bo
 
 Theorem refuse_unchanged s name action admitted f next :
   change s name action admitted = (Some f, next) -> next = s.
-Proof. destruct name as [k|], action, admitted; cbn; try destruct (s k); congruence. Qed.
+Proof.
+  destruct name as [k|], action as [mode v|], admitted; cbn;
+    try destruct mode; try destruct (s k); cbn [set_conflict]; congruence.
+Qed.
 
 Theorem set_changes_only_one s k v j :
-  snd (change s (Some k) (Upsert v) true) j =
+  snd (change s (Some k) (SetValue Upsert v) true) j =
   if k =? j then Some v else s j.
 Proof. reflexivity. Qed.
+
+Theorem create_existing_is_refused s k old v admitted : s k = Some old ->
+  change s (Some k) (SetValue CreateOnly v) admitted = (Some Exists, s).
+Proof. intros E. cbn. now rewrite E. Qed.
+
+Theorem replace_missing_is_refused s k v admitted : s k = None ->
+  change s (Some k) (SetValue ReplaceOnly v) admitted = (Some Missing, s).
+Proof. intros E. cbn. now rewrite E. Qed.
+
+Theorem replace_existing_keeps_other_bindings s k old v j : s k = Some old ->
+  snd (change s (Some k) (SetValue ReplaceOnly v) true) j =
+  if k =? j then Some v else s j.
+Proof. intros E. cbn. now rewrite E. Qed.
 
 Theorem remove_changes_only_one s k j v : s k = Some v ->
   snd (change s (Some k) Remove true) j = if k =? j then None else s j.
@@ -69,8 +95,8 @@ End Attrs.
 (* Model the admitted row schedule symbolically; a Zeroes count stands for
    every byte in the long value, not just its length. This plan has no
    embedded platform capacity promise. *)
-Inductive fixture_value := Fish | Fish3 | Fish2 | Numbered (n : nat) | Zeroes (size : nat).
-Definition add (s : @table fixture_value) k v := snd (change s (Some k) (Upsert v) true).
+Inductive fixture_value := Fish | Fish3 | Fish2 | Numbered (n : nat) | Zeroes (size : nat) | Digit0 | Ones (size : nat).
+Definition add (s : @table fixture_value) k v := snd (change s (Some k) (SetValue Upsert v) true).
 Definition remove (s : @table fixture_value) k := snd (change s (Some k) Remove true).
 Definition record keys (s : @table fixture_value) := map (fun k => (k, s k)) (select keys s).
 Definition snapshots count long :=
@@ -84,3 +110,15 @@ Definition snapshots count long :=
   let drained := clear numbered full in
   let big := add drained 2 (Zeroes long) in
   map (record keys) [vacant; one; replaced; two; anchor; full; drained; big; remove big 2].
+
+(* generic/486 creates one ASCII '0', closes the descriptor, then replaces
+   it with ASCII '1' bytes. Descriptor reopen does not change the live map.
+   The model does not assert that a short-form storage conversion happens. *)
+Definition replace_images size :=
+  let first := snd (change vacant (Some 0) (SetValue CreateOnly Digit0) true) in
+  let after := snd (change first (Some 0) (SetValue ReplaceOnly (Ones size)) true) in
+  (record [0] first, record [0] after).
+
+Theorem replace_images_exact size :
+  replace_images size = ([(0, Some Digit0)], [(0, Some (Ones size))]).
+Proof. reflexivity. Qed.

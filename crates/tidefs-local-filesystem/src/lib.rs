@@ -14350,57 +14350,38 @@ impl PoolDatasetOwner {
             }
         }
 
-        self.begin_mutation("set extended attribute")?; // was: let previous_state = self.filesystem.state.clone()
-        if let Err(err) = self.ensure_xattr_owner_generation(inode_id, record.generation, target) {
-            self.rollback_mutation_delta();
-            return Err(err);
-        }
-        let tick = self.bump_generation();
-        let mut updated = record;
-        let n = name.to_vec();
-        let existed = updated.xattrs.contains_key(&n);
-
         const XATTR_CREATE: i32 = 1;
         const XATTR_REPLACE: i32 = 2;
 
-        match flags {
-            0 => {
-                if !existed && max_xattr_count.is_some_and(|limit| updated.xattrs.len() >= limit) {
-                    self.rollback_mutation_delta();
-                    return Err(self.xattr_count_no_space_error(max_xattr_count.unwrap()));
-                }
-                updated.xattrs.insert(n, value.to_vec());
-            }
-            XATTR_CREATE => {
-                if existed {
-                    self.rollback_mutation_delta();
-                    return Err(FileSystemError::AlreadyExists {
-                        path: target.to_string(),
-                    });
-                }
-                if max_xattr_count.is_some_and(|limit| updated.xattrs.len() >= limit) {
-                    self.rollback_mutation_delta();
-                    return Err(self.xattr_count_no_space_error(max_xattr_count.unwrap()));
-                }
-                updated.xattrs.insert(n, value.to_vec());
-            }
-            XATTR_REPLACE => {
-                if !existed {
-                    self.rollback_mutation_delta();
-                    return Err(FileSystemError::NotFound {
-                        path: format!("{target}:{}", String::from_utf8_lossy(name)),
-                    });
-                }
-                updated.xattrs.insert(n, value.to_vec());
-            }
-            _ => {
-                self.rollback_mutation_delta();
-                return Err(FileSystemError::InvalidName {
-                    name: flags.to_le_bytes().to_vec(),
-                    reason: "unsupported xattr flags",
-                });
-            }
+        let existed = record.xattrs.contains_key(name);
+        let refusal = match flags {
+            XATTR_CREATE if existed => Some(FileSystemError::AlreadyExists {
+                path: target.to_string(),
+            }),
+            XATTR_REPLACE if !existed => Some(FileSystemError::NotFound {
+                path: format!("{target}:{}", String::from_utf8_lossy(name)),
+            }),
+            0 | XATTR_CREATE | XATTR_REPLACE => max_xattr_count
+                .filter(|&limit| !existed && record.xattrs.len() >= limit)
+                .map(|limit| self.xattr_count_no_space_error(limit)),
+            _ => Some(FileSystemError::InvalidName {
+                name: flags.to_le_bytes().to_vec(),
+                reason: "unsupported xattr flags",
+            }),
+        };
+        // A live delta can contain earlier acknowledged metadata. A rejected
+        // request has not changed it and must not enter or roll it back.
+        if let Some(error) = refusal {
+            self.ensure_mutation_allowed("set extended attribute")?;
+            self.ensure_xattr_owner_generation(inode_id, record.generation, target)?;
+            return Err(error);
         }
+
+        self.ensure_xattr_owner_generation(inode_id, record.generation, target)?;
+        self.begin_mutation("set extended attribute")?;
+        let tick = self.bump_generation();
+        let mut updated = record;
+        updated.xattrs.insert(name.to_vec(), value.to_vec());
 
         // Apply any mode sync computed during ACL validation
         if let Some(new_mode) = acl_mode_sync {
