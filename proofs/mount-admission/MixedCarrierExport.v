@@ -39,6 +39,23 @@ Theorem failed_unmount_does_not_close_admission s :
   block s = Returned -> export s false = (UnmountFailed, s).
 Proof. unfold export. now intros ->. Qed.
 
+(* Joining carriers and closing the filesystem are separate operations.
+   Returning an error after writing the clean label does not preserve this
+   admission rule. A permitted label write can still fail on the medium. *)
+Definition may_export_labels carriers_drained filesystem_closed :=
+  carriers_drained && filesystem_closed.
+
+Theorem failed_carrier_drain_preserves_recovery_requirement filesystem_closed :
+  may_export_labels false filesystem_closed = false.
+Proof. reflexivity. Qed.
+
+Theorem clean_label_requires_both_close_results carriers_drained filesystem_closed :
+  may_export_labels carriers_drained filesystem_closed = true <->
+  carriers_drained = true /\ filesystem_closed = true.
+Proof. apply andb_true_iff. Qed.
+
 Print Assumptions block_custody_refuses_before_unmount.
 Print Assumptions a_concurrent_attach_either_blocks_export_or_is_excluded.
 Print Assumptions failed_unmount_does_not_close_admission.
+Print Assumptions failed_carrier_drain_preserves_recovery_requirement.
+Print Assumptions clean_label_requires_both_close_results.
