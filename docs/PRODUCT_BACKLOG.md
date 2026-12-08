@@ -2433,6 +2433,11 @@ not the default Nix package. CLI SHA-256:
 Rerun after canonical Pool/journal improvements without weakening any
 acknowledgement or media ordering guarantee.
 
+**Taken — session nine:** rerun the matched clustered ublk/OpenZFS gate
+after the canonical receipt flush change. Use only CLI seed provisioning,
+keep the same durable workload and exact readback, and retain reproduction
+instructions. This owns the comparison, not Pool or journal optimization.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
