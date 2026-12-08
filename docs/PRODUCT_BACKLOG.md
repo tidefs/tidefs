@@ -1567,12 +1567,37 @@ module load path. Failing serial SHA-256
 `09b6f8af004bf9a0e65728497874a3b42e0d3ad6434cc36385f9dac6637551cd`.
 Don't count that rerun as a pass or change the flush contract to avoid it.
 
-**Taken — release integration agent:** remove excessive kernel stack use
-from the native clean-writer attachment path and re-run writable attach,
-refusals and ublk recovery on the matching Ubuntu and pinned release
-kernels. Keep the clean admission and publication rules, disk format and
-other carriers unchanged. Revisit flush attribution after attachment is
-stable.
+Native block now opens and locks the lower file in the calling task, then
+joins a one-shot admission worker. The worker uses the caller's held
+credentials and a fresh kernel stack. It runs both graph checks and both
+descriptor barriers before the caller can register a disk. A failure
+returns no disk; the final reference on the calling task handles failed
+admission cleanup. The format, write/flush ordering, and retention checks
+are unchanged. Coq 8.20.1 checked `NativeGraphAdmission.native_open_exact`
+and `native_worker_returns_only_confirmed` without added axioms; the
+scheduler join is a Linux assumption, not a theorem about the kernel.
+
+Archived candidate `bd1c6bdf3656dc5c2bf1a96a3c621d0541c586dd` installed and
+passed flat and indexed handoff, stale/live-writer refusal, hard-link
+exclusion, ordinary and indexed write cuts and ublk recovery, and
+post-attachment corruption refusal on the pinned Linux `7.0.0` module.
+The pinned run included eight VM cuts and the corruption trial verified
+that neither descriptor changed. CLI SHA-256
+`5c6fe616a38248fc25bfafbf3fe313405be35674d782e26e48f77eff4f612d41`,
+module `925767fec86a91314380b4a81d48d0dbe0ca28f8184384e64edb75ddec73df2b`,
+log `b12a9d266815844acf0bcafca965391a1e87e297d511d9396dec5abbf180edbd`.
+The same candidate's Ubuntu module also passed all carrier rows with the
+previously installed fixture CLI, including the alternating zvol cuts.
+Eight additional fresh Ubuntu boots each exercised failed admission,
+successful retry, corruption refusal, and unload without a warning or panic.
+Ubuntu module SHA-256 `5e7c5af37621868a628f2e3ff2edc7c0b5ef9cfba5befd96fd8b891954ff8038`,
+carrier log `d88283e1ff4658ac1fe1ccbe3bf3a9fa1af26eae8647323f34ee4bad18e40a97`,
+repeat log `f28875c54011d5a638305e3590401bec3f7ce60e3480676bc04085cd1aa45612`.
+
+The stack fix did not address the persistence cost. Revisit standalone
+flush attribution separately from commit barriers, without hiding a
+fenced-writer or lower writeback error. Native block is still below the
+OpenZFS target; these VM cuts do not qualify physical power loss.
 
 ### M5: integrate clustered vhost-user-blk on master
 
