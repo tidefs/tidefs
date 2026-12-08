@@ -6411,6 +6411,21 @@ the queue, typed roots, selection and recovery as well as the actual payload
 batch. Refuse before staging if the full successor is unfunded; never turn a
 proven pre-write refusal into a fence or ignore an uncertain outcome.
 
+On the `787d2d435` split-run base, routing small queues through the
+existing authenticated index and prefix pages made nine files short on
+copy three in both profiles. Using one page for small queues and planning
+transaction metadata, queue, typed roots, and selector together restored
+some of that loss, but left four files short in strict mode and three in
+writeback. The strict mount refused a 133,722-byte claim with 44,467 bytes
+of usable append credit and 7,905,144 bytes of logical free space. Do not
+ship either variant. A combined publication check prevents spending append
+space on part of an unfunded successor; it does not make the selected body
+runs fit the last pages of a file. Superseded queue pages and indexes also
+remain a separate retirement obligation. Compact test log SHA-256, strict
+and writeback respectively:
+`1e1a411bb4bfc22c3f0aa3e4639955a3406ffd23b55ca3fb0865dafdfbc540fe`,
+`82c0890e5cb1a933fa261a803d0a4f2648a7606109323f0d6027d5332fdf8bfc`.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
