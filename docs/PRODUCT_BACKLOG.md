@@ -4775,6 +4775,13 @@ replacement payload deliberately damaged after stopping the guest. The raw
 framing was left intact. Each cold recovery could make another durable write.
 Receipt-copy divergence and sustained block reuse were not exercised.
 
+**Taken — session six, unequal raw member sizes.** Keep fresh single-copy
+placement on the eligible member with the most usable append credit even
+when members have different sizes. On `b8744374e`, adding 32 MiB to one
+64 MiB member lowered admitted FUSE data from 115 to 82 MiB. Keep strict
+receipts, publication reserve, existing placements and multi-copy policy.
+Verify early refusal, clean export and exact cold reopen on both pairs.
+
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
 append limit. Reserve the per-member space needed to finish filesystem
 publication; don't spend it on payload or retry writes. Session two owns
