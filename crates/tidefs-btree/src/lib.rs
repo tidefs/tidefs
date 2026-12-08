@@ -296,6 +296,21 @@ impl<K: Ord + Clone, V: Clone> BTreeNode<K, V> {
         }
     }
 
+    fn for_each_ordered(&self, visit: &mut impl FnMut(&K, &V)) {
+        match self {
+            BTreeNode::Leaf(entries, _) => {
+                for (key, value) in entries {
+                    visit(key, value);
+                }
+            }
+            BTreeNode::Internal { children, .. } => {
+                for child in children {
+                    child.for_each_ordered(visit);
+                }
+            }
+        }
+    }
+
     /// Returns the maximum key-value pair in this subtree.
     fn max_entry(&self) -> Option<(&K, &V)> {
         match self {
@@ -725,6 +740,11 @@ impl<K: Ord + Clone, V: Clone, const MAX_LEAF: usize, const MAX_INTERNAL: usize>
         let mut out = Vec::new();
         self.root.collect_all(&mut out);
         out
+    }
+
+    /// Visits every entry in key order without allocating or cloning entries.
+    pub fn for_each_ordered(&self, mut visit: impl FnMut(&K, &V)) {
+        self.root.for_each_ordered(&mut visit);
     }
 
     /// Returns entries within the given key range via tree traversal.

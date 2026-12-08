@@ -514,8 +514,7 @@ impl BPlusTreeReclaimQueue {
     /// - 32 bytes: BLAKE3 domain-separated digest over all preceding bytes
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let entries = self.entries();
-        let count = entries.len() as u32;
+        let count = u32::try_from(self.len()).expect("reclaim queue entry count exceeds u32");
 
         // Header: magic (4) + version (4) + count (4) = 12 bytes
         // Entries: N * 42 bytes
@@ -531,9 +530,9 @@ impl BPlusTreeReclaimQueue {
         buf.extend_from_slice(&count.to_le_bytes());
 
         // Entries (key not serialized separately; it is embedded in the entry)
-        for (_key, entry) in &entries {
+        self.tree.for_each_ordered(|_, entry| {
             buf.extend_from_slice(&entry.encode());
-        }
+        });
 
         // BLAKE3 integrity footer over all preceding bytes
         let digest = blake3_domain_digest(
