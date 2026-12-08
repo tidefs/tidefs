@@ -120,6 +120,12 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+**Taken — session six, Linux ublk FUA write-zeroes:** require enabled
+write-zeroes requests carrying FUA to use the same durability boundary as
+ordinary FUA writes. Check failure completion and exact acknowledged zeroed
+range plus a guard after owner loss. This does not claim per-dataset intent,
+ordinary discard semantics, physical trim, or native/clustered policy.
+
 On `tidefs/tidefs@e82ba8d3`, the default install served two named 64 MiB
 volumes through one mounted FUSE owner on a disposable Linux loop member.
 A duplicate attachment and numeric detach with an open descriptor both
