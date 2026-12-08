@@ -2333,10 +2333,13 @@ Use the existing ready-write drain rather than adding a waiter queue for
 this workload. This healthy file-backed result does not isolate publication
 counts, qualify fault recovery, or pass the OpenZFS gate.
 
-**Taken — adaptive pool delivery, late mounted FUSE write attribution:**
-locate the wait before daemon receipt versus inside write dispatch when a
-disjoint write arrives during a file sync. Observe the existing local `2+1`
-carrier without changing behavior or claiming a worker or publication path.
+Two ordinary `2+1` FUSE runs on instrumented `tidefs/tidefs@171beb242`
+held a file sync after verifying its canonical prepare and before selecting
+it. A disjoint write entered during the hold. The daemon did not receive
+that request until the first sync callback returned; write dispatch then
+took under 0.4 ms. Both files returned exact bytes after clean reopen.
+This locates the wait for one mount with an injected hold; it does not
+measure a production latency or qualify a new ingress path.
 
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
