@@ -158,3 +158,34 @@ Proof.
       + exists (s :: rest). reflexivity. }
   apply P.
 Qed.
+
+(* The held native writer grants a bounded whole-prefix checkpoint before
+   writing a new intent. If it cannot grant the proposed prefix, only the
+   old prefix may be folded; the new intent is not acknowledged. At a full
+   window the successfully sealed old prefix becomes the immutable base for
+   every subsequent append. No unsealed stage changes the selected base. *)
+Definition native_grant (count frames free credits : nat) :=
+  (Nat.ltb count 24) && (Nat.leb frames free) && (Nat.leb frames credits).
+
+Theorem native_grant_reserves_prefix count frames free credits :
+  native_grant count frames free credits = true <->
+  count < 24 /\ frames <= free /\ frames <= credits.
+Proof. unfold native_grant. rewrite !andb_true_iff, !Nat.leb_le, Nat.ltb_lt. tauto. Qed.
+
+Theorem native_full_window_never_appends frames free credits :
+  native_grant 24 frames free credits = false.
+Proof. reflexivity. Qed.
+
+Section NativeOverlay.
+Context {S W : Type} (step : S -> W -> S).
+Definition native_visible (base : S) (prefix : list W) := fold_left step prefix base.
+
+Theorem native_checkpoint_keeps_order base prefix tail :
+  native_visible (native_visible base prefix) tail =
+  native_visible base (List.app prefix tail).
+Proof. unfold native_visible. now rewrite fold_left_app. Qed.
+
+Theorem native_failed_checkpoint_keeps_visibility base prefix :
+  native_visible base prefix = native_visible (native_visible base prefix) [].
+Proof. reflexivity. Qed.
+End NativeOverlay.

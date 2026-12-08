@@ -97,6 +97,8 @@ with tempfile.TemporaryDirectory() as work:
               'IntentWindow.restart_after_checkpoint', 'IntentWindow.eligible_exact',
               'RedoSeal.next_slot_disjoint', 'RedoSeal.exact_successor', 'RedoSeal.partial_copies_keep_prior',
               'RedoSeal.confirmed_survives', 'RedoSeal.either_matching_seal_suffices',
+              'IntentWindow.native_grant_reserves_prefix', 'IntentWindow.native_full_window_never_appends',
+              'IntentWindow.native_checkpoint_keeps_order', 'IntentWindow.native_failed_checkpoint_keeps_visibility',
               'RedoSeal.seal_receipt_exact', 'RedoSeal.cut_after_backup_can_select_without_receipt',
               'RedoSeal.cut_inside_backup_preserves_prior',
               'IntentWindow.may_ack_exact', 'IntentWindow.no_record_after_gap',

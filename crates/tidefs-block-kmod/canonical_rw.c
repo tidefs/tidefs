@@ -45,7 +45,7 @@ bool tidefs_rw_requested(void);
 struct file *tidefs_rw_open(unsigned int fd);
 void tidefs_rw_release(struct file *file);
 int tidefs_rw_sync(struct file *file);
-int tidefs_rw_sector(struct file *file, u64 offset, u8 *bytes, bool write);
+int tidefs_rw_transfer(struct file *file, u64 offset, u8 *bytes, size_t count, bool write);
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity);
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw);
 int tidefs_rw_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
@@ -170,17 +170,18 @@ int tidefs_rw_sync(struct file *file)
 	return vfs_fsync(file, 1);
 }
 
-int tidefs_rw_sector(struct file *file, u64 offset, u8 *bytes, bool write)
+int tidefs_rw_transfer(struct file *file, u64 offset, u8 *bytes, size_t count, bool write)
 {
 	loff_t pos = offset;
 	ssize_t n;
 
-	if (offset > S64_MAX - TIDEFS_SECTOR ||
-	    pos + TIDEFS_SECTOR > i_size_read(file_inode(file)))
+	if (!count || count > MAX_RW_COUNT || count % TIDEFS_SECTOR ||
+	    offset % TIDEFS_SECTOR || offset > S64_MAX - count ||
+	    pos + count > i_size_read(file_inode(file)))
 		return -EIO;
-	n = write ? kernel_write(file, bytes, TIDEFS_SECTOR, &pos) :
-		    kernel_read(file, bytes, TIDEFS_SECTOR, &pos);
-	return n == TIDEFS_SECTOR ? 0 : (n < 0 ? n : -EIO);
+	n = write ? kernel_write(file, bytes, count, &pos) :
+		    kernel_read(file, bytes, count, &pos);
+	return n == count ? 0 : (n < 0 ? n : -EIO);
 }
 
 static bool tidefs_copy(struct request *rq, u8 *buf, bool gather)

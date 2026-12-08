@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -21,6 +21,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
         points = ("replayable-native",)
     if native_budget:
         points = ("native-budget",)
+    if native_replay_write:
+        points = ("native-replay-intent", "native-replay-rotate")
     for point in points:
         disks = [out / f"{point}.{role}" for role in ("member", "tier")]
         for disk in disks:
@@ -91,4 +93,5 @@ if __name__ == "__main__":
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
     profiles.add_argument("--native-budget", action="store_true", help="verify exact native indexed reservation, then cut and cold-reopen")
+    profiles.add_argument("--native-replay-write", action="store_true", help="cut after native intent and one full native rotation, then verify exact cold ublk recovery")
     run(**vars(p.parse_args()))

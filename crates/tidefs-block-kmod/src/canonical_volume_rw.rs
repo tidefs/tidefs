@@ -2,8 +2,9 @@
 use super::{
     fs_graph, hash, leaf_wire, GraphError, Sector, Workspace, MAX_PLACEMENTS, VOLUME_SECTORS,
 };
+use super::{intent_wire, redo_layout};
 use core::{ffi::c_void, ptr::NonNull};
-use fs_graph::clean_writer::{CleanWriter, ExclusiveMember, OpenError, Scratch};
+use fs_graph::clean_writer::{CleanWriter, ExclusiveMember, OpenError, ReplayScratch, Scratch};
 use kernel::alloc::{flags::GFP_KERNEL, KVVec};
 use kernel::{
     bindings,
@@ -21,7 +22,13 @@ unsafe extern "C" {
         run: unsafe extern "C" fn(*mut c_void),
     );
     fn tidefs_rw_sync(file: *mut c_void) -> i32;
-    fn tidefs_rw_sector(file: *mut c_void, offset: u64, buf: *const u8, write: bool) -> i32;
+    fn tidefs_rw_transfer(
+        file: *mut c_void,
+        offset: u64,
+        buf: *const u8,
+        count: usize,
+        write: bool,
+    ) -> i32;
     fn tidefs_rw_disk_add(state: *mut c_void, bytes: u64) -> *mut c_void;
     fn tidefs_rw_disk_del(disk: *mut c_void);
 }
@@ -44,7 +51,13 @@ impl ExclusiveMember for Lower {
     }
     fn read(&mut self, offset: u64, out: &mut Sector) -> core::result::Result<(), GraphError> {
         // SAFETY: lower and unique writable sector remain live through synchronous I/O.
-        if unsafe { tidefs_rw_sector(self.0.as_ptr(), offset, out.as_mut_ptr(), false) } == 0 {
+        self.read_run(offset, out)
+    }
+    fn read_run(&mut self, offset: u64, out: &mut [u8]) -> core::result::Result<(), GraphError> {
+        if unsafe {
+            tidefs_rw_transfer(self.0.as_ptr(), offset, out.as_mut_ptr(), out.len(), false)
+        } == 0
+        {
             Ok(())
         } else {
             Err(GraphError::Io)
@@ -52,7 +65,12 @@ impl ExclusiveMember for Lower {
     }
     fn put(&mut self, offset: u64, image: &Sector) -> core::result::Result<(), GraphError> {
         // SAFETY: write=true can only read the given complete sector.
-        if unsafe { tidefs_rw_sector(self.0.as_ptr(), offset, image.as_ptr(), true) } == 0 {
+        self.put_run(offset, image)
+    }
+    fn put_run(&mut self, offset: u64, image: &[u8]) -> core::result::Result<(), GraphError> {
+        if unsafe { tidefs_rw_transfer(self.0.as_ptr(), offset, image.as_ptr(), image.len(), true) }
+            == 0
+        {
             Ok(())
         } else {
             Err(GraphError::Io)
@@ -127,6 +145,30 @@ unsafe extern "C" fn admit(state: *mut c_void) {
 struct State {
     mem: Memory,
     writer: CleanWriter<Lower>,
+    replay: Option<KVVec<u8>>,
+}
+
+const REDO_SECTORS: usize = redo_layout::MAX_ROWS + 1;
+const REPLAY_SECTORS: usize = intent_wire::LIMIT + 4 + 2 * REDO_SECTORS;
+
+fn replay_scratch(bytes: &mut [u8]) -> ReplayScratch<'_> {
+    let (writes, rest) = bytes
+        .as_chunks_mut::<{ super::FRAME_BYTES }>()
+        .0
+        .split_at_mut(intent_wire::LIMIT);
+    let (images, rest) = rest.split_at_mut(4);
+    let (package, observed) = rest.split_at_mut(REDO_SECTORS);
+    ReplayScratch {
+        writes: writes.try_into().unwrap(),
+        images: images
+            .as_flattened_mut()
+            .as_chunks_mut::<{ 2 * super::FRAME_BYTES }>()
+            .0
+            .try_into()
+            .unwrap(),
+        package: package.try_into().unwrap(),
+        observed: observed.try_into().unwrap(),
+    }
 }
 
 pub(crate) struct Disk {
@@ -150,7 +192,9 @@ fn map_open(e: OpenError) -> Error {
         }
         OpenError::NoSpace => code::ENOSPC,
         OpenError::Clock => code::EOVERFLOW,
-        OpenError::NotClean => Error::from_errno(-(bindings::EUCLEAN as i32)),
+        OpenError::NotClean | OpenError::Graph(GraphError::NeedsReplay) => {
+            Error::from_errno(-(bindings::EUCLEAN as i32))
+        }
         _ => code::EIO,
     }
 }
@@ -177,7 +221,23 @@ impl Disk {
         unsafe { tidefs_rw_admit(file, (&mut job as *mut Admission<'_>).cast(), admit) };
         let writer = job.result.take().ok_or(code::EIO)?.map_err(map_open)?;
         let bytes = writer.capacity();
-        let mut state = KBox::new(State { mem, writer }, GFP_KERNEL)?;
+        let replay = if writer.replayable() {
+            Some(KVVec::from_elem(
+                0,
+                REPLAY_SECTORS * super::FRAME_BYTES,
+                GFP_KERNEL,
+            )?)
+        } else {
+            None
+        };
+        let mut state = KBox::new(
+            State {
+                mem,
+                writer,
+                replay,
+            },
+            GFP_KERNEL,
+        )?;
         let raw = (&mut *state as *mut State).cast();
         // SAFETY: stable Box memory is uniquely borrowed by C only on the ordered
         // workqueue. An unsuccessful registration cannot retain a callback.
@@ -200,16 +260,37 @@ unsafe extern "C" fn tidefs_rw_operate(
     // only during its ordered worker callback; teardown drains that queue.
     let (state, buf) = unsafe { (&mut *state.cast::<State>(), &mut *buf) };
     let (candidate, scratch) = state.mem.scratch();
-    let result = match op {
-        0 => state
+    let result = match (op, state.replay.as_mut()) {
+        (0, Some(replay)) => state
+            .writer
+            .read_replayable(
+                offset,
+                buf,
+                candidate,
+                &replay_scratch(replay.as_mut_slice()),
+                hash,
+            )
+            .map_err(|_| code::EIO),
+        (1, Some(replay)) => state
+            .writer
+            .write_replayable(
+                offset,
+                buf,
+                scratch,
+                candidate,
+                replay_scratch(replay.as_mut_slice()),
+                hash,
+            )
+            .map_err(map_open),
+        (0, None) => state
             .writer
             .read(offset, buf, candidate, hash)
             .map_err(|_| code::EIO),
-        1 => state
+        (1, None) => state
             .writer
             .write_sector(offset, buf, scratch, candidate, hash)
             .map_err(map_open),
-        2 => state.writer.flush().map_err(|_| code::EIO),
+        (2, _) => state.writer.flush().map_err(|_| code::EIO),
         _ => Err(Error::from_errno(-(bindings::EOPNOTSUPP as i32))),
     };
     result.map_or_else(|e| e.to_errno(), |()| 0)

@@ -150,13 +150,7 @@ fn acknowledged_block_write() {
             drop(reader);
             let before = blake3::hash(&fs::read(member).unwrap());
             assert_native_refusal(&File::open(member).unwrap(), &digest, false, libc::ESTALE);
-            let rw = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(member)
-                .unwrap();
-            assert_native_refusal(&rw, &tip, true, libc::EOPNOTSUPP);
-            drop(rw);
+            assert_native_refusal(&File::open(member).unwrap(), &tip, true, libc::EOPNOTSUPP);
             native_load(&File::open(member).unwrap(), &tip, false).unwrap();
             assert_eq!(
                 fs::read_to_string("/sys/class/block/tidefs/ro")
@@ -490,6 +484,195 @@ fn native_indexed_checkpoint_budget() {
     );
     let selected = blake3::Hash::from_bytes(desc[4064..].try_into().unwrap()).to_hex();
     println!("POWER-CUT native-budget {selected}");
+    loop {
+        thread::park();
+    }
+}
+
+#[test]
+#[ignore = "isolated nested VM created by validation/pack-power/run.py --native-replay-write"]
+fn native_replayable_write_handoff() {
+    use tidefs_canonical_frame::{intent_wire, redo_layout};
+    const BLOCK: u64 = 4096;
+    const MEMBER_BYTES: u64 = 8 * 1024 * 1024;
+    const CAPACITY: u64 = 128 * BLOCK;
+    const SEEDED: u64 = 60 * BLOCK;
+    let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
+    let rotate = point == "native-replay-rotate";
+    assert!(rotate || point == "native-replay-intent");
+    let sealed_writes = if rotate { intent_wire::LIMIT } else { 0 };
+    let ops = sealed_writes + 1;
+    let member = Path::new("/member/native-replayable");
+    let write = |n: usize| {
+        let at = if n % 2 == 0 { 31 * BLOCK } else { BLOCK };
+        (at, 0x80 + n as u8)
+    };
+    let expect = |offset, n| {
+        (0..n)
+            .rev()
+            .find_map(|i| {
+                let (at, byte) = write(i);
+                (at == offset).then_some(byte)
+            })
+            .unwrap_or(if offset < SEEDED { 0x31 } else { 0 })
+    };
+    if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        let before = blake3::hash(&fs::read(member).unwrap());
+        let lower = File::open(member).unwrap();
+        assert_native_refusal(&lower, &digest, true, libc::EUCLEAN);
+        assert_native_refusal(&lower, &digest, false, libc::EUCLEAN);
+        drop(lower);
+        assert_eq!(blake3::hash(&fs::read(member).unwrap()), before);
+        let reader = MemberReader::open(member, ID).unwrap();
+        assert!(matches!(
+            reader.recover_pool(0),
+            Err(Error::VolumeIntentNeedsReplay)
+        ));
+        drop(reader);
+        let mut export = export_command(member, VOL, 0, None);
+        export.args(["--expected-root-digest", &digest]);
+        let (server, disk, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
+        let io = direct(&disk);
+        let mut out = Page([0; 4096]);
+        for at in (0..CAPACITY).step_by(BLOCK as usize) {
+            io.read_exact_at(&mut out.0, at).unwrap();
+            assert_eq!(out.0, [expect(at, ops); 4096], "offset {at}");
+        }
+        assert_eq!(
+            io.write_at(&Page([0xef; 4096]).0, SEEDED + BLOCK).unwrap(),
+            4096
+        );
+        io.sync_all().unwrap();
+        drop(io);
+        drop(disk);
+        stop_export(server);
+        let reader = MemberReader::open(member, ID).unwrap();
+        let view = reader.recover_pool(0).unwrap();
+        assert_eq!(
+            view.read_volume(VOL, SEEDED + BLOCK, 4096).unwrap(),
+            [0xef; 4096]
+        );
+        let generation = view.stamp().generation.get();
+        let recovered = blake3::Hash::from_bytes(view.stamp().digest)
+            .to_hex()
+            .to_string();
+        drop(reader);
+        let lower = File::open(member).unwrap();
+        native_load(&lower, &recovered, false).unwrap();
+        let io = File::open("/dev/tidefs").unwrap();
+        for at in (0..CAPACITY).step_by(BLOCK as usize) {
+            io.read_exact_at(&mut out.0, at).unwrap();
+            let expected = if at == SEEDED + BLOCK {
+                0xef
+            } else {
+                expect(at, ops)
+            };
+            assert_eq!(out.0, [expected; 4096], "offset {at}");
+        }
+        println!("\nCOLD-CHECKED {point} generation={generation} digest={digest}");
+        return;
+    }
+    let mut create = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    let created = create
+        .args([
+            "pool",
+            "create",
+            &"07".repeat(16),
+            "--devices",
+            member.to_str().unwrap(),
+            "--canonical-member",
+            &"08".repeat(16),
+            "--member-bytes",
+            &MEMBER_BYTES.to_string(),
+            "--file-devices",
+            "--replayable",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let mut pool = LocalPool::import(member, ID, 0).unwrap();
+    pool.create_volume(VOL, CAPACITY).unwrap();
+    let part = [0x31; 16 * BLOCK as usize];
+    let mut before = pool.view().unwrap().stamp();
+    for at in (0..SEEDED).step_by(part.len()) {
+        before = pool
+            .write_volume(VOL, at, &part[..((SEEDED - at) as usize).min(part.len())])
+            .unwrap();
+    }
+    drop(pool);
+    let lower = File::open(member).unwrap();
+    native_load(
+        &lower,
+        &blake3::Hash::from_bytes(before.digest).to_hex(),
+        true,
+    )
+    .unwrap();
+    let dev = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tidefs")
+        .unwrap();
+    let io = direct(&dev);
+    let mut page = Page([0; 4096]);
+    let base = before.generation.checked_add(1).unwrap();
+    let expected_g = base.checked_add(u64::from(rotate)).unwrap();
+    let mut header = [0; 4096];
+    let mut body = [0; 4096];
+    let exact = |generation, header: &mut [u8; 4096], body: &mut [u8; 4096]| {
+        // Both actual mirror headers must attest the very same root. Never
+        // derive the cut token from a userspace repack or a later takeover.
+        let at = redo_layout::relative(generation);
+        lower.read_exact_at(header, at).unwrap();
+        lower
+            .read_exact_at(
+                body,
+                MEMBER_BYTES - tidefs_canonical_frame::member_label::LABEL_AREA_BYTES + at,
+            )
+            .unwrap();
+        assert_eq!(header, body);
+        let (desc, exact) = tidefs_canonical_frame::redo_wire::decode(
+            header,
+            body,
+            ID,
+            MEMBER_BYTES - tidefs_canonical_frame::member_label::LABEL_AREA_BYTES,
+            at,
+            &|bytes: &[u8]| *blake3::hash(bytes).as_bytes(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(desc.generation, generation);
+        exact
+    };
+    let initial = exact(base, &mut header, &mut body);
+    for n in 0..ops {
+        let (at, val) = write(n);
+        assert_eq!(io.write_at(&Page([val; 4096]).0, at).unwrap(), 4096);
+        io.sync_all().unwrap();
+        io.read_exact_at(&mut page.0, at).unwrap();
+        assert_eq!(page.0, [val; 4096]);
+        if n + 1 == intent_wire::LIMIT {
+            assert_eq!(exact(base, &mut header, &mut body), initial);
+        }
+    }
+    let selected = exact(expected_g, &mut header, &mut body);
+    assert_eq!(selected != initial, rotate);
+    let after = expected_g.checked_add(1).unwrap();
+    lower
+        .read_exact_at(&mut header, redo_layout::relative(after))
+        .unwrap();
+    assert_ne!(
+        u64::from_le_bytes(header[56..64].try_into().unwrap()),
+        after.get()
+    );
+    println!(
+        "\nPOWER-CUT {point} {}",
+        blake3::Hash::from_bytes(selected).to_hex()
+    );
     loop {
         thread::park();
     }

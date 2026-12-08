@@ -122,6 +122,7 @@ struct Inspection {
     preceding: Option<Record>,
     frontier: u64,
     mirrored: bool,
+    replayable: bool,
 }
 
 #[path = "fs_graph/clean_writer.rs"]
@@ -633,6 +634,7 @@ fn traverse(
         preceding: n.checked_sub(2).and_then(|i| candidates[i]),
         frontier: previous_frontier,
         mirrored,
+        replayable,
     })
 }
 

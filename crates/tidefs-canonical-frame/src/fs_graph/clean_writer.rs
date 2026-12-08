@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Restricted writable takeover on the same retained graph as native reads.
-//! No repair, redo, reuse, or dirty-suffix recovery takes place here. Those
-//! remain an explicit recovery operation through the existing writer.
+//! No repair, reuse, or dirty-suffix recovery occurs here. Native replayable
+//! publication starts only from a clean indexed volume under exclusive custody.
 use super::{
     inspect_member, member_label, root_wire, GraphError, Inspection, Node, Record, Request, Sector,
     Tree, View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, VOLUME_SECTORS,
 };
 
+use super::{redo_layout, redo_wire};
+#[path = "replay_writer.rs"]
+mod replay_writer;
 use super::{data_edge, leaf_wire, read_payload, row_err, volume_wire, wire};
 use core::num::NonZeroU64;
+pub use replay_writer::ReplayScratch;
+use replay_writer::{seal, IntentLog};
 use wire::{FrameKey, Kind};
 
 // A first bounded native writer can carry the full map in one leaf. Every
@@ -20,13 +25,33 @@ const FLAT_FRAMES: u64 = 5;
 
 /// The port owns exclusive synchronous custody of one fixed-length member
 /// (including its inactive slots) until dropped. It must not be clonable to
-/// an independent writer. `put` and `read` transfer complete sectors only.
+/// an independent writer. Single and contiguous I/O transfer complete sectors.
 /// `sync` covers all previously accepted writes, not just the last range.
 pub trait ExclusiveMember {
     fn held(&self) -> bool;
     fn read(&mut self, offset: u64, out: &mut Sector) -> Result<(), GraphError>;
     fn put(&mut self, offset: u64, image: &Sector) -> Result<(), GraphError>;
     fn sync(&mut self) -> Result<(), GraphError>;
+    fn read_run(&mut self, offset: u64, out: &mut [u8]) -> Result<(), GraphError> {
+        let (sectors, tail) = out.as_chunks_mut::<{ wire::FRAME_BYTES }>();
+        if !tail.is_empty() {
+            return Err(GraphError::InvalidGraph);
+        }
+        for (i, dst) in sectors.iter_mut().enumerate() {
+            self.read(offset + i as u64 * BLOCK, dst)?;
+        }
+        Ok(())
+    }
+    fn put_run(&mut self, offset: u64, bytes: &[u8]) -> Result<(), GraphError> {
+        let (sectors, tail) = bytes.as_chunks::<{ wire::FRAME_BYTES }>();
+        if !tail.is_empty() {
+            return Err(GraphError::InvalidGraph);
+        }
+        for (i, src) in sectors.iter().enumerate() {
+            self.put(offset + i as u64 * BLOCK, src)?;
+        }
+        Ok(())
+    }
 }
 
 pub struct Scratch<'a> {
@@ -64,6 +89,8 @@ pub struct CleanWriter<P> {
     bytes: u64,
     request: Request,
     fenced: bool,
+    replayable: bool,
+    log: IntentLog,
 }
 
 fn inspect(
@@ -82,7 +109,7 @@ fn inspect(
             marks: work.graph.marks,
         },
         work.map,
-        false, // writable admission never authorizes replayable media
+        true,
         |off, out| p.read(off, out),
         hash,
     )
@@ -94,6 +121,7 @@ struct Admission {
     previous: Record,
     frontier: u64,
     epoch: core::num::NonZeroU64,
+    replayable: bool,
 }
 
 // Keep the initial inspection and suffix walk out of the frame that waits
@@ -125,7 +153,9 @@ fn prepare_admission(
         hash,
     )?;
     let index = super::top(manifest)?;
-    if index.is_none() && volume.capacity() > Tree::Volume.limit() as u64 * CHUNK {
+    if index.is_none()
+        && (before.replayable || volume.capacity() > Tree::Volume.limit() as u64 * CHUNK)
+    {
         return Err(GraphError::UnsupportedProfile.into());
     }
     let epoch = before
@@ -166,6 +196,7 @@ fn prepare_admission(
         previous: before.tip,
         frontier: before.frontier,
         epoch,
+        replayable: before.replayable,
     })
 }
 
@@ -185,7 +216,8 @@ fn verify_admission(
     let View::Volume(reopened) = after.view else {
         return Err(OpenError::Unverified);
     };
-    if !after.mirrored
+    if after.replayable != admitted.replayable
+        || !after.mirrored
         || after.tip != *expected
         || after.preceding != Some(admitted.previous)
         || after.frontier != admitted.frontier
@@ -220,7 +252,12 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         root_wire::encode_into(req.identity, descriptor, image, &hash);
         let digest = image[root_wire::CHECKSUM..].try_into().unwrap();
         let primary = root_wire::slot_offset(epoch.get());
-        confirm(&mut port, end, primary, image, readback)?;
+        if admitted.replayable {
+            redo_wire::bind(image, core::iter::empty(), &hash);
+            seal(&mut port, epoch, end, image, readback)?;
+        } else {
+            confirm(&mut port, end, primary, image, readback)?;
+        }
         let request = Request {
             root_digest: digest,
             ..req
@@ -244,7 +281,13 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             bytes: member_bytes,
             request,
             fenced: false,
+            replayable: admitted.replayable,
+            log: IntentLog::new(),
         })
+    }
+
+    pub fn replayable(&self) -> bool {
+        self.replayable
     }
 
     pub fn capacity(&self) -> u64 {
@@ -266,7 +309,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         scratch: &mut Sector,
         hash: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<(), GraphError> {
-        if self.fenced || !self.port.held() {
+        if self.fenced || !self.port.held() || self.log.len != 0 {
             return Err(GraphError::Io);
         }
         super::read_volume(
@@ -307,6 +350,11 @@ struct Batch<'a, P> {
     end: u64,
     image: &'a mut Sector,
     readback: &'a mut Sector,
+    redo: Option<RedoBatch<'a>>,
+}
+struct RedoBatch<'a> {
+    start: u64,
+    frames: &'a mut [Sector],
 }
 impl<P: ExclusiveMember> Batch<'_, P> {
     fn stage(
@@ -327,9 +375,19 @@ impl<P: ExclusiveMember> Batch<'_, P> {
         if self.image != self.readback {
             return Err(GraphError::InvalidFrame);
         }
+        let allocation_generation = if let Some(redo) = &mut self.redo {
+            let index = ((offset - redo.start) / BLOCK) as usize;
+            redo.frames
+                .get_mut(index)
+                .ok_or(GraphError::InvalidGraph)?
+                .copy_from_slice(self.image);
+            NonZeroU64::new(key.version).ok_or(GraphError::InvalidGraph)?
+        } else {
+            NonZeroU64::MIN
+        };
         Ok(leaf_wire::Edge {
             offset,
-            allocation_generation: NonZeroU64::MIN,
+            allocation_generation,
             frame,
         })
     }
@@ -363,12 +421,15 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         &mut self,
         offset: u64,
         data: &Sector,
-        mut work: Scratch<'_>,
+        work: Scratch<'_>,
         candidate: &mut Sector,
         hash: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<(), OpenError> {
         if self.fenced || !self.port.held() {
             return Err(OpenError::NotExclusive);
+        }
+        if self.replayable {
+            return Err(GraphError::UnsupportedProfile.into());
         }
         if offset % BLOCK != 0
             || offset
@@ -400,6 +461,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             end,
             image,
             readback,
+            redo: None,
         };
         let manifest = if let Some(index) = self.index {
             let patches =
@@ -433,20 +495,17 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             let mut edits = [None; 2];
             for (i, patch) in patches.into_iter().enumerate() {
                 if let Some((ordinal, len)) = patch {
-                    edits[i] = Some((
-                        ordinal,
-                        batch.stage(
-                            volume_wire::key(volume.id, Kind::Data, ordinal, g),
-                            &work.map[i][..len],
-                            &hash,
-                        )?,
-                    ));
+                    edits[i] = Some(batch.stage(
+                        volume_wire::key(volume.id, Kind::Data, ordinal, g),
+                        &work.map[i][..len],
+                        &hash,
+                    )?);
                 }
             }
             let (manifest, replaced) = IndexEdit {
                 volume,
                 g,
-                edits,
+                edits: &edits,
                 hash: &hash,
             }
             .rewrite(index, volume.manifest, work.map, scratch, &mut batch)?;
@@ -470,41 +529,94 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 &hash,
             )?
         };
-        let [_, catalog, chunk, ..] = &mut *work.map;
-        let old = read_payload(
-            &volume.catalog,
+        let (parent, alloc, frontier) = stage_roots(
+            &mut batch,
+            work.map,
             scratch,
-            &mut |o, b| batch.port.read(o, b),
-            &hash,
-        )?;
-        let count = row_err(Tree::Catalog.rows(old))?.len();
-        let h = row_err(Tree::Catalog.header(count))?.len();
-        catalog[..old.len()].copy_from_slice(old);
-        let row = catalog[h..old.len()]
-            .chunks_exact_mut(Tree::Catalog.stride())
-            .find(|row| row[8..24] == volume.id.0)
-            .ok_or(GraphError::InvalidGraph)?;
-        row[32..].copy_from_slice(&leaf_wire::encode_ref(&manifest));
-        let id = self.request.identity;
-        let parent = batch.stage(
-            super::PoolTree::Catalog.key(id.pool, g),
-            &catalog[..old.len()],
-            &hash,
-        )?;
-        let frontier = batch.next + BLOCK;
-        if self.index.is_some() && frontier != batch.end {
-            return Err(GraphError::InvalidGraph.into());
-        }
-        let free = leaf_wire::append_suffix(
-            frontier,
+            volume,
+            manifest,
+            self.request.identity,
+            g,
             end,
-            (&mut chunk[..leaf_wire::APPEND_SUFFIX_BYTES])
-                .try_into()
-                .unwrap(),
-        )
-        .ok_or(GraphError::InvalidGraph)?;
-        let alloc = batch.stage(super::PoolTree::Allocator.key(id.pool, g), free, &hash)?;
+            self.index.is_some(),
+            &hash,
+        )?;
         batch.port.sync()?;
+        self.commit_graph(
+            work, candidate, manifest, parent, alloc, frontier, g, None, &hash,
+        )
+    }
+}
+
+// Finish a private edit without reborrowing its already held port.
+#[allow(clippy::too_many_arguments)]
+fn stage_roots(
+    batch: &mut Batch<'_, impl ExclusiveMember>,
+    map: &mut [Sector; VOLUME_SECTORS],
+    scratch: &mut Sector,
+    volume: Volume,
+    manifest: leaf_wire::Edge,
+    id: member_label::MemberIdentity,
+    g: NonZeroU64,
+    end: u64,
+    exact: bool,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<(leaf_wire::Edge, leaf_wire::Edge, u64), GraphError> {
+    let [_, catalog, chunk, ..] = &mut *map;
+    let old = read_payload(
+        &volume.catalog,
+        scratch,
+        &mut |o, b| batch.port.read(o, b),
+        &hash,
+    )?;
+    let count = row_err(Tree::Catalog.rows(old))?.len();
+    let h = row_err(Tree::Catalog.header(count))?.len();
+    catalog[..old.len()].copy_from_slice(old);
+    let row = catalog[h..old.len()]
+        .chunks_exact_mut(Tree::Catalog.stride())
+        .find(|row| row[8..24] == volume.id.0)
+        .ok_or(GraphError::InvalidGraph)?;
+    row[32..].copy_from_slice(&leaf_wire::encode_ref(&manifest));
+    let parent = batch.stage(
+        super::PoolTree::Catalog.key(id.pool, g),
+        &catalog[..old.len()],
+        &hash,
+    )?;
+    let frontier = batch.next + BLOCK;
+    if exact && frontier != batch.end {
+        return Err(GraphError::InvalidGraph);
+    }
+    let free = leaf_wire::append_suffix(
+        frontier,
+        end,
+        (&mut chunk[..leaf_wire::APPEND_SUFFIX_BYTES])
+            .try_into()
+            .unwrap(),
+    )
+    .ok_or(GraphError::InvalidGraph)?;
+    let alloc = batch.stage(super::PoolTree::Allocator.key(id.pool, g), free, &hash)?;
+    Ok((parent, alloc, frontier))
+}
+
+impl<P: ExclusiveMember> CleanWriter<P> {
+    // Predicted and post-publication graph authority are identical for both
+    // formats. The selector and receipt differ, never the canonical digest.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn commit_graph(
+        &mut self,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        manifest: leaf_wire::Edge,
+        parent: leaf_wire::Edge,
+        alloc: leaf_wire::Edge,
+        frontier: u64,
+        g: NonZeroU64,
+        redo: Option<(&mut [Sector], &mut [Sector])>,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        let id = self.request.identity;
+        let end = self.bytes - LABEL_AREA_BYTES;
         let descriptor = root_wire::Descriptor {
             generation: g,
             parent: self.tip.digest,
@@ -514,17 +626,31 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 self.tip.descriptor.refs[2],
             ],
         };
-        root_wire::encode_into(id, descriptor, candidate, &hash);
+        root_wire::encode_into(id, descriptor, candidate, hash);
         let digest = candidate[root_wire::CHECKSUM..].try_into().unwrap();
         let req = Request {
             root_digest: digest,
             ..self.request
         };
-        let primary = root_wire::slot_offset(g.get());
+        let primary = if let Some((package, _)) = &redo {
+            let start = self.frontier;
+            redo_wire::bind(
+                candidate,
+                package[1..]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (start + i as u64 * BLOCK, hash(b))),
+                hash,
+            );
+            redo_layout::relative(g)
+        } else {
+            root_wire::slot_offset(g.get())
+        };
         // Authenticate the stable prospective graph before either descriptor
         // write, with only the exact proposed pair supplied by the writer.
         let check = |obs: &Inspection| {
-            obs.mirrored
+            obs.replayable == self.replayable
+                && obs.mirrored
                 && obs.tip.descriptor == descriptor
                 && obs.preceding == Some(self.tip)
                 && obs.frontier == frontier
@@ -538,7 +664,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 marks: work.graph.marks,
             },
             work.map,
-            false,
+            self.replayable,
             |o, out| {
                 if o == primary || o == end + primary {
                     out.copy_from_slice(candidate);
@@ -547,18 +673,29 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                     self.port.read(o, out)
                 }
             },
-            &hash,
+            hash,
         )?;
         if !check(&predicted) {
             return Err(GraphError::InvalidGraph.into());
         }
-        confirm(
-            &mut self.port,
-            end,
-            primary,
-            candidate,
-            &mut work.graph.sectors[0],
-        )?;
+        if let Some((package, observed)) = redo {
+            package[0].copy_from_slice(candidate);
+            seal(
+                &mut self.port,
+                g,
+                end,
+                package.as_flattened(),
+                observed.as_flattened_mut(),
+            )?;
+        } else {
+            confirm(
+                &mut self.port,
+                end,
+                primary,
+                candidate,
+                &mut work.graph.sectors[0],
+            )?;
+        }
         let after = inspect(self.bytes, req, &mut self.port, &mut work, &hash)
             .map_err(|_| OpenError::Unverified)?;
         if !check(&after) {
@@ -571,6 +708,8 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         self.tip = after.tip;
         self.frontier = frontier;
         self.request = req;
+        // The outstanding prefix belongs to the previous immutable base.
+        self.log.len = 0;
         self.fenced = false;
         Ok(())
     }
@@ -729,7 +868,7 @@ fn prepare_indexed(
 struct IndexEdit<'a, H> {
     volume: Volume,
     g: NonZeroU64,
-    edits: [Option<(u64, leaf_wire::Edge)>; 2],
+    edits: &'a [Option<leaf_wire::Edge>],
     hash: &'a H,
 }
 
@@ -764,15 +903,15 @@ impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
                 self.edits
                     .iter()
                     .flatten()
-                    .find(|(ord, _)| *ord == q)
-                    .map(|(_, p)| (*p, 1))
+                    .find(|p| p.frame.key.ordinal == q)
+                    .map(|p| (*p, 1))
             } else {
                 let child = node.child(q, None).ok_or(GraphError::InvalidGraph)?;
                 if self
                     .edits
                     .iter()
                     .flatten()
-                    .any(|(ord, _)| child.contains(*ord))
+                    .any(|p| child.contains(p.frame.key.ordinal))
                 {
                     let prior = row_err(leaf_wire::decode_ref(
                         &row[8..],
