@@ -5737,6 +5737,11 @@ credits no retirements, even though the old name is gone. Both cases kept
 preexisting output intact and returned exact data on the live block
 device and after reopening the member. Runtime behavior is unchanged.
 
+**Taken — Pool cache delivery, uncertain follow retirement:** stop new
+auxiliary writes when the live follow worker cannot confirm retirement of
+its own pack. Preserve foreground block I/O and do not infer reclaimed
+space from a missing or conflicting name. No new tier or quota option.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
