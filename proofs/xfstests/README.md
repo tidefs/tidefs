@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
-`020`–`025`, `028`–`031`, `033`, and `486`. No mapping covers all filesystem behavior in its row.
+`020`–`025`, `028`–`031`, `033`–`035`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -40,13 +40,14 @@ not upstream rows.
 
 The prerequisite-gap columns report known carrier limitations for direct,
 unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
-insert range, and the pinned `_scratch_mkfs_sized` has no branch for `fuse`
-or `tidefs`. These columns do
+insert range. Its scratch device is a FUSE mount label, not a block device
+on which the pinned `_init_flakey` can drop writes. The pinned
+`_scratch_mkfs_sized` has no branch for `fuse` or `tidefs`. These columns do
 not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **28 rows to observation models** and leaves **1,862 unmapped**.
+The TSV maps **30 rows to observation models** and leaves **1,860 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -117,6 +118,30 @@ though the reported 4 KiB allocation unit met the row's congruency gate.
 The refusal companion checked exact unchanged bytes and EOF around each
 call and after clean reopen. Neither result is a full scratch-harness
 pass or evidence of crash recovery. Native K7 remains unqualified.
+
+## Directory replay and held rename targets: generic/034 and generic/035
+
+`DirRecovery.v` models replay of additions to one previously persisted
+directory. Applying a log twice does not accumulate a duplicate binding.
+After the sync receipt, the prior and newly synced names must both survive;
+after removing both names, the directory is empty and removable. The
+model does not describe the on-disk log or classify arbitrary crash cuts.
+
+A companion on strict and writeback FUSE at `63bf9a7` first checked the
+persisted `foo` with a fresh owner. After creating `bar`, it waited for
+directory and file `fsync`, then killed that owner before closing either
+handle. A fresh owner recovered both exact identities and byte strings.
+`rmdir` refused while either name remained and succeeded once both were
+unlinked. This is owner-loss evidence, not the pinned device-mapper
+write-drop test, a power cut, or native K7 conformance.
+
+For `035`, `Rename.v` checks that the target of an overwrite has no links
+in the fixture while the destination now names the source inode. The
+unmodified pinned test passed on strict FUSE at `63bf9a7`. On strict and
+writeback FUSE a companion also checked the new destination inode and the
+original identity on each held descriptor (regular file and empty
+directory), plus distinct old and new regular-file contents. This does
+not cover additional hard links or concurrent namespace changes.
 
 ## Extended attributes: generic/020 and generic/486
 

@@ -1346,7 +1346,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-28 current model mappings cover selected observations; the remaining rows
+30 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
@@ -1370,6 +1370,14 @@ intermediate step and clean reopen. Both refused the `031` collapses
 with `EOPNOTSUPP`, leaving exact bytes and EOF unchanged. The inventory
 now marks direct collapse and insert prerequisites as FUSE gaps. Full
 scratch-harness and native K7 conformance stay open.
+
+The [directory replay and held rename models](../proofs/xfstests/README.md#directory-replay-and-held-rename-targets-generic034-and-generic035)
+add `generic/034` and `035`. Strict and writeback FUSE at `63bf9a7`
+recovered exact names and contents after killing the owner following
+acknowledged directory and file fsync, then removed the emptied directory.
+The pinned `035` also passed on strict FUSE, with a stronger held-inode
+and exact byte companion on both profiles. The pinned device-mapper
+write-drop and native K7 tests remain open.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted

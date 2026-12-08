@@ -41,6 +41,8 @@ MODELS = {
     "generic/030": "MmapTruncate.v",
     "generic/031": "ByteRanges.v",
     "generic/033": "ByteRanges.v",
+    "generic/034": "DirRecovery.v",
+    "generic/035": "Rename.v",
     "generic/486": "Xattr.v",
 }
 
@@ -93,6 +95,8 @@ def prerequisite_gaps(text, fstype):
             probe = rf"""^_require_xfs_io_command[ \t]+(?:{command}|"{command}"|'{command}')[ \t]*$"""
             if re.search(probe, text, re.M):
                 gaps.append(gap)
+        if re.search(r"^_init_flakey[ \t]*$", text, re.M):
+            gaps.append("dm-flakey-scratch")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):
         gaps.append("sized-scratch")
     return ",".join(gaps) or "-"
