@@ -330,12 +330,32 @@ succeeded. Do not add a queue family index or an early return for this workload
 on that evidence. The rotating handoff still needs strict root protection;
 session three owns reducing its cost when there is actual work.
 
-**Taken — session eight, read-side source-tree profile.** Sample owner CPU
-and backing I/O separately for names, lstat and exact file reads on both
-passes after a fresh mount of the 32,768-file slice. Separate directory
-enumeration from per-inode attributes, open/close, and receipt-backed reads
-before selecting changes. Leave the existing directory cursor policy in place
-unless measurements identify a different cause than the rejected cursor trial.
+**Read-side profile on the 32,768-file source-tree slice.** The installed
+`79fc1a5` default build took 208.20 s through all file and directory fsyncs
+before its owner was killed. Fresh mount took 35.68 s. Both passes and the
+pass after clean reopen checked the same 34,582 paths, eight symlink targets
+and 239,782,833 file bytes. Per-stage owner CPU sampling lost no samples.
+
+| After immediate owner cut | Names (s) | lstat (s) | File bytes (s) |
+| --- | ---: | ---: | ---: |
+| First pass | 8.07 | 6.36 | 28.06 |
+| Second pass | 7.67 | 6.15 | 27.60 |
+
+These are profiled verification stages, not a paired OpenZFS result. During
+names, the idle reclaim graph walk accounted for 44% and 43% of sampled
+owner user CPU, versus 8% and 7% for READDIRPLUS dispatch. During lstat,
+FUSE lookup dispatch accounted for 29% and 24%. During file reads, the raw
+record reader accounted for 21% and 22% versus 3% and 4% for open dispatch.
+These inclusive samples overlap; do not sum them or treat them as elapsed
+wait. Do not retry the full archive on this evidence.
+
+**Taken — session eight, raw split-read payload ownership.** The ordinary raw
+reader reads an exact tail including payload, footer and trailer, then copies
+the payload into a second allocation. Check whether returning that same
+verified tail allocation with the framing removed improves the mounted read
+path. Preserve the small-window path, exact location checks, format handling,
+receipt observations and error precedence. This does not change retained
+chunk policy, I/O scheduling, raw append/replay, or byte layout.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
