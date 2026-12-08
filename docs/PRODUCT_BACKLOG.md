@@ -723,6 +723,11 @@ this guest run observes the synchronous drain order, not a deliberately
 injected post-stop completion. Host handback, virtiofs and exact release
 acceptance remain open.
 
+**Taken — release integration agent:** use the canonical guest block
+reset fixture to return the committed volume to a read-only Linux ublk
+consumer after disconnect. Keep the verification VM isolated and pin the
+root before reading; this does not cover virtiofs or clustered ownership.
+
 ### M3: exact-package native handoff gate
 
 **Taken — release integration agent:** make the same-member FUSE/native VFS
