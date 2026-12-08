@@ -295,8 +295,24 @@ immediate owner kill and again after clean export and reopen. The timing
 probe does not change the default product. Reducing checks or wait time
 for the next close would not fix serial extraction: one tar process cannot
 submit its next close while the current close waits. Keep the existing
-failure boundary. Attribute the remaining callback time separately rather than assuming this
-batch accounts for the entire gap.
+failure boundary.
+
+**Callback costs change with archive size.** A second QA-only measurement
+on the installed default FUSE path started from `5a7ce387`. It timed request
+dispatch without changing the filesystem. On a 4,096-file slice, FLUSH took
+9.77 of the 15.68 s extract and WRITE took 1.83 s. On the 32,768-file slice,
+dispatch occupied 144.99 of the 165.15 s extract. FLUSH took 58.12 s across
+32,770 callbacks (1.64 ms median). WRITE took 68.48 s across 71,234 callbacks
+(0.125 ms median); 15 calls each above 100 ms accounted for 58.58 s. A single
+UNLINK took 9.21 s during extraction; one FSYNCDIR took 8.95 s during the
+9.60 s directory sync phase. These costs do not overlap within dispatch.
+
+Both slices matched the full slice oracle twice after immediate owner kill
+and again after clean export and reopen. These QA timings are not a build
+comparison. Split the long foreground calls at root preparation, Pool
+publication and reclaim before changing the durability boundary. A faster
+ordinary write will not remove the slow tail, and eliminating it would not
+remove per-close placement barriers. Retain the 600-second full-unpack gate.
 
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
@@ -450,7 +466,7 @@ record reader accounted for 21% and 22% versus 3% and 4% for open dispatch.
 These inclusive samples overlap; do not sum them or treat them as elapsed
 wait. Do not retry the full archive on this evidence.
 
-**Taken — session eight, loaded filesystem remount.** On a QA-only build
+**Loaded filesystem remount (session eight).** On a QA-only build
 from `b7b18acc`, the 32,768-file slice reopened in 34.40 s after immediate
 owner kill and 35.15 s after clean export. The same names, modes, file
 bytes, and symlink targets passed on both fresh-mount passes and on the
@@ -506,6 +522,13 @@ loaded reopen time, not an extraction improvement, a full archive pass,
 or a power-loss comparison. A QA build briefly overlapped the second
 candidate’s warm byte pass and export, but stopped before its measured
 clean reopen; use neither that read nor that export as a timing result.
+
+The exact signed `master` commit `ef5f396f` passed all five focused Pool
+checks and the mounted 32,768-file cut check. Extract through real file and
+directory fsyncs took 209.58 s; owner-cut and clean reopen took
+30.31 and 34.75 s. All three readback passes matched all
+34,582 paths, including eight symlink targets and 239,782,833 file bytes.
+This verifies the shipped commit on the slice, not the full archive.
 
 **Not shipped — reading raw split tails into the final buffer.** A Linux
 `preadv` candidate (`7bb7202`) removed one heap allocation and one payload
