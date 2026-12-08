@@ -26579,7 +26579,7 @@ mod tests {
         member.sync_data().unwrap();
         drop(pool);
 
-        let mut pool = Pool::open(config, properties, &options).unwrap();
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         assert!(matches!(
             pool.devices[0].get(key),
             Err(StoreError::ChecksumMismatch { .. })
@@ -26592,10 +26592,12 @@ mod tests {
         pool.fail_placement_receipt_verification_once = true;
         let retry = b"checkpoint D";
         assert!(pool.put_with_receipt(IoClass::Data, key, retry).is_err());
-        assert_eq!(
-            pool.devices[0].get(key).unwrap().as_deref(),
-            Some(&successor[..])
-        );
+        // The batched prepare leaves exact unselected bytes in the append
+        // tail and fences further mutation. Reopen must still select B.
+        assert_eq!(pool.devices[0].get(key).unwrap().as_deref(), Some(&retry[..]));
+        assert!(pool.put_with_receipt(IoClass::Data, key, retry).is_err());
+        drop(pool);
+        let mut pool = Pool::open(config, properties, &options).unwrap();
         assert_eq!(
             pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
             Some((successor.to_vec(), receipt))
