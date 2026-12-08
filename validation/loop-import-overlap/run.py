@@ -167,6 +167,24 @@ def test(row):
             after = digest(merged)
             assert after == before, (phase, before, after)
             print(f'{phase}: unchanged SHA-256 {after}', flush=True)
+        for command, paths, flags in (
+            ('export', (first, second), ('--force',)),
+            ('destroy', (second, first), ('--force', '--json')),
+            ('destroy', (first, second), ('--force', '--zero-superblock', '--json')),
+        ):
+            proc = sp.run([cli, 'pool', command, pool, *flags, '--devices', *paths],
+                          env=env, text=True, capture_output=True, timeout=30)
+            if command == 'destroy':
+                report = json.loads(proc.stdout)
+                assert report['ok'] is False, report
+                message = report['error']
+            else:
+                message = proc.stderr
+            assert proc.returncode == 1 and 'overlapping Pool member media ranges' in message, proc
+            assert all(p in message for p in paths), proc
+            assert not claim.exists(), claim
+            assert digest(merged) == before
+            print(f'OFFLINE-REFUSED-UNCHANGED {command} {flags}', flush=True)
         detach(second)
         detach(first)
 
@@ -186,6 +204,20 @@ def test(row):
             export()
             assert not claim.exists(), claim
         print('ADJACENT-EXACT', flush=True)
+        ctl('pool', 'export', pool, '--force', '--devices', second, first)
+        assert not claim.exists(), claim
+        before_destroy = digest(merged)
+        result = ctl('pool', 'destroy', pool, '--force', '--zero-superblock', '--json',
+                     '--devices', first, second)
+        report = json.loads(result.stdout)
+        assert report['ok'] is True and report['redundant_label_areas_zeroed'] is True
+        assert report['media_privacy_claimed'] is False and not claim.exists()
+        assert digest(merged) != before_destroy
+        with merged.open('rb') as f:
+            for offset in (0, MEMBER - LABEL, MEMBER, 2 * MEMBER - LABEL):
+                f.seek(offset)
+                assert f.read(LABEL) == bytes(LABEL)
+        print('OFFLINE-ADJACENT-EXACT', flush=True)
     finally:
         if owner is not None and owner.poll() is None:
             try:

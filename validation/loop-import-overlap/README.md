@@ -1,4 +1,4 @@
-# Refuse overlapping Pool members on Linux import
+# Refuse overlapping Pool members on Linux
 
 Run on a disposable Linux host with FUSE, `losetup`, and Python 3 as root.
 Use the installed default `tidefsctl` and a private empty scratch directory:
@@ -16,7 +16,11 @@ labels. Ordinary writable mount, then read-only mount with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original
 members must mount, return the exact acknowledged bytes, and export. A second
-read-only mount checks the same bytes and member identities.
+read-only mount checks the same bytes and member identities. Offline forced
+export and both destroy variants must refuse the overlap and leave the image
+unchanged. Forced export must accept the adjacent pair. Destroy with
+`--zero-superblock` must then zero both label copies on each adjacent member.
+The fixture destroys only the adjacent copies it created.
 
 The test uses disposable file-backed loops with independently checked kernel
 geometry. It does not simulate physical power loss or stacked block devices.
