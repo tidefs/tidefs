@@ -60,7 +60,9 @@ cookies; a fresh open sees the new name. Both opens require quorum on every
 page, including after a voter restart. Add
 `--reply-cut retry` to withhold the encrypted rename reply, then use `fsync`
 on a retained descriptor to retry the exact pending request. It must not
-append or republish the already committed rename. `--reply-cut abandon`
+append or republish the already committed rename. For rename, this sync
+uses the retained directory descriptor and must fail if only one voter
+remains. `--reply-cut abandon`
 unmounts without resolving it; the replacement holder must still be refused.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
@@ -94,7 +96,8 @@ The default kills the leader VM after `rename` and `fsync` succeed. Add
 Add `--reply-cut` to withhold
 the authenticated reply and kill that voter
 before FUSE sees it. The original consumer must see `EIO` and recover with
-`fsync` on its open descriptor through the surviving pair. Both runs verify
+`fsync` through the surviving pair: on the directory for rename, or the open
+file for overwrite and resize. Both runs verify
 readback after restarting all voters on their original disks, committed grant
 return, and replacement writer readback. The offline check uses copies of
 the disks to verify each member/journal pair contains exactly one committed

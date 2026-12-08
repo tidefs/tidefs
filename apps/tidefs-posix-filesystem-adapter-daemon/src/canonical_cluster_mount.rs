@@ -395,12 +395,21 @@ impl Filesystem for Adapter<'_, '_> {
         if self.handles.get(&fh).map(|p| p.0) != Some(node) {
             return reply.error(libc::EBADF);
         }
-        match self.runtime.block_on(self.queue.sync()) {
-            Ok(()) => reply.ok(),
-            Err(_) => reply.error(libc::EIO),
+        self.sync_queue(reply);
+    }
+    fn fsyncdir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
+        if node != ROOT || !self.directories.contains_key(&fh) {
+            return reply.error(libc::EBADF);
         }
+        self.sync_queue(reply);
     }
     fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
+        self.sync_queue(reply);
+    }
+}
+
+impl Adapter<'_, '_> {
+    fn sync_queue(&mut self, reply: ReplyEmpty) {
         match self.runtime.block_on(self.queue.sync()) {
             Ok(()) => reply.ok(),
             Err(_) => reply.error(libc::EIO),

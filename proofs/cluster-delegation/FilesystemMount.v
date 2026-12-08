@@ -27,3 +27,23 @@ Proof. destruct s, majority; simpl; try discriminate. intros [= <-]. auto. Qed.
 Theorem minority_never_serves_directory {A} s (capture : list A) :
   directory_rows s false capture = None.
 Proof. now destruct s. Qed.
+
+(* File and directory sync share the exact retry and final barrier. A
+   directory capture is only a handle check here, never a durability token. *)
+Definition directory_sync live s exact retry_majority barrier_majority :=
+  live && may_observe (resolve s exact retry_majority) && barrier_majority.
+
+Theorem directory_sync_requires_live_handle_and_fresh_barrier live s exact retry majority :
+  directory_sync live s exact retry majority = true -> live = true /\ majority = true.
+Proof.
+  unfold directory_sync. intro H. apply andb_true_iff in H as [H M].
+  apply andb_true_iff in H as [L _]. now split.
+Qed.
+
+Theorem pending_directory_sync_requires_exact_quorum live exact retry majority :
+  directory_sync live Pending exact retry majority = true -> exact = true /\ retry = true.
+Proof.
+  unfold directory_sync; cbn. destruct (exact && retry) eqn:E.
+  - intro H. now apply andb_true_iff in E.
+  - rewrite andb_false_r. discriminate.
+Qed.

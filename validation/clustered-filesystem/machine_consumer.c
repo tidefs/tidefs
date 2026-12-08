@@ -80,6 +80,9 @@ int main(int argc, char **argv)
     int fd = open(SOURCE, operation != RENAME ? O_RDWR : O_RDONLY);
     if (fd < 0 || content(fd, RENAME))
         return 5;
+    int syncfd = operation == RENAME ? open("/mnt", O_RDONLY | O_DIRECTORY) : fd;
+    if (syncfd < 0)
+        return 5;
     marker("FS-READY-WRITE");
     if (require_command("MUTATE\n"))
         return 6;
@@ -95,11 +98,11 @@ int main(int argc, char **argv)
             return 9;
         marker("FS-EDIT-REPLY-LOST");
     } else {
-        if (result != (operation == OVERWRITE ? (ssize_t)sizeof(patch) - 1 : 0) || fsync(fd))
+        if (result != (operation == OVERWRITE ? (ssize_t)sizeof(patch) - 1 : 0) || fsync(syncfd))
             return 6;
         marker("FS-ACKED-EDIT");
     }
-    if (require_command("CHECK\n") || fsync(fd))
+    if (require_command("CHECK\n") || fsync(syncfd))
         return 7;
     if (lost && operation == RESIZE) {
         errno = 0;
@@ -109,7 +112,7 @@ int main(int argc, char **argv)
     if (after_edit(fd, operation))
         return 7;
     marker("FS-SURVIVING-QUORUM-EXACT");
-    if (require_command("CHECK\n") || after_edit(fd, operation) || fsync(fd) || close(fd))
+    if (require_command("CHECK\n") || after_edit(fd, operation) || fsync(syncfd) || (syncfd != fd && close(syncfd)) || close(fd))
         return 8;
     marker("FS-COLD-QUORUM-EXACT");
     return 0;

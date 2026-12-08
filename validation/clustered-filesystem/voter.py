@@ -217,6 +217,7 @@ def main():
 
     mounted = []
     stack = ExitStack()
+    directory = ExitStack()
     try:
         if args.reply_cut:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped))
@@ -227,10 +228,10 @@ def main():
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
         captured = None
-        if not args.reply_cut and not (args.overwrite or args.resize):
+        if not (args.overwrite or args.resize):
             require(os.listdir(mount) == ['source'], 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
-            stack.callback(os.close, captured)
+            directory.callback(os.close, captured)
             require(os.listdir(captured) == ['source'], 'wrong initial open capture')
         expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
         writable = args.overwrite or args.resize
@@ -300,6 +301,7 @@ def main():
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 if args.reply_cut == 'abandon':
                     opened.close()
+                    directory.close()
                     sp.run(['umount', mount], timeout=10, check=True)
                     require(client.wait(timeout=15) != 0 and 'operation would block' in log.read_text(),
                             f'unresolved mount returned its grant: {log.read_text()}')
@@ -316,7 +318,10 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
-                os.fsync(opened.fileno())
+                os.fsync(captured if captured is not None else opened.fileno())
+                if captured is not None:
+                    require(os.pread(opened.fileno(), len(expected), 0) == expected,
+                            'directory fsync left the rename request pending')
                 require(all(boundary(i)['committed']['index'] == previous + 1
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                         'exact retry appended or republished the mutation')
@@ -326,10 +331,12 @@ def main():
                               'append used the stale kernel EOF after resize recovery')
                     require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
                             'refused post-recovery append changed file bytes')
-                print(f'lost reply {exchanges}: exact retry did not republish; recovered size changes require remount', flush=True)
+                via = 'directory fsync' if captured is not None else 'file fsync'
+                print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
             else:
                 mutate()
             if captured is not None:
+                os.fsync(captured)
                 require(os.listdir(mount) == ['destination'], 'fresh directory missed rename')
                 require(os.listdir(captured) == ['source'], 'open directory changed its capture')
             if not writable:
@@ -355,6 +362,7 @@ def main():
             if args.resize:
                 fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), 0), 'minority admitted truncate')
             if captured is not None:
+                fail_with(errno.EIO, lambda: os.fsync(captured), 'minority acknowledged directory fsync')
                 fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
                 fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
         # Preserve the mounted client across a full process restart; do not
@@ -366,9 +374,10 @@ def main():
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
         if captured is not None:
+            os.fsync(captured)
             require(os.listdir(captured) == ['source'] and os.listdir(mount) == ['destination'],
                     'directory capture and fresh listing did not resume after cold restart')
-            stack.pop_all().close()
+            directory.close()
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
@@ -379,6 +388,7 @@ def main():
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
         print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
+        directory.close()
         for mount, client, _ in reversed(mounted):
             if mount.is_mount():
                 sp.run(['umount', '-l', mount], timeout=5, check=False)
