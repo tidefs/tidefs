@@ -2846,6 +2846,11 @@ direct read with EIO and an unchanged buffer in minority. These two smoke
 runs used one sink at a time; they do not qualify contention, installed
 packages, physical RNICs, or performance. The prototype remains unmerged.
 
+**Taken — Pool cache delivery, ordered reader RAM contention:** exercise
+one slot across independent direct Linux readers, an elected voter cut,
+and exact committed return. Extend the experimental runner only; no
+changes to source pairing, provider retry, or filesystem authority.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
