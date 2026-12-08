@@ -413,11 +413,13 @@ append writer held member sync. Both cases waited on `9f59c4dfd`. The old
 prefix and the appended bytes matched after reopen. Raw append allocation and
 replay are unchanged.
 
-**Taken — bounded mounted ublk payload preparation (snajpagent):** pack
-and hash one small dirty block leaf outside the shared FUSE/ublk owner.
-Hold that preparation while an unrelated FUSE file syncs. Keep dirty-map
-admission, authenticated radix lookup, receipt placement, FLUSH/FUA and
-the selecting Pool publisher unchanged. No standalone or clustered change.
+**Bounded mounted ublk payload preparation:** one dirty volume leaf can
+pack and hash up to 64 KiB outside the shared owner. In the [Linux 7.0 mixed-carrier test](../validation/mounted-volume-preparation/README.md),
+FUSE `fsync` completed while the ublk hash was held; on `b95c4b0da` it
+waited. The block `fsync` did not return early, and both carriers reopened
+with exact bytes. Live capacity, predecessor validation and publication
+stay under the owner. Larger requests and standalone or clustered exports
+keep the guarded path.
 
 ### Local filesystem: repeat the source-tree gate
 
