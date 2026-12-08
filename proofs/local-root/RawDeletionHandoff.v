@@ -43,3 +43,40 @@ Theorem acknowledged_cleanup_removes_exact_pair events :
   prefix events -> length events = length protocol ->
   ~ payload_present events /\ ~ receipt_present events /\ ~ handoff_present events.
 Proof. unfold protocol, payload_present, receipt_present, handoff_present; cbn; lia. Qed.
+
+(* A live Pool observation classifies the exact payload and receipt under
+   the same mutable owner that stages the handoff. Unknown, rejected, and
+   absent rows receive no deletion authority here. This model does not
+   verify Rust decoding or the carrier's persisted barriers. *)
+Section SelectedRows.
+  Context {K B : Type}.
+  Variable exact_current : K -> option B.
+  Variable permits : B -> bool.
+  Definition admitted (key : K) : bool :=
+    match exact_current key with
+    | Some birth => permits birth
+    | None => false
+    end.
+
+  Theorem handoff_requires_exact_admitted_birth keys key :
+    In key (filter admitted keys) ->
+    exists birth, exact_current key = Some birth /\ permits birth = true.
+  Proof.
+    rewrite filter_In. intros [_ H]. unfold admitted in H.
+    destruct (exact_current key) as [birth|]; [now exists birth | discriminate].
+  Qed.
+End SelectedRows.
+
+(* A persisted queue may lag the strictly sealed handoff. Completing the
+   exact row needs no second pool-wide barrier: a queue that has already
+   forgotten the row can only follow the complete, durable raw prefix. *)
+Definition queue_still_owns (events : list event) (queued : bool) :=
+  queued = true \/ (prefix events /\ length events = length protocol).
+
+Theorem unqueued_raw_row_has_no_remaining_effects events :
+  queue_still_owns events false ->
+  ~ payload_present events /\ ~ receipt_present events /\ ~ handoff_present events.
+Proof.
+  intros [H|[H done]]; [discriminate |].
+  now apply acknowledged_cleanup_removes_exact_pair.
+Qed.

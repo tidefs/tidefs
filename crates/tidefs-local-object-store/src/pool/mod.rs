@@ -10331,11 +10331,16 @@ impl Pool {
     }
 
     /// Hand off a bounded set of unheld immutable Data objects on one direct
-    /// raw member. The caller must protect every selectable root and exclude
-    /// anything with independent cleanup (such as a dedup redirect).
-    /// `false` leaves media and logical authority unchanged for serial fallback.
+    /// raw member. The caller must protect every selectable root; it filters
+    /// independent cleanup (such as dedup redirects) against the exact
+    /// verified bytes used here to prepare the handoff. Only returned keys
+    /// are durable completions. All others may take the serial path.
     /// Once the raw append starts, any error requires reopen, not fallback.
-    pub fn try_delete_unreachable_raw_batch(&mut self, keys: &[ObjectKey]) -> Result<bool> {
+    pub fn try_delete_unreachable_raw_batch(
+        &mut self,
+        keys: &[ObjectKey],
+        mut permits_payload: impl FnMut(&[u8]) -> bool,
+    ) -> Result<Vec<ObjectKey>> {
         const MAX_DELETIONS: usize = 64;
         if !(2..=MAX_DELETIONS).contains(&keys.len())
             || !self.has_single_raw_checkpoint_inventory()
@@ -10344,31 +10349,37 @@ impl Pool {
             || self.device_label_indices.as_slice() != [0]
             || self.missing_member_rebuild_active
         {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         self.ensure_writable("batch singleton raw deletions")?;
         self.validate_receipt_generation_high_water()?;
         let mut planned = Vec::with_capacity(keys.len());
+        let mut admitted = Vec::with_capacity(keys.len());
         let mut retire = Vec::with_capacity(3 * keys.len());
         let mut unique = BTreeSet::new();
+        let mut nominated = BTreeSet::new();
         let mut bound = 0u64;
         for &key in keys {
-            if key == Self::canonical_root_key()
+            if !nominated.insert(key)
+                || key == Self::canonical_root_key()
                 || crate::is_pool_placement_scan_internal_key(key)
                 || crate::store::is_pool_pending_deletion_key(key)
                 || self.pending_deletions.values().any(|p| p.receipt.object_key == key)
             {
-                return Ok(false);
+                return Ok(Vec::new());
             }
-            let Some((_, receipt)) = self.get_with_current_receipt(IoClass::Data, key)? else {
-                return Ok(false);
+            let Ok(Some((payload, receipt))) = self.get_with_current_receipt(IoClass::Data, key) else {
+                continue;
             };
+            if !permits_payload(&payload) {
+                continue;
+            }
             if receipt.epoch != self.placement_epoch
                 || receipt.policy != self.properties.redundancy_policy
                 || receipt.targets.len() != 1
                 || self.resolve_receipt_target(&receipt.targets[0]) != Some(0)
             {
-                return Ok(false);
+                return Ok(Vec::new());
             }
             let mut pending = PoolPendingDeletion {
                 pool_guid: self.pool_guid,
@@ -10383,7 +10394,7 @@ impl Pool {
             if ![key, receipt, handoff].into_iter().all(|k| unique.insert(k))
                 || self.devices[0].store().contains_key(handoff)
             {
-                return Ok(false);
+                return Ok(Vec::new());
             }
             let prepared = pending.encode()?;
             pending.phase = PendingDeletionPhase::Committed;
@@ -10394,11 +10405,15 @@ impl Pool {
             bound += 3 * LocalObjectStore::checked_record_total_len_u64(0);
             retire.extend([key, receipt, handoff]);
             planned.push((handoff, prepared, committed));
+            admitted.push(key);
+        }
+        if admitted.len() < 2 {
+            return Ok(Vec::new());
         }
 
         let store = self.devices[0].store_mut();
         if !store.can_share_raw_checkpoint_prefix(bound) {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let result = (|| {
             // Every Prepared row precedes the first Committed row. Every
@@ -10406,7 +10421,7 @@ impl Pool {
             // therefore replay even a proper persisted prefix of any phase.
             for committed_phase in [false, true] {
                 let first = store.raw_member_next_record().expect("direct raw batch");
-                let end = first.checked_add(keys.len() as u64).ok_or(StoreError::NoSpace)?;
+                let end = first.checked_add(admitted.len() as u64).ok_or(StoreError::NoSpace)?;
                 store.begin_prepublication_append_batch();
                 for (key, prepared, committed) in &planned {
                     store.put_prepublication_pool_internal(
@@ -10444,7 +10459,7 @@ impl Pool {
             self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
             self.canonical_root_selection_uncertain = true;
         }
-        result.map(|()| true)
+        result.map(|()| admitted)
     }
 
     fn delete_with_retirement(
@@ -27199,10 +27214,11 @@ mod tests {
         let first_handoff = pool_pending_deletion_object_key(IoClass::Data, first, first_receipt.generation);
         let second_handoff = pool_pending_deletion_object_key(IoClass::Data, second, second_receipt.generation);
         let frontier = pool.raw_primary_store().raw_member_next_record();
-        assert!(!pool.try_delete_unreachable_raw_batch(&[first, first]).unwrap());
-        assert!(!pool.try_delete_unreachable_raw_batch(&[first, Pool::canonical_root_key()]).unwrap());
+        assert!(pool.try_delete_unreachable_raw_batch(&[first, first], |_| true).unwrap().is_empty());
+        assert!(pool.try_delete_unreachable_raw_batch(&[first, Pool::canonical_root_key()], |_| true).unwrap().is_empty());
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier);
-        assert!(pool.try_delete_unreachable_raw_batch(&[first, second]).unwrap());
+        let absent = ObjectKey::from_name(b"already absent");
+        assert_eq!(pool.try_delete_unreachable_raw_batch(&[first, second, guard, absent], |bytes| bytes != b"guard").unwrap(), vec![first, second]);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier.map(|next| next + 10));
         let a = pool.raw_primary_store().version_locations_of(first_handoff);
         let b = pool.raw_primary_store().version_locations_of(second_handoff);

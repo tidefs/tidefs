@@ -7365,6 +7365,31 @@ impl PoolDatasetOwner {
         }
         let mut entries_drained = 0;
 
+        let mut batched = BTreeSet::new();
+        if rotate && checkpoint_retirement_enabled(self.store.pool()) {
+            let candidates: Vec<_> = batch
+                .iter()
+                .map(|(key, _)| ObjectKey::from_bytes(key.0))
+                .filter(|key| !protected_keys.contains(key))
+                .collect();
+            for keys in candidates.chunks(64) {
+                // The Pool reads and verifies the exact placement once. A
+                // redirect still needs the ordered filesystem handoff below.
+                match self
+                    .store
+                    .pool_mut()
+                    .try_delete_unreachable_raw_batch(keys, |bytes| !encoding::is_dedup_redirect(bytes))
+                {
+                    Ok(completed) => batched.extend(completed),
+                    Err(error) if self.store.pool().requires_receipt_authority_recovery() => {
+                        self.arm_mutation_reopen_fence();
+                        return Err(error.into());
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+
         enum StrictReclaimPreflight {
             Absent,
             Plain,
@@ -7380,7 +7405,7 @@ impl PoolDatasetOwner {
         let mut strict_preflight = BTreeMap::new();
         for (object_key, _) in &batch {
             let local_key = tidefs_local_object_store::ObjectKey::from_bytes(object_key.0);
-            if protected_keys.contains(&local_key) {
+            if batched.contains(&local_key) || protected_keys.contains(&local_key) {
                 continue;
             }
 
@@ -7427,29 +7452,13 @@ impl PoolDatasetOwner {
         }
 
         if !batch.is_empty() {
-            let mut completed_keys = BTreeSet::new();
+            let mut completed_keys: BTreeSet<_> = batched.iter()
+                .map(|key| ReclaimObjectKey(*key.as_bytes()))
+                .collect();
+            // Pool already sealed and verified all three retirement records
+            // for these exact rows. Only the serial handoff below can need
+            // the extra barrier before forgetting a queue obligation.
             let mut performed_logical_handoff = false;
-
-            let mut batched = BTreeSet::new();
-            if rotate && checkpoint_retirement_enabled(self.store.pool()) {
-                let plain: Vec<_> = strict_preflight
-                    .iter()
-                    .filter_map(|(&key, preflight)| {
-                        matches!(preflight, StrictReclaimPreflight::Plain).then_some(key)
-                    })
-                    .collect();
-                for keys in plain.chunks(64) {
-                    match self.store.pool_mut().try_delete_unreachable_raw_batch(keys) {
-                        Ok(true) => batched.extend(keys.iter().copied()),
-                        Ok(false) => {}
-                        Err(error) if self.store.pool().requires_receipt_authority_recovery() => {
-                            self.arm_mutation_reopen_fence();
-                            return Err(error.into());
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
 
             for (object_key, _) in &batch {
                 let local_key = tidefs_local_object_store::ObjectKey::from_bytes(object_key.0);
@@ -7461,9 +7470,7 @@ impl PoolDatasetOwner {
                     continue;
                 }
 
-                if !batched.contains(&local_key)
-                    && !matches!(self.store.pool_mut().delete_unreachable_data(local_key), Ok(true))
-                {
+                if !matches!(self.store.pool_mut().delete_unreachable_data(local_key), Ok(true)) {
                     continue;
                 }
                 completed_keys.insert(*object_key);
