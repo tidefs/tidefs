@@ -4818,6 +4818,19 @@ Neither the writable window nor relocation may consume that range, and it
 is not data credit. Session five retains the projected commit cost and
 mounted retry. This is not a pass of `generic/077` or the performance gate.
 
+At the committed first prefix, a stale reclaim cursor selected only 17 of
+66 eligible entries. Considering all 66 removed another 355,567 framed
+bytes from the projection but still did not fund a write. The successful
+prefix commit used 1,187,626 content bytes, exactly its claim, plus 469,102
+bytes for metadata and barriers. The filesystem transaction batch used
+453,257 of those extra bytes. The next write needed a fresh 133,002-byte
+claim under the selected prefix, not its old 131,873-byte growth delta.
+`FilesystemPublicationCredit.v` checks the fresh-quote and protected-claim
+rules; it does not supply the encoder's bound or prove allocator progress.
+The session-five retry must take a verified geometry result, reprice under
+its selected root and preserve capacity for commit. Retest against the
+existing-member workspace candidate when its source is available.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
