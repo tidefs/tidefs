@@ -63,11 +63,12 @@ fn range_header(offset: u64, len: usize) -> io::Result<[u8; HEADER]> {
 #[derive(Clone, Debug)]
 pub struct Client {
     directory: PathBuf,
+    fence: std::sync::Arc<File>,
 }
 
 impl Client {
-    pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+    pub fn new(directory: PathBuf, fence: File) -> Self {
+        Self { directory, fence: std::sync::Arc::new(fence) }
     }
 
     fn start(&self, lane: Lane, file: &File, fence: Option<&File>, offset: u64, len: usize) -> io::Result<UnixStream> {
@@ -90,17 +91,27 @@ impl Client {
     }
 
     pub fn read_exact_at(&self, file: &File, out: &mut [u8], offset: u64) -> io::Result<()> {
-        let mut stream = self.start(Lane::Read, file, None, offset, out.len())?;
-        status(&mut stream)?;
-        stream.read_exact(out)
+        for (index, chunk) in out.chunks_mut(MAX_BYTES).enumerate() {
+            let start = offset.checked_add((index * MAX_BYTES) as u64)
+                .ok_or_else(|| invalid("positioned read offset overflow"))?;
+            let mut stream = self.start(Lane::Read, file, None, start, chunk.len())?;
+            status(&mut stream)?;
+            stream.read_exact(chunk)?;
+        }
+        Ok(())
     }
 
     /// `fence` is an open description with a Pool import lock held, not a
     /// pathname. SCM_RIGHTS retains the lock beyond the submitting PID.
-    pub fn write_all_at(&self, file: &File, fence: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
-        let mut stream = self.start(Lane::Write, file, Some(fence), offset, bytes.len())?;
-        stream.write_all(bytes)?;
-        status(&mut stream)
+    pub fn write_all_at(&self, file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
+        for (index, chunk) in bytes.chunks(MAX_BYTES).enumerate() {
+            let start = offset.checked_add((index * MAX_BYTES) as u64)
+                .ok_or_else(|| invalid("positioned write offset overflow"))?;
+            let mut stream = self.start(Lane::Write, file, Some(&self.fence), start, chunk.len())?;
+            stream.write_all(chunk)?;
+            status(&mut stream)?;
+        }
+        Ok(())
     }
 }
 

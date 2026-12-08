@@ -327,6 +327,7 @@ pub struct PoolImportOwner {
     device_paths: Vec<PathBuf>,
     lock_dir: PathBuf,
     read_only: bool,
+    import_record: File,
 }
 
 impl PoolImportOwner {
@@ -334,6 +335,12 @@ impl PoolImportOwner {
     #[must_use]
     pub fn imported(&self) -> &ImportedPool {
         &self.imported
+    }
+
+    /// Return the exact admitted import description for a joined delegated
+    /// member operation. Do not unlock or reopen the record by name.
+    pub fn clone_import_record(&self) -> std::io::Result<File> {
+        self.import_record.try_clone()
     }
 
     /// Export through the current device paths of the mounted Pool runtime.
@@ -584,7 +591,7 @@ fn pool_import_owned_inner(
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
-    let stats = admission.admit_owned(read_only, claim, filesystem_mount)?;
+    let (stats, import_record) = admission.admit_owned(read_only, claim, filesystem_mount)?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
@@ -594,6 +601,7 @@ fn pool_import_owned_inner(
         device_paths: device_paths.to_vec(),
         lock_dir: lock_dir.to_path_buf(),
         read_only,
+        import_record,
     })
 }
 
@@ -688,11 +696,11 @@ fn acquire_import_lock(
     lock_path: &Path,
     pool_uuid: [u8; 16],
     claim: ImportClaim,
-) -> Result<(), ImportError> {
+) -> Result<File, ImportError> {
     let directory = lock_path.parent().expect("import lock path has a parent");
     let _admission = lock_import_directory(directory)?;
     let previous = read_import_record(lock_path)?;
-    match (claim, previous) {
+    match (claim, previous.as_ref()) {
         (ImportClaim::Ordinary | ImportClaim::NewCarrier, None)
         | (
             ImportClaim::Ordinary,
@@ -709,7 +717,7 @@ fn acquire_import_lock(
                 stale: true,
                 carrier: true,
             }),
-        ) if expected == pid => {}
+        ) if expected == *pid => {}
         (
             _,
             Some(ImportRecord {
@@ -729,6 +737,20 @@ fn acquire_import_lock(
         }
         _ => return Err(ImportError::AlreadyImported { pool_uuid }),
     }
+    // Before replacing a dead PID record, exclude an outstanding delegated
+    // write that still holds its open description. The directory lock fixes
+    // which inode is being checked until the record replacement is published.
+    if previous.is_some() {
+        let predecessor = File::open(lock_path)
+            .map_err(|error| import_lock_error(lock_path, "open preceding import record", error))?;
+        match flock(&predecessor, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {},
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                return Err(ImportError::AlreadyImported { pool_uuid });
+            }
+            Err(error) => return Err(import_lock_error(lock_path, "check preceding import fence", error)),
+        }
+    }
     // Never unlink the predecessor first. If recovery dies before rename,
     // other importers still see the old record barring non-carrier takeover.
     let mut record = tempfile::NamedTempFile::new_in(directory)
@@ -739,10 +761,11 @@ fn acquire_import_lock(
     };
     writeln!(record, "{prefix}{}", std::process::id())
         .map_err(|error| import_lock_error(lock_path, "write import lock owner PID", error))?;
+    flock(record.as_file(), FlockOperation::NonBlockingLockExclusive)
+        .map_err(|error| import_lock_error(lock_path, "lock new import record", error))?;
     record
         .persist(lock_path)
-        .map_err(|error| import_lock_error(lock_path, "publish import lock", error.error))?;
-    Ok(())
+        .map_err(|error| import_lock_error(lock_path, "publish import lock", error.error))
 }
 
 fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), ImportError> {
@@ -762,7 +785,7 @@ fn with_offline_pool_authority(
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let pool_uuid = config.pool_uuid;
-    acquire_import_lock(
+    let _record = acquire_import_lock(
         &lock_dir.join(hex_uuid(&pool_uuid)),
         pool_uuid,
         ImportClaim::Ordinary,
@@ -2223,13 +2246,13 @@ impl PoolImport {
         read_only: bool,
         claim: ImportClaim,
         filesystem_mount: bool,
-    ) -> Result<PoolImportStats, ImportError> {
+    ) -> Result<(PoolImportStats, File), ImportError> {
         let start = Instant::now();
         self.read_only = read_only;
         self.stats.read_only = read_only;
 
         self.open_devices(read_only)?;
-        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
+        let record = acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
         if let Err(error) = self.verify_superblock_for_mode(filesystem_mount) {
             // No label writes have started. Only this ordinary mount claim
             // can be released here; carrier recovery has different custody.
@@ -2251,7 +2274,7 @@ impl PoolImport {
         }
         self.detect_in_progress_removal();
         self.stats.import_time_ms = start.elapsed().as_millis() as u64;
-        Ok(self.stats.clone())
+        Ok((self.stats.clone(), record))
     }
 
     /// Import the pool read/write.  This is the primary entry point.
@@ -2338,7 +2361,7 @@ impl PoolImport {
             &self.lock_path,
             self.pool_config.pool_uuid,
             ImportClaim::Ordinary,
-        )
+        ).map(drop)
     }
 
     // ------------------------------------------------------------------

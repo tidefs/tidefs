@@ -360,6 +360,8 @@ pub struct MountRuntimeOptions {
     pub active_worker_limit: Option<u8>,
     pub node_write_workers: Option<u8>,
     pub node_parity_workers: Option<u8>,
+    #[cfg(target_os = "linux")]
+    pub host_foreground_io: Option<tidefs_local_object_store::host_foreground_io::Client>,
     /// Optional per-object compression configuration.
     pub compression: Option<tidefs_local_object_store::CompressionConfig>,
     /// Enable the mounted dataset's dedup feature.
@@ -393,6 +395,8 @@ impl Default for MountRuntimeOptions {
             active_worker_limit: None,
             node_write_workers: None,
             node_parity_workers: None,
+            #[cfg(target_os = "linux")]
+            host_foreground_io: None,
             compression: None,
             enable_dedup: false,
             enable_reclaim: false,
@@ -1805,6 +1809,8 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         };
         let store_options_for_mode = |mode: EffectiveMountMode| StoreOptions {
             worker_budget: worker_budget.clone(),
+            #[cfg(target_os = "linux")]
+            host_foreground_io: config.runtime.host_foreground_io.clone(),
             background_scrub_interval_secs: mode.background_scrub_interval_secs,
             reclaim_enabled: !mode.read_only && config.runtime.enable_reclaim,
             fault_injection_config: if mode.read_only {
@@ -2430,6 +2436,20 @@ pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
 fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(owner) = &config.import_owner {
+        // This is a node policy, not a per-mount executor selector. A missing
+        // policy keeps old deployments unchanged during the opt-in rollout.
+        let directory = PathBuf::from("/run/tidefs/foreground-io");
+        if !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
+            && directory.try_exists().map_err(|error| error.to_string())?
+        {
+            let fence = owner.clone_import_record().map_err(|error| error.to_string())?;
+            config.runtime.host_foreground_io = Some(
+                tidefs_local_object_store::host_foreground_io::Client::new(directory, fence),
+            );
+        }
+    }
     let import_owner = config.import_owner.take();
     let _pid_guard = match PidFileGuard::from_environment() {
         Ok(guard) => guard,

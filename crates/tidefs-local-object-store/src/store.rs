@@ -677,10 +677,27 @@ pub(crate) struct RawCanonicalReceiptChoice {
     pub roster_prepared: bool,
 }
 
+#[cfg(target_os = "linux")]
+type HostIo = Option<crate::host_foreground_io::Client>;
+#[cfg(not(target_os = "linux"))]
+type HostIo = ();
+
+fn positioned_read_exact(
+    host_io: &HostIo, file: &File, out: &mut [u8], offset: u64,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(client) = host_io {
+        return client.read_exact_at(file, out, offset);
+    }
+    let _ = host_io;
+    file.read_exact_at(out, offset)
+}
+
 /// One borrowed raw member interval set. It cannot change index or placement,
 /// and holds the member file description through completion.
 pub(crate) struct RawReadLease {
     current_file: Arc<File>,
+    host_io: HostIo,
     path: PathBuf,
     data_end: u64,
     generation: Arc<AtomicU64>,
@@ -691,6 +708,7 @@ pub(crate) struct RawReadLease {
 /// A checked source for a raw member's current object locations. Capture it
 /// under the owner; every use still has to pin the captured raw generation.
 pub(crate) struct RawReadSource {
+    host_io: HostIo,
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     file: Arc<File>,
     path: PathBuf,
@@ -703,6 +721,7 @@ impl RawReadSource {
     pub(crate) fn pin(&self) -> Option<RawReadLease> {
         let mut lease = RawReadLease {
             current_file: Arc::clone(&self.file),
+            host_io: self.host_io.clone(),
             path: self.path.clone(),
             data_end: self.data_end,
             generation: Arc::clone(&self.generation),
@@ -758,6 +777,7 @@ impl RawReadLease {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
         let (payload, compression) = LocalObjectStore::read_bound_raw_record(
+            &self.host_io,
             &self.current_file,
             &self.path,
             self.data_end,
@@ -6996,8 +7016,7 @@ impl LocalObjectStore {
             .and_then(|records| u64::try_from(records.len()).ok())
             .and_then(|len| start.checked_add(len))
             == Some(self.current_offset);
-        self.current_file
-            .write_all_at(&self.prepublication_append_bytes, start)
+        self.write_positioned(&self.prepublication_append_bytes, start)
             .map_err(|source| {
                 io_error(
                     "write coalesced prepublication records and tail",
@@ -9230,6 +9249,7 @@ impl LocalObjectStore {
         Ok(Some(RawReadSource {
             index: Arc::clone(&self.index),
             file: Arc::new(current_file),
+            host_io: self.host_io(),
             path: self.root.clone(),
             data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
             generation: Arc::clone(&self.raw_read_generation),
@@ -11033,6 +11053,19 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    fn host_io(&self) -> HostIo {
+        #[cfg(target_os = "linux")]
+        { self.options.host_foreground_io.clone() }
+    }
+
+    fn write_positioned(&self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.options.host_foreground_io {
+            return client.write_all_at(&self.current_file, bytes, offset);
+        }
+        self.current_file.write_all_at(bytes, offset)
+    }
+
     fn read_location_stored_payload(&self, location: ObjectLocation) -> Result<(Vec<u8>, u8)> {
         let expected_payload_offset = checked_record_offset(
             location.record_offset,
@@ -11067,9 +11100,9 @@ impl LocalObjectStore {
                 return Ok((payload, record.compression_algorithm));
             }
             if self.pool_bound_block_member {
-                return Self::read_bound_raw_record(&self.current_file, path, data_end, location);
+                return Self::read_bound_raw_record(&self.host_io(), &self.current_file, path, data_end, location);
             }
-            return Self::read_raw_record(&self.current_file, path, data_end, location);
+            return Self::read_raw_record(&HostIo::default(), &self.current_file, path, data_end, location);
         }
 
         let path = segment_path(&self.segments_dir, location.segment_id);
@@ -11094,16 +11127,18 @@ impl LocalObjectStore {
     }
 
     fn read_bound_raw_record(
+        host_io: &HostIo,
         file: &File,
         path: &Path,
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        Self::try_read_small_raw_record(file, path, location, data_end)
-            .unwrap_or_else(|| Self::read_raw_record(file, path, data_end, location))
+        Self::try_read_small_raw_record(host_io, file, path, location, data_end)
+            .unwrap_or_else(|| Self::read_raw_record(host_io, file, path, data_end, location))
     }
 
     fn try_read_small_raw_record(
+        host_io: &HostIo,
         file: &File,
         path: &Path,
         location: ObjectLocation,
@@ -11119,7 +11154,13 @@ impl LocalObjectStore {
         // Older records may end before the end of the window. Only their
         // decoded record participates in verification; on a failed window
         // read, retry via the existing exact-range reader.
-        file.read_exact_at(bytes, location.record_offset).ok()?;
+        if let Err(_error) = positioned_read_exact(host_io, file, bytes, location.record_offset) {
+            #[cfg(target_os = "linux")]
+            if host_io.is_some() {
+                return Some(Err(io_error("read positioned member window", path, _error)));
+            }
+            return None;
+        }
         let mut header = [0_u8; RECORD_HEADER_LEN];
         header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
         Some((|| {
@@ -11146,12 +11187,13 @@ impl LocalObjectStore {
     }
 
     fn read_raw_record(
+        host_io: &HostIo,
         file: &File,
         path: &Path,
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        let decoded = Self::read_raw_record_with_header(file, path, data_end, location)?;
+        let decoded = Self::read_raw_record_with_header_via(host_io, file, path, data_end, location)?;
         Ok((decoded.payload, decoded.header.compression_algorithm))
     }
 
@@ -11161,9 +11203,18 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
+        Self::read_raw_record_with_header_via(&HostIo::default(), file, path, data_end, location)
+    }
+
+    fn read_raw_record_with_header_via(
+        host_io: &HostIo,
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<DecodedStoredRecord> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
-        file
-            .read_exact_at(&mut header, location.record_offset)
+        positioned_read_exact(host_io, file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
 
         let record = decode_header(&header, location.segment_id, location.record_offset)?;
@@ -11190,8 +11241,7 @@ impl LocalObjectStore {
                 }
             })?;
         let mut tail = vec![0_u8; tail_len];
-        file
-            .read_exact_at(&mut tail, range.payload_offset)
+        positioned_read_exact(host_io, file, &mut tail, range.payload_offset)
             .map_err(|source| io_error("read_exact_at record", path, source))?;
         let mut tail = io::Cursor::new(tail);
         let decoded = decode_stored_record_after_header(
@@ -13774,6 +13824,7 @@ mod block_device_open_tests {
             let end = block_bootstrap_data_end();
             let read_window = |end| {
                 LocalObjectStore::try_read_small_raw_record(
+                    &HostIo::default(),
                     &store.current_file,
                     &store.root,
                     location,
@@ -13803,6 +13854,7 @@ mod block_device_open_tests {
         store.sync_strict_pool_authority().unwrap();
         let location = store.location_of(key).unwrap();
         assert!(LocalObjectStore::try_read_small_raw_record(
+            &HostIo::default(),
             &store.current_file,
             &store.root,
             location,
