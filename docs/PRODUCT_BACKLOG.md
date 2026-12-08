@@ -3816,12 +3816,30 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
-**Taken — session six, ordinary standalone block export with Linux openers:**
-exercise `pool export` through a healthy named ublk owner while Linux still
-holds a block opener. Keep the existing disk and Pool custody, report a
-bounded refusal without stopping I/O, then close cleanly and reopen the
-acknowledged bytes once the opener is gone. Keep numeric detach, mounted
-multi-carrier export, and delegated/clustered stop in their existing lanes.
+Ordinary standalone `pool export` now refuses a busy Linux disk without
+interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
+with an opener held, and the export command timed out. The default Nix CLI
+from `adaef719b0ff52c57948a32636886aade1c8545c` (SHA-256
+`72d536cb4c69c5066a00e94d23b7b08b4ab91f2cd134652ad463aca6c35f6ba4`)
+returned `EBUSY` on Linux `7.0.0-44-generic` and `7.3.8`. The original
+descriptor still read the acknowledged pages on the same disk sequence. A
+new direct write and fsync succeeded; after the opener closed, normal
+export and fresh attach recovered the new page and unchanged guard. Both
+kernels also passed the named owner-loss, fencing and same-boot takeover
+checks. The Linux `7.0.0-44-generic` run separately passed ordinary FUSE
+receipt-cut recovery and exact read-only reopen.
+
+A Linux `7.3.8` VM with the safe-stop bit deliberately masked in both the
+control probe and device flags returned the unsupported error, remained
+writable and closed cleanly after the opener was released and the operator
+signaled the attach process. This tests the missing-feature branch, not a
+stock older kernel. The [compact gate](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+logs have SHA-256 `792f8adfc98fe02c567cf587d8981354796d08c4f56f4b2b8053b12a444b8834`
+(both busy-policy runs), `995e800fa64b52f3efe8b66bacd1b1ab60999d82084e25c56601744e26fa4723`
+(masked feature), and `704144f31dacc01e70477cdf36e8d56768ec6f3d8765795c4d2b493d764347f5`
+(FUSE). Five new Coq checks model refusal and successful close order; Linux
+enforces opener exclusion. No media-format or matched-durability performance
+change is claimed.
 
 Same-boot standalone ublk custody landed in `f3d769d86`. A dead PID no
 longer lets an ordinary importer or offline Pool change take a marked
