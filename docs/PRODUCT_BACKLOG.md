@@ -4860,6 +4860,12 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
+**Taken — session six, secondary FUSE close failures across export retries.**
+Keep a failed final filesystem close after its carrier is detached. A normal
+kernel busy refusal stays retryable, but a later successful unmount cannot
+turn an already failed close into a clean label in the same owner lifetime.
+Use the existing mixed-carrier recovery gate and do not change label format.
+
 **Drain ublk even if a secondary FUSE mount is busy at shutdown.**
 `2b554bd22` waits for the attached block carrier to return custody before
 closing the primary filesystem, even if a secondary unmount fails. The
