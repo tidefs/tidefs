@@ -26661,7 +26661,7 @@ mod tests {
     }
 
     #[test]
-    fn single_raw_checkpoint_shared_prefix_refuses_large_and_corrupt_input() {
+    fn single_raw_checkpoint_shared_prefix_refuses_large_input_and_fences_before_selection() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
         let properties = PoolProperties::default();
@@ -26680,14 +26680,13 @@ mod tests {
         assert!(!started);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start));
 
-        pool.raw_primary_store_mut().enable_fault_injection(crate::FaultInjectionConfig {
-            byte_corruption_probability: 1.0,
-            ..crate::FaultInjectionConfig::off()
-        });
+        // Observe the completed prepare, then stop before either selector.
+        pool.fail_placement_receipt_verification_once = true;
         let result = pool.try_put_canonical_root_with_shared_dependencies(
             &[(absent, &b"payload"[..])], 3, &mut started, |_| b"new".to_vec(),
         );
-        assert!(matches!(result, Err(StoreError::ChecksumMismatch { .. })), "{result:?}");
+        assert_invalid_options_reason_contains(result, "test fault: placement receipt verification failed");
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start + 4));
         assert!(started);
         assert!(pool.sync_all().is_err());
         assert!(pool.put_with_receipt(IoClass::Data, root, b"fenced").is_err());
