@@ -2653,6 +2653,23 @@ file, source, clone, and restored snapshot in every case. The first mixed
 selection and a separate block-only selection passed the same three cuts.
 This verifies those cuts, not steady-state space use or throughput parity.
 
+The subsequent local integration `3665813fa` kept the feature/quota no-op
+publication and local anchor retention from `master`. On the 16 MiB guest
+it completed 12,288 synced block and 1,536 synced file writes on the original
+handles. A sync at a previously empty block offset after write 8,192 survived
+an independent boot after whole-guest SIGKILL. The clone and rolled-back
+snapshot still read a hole there. Both selectors were at generation 58;
+the selected inventory held 2.74 MB of framed records, and there was just
+one feature record and one quota record across the inventory and replay tail.
+
+Two matched queue-depth-one runs on that build reached 68–77 ops/s at
+20.80–22.06 ms p95, versus 235–284 ops/s at 6.35–8.60 ms p95 for OpenZFS.
+Each arm issued 160 4 KiB writes with `fdatasync` and verified exact bytes on
+reopen. The older `d4e590f23` TideFS control varied from 70 to 124 ops/s, so
+the timings do not isolate a regression in the new build. Both TideFS builds
+still issued 640 member flushes per arm; OpenZFS issued 160. The new build
+still misses the throughput and p95 gate.
+
 A separate fixed-working-set VM run reached 9,421 unpaced block overwrites
 with the scheduler alone, 11,758 with obsolete filesystem descriptors also
 retired, and 14,855 with superseded raw commit-group anchors also retired.
