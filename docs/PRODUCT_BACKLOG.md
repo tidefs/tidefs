@@ -6071,6 +6071,22 @@ marker or stop costs funded separately. For the later-pass refusal, record
 the actual batch and surviving claims against each selected run; the first
 write's charge is not a bound for a longer buffered epoch.
 
+On an instrumented `3c5829c` build, the immediate refusal in both FUSE
+profiles found a live zero-length file with its shrink still unpublished.
+The private retry published the acknowledged shrink before running
+reclaim. The single-window planner nominated twelve omissions, but its
+candidate left 7,413,760 bytes instead of the current 7,703,882-byte tail.
+It did not select that candidate; writable data credit stayed at zero.
+After the refused write and owner kill with no intervening sync, the
+control recovered the old 4 MiB target, while the retry recovered the
+selected zero EOF and exact surviving bytes, inode attributes, ACLs and
+xattrs. This tests that the shrink was selected, not that an unsynced
+truncate should always survive. The write still refused in both profiles;
+keep this retry off `master` until paired with a funded allocator result.
+Provide the current multi-run candidate as a source ref or bundle for the
+joint test, so the mounted retry can book the real batch and verify the
+next publication without taking over range placement.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
