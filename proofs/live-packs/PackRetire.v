@@ -34,7 +34,7 @@ Proof. destruct follow, clean, own, n; simpl; intuition discriminate. Qed.
 
 (* Successful create/link establishes cleanup custody before directory sync
    and readback. A failed prepare cannot issue a read receipt. *)
-Definition prepare_end owned synced checked : option life :=
+Definition prepare_end (owned synced checked : bool) : option life :=
   if owned then Some (if synced && checked then Live 0 else Queued) else None.
 
 Theorem failed_prepare_custody owned synced checked :
