@@ -1098,6 +1098,12 @@ crash or power-loss test. TideFS took 33.6–34.5 times as long through sync,
 so the performance gate fails at this scale. Do not retry the full archive
 without credible evidence that it can finish within 600 seconds.
 
+**Taken — session eight, FUSE directory enumeration errors:** preserve the
+outcome of a failed attribute read in an ordinary `READDIRPLUS` page instead
+of returning a successful listing with that name missing. Exercise the
+mounted reply, unchanged cookies on success, and a fresh exact listing.
+This does not claim the directory cache, clustered lookup, or reclaim work.
+
 **Read-side profile on the 32,768-file source-tree slice.** The installed
 `79fc1a5` default build took 208.20 s through all file and directory fsyncs
 before its owner was killed. Fresh mount took 35.68 s. Both passes and the
