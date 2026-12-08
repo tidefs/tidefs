@@ -2457,6 +2457,18 @@ fn unsupported_admin_command_response(request: &LivePoolAdminRequest) -> LivePoo
     live_admin_typed_error(LivePoolAdminError::unsupported_command(surface, operation))
 }
 
+fn pool_status_owner_busy() -> LivePoolAdminResponse {
+    LivePoolAdminResponse::error_machine_json(
+        1,
+        "live Pool owner busy or unavailable; retry pool status",
+        json!({
+            "kind": "owner_busy", "command": "pool", "operation": "status",
+            "retryable": true,
+        })
+        .to_string(),
+    )
+}
+
 fn pool_status(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
@@ -2472,14 +2484,7 @@ fn pool_status(
             // the owner just once, without waiting behind member I/O, and
             // use the ordinary statfs projection while it is held.
             let Some(mut owner) = pool_owner.try_borrow_mut() else {
-                return LivePoolAdminResponse::error_machine_json(
-                    1,
-                    "live Pool owner busy or unavailable; retry pool status",
-                    json!({
-                        "kind": "owner_busy", "command": "pool", "operation": "status",
-                        "retryable": true,
-                    }).to_string(),
-                );
+                return pool_status_owner_busy();
             };
             let statfs = owner.status_statfs()
                 .map_err(|errno| format!("live owner statfs failed with {errno:?}"));
@@ -2491,14 +2496,17 @@ fn pool_status(
             )
         }
         #[cfg(feature = "block-volume")]
-        LiveOwnerAdmin::StandaloneBlock { runtime } => match runtime.lock() {
+        LiveOwnerAdmin::StandaloneBlock { runtime } => match runtime.try_lock() {
             Ok(runtime) => (
                 runtime.pool().topology_status(),
                 None,
                 runtime.physical_capacity(),
                 None,
             ),
-            Err(_) => return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned"),
+            Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned");
+            }
         },
     };
     // Topology and allocator accounting are separate observations. Keep both
