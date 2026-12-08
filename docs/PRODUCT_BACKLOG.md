@@ -1417,6 +1417,10 @@ The miss is large even with run-to-run variation. Attribute the read path
 before moving it to a host executor; this comparison does not locate the
 cost or qualify timed xfstests. No runtime change.
 
+**Taken — adaptive storage, mounted sequential read attribution:** trace
+the existing singleton read-only FUSE path at the 64 MiB sequential
+baseline. No cache, scheduler, or receipt-path change.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.
