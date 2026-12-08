@@ -24,7 +24,7 @@ fn header(req: &[u8], id: u128, kind: u16, len: u32) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     let dir = tempfile::tempdir().unwrap();
-    let d = Domain::empty_volume([88; 16], [89; 16]);
+    let (d, _) = canonical::seed(dir.path(), [89; 16]);
     let (roots, c, _) = credentials();
     let l = [
         TcpListener::bind("127.0.0.1:0").await.unwrap(),
@@ -140,7 +140,7 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     h.offer(next).unwrap();
     // All twelve ordinary calls are still outstanding. Admission refuses
     // this otherwise valid read before touching the writer's fresh-use bit.
-    let mut dst = [0x55];
+    let mut dst = [0x55; 4096];
     assert_eq!(
         client
             .read_writer(1, &h, next.serial, next.view.root_digest, 0, &mut dst)
@@ -149,7 +149,7 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
             .kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert_eq!(dst, [0x55]);
+    assert_eq!(dst, [0x55; 4096]);
     let queue = client
         .attach_block_queue(&h, next)
         .expect("full RPC budget consumed the fresh writer");
@@ -205,7 +205,8 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
 async fn pinned_pair_reply_must_match_call_and_end_cleanly() {
     use tidefs_delegation_rpc::authority::pairing::{Lookup, Side, ALPN};
     let (roots, c, _) = credentials();
-    let d = Domain::empty_volume([88; 16], [89; 16]);
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = canonical::seed(dir.path(), [89; 16]);
     let l = [
         TcpListener::bind("127.0.0.1:0").await.unwrap(),
         TcpListener::bind("127.0.0.1:0").await.unwrap(),
