@@ -562,6 +562,8 @@ export and reopen. Both used two thick 1 GiB loop members on Linux
 `7.0.0-44-generic`, with atime off and the same explicit file and directory
 syncs. Extract plus sync took 391.77 s on TideFS and 2.22 s on OpenZFS.
 Archive SHA-256: `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b`.
+Use the [fixed slice preparation script](../validation/source-tree-slice/README.md)
+to recreate the archive and oracle from the trusted upstream tar.
 This was one diagnostic pair with builds running, not a matched acceptance
 run, release-package result, or power cut. Repeat on the integrated package
 with an idle guest before retrying the full archive.
