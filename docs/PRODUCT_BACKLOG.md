@@ -2408,12 +2408,25 @@ The throughput gate still fails. This is not physical-power evidence.
 
 ### M3/M7: run the bounded native replay workload from the installed package
 
-**Taken — release integration agent:** build and install the locked package
-and native modules from one revision. Verify native acknowledgment, cut
-recovery and clean reopen against the pinned kernel, then retest matched
-native replay performance using that installed CLI. This is the canonical
-native file-backed volume, not ordinary named ublk or xfstests. Keep
-whole-release acceptance separate.
+Locked archive `b7d24338f` built the default Nix package and both native
+modules, and installed `tidefsctl` into a fresh profile. With the pinned
+Linux 7.0.0 kernel and packaged block module, the installed CLI passed
+both directions of basic ublk/native handoff and two native replay cuts,
+after the first acknowledgment and after window rotation. The cold boots
+refused native admission before ublk replay and verified the exact data
+and holes afterward. The built-in ublk fixture support is in
+`da3d00d3d`; it changes no product behavior.
+
+The matched benchmark used that same installed CLI, with both arms on
+Ubuntu 7.0.0-44 KVM and the TideFS module built from the same archive for
+that kernel. All twelve clean/cut arms verified the full volume. Cut
+throughput/p95 were 4.218 MiB/s / 0.758 ms for TideFS versus 5.760 MiB/s /
+0.751 ms for zvol. Clean handoff and sync were 145.315 ms and 8.073 ms
+median, respectively. TideFS still used 1,720 backing sectors and 99
+flushes per write interval. Log SHA-256:
+`95aa04e90bedac61494f221b9e4c879a2518386e88c38a55fc08c054ba7a154f`.
+The throughput gate still fails. This package check does not exercise all
+carriers and is not physical-power evidence.
 
 ### M5: integrate clustered vhost-user-blk on master
 
