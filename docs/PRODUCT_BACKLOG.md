@@ -14,6 +14,11 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — adaptive storage, incremental job progress:** charge only the
+current tick in the infallible scheduler adapter, including after resume.
+Check the cumulative checkpoint contract with cleanup and defrag jobs.
+No change to the work granted or to checkpoint selection.
+
 A background service cycle now stops when it exhausts a bounded item or
 byte allowance. An exhausted counter cannot become an unlimited grant to
 another service, and a failed tick keeps its grant charged for that cycle.
