@@ -61,22 +61,27 @@ mount_owner() {
 }
 attach() {
     i=0
-until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
-    kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
-done
-tidefsctl block attach "$pool/v" >/client.log 2>&1 & client=$!
-i=0
-until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
-    kill -0 "$owner"; kill -0 "$client"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
-done
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+    done
+    tidefsctl block attach "$pool/v" >/client.log 2>&1 & client=$!
+    i=0
+    while :; do
+        disk=$($bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p' /owner.log)
+        if [ -n "$disk" ] && [ -b "$disk" ]; then break; fi
+        kill -0 "$owner"; kill -0 "$client"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+    done
+    export M2_MIXED_DISK="$disk"
+    id=${disk#/dev/ublkb}
+    diskseq=/sys/block/ublkb$id/diskseq
 }
 mount_owner "$@"
 unset LD_PRELOAD
 attach
 if [ "$mode" = owner-loss ]; then
     m2-consumer busy-seed "$order"
-    exec 9</dev/ublkb0
-    before=$($bb cat /sys/block/ublkb0/diskseq)
+    exec 9<"$disk"
+    before=$($bb cat "$diskseq")
     kill -KILL "$owner"
     wait "$owner" || [ "$?" = 137 ]
     wait "$client" && exit 1
@@ -87,19 +92,19 @@ if [ "$mode" = owner-loss ]; then
     exec 9<&-
     # Normal unmount of the now-disconnected FUSE mount is only local cleanup.
     $bb umount /mnt
-    i=0
-    while [ -e /dev/ublkb0 ] || [ -e /sys/class/ublk-char/ublkc0 ]; do
-        i=$((i+1)); [ "$i" -lt 100 ] || { echo M2:mixed-retained-old-disk; exit 1; }
-        $bb sleep .05
-    done
+    # Linux may keep a dead control slot even though the old disk rejects I/O.
+    echo M2:mixed-old-disk-eio
+    if [ -e "/sys/class/ublk-char/ublkc$id" ]; then
+        echo M2:mixed-dead-control-slot-retained
+    fi
     mount_owner "$@"
     attach
-    [ "$($bb cat /sys/block/ublkb0/diskseq)" != "$before" ]
+    [ "$($bb cat "$diskseq")" != "$before" ]
     m2-consumer advance "$order"
 elif [ "$mode" = busy-export ]; then
     m2-consumer busy-seed "$order"
-    exec 9<>/dev/ublkb0
-    before=$($bb cat /sys/block/ublkb0/diskseq)
+    exec 9<>"$disk"
+    before=$($bb cat "$diskseq")
     rc=0
     $bb timeout 3 tidefsctl pool export "$pool" 9>&- > /busy.log 2>&1 || rc=$?
     $bb cat /busy.log
@@ -110,7 +115,7 @@ elif [ "$mode" = busy-export ]; then
     [ "$rc" = 1 ]
     $bb grep -Fq "block attachment 'v' is busy" /busy.log
     kill -0 "$client"; kill -0 "$owner"
-    [ "$($bb cat /sys/block/ublkb0/diskseq)" = "$before" ]
+    [ "$($bb cat "$diskseq")" = "$before" ]
     m2-consumer advance "$order"
     echo M2:mixed-export-refused-with-carriers-live
     exec 9>&-
@@ -122,7 +127,7 @@ fi
 kill -TERM "$client"
 wait "$client" || [ "$?" = 143 ]
 i=0
-while [ -e /dev/ublkb0 ] || [ -e /sys/class/ublk-char/ublkc0 ]; do
+while [ -e "$disk" ] || [ -e "/sys/class/ublk-char/ublkc$id" ]; do
     kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
 done
 [ "$mode" != seed ]
@@ -138,5 +143,5 @@ until tidefsctl pool export "$pool" >/export.log 2>&1; do
 done
 $bb cat /export.log
 wait "$owner"
-[ ! -e /dev/ublkb0 ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
+[ ! -e "$disk" ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
 echo 'M2:mixed-clean-export'

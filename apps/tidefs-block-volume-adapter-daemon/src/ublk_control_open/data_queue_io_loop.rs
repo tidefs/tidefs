@@ -31,8 +31,6 @@ use tidefs_block_volume_adapter_ublk_control_runtime::{
 pub enum PoolUblkDisk<'a> {
     Recover(&'a UblkDiskIncarnation),
     Publish(PublishUblkDisk<'a>),
-    /// Allocate a new device without requesting kernel retention for reissue.
-    FreshOnly,
 }
 
 pub struct PublishUblkDisk<'a> {
@@ -251,6 +249,7 @@ pub fn run_ublk_live_device(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_pool_ublk_live_device(
         reconnect_device.map(PoolUblkDisk::Recover),
+        false,
         backend,
         shutdown,
         None,
@@ -270,7 +269,8 @@ pub fn run_mounted_ublk_device(
     drain_deadline_secs: u64,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_pool_ublk_live_device(
-        Some(PoolUblkDisk::FreshOnly),
+        None,
+        true,
         backend,
         shutdown,
         None,
@@ -292,6 +292,7 @@ pub fn run_standalone_ublk_device(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_pool_ublk_live_device(
         Some(disk),
+        false,
         backend,
         shutdown,
         Some(export_requests),
@@ -305,6 +306,7 @@ pub fn run_standalone_ublk_device(
 #[allow(clippy::too_many_arguments)]
 fn run_pool_ublk_live_device<'a>(
     disk: Option<PoolUblkDisk<'a>>,
+    no_reissue: bool,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
@@ -313,11 +315,10 @@ fn run_pool_ublk_live_device<'a>(
     queue_depth: u16,
     drain_deadline_secs: u64,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
-    let no_reissue = matches!(disk, Some(PoolUblkDisk::FreshOnly));
     let (reconnect_device, publish_disk) = match disk {
         Some(PoolUblkDisk::Recover(disk)) => (Some(disk), None),
         Some(PoolUblkDisk::Publish(publish)) => (None, Some(publish)),
-        Some(PoolUblkDisk::FreshOnly) | None => (None, None),
+        None => (None, None),
     };
     let report = run_ublk_data_queue_io_loop_impl(
         backend,

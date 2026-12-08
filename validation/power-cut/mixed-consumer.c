@@ -51,7 +51,6 @@ int main(int argc, char **argv) {
             fprintf(stderr, "old disk read: result=%zd errno=%d\n", n, errno);
             return 1;
         }
-        puts("M2:mixed-old-disk-eio");
         return 0;
     }
     const int busy = !strcmp(argv[1], "busy-seed");
@@ -64,7 +63,8 @@ int main(int argc, char **argv) {
     const int mode = (seed || advance || interrupt || selected ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
     int f = open("/mnt/data", mode | (seed ? O_CREAT|O_EXCL : 0), 0600);
     if (f < 0) fail("open mounted file");
-    int v = open("/dev/ublkb0", mode); if (v < 0) fail("open named volume");
+    const char *disk = getenv("M2_MIXED_DISK");
+    int v = open(disk ? disk : "/dev/ublkb0", mode); if (v < 0) fail("open named volume");
     uint64_t len = 0; struct stat st;
     if (ioctl(v, BLKGETSIZE64, &len) || len != (uint64_t)VOLUME_PAGES*PAGE) fail("volume geometry");
     if (seed) {
