@@ -37,7 +37,7 @@ def actor(kind, path):
             print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap, read_first, replace_child):
+def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -65,7 +65,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child):
 
     def mount(phase, child_env):
         with (row / f"{phase}.log").open("xb") as log:
-            process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
+            limit = [] if active_worker_limit is None else ["--active-worker-limit", str(active_worker_limit)]
+            process = sp.Popen([cli, "pool", "mount", name, mnt, *limit, "--devices", member],
                                stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, env=child_env)
         return process
 
@@ -76,6 +77,17 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child):
                 return
             time.sleep(.025)
         raise AssertionError(f"owner did not mount: {row}")
+
+    def worker_threads(prefix):
+        names = []
+        for path in Path(f"/proc/{owner.pid}/task").glob("*/comm"):
+            try:
+                name = path.read_text().strip()
+            except FileNotFoundError:
+                continue
+            if name.startswith(prefix):
+                names.append(name)
+        return sorted(names)
 
     def start(kind, path):
         return sp.Popen([sys.executable, __file__, "actor", kind, path], env=clean_env,
@@ -90,7 +102,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child):
         if mode == "child":
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(read_dir)
-        for path, data in ((read_dir / "readable", PAYLOAD), (mnt / "writer", b"old")):
+        for path, data in ((read_dir / "readable", PAYLOAD), (mnt / "writer", b"old" if active_worker_limit is None else b"")):
             with path.open("xb") as f:
                 f.write(data)
                 f.flush()
@@ -108,6 +120,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child):
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         owner = mount("cold", child_env)
         wait_ready(owner)
+        if active_worker_limit is not None:
+            rejected = ctl("pool", "mount", name, mnt, "--active-worker-limit", "4", "--devices", member)
+            assert rejected.returncode != 0 and "not to an attached filesystem" in rejected.stderr, rejected
+            assert not worker_threads(("tidefs-read-", "tidefs-write-", "tidefs-csum-"))
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
         writer = start("write", mnt / "writer")
         reader = start("read-replaced" if replace_child else "read", read_dir / "readable")
@@ -133,12 +149,25 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child):
         completed = bool(select([second.stdout], [], [], 1.5)[0])
         if completed:
             assert second.stdout.readline() == b"verified\n"
+        if active_worker_limit is not None:
+            expected = 0 if active_worker_limit == 0 else 2
+            assert len(worker_threads("tidefs-read-")) == expected
+            assert not worker_threads(("tidefs-write-", "tidefs-csum-"))
         assert first.poll() is None, "held operation returned before release"
         os.write(gate, b"g")
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
         if not completed:
             assert second.stdout.readline() == b"verified\n"
         assert (mnt / "writer").read_bytes() == UPDATE
+        if active_worker_limit is not None:
+            with (mnt / "second").open("xb") as f:
+                f.write(UPDATE)
+                f.flush()
+                os.fsync(f.fileno())
+            assert len(worker_threads("tidefs-write-")) == expected
+            scrub = ctl("pool", "scrub", name)
+            assert scrub.returncode == 0, scrub
+            assert len(worker_threads("tidefs-scrub-")) == expected
         ok("pool", "export", name)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
         observer = "write" if read_first else "read"
@@ -173,8 +202,13 @@ if __name__ == "__main__":
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the parent")
+        parser.add_argument("--active-worker-limit", type=int, choices=(0, 2),
+                            help="verify contention and release on a write during a held child read")
         args = parser.parse_args()
+        if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
+            parser.error("--active-worker-limit requires child --read-first")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first or args.require_overlap):
             parser.error("--replace-child-before-write requires child write-first without --require-overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.require_overlap, args.read_first, args.replace_child_before_write)
+                 args.require_overlap, args.read_first, args.replace_child_before_write,
+                 args.active_worker_limit)

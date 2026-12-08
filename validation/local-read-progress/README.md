@@ -40,3 +40,18 @@ if the unrelated operation does not complete before release.
 The child cases cover plain, multi-chunk direct reads on an independently
 attached child of a single-raw-member Pool. It does not simulate power loss or
 qualify same-session, same-file, transformed, or degraded I/O.
+
+### Shared worker admission
+
+Run the child case with the reader held and a limit of `2` or `0`:
+
+```sh
+python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp \
+  child --read-first --require-overlap --active-worker-limit 2
+```
+
+With two slots, the child read holds both. A new complete-file write must
+finish inline while that read is held, and the next write must start write
+workers after the read joins. A subsequent scrub can start its own workers.
+With a limit of zero, the same operations complete without workers in those
+lanes. An attached filesystem cannot override the live owner's limit.

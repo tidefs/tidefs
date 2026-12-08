@@ -17,9 +17,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument('binary', type=Path)
 parser.add_argument('expect', choices=['serial', 'workers', 'limits'])
 parser.add_argument('--damage', action='store_true')
+parser.add_argument('--active-worker-limit', type=int, choices=[0])
 args = parser.parse_args()
 if args.expect == 'limits' and args.damage:
     parser.error('--damage is only for the 3+1 serial and workers cases')
+if args.active_worker_limit is not None and args.expect != 'serial':
+    parser.error('--active-worker-limit=0 requires the serial expectation')
 ctl = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 size = 8 * 1024 * 1024
@@ -66,8 +69,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
                       if c.exists() and (t := c.read_text().strip()).startswith('tidefs-parity-'))
 
     def begin_mount(*flags):
+        limit = [] if args.active_worker_limit is None else ['--active-worker-limit', str(args.active_worker_limit)]
         with log.open('wb') as out:
-            return sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, '--devices', *members],
+            return sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, *limit, '--devices', *members],
                             stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
 
     def write_file(filename, data):
