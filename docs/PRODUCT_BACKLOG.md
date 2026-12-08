@@ -2056,10 +2056,19 @@ retention, and committed source return. This tests colocated clean read
 caches, not latency, minority handling in the mixed run, or a cluster-wide
 budget. The runtime budget and quorum policy are unchanged.
 
-**Taken — Pool cache delivery, uncapped three-reader control:** repeat the
-same direct ublk contention and voter-election schedule without the ordered
-allowance. Change only the test runner and evidence, not source pairing,
-grant return, or runtime defaults.
+The three-reader control (`experiment/ordered-peer-ram-control`,
+`76c59904a`) ran the same direct ublk election and return schedule without
+an ordered allowance. Both the installed baseline and the candidate
+completed with the second reader bypassed by its host RAM policy, matching
+the capped run's cache routing. The capped candidate also completed a
+repeat: the first reader drained and returned, the second still fetched
+from its peer, and the third took the allowance, read exact bytes over RXE,
+then read the same block without RXE payload. All three readers drained
+and returned, as did their sources. A separate uncapped candidate run hit
+EIO on the first reader after election; another capped attempt stopped
+at the lone-voter probe before attachment. The results show successful
+live reuse is possible, not why earlier runs failed or how often. The
+cap remains unmerged; these runs did not measure comparative performance.
 
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
