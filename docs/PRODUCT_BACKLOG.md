@@ -167,13 +167,29 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
-**Taken — session six, multiple named ublk attachments without mounting FUSE.**
-Reuse the existing live Pool owner and attachment admission. Keep exact
-same-boot recovery for its original standalone disk. Sibling attachments
-must refuse stale I/O after owner loss, then reopen by name after the owner
-recovers. Normal Pool export must refuse while a sibling is attached;
-owner shutdown must obtain every carrier's close result before exporting.
-Check on installed Linux ublk with two disks and exact synced data.
+A standalone ublk owner now serves additional named volumes without FUSE.
+The prior installed `7a034cb7a` refused the second volume. The exact
+installed `c961f58540209180b9d8a63deb602658459f3771` (CLI SHA-256
+`50684b9e9680bd358d5e565f31e999dc34f0f64f169483ec9b1522f82b9f5ab3`)
+served both on Linux `7.0.0-44-generic`. Status mapped each volume to its
+device path. A duplicate attach and normal Pool export with the sibling
+still attached refused; both disks kept their incarnations and synced
+new writes. After the owner was killed, the original disk recovered in
+place, the sibling reopened under a new disk sequence, and a direct write
+on the old sibling's descriptor failed (`ENOSPC` on this kernel). Both
+volumes returned exact synced pages and guards before and after a clean
+stop and cold reopen. Only the original has same-disk recovery.
+
+An injected sibling final member `fsync` error reached both foreground
+commands; the Pool stayed `ACTIVE`. Both volumes reopened byte-for-byte
+in a fresh guest and then stopped cleanly. The same package passed mixed
+FUSE/ublk busy export and reopen, and standalone busy status under held
+I/O. The [checked custody model](../proofs/host-device/PoolUblkRecovery.v)
+separates the original from its siblings; the [installed gates](../validation/power-cut/README.md#standalone-named-ublk-siblings)
+cover Linux behavior, not a physical power cut. Recovery and close-error
+log SHA-256 respectively:
+`3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
+`539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
 Standalone named ublk can reopen after export fails with the original
 Linux slot already gone. The installed `adaef719b` returned `EIO` when
