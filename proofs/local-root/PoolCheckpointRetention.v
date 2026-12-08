@@ -36,3 +36,41 @@ Theorem no_freed_lifetime_with_a_visible_obligation selected held authorized :
   selected = true /\ held = false /\ authorized = true.
 Proof. now destruct selected, held, authorized. Qed.
 End Retention.
+
+(* The singleton's append history is the sole cleanup authority for its
+   canonical checkpoint pair; preparing a new root does not authorize reclaim.
+   The current exact pair, and every independently held location, are mandatory
+   in the new inventory. If the inventory is not durably selected the old
+   inventory still owns every prior address. No per-append retirement row is
+   needed for records with this closed set of recovery and hold authorities. *)
+Section CheckpointDebt.
+Context {Record : Type}.
+Variable mandatory : Record -> bool.
+
+Definition allocatable_after_projection verified_pair selected
+    (history : list Record) (r : Record) :=
+  ~ In r (retained (verified_pair && selected) mandatory history).
+
+Theorem unselected_checkpoint_record_is_not_allocatable verified_pair history r :
+  In r history -> ~ allocatable_after_projection verified_pair false history r.
+Proof. unfold allocatable_after_projection. now rewrite andb_false_r. Qed.
+
+Theorem record_release_requires_verified_pair_and_durable_selection
+    verified_pair selected history r :
+  In r history -> allocatable_after_projection verified_pair selected history r ->
+  verified_pair = true /\ selected = true /\ mandatory r = false.
+Proof.
+  unfold allocatable_after_projection.
+  intros I Release. destruct verified_pair, selected; simpl in *; try contradiction.
+  repeat split. destruct (mandatory r) eqn:M; auto.
+  exfalso. apply Release, filter_In. auto.
+Qed.
+
+Theorem mandatory_checkpoint_record_survives_both_selectors verified_pair selected history r :
+  In r history -> mandatory r = true ->
+  ~ allocatable_after_projection verified_pair selected history r.
+Proof.
+  unfold allocatable_after_projection. intros I M Release. apply Release.
+  now apply exact_hold_never_omitted.
+Qed.
+End CheckpointDebt.

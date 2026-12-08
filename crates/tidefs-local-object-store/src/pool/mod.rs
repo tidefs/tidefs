@@ -6584,17 +6584,19 @@ impl Pool {
         receipt.generation = self.allocate_placement_receipt_generation()?;
         receipt.payload_digest = digest32(payload);
 
-        // Stage fail-closed cleanup intent before overwriting any physical
-        // payload. The append log retains the old lifetime, and receipt
-        // publication's existing strict Pool barrier durably publishes these
-        // receiptless entries with the replacement decision. A crash or
-        // publication failure cannot make them eligible for reclaim, and a
-        // retry can safely reuse the idempotent queue entries.
+        // The singleton inventory already owns retention of this one
+        // canonical root/receipt pair. A replacement append leaves all births
+        // intact; only verified inventory selection can omit an unheld one.
+        // Other objects and topologies still use exact queue handoffs.
+        let inventory_owns_retirement = durability == ReceiptPublicationDurability::Immediate
+            && class == IoClass::Data
+            && key == Self::canonical_root_key()
+            && self.has_single_raw_checkpoint_inventory();
         let pending_obsolete_placements = match old_receipt {
-            Some(old_receipt) => {
+            Some(old_receipt) if !inventory_owns_retirement => {
                 self.persist_pending_obsolete_placements(old_receipt, receipt.generation)?
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         self.persist_active_labels_if_needed()?;
 
@@ -8441,7 +8443,11 @@ impl Pool {
             }
             credit.insert(idx, remaining.checked_sub(cost).ok_or(StoreError::NoSpace)?);
         }
-        if let Some(old) = &plan.predecessor {
+        if let Some(old) = plan
+            .predecessor
+            .as_ref()
+            .filter(|_| !self.has_single_raw_checkpoint_inventory())
+        {
             for previous in self.obsolete_physical_placements(old)? {
                 let Some(free) = credit.get_mut(&previous.device_index) else {
                     continue;
@@ -12773,12 +12779,8 @@ impl Pool {
             && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
-    pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
-        if !self.has_raw_online_checkpoint_work() {
-            return Ok(0);
-        }
-        let singleton = matches!(self.devices.as_slice(), [Device::Single(device)]
-            if device.store().supports_raw_retirement())
+    fn has_single_raw_checkpoint_inventory(&self) -> bool {
+        matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot())
             && self.properties.redundancy_policy
                 == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && self.class_map.get(IoClass::Data) == [0]
@@ -12788,8 +12790,18 @@ impl Pool {
                 == ReceiptGenerationAuthorityState::Converged
             && self.replacement.is_none()
             && self.replacement_evidence.is_none()
-            && self.device_removal_marker.is_none();
-        let projection = if singleton {
+            && self.device_removal_marker.is_none()
+            && self.allocation_fenced_device_guid.is_none()
+            && self
+                .pending_deletion_for_subject(IoClass::Data, Self::canonical_root_key())
+                .is_none()
+    }
+
+    pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
+        if !self.has_raw_online_checkpoint_work() {
+            return Ok(0);
+        }
+        let projection = if self.has_single_raw_checkpoint_inventory() {
             self.plan_raw_pool_checkpoint_projection()?
         } else {
             None
@@ -25656,13 +25668,14 @@ mod tests {
         pool.sync_all().unwrap();
         let store = pool.devices[0].store();
         let old = store.version_locations_of(root)[0];
+        assert_eq!(store.version_locations_of(root).len(), 2);
         assert_eq!(store.version_locations_of(receipt_key).len(), 2);
-        assert_eq!(
+        assert!(
             store
                 .receipt_bound_dead_object_lifetimes_for_logical_key_pool_internal(root)
                 .unwrap()
-                .len(),
-            1
+                .is_empty(),
+            "selected inventory, not per-replacement queue rows, owns checkpoint retirement"
         );
         assert!(
             pool.plan_raw_pool_checkpoint_projection()

@@ -92,6 +92,15 @@ full pre-root barrier. Filesystem and volume publication share the rule
 without changing their append credit. The root payload, selecting receipt,
 and final acknowledgement barriers are separate and unchanged.
 
+The same singleton's canonical checkpoint and its receipt are retired by
+selecting a verified raw inventory, not by writing a reclaim row for each
+replacement. An unreceipted append leaves all prior records available. The
+cleaner can omit earlier versions only when the current payload matches its
+current receipt without searching history. It preserves current and pinned
+locations, and the previous inventory still owns its records until the new
+selector is durable. Ordinary objects and other topologies still use exact
+reclaim handoffs; this rule does not authorize retiring dataset data.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,
