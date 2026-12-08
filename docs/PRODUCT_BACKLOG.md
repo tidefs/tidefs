@@ -1956,10 +1956,10 @@ in the selected inventory. Neither experiment was shipped. The next guest run
 batches verified immutable file payloads as well as metadata; a snapshot, live
 guard, and the final synced file must still survive a cold guest restart.
 
-Named-volume overwrites still do not retire superseded payloads. Sustained
-mixed workloads need bounded retirement and reclaim work before this can
-qualify against the matched OpenZFS baseline. The paced single-member run
-establishes repeated reuse, not sustained write throughput.
+On `master`, named-volume overwrites still do not retire superseded payloads.
+Sustained mixed workloads need bounded retirement and reclaim work before
+this can qualify against the matched OpenZFS baseline. The paced single-member
+run establishes repeated reuse, not sustained write throughput.
 
 **Taken — live-packs delivery agent:** connect ordinary named-volume
 overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
@@ -1994,6 +1994,25 @@ have to pass payload admission. On a copy of the exact 8 MiB member, the
 landed binary preserved all 424 acknowledged overwrites across a guest cut
 before the rollback checkpoint receipt, then restored and verified the
 snapshot through the mounted owner. This does not reclaim overwritten data.
+
+The **unmerged** named-retirement candidate `e884ef94` completed 4,096
+unpaced 4 KiB durable overwrites on one mounted 8 MiB raw member after a
+real `BLKDISCARD` on the source. The original source and clone descriptors
+stayed open. The source returned zeros for the discarded page, while the
+clone returned the original bytes. Both raw selectors reached epoch 48.
+After killing the guest with both descriptors open, a separate boot verified
+the live source and clone and restored the exact snapshot. This does not
+establish file-carrier or pack-backend support.
+
+The matched release run used the same Linux host and loop backing, 160
+`O_DIRECT` 4 KiB writes each followed by `fdatasync`, and clean reopen with
+exact bytes in every arm. `63ca2b96` (the preceding local candidate) reached
+92.9–94.0 ops/s and 16.57–16.84 ms p95. With the upstream singleton
+receipt-read change, `e884ef94` reached 100.7–103.5 ops/s and 14.06–14.25 ms
+p95. Both issued 640 member flushes per arm. OpenZFS reached 309.4–328.2
+ops/s and 5.62–5.87 ms p95, with 160 member flushes. These trials do not
+isolate the receipt-read change from every intervening commit. The matched
+performance gate remains unmet.
 
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
