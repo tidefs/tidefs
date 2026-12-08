@@ -481,11 +481,6 @@ the old build refused the pending removal. The fixed build recovered all
 key refused before recovery and retained the removal markers. The fixture
 cuts the owner process, not power to the guest.
 
-**Taken — mounted evacuation payloads (snajpagent):** compare bounded raw
-payload reads on the mounted relocation lane with the recovered serial path.
-Keep receipt selection and writes ordered; check refusal and restart before
-claiming the worker path. This does not claim inventory or close batching.
-
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
@@ -493,10 +488,15 @@ worker medians were 5.08 and 5.24 s. Both builds reopened on the survivor
 with all 5 MiB intact and a clean retained snapshot. The timings do not
 establish a performance benefit.
 
-The earlier inventory-cut refusal was at the mount preflight, before
-writable recovery. Retry interrupted inventory with the recovery fix and
-compare evacuation performance before delivering the worker candidate.
-This does not cover named-volume retirement or standalone rebake.
+A second candidate moved only the larger retiring-member payload reads and
+digest verification to two workers; the owner still published in receipt
+order. Across five alternating Linux trials (`a53286613` vs. `33170f04b`),
+median live removal time rose from 4.09 to 5.02 s. Both builds reopened on
+the survivor with all 5 MiB and a clean retained snapshot. With the mount
+recovery fix, the worker build also recovered after an owner cut during a
+worker read. This does not justify replacing the serial path. Measure
+survivor publication and flush cost separately before another evacuation
+worker change. Named-volume retirement and standalone rebake are separate.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
