@@ -3715,6 +3715,14 @@ control. Removing capacity-query stalls lifted end-to-end throughput from
 6.845 to 13.839 MiB/s on that workload, but its per-write p95 was essentially
 unchanged (223.489 to 222.901 ms). The remaining write-path gap is open.
 
+The exact landed `fbca77b7d` CLI (SHA-256
+`1a47ac072a1072676a70ebaee13598960a478a15b72ca490533093c68dd0de6f`)
+repeated the 512 MiB comparison in three fresh alternating rounds, all
+with exact cold readback. TideFS reached 13.925, 13.830 and 13.940 MiB/s at
+p95 224.126, 223.948 and 222.400 ms. OpenZFS reached 477.271, 448.896 and
+569.061 MiB/s at p95 5.184, 5.399 and 4.347 ms. The throughput gap is
+still about 34 times and the p95 gap about 43 times on the medians.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
