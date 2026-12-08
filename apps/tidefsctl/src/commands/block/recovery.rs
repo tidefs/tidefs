@@ -81,6 +81,16 @@ impl<'a> StandaloneBlockOwner<'a> {
         fs::rename(temporary, &self.path)
     }
 
+    pub(super) fn require_absent(&self) -> io::Result<()> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(_) => Err(io::Error::other(
+                "recorded ublk disk still requires same-boot recovery",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn clear(&self) -> io::Result<()> {
         remove_if_present(&self.path)
     }

@@ -625,12 +625,16 @@ fn handle_attach(
                 "attach",
                 &target.pool,
                 config.pool_uuid,
-                active_label,
+                false, // An ACTIVE label alone does not establish a live owner.
                 live_args,
             );
-            standalone_owner
-                .clear()
-                .map_err(|error| format!("clear retired ublk disk record: {error}"))?;
+            if active_label {
+                // A disk record without a recoverable lock means same-boot
+                // custody is unresolved. A reboot leaves neither record.
+                standalone_owner.require_absent().map_err(|error| {
+                    format!("refuse fresh ublk attach for {}/{}: {error}", target.pool, target.dataset)
+                })?;
+            }
             None
         }
     };
@@ -645,8 +649,20 @@ fn handle_attach(
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
 
     let recovery_requested = recovery_disk.is_some();
-    let import_owner = tidefs_pool_import::pool_import_owned(devices, &lock_dir, false, None)
-        .map_err(|error| format!("import Pool: {error}"))?;
+    let import_owner = if !recovery_requested {
+        tidefs_pool_import::pool_import_owned_unclaimed(devices, &lock_dir, config.pool_uuid)
+    } else {
+        tidefs_pool_import::pool_import_owned(devices, &lock_dir, false, None)
+    }
+    .map_err(|error| format!("import Pool: {error}"))?;
+    if !recovery_requested {
+        if let Err(error) = standalone_owner.clear() {
+            return Err(combine_export_error(
+                format!("clear retired ublk disk record: {error}"),
+                import_owner.export(),
+            ));
+        }
+    }
     let metadata_dir = super::offline_pool::metadata_dir("block", "attach", &config.pool_uuid);
     let runtime = match PoolRuntime::open_block_devices(
         &metadata_dir,
