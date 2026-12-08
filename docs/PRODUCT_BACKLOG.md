@@ -795,6 +795,19 @@ kernel and build, not a matched performance comparison or an explanation
 of the earlier timeout. Installed CLI SHA-256:
 `d7875bcf0b3624c6c618cf5779a10937487e2275d7f2258292ad654b91ab2485`.
 
+The same 96 MiB fixture on exact default package `tidefs/tidefs@81c79e99`
+completed 128 synced writes in 11.52 s and exported in 14.66 s. Offline
+status reported `EXPORTED`; a fresh read-only mount verified the live file,
+guard and retained snapshot byte for byte and exported in 0.22 s. These
+individual runs do not establish an export bound or OpenZFS parity. On the
+same package the [buffered truncate witness](../validation/fuse-truncate-recovery/README.md)
+still returned `EIO` on the in-range write, with the owner alive and the
+4096-byte retained prefix intact. The zero-truncate ACL fix was present;
+it does not fix that buffered admission failure. CLI SHA-256:
+`e96b2e1c36c08d2e7f9df87917b546c3122d2551f8e9d8ffba8f9d353758baf9`.
+Log SHA-256: reclaim `a19acf4c904d8b1ab6cfaca853a8e25bf994abdaabf62d9e7b3f2988379356d6`,
+truncate `6f381d22cfd4f362b7baf3657d7e79132c37bf6ec45964170e974fc31b6fe572`.
+
 `perf.parity-workers` and `pool mount --node-parity-workers` bound the
 local parity lane. On the mounted 3+2 fixture, the lane grew from two to
 three workers, retired them after a live limit reduction, stayed inline
