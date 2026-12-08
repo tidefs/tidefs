@@ -2519,6 +2519,15 @@ SHA-256 `e008baedad14861ec5d07b76e1cc541b769f87dd462cc49041903f7c97b01485`
 (includes the original standalone fault marker splice); final fault log
 SHA-256 `65034b659868f4e7335670c8e048ca437843ce323d521bf05772e80da16c2727`.
 
+### M3/M7: isolate Linux direct-write post-FUA flush cost
+
+**Taken — release integration agent:** use the same durable single-submitter
+4 KiB workload on the canonical native export and OpenZFS, comparing Linux
+synchronous direct writes with single-in-flight native AIO direct writes.
+Keep the final explicit flush and cold byte oracle in both arms. Trace
+actual persistence traffic before considering the upstream direct-write
+fix for the packaged kernel. No TideFS flush, FUA, or wire changes.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
