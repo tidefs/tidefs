@@ -31,6 +31,8 @@ use tidefs_block_volume_adapter_ublk_control_runtime::{
 pub enum PoolUblkDisk<'a> {
     Recover(&'a UblkDiskIncarnation),
     Publish(PublishUblkDisk<'a>),
+    /// Allocate a new device without requesting kernel retention for reissue.
+    FreshOnly,
 }
 
 pub struct PublishUblkDisk<'a> {
@@ -44,6 +46,7 @@ struct UblkDataQueueIoLoopConfig<'a> {
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
+    no_reissue: bool,
     initial_probe_blocks: Option<usize>,
     reconnect_device: Option<&'a UblkDiskIncarnation>,
     max_iterations: Option<u32>,
@@ -258,6 +261,26 @@ pub fn run_ublk_live_device(
     )
 }
 
+/// A named volume attached through FUSE has no same-disk recovery route.
+pub fn run_mounted_ublk_device(
+    backend: &mut dyn BlockVolumeStorageBackend,
+    shutdown: Arc<AtomicBool>,
+    nr_hw_queues: u16,
+    queue_depth: u16,
+    drain_deadline_secs: u64,
+) -> Result<UblkDataQueueIoLoopReport, AppError> {
+    run_pool_ublk_live_device(
+        Some(PoolUblkDisk::FreshOnly),
+        backend,
+        shutdown,
+        None,
+        false,
+        nr_hw_queues,
+        queue_depth,
+        drain_deadline_secs,
+    )
+}
+
 pub fn run_standalone_ublk_device(
     disk: PoolUblkDisk<'_>,
     backend: &mut dyn BlockVolumeStorageBackend,
@@ -290,10 +313,11 @@ fn run_pool_ublk_live_device<'a>(
     queue_depth: u16,
     drain_deadline_secs: u64,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
+    let no_reissue = matches!(disk, Some(PoolUblkDisk::FreshOnly));
     let (reconnect_device, publish_disk) = match disk {
         Some(PoolUblkDisk::Recover(disk)) => (Some(disk), None),
         Some(PoolUblkDisk::Publish(publish)) => (None, Some(publish)),
-        None => (None, None),
+        Some(PoolUblkDisk::FreshOnly) | None => (None, None),
     };
     let report = run_ublk_data_queue_io_loop_impl(
         backend,
@@ -302,6 +326,7 @@ fn run_pool_ublk_live_device<'a>(
             export_requests,
             publish_disk,
             require_no_openers: false,
+            no_reissue,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
@@ -335,6 +360,7 @@ pub(crate) fn run_delegated_ublk_device(
             export_requests: None,
             publish_disk: None,
             require_no_openers: true,
+            no_reissue: false,
             initial_probe_blocks: None,
             reconnect_device: None,
             max_iterations: None,
@@ -406,6 +432,7 @@ pub(super) fn inspect_private_image<T: Send>(
                 export_requests: None,
                 publish_disk: None,
                 require_no_openers: false,
+                no_reissue: false,
                 initial_probe_blocks,
                 reconnect_device: None,
                 max_iterations: None,
@@ -443,6 +470,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
             export_requests: None,
             publish_disk: None,
             require_no_openers: false,
+            no_reissue: false,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
@@ -464,6 +492,7 @@ fn run_ublk_data_queue_io_loop_impl(
         export_requests,
         mut publish_disk,
         require_no_openers,
+        no_reissue,
         initial_probe_blocks,
         reconnect_device,
         max_iterations,
@@ -497,6 +526,11 @@ fn run_ublk_data_queue_io_loop_impl(
             ));
         }
         add_dev_input.max_io_buf_bytes = max;
+        add_dev_input.flags =
+            tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
+    }
+    if no_reissue {
+        // Reuse the nonrecovery flag set, not the fixed device's I/O geometry.
         add_dev_input.flags =
             tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
     }
