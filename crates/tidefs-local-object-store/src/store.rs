@@ -9660,28 +9660,16 @@ impl LocalObjectStore {
                 reason: "durable raw prefix does not match checkpoint inventory",
             });
         }
-        for &(from, to) in &copies {
-            self.copy_raw_checkpoint_put(from, to)?;
+        let mut installed = Vec::with_capacity(copies.len());
+        for (from, to) in copies.iter().copied() {
+            installed.push(self.copy_raw_checkpoint_put(from, to)?);
         }
-        if !copies.is_empty() {
+        if !installed.is_empty() {
             self.current_file.sync_data().map_err(|source| {
                 io_error("sync relocated checkpoint records", &self.root, source)
             })?;
-            for &(from, to) in &copies {
-                let read = |location| Self::read_raw_record_with_header(
-                    &self.current_file, &self.root, self.capacity_bytes(), location,
-                );
-                let expected = read(from)?;
-                let copied = read(to)?;
-                if expected.payload != copied.payload
-                    || expected.header.compression_algorithm != copied.header.compression_algorithm
-                    || expected.header.raw_receipt_parent != copied.header.raw_receipt_parent
-                    || expected.header.raw_receipt_prepared != copied.header.raw_receipt_prepared
-                {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "relocated checkpoint record differs after sync",
-                    });
-                }
+            for write in installed {
+                write.verify_readback(&self.current_file, &self.root, self.capacity_bytes())?;
             }
         }
         let checkpoint_bytes = transition.checkpoint_bytes();
@@ -9774,7 +9762,11 @@ impl LocalObjectStore {
             .collect()
     }
 
-    fn copy_raw_checkpoint_put(&self, from: ObjectLocation, to: ObjectLocation) -> Result<()> {
+    fn copy_raw_checkpoint_put(
+        &self,
+        from: ObjectLocation,
+        to: ObjectLocation,
+    ) -> Result<InventoryInstall> {
         let decoded = Self::read_raw_record_with_header(
             &self.current_file, &self.root, self.capacity_bytes(), from,
         )?;
@@ -9792,16 +9784,20 @@ impl LocalObjectStore {
         destination: ObjectLocation,
         mut record: RecordHeader,
         payload: &[u8],
-    ) -> Result<()> {
+    ) -> Result<InventoryInstall> {
         validate_location_header(destination, record)?;
+        if payload.len() as u64 != record.payload_len {
+            return Err(StoreError::InvalidOptions {
+                reason: "inventory-only payload does not fit its exact reservation",
+            });
+        }
         record.format_version = RECORD_FORMAT_VERSION;
         record.raw_window_epoch = 0;
         let mut header = [0; RECORD_HEADER_LEN];
         encode_header(&mut header, record);
         let footer = encode_footer(record);
-        let trailer = encode_integrity_trailer_v2(&build_integrity_trailer_v2(
-            record, &header, payload, &footer,
-        ));
+        let integrity = build_integrity_trailer_v2(record, &header, payload, &footer);
+        let trailer = encode_integrity_trailer_v2(&integrity);
         let mut bytes =
             Vec::with_capacity(RECORD_HEADER_LEN + payload.len() + footer.len() + trailer.len());
         bytes.extend_from_slice(&header);
@@ -9809,7 +9805,11 @@ impl LocalObjectStore {
         bytes.extend_from_slice(&footer);
         bytes.extend_from_slice(&trailer);
         file.write_all_at(&bytes, destination.record_offset)
-            .map_err(|source| io_error("stage inventory-only record", path, source))
+            .map_err(|source| io_error("stage inventory-only record", path, source))?;
+        Ok(InventoryInstall {
+            destination,
+            digest: integrity.record_digest,
+        })
     }
 
     fn repair_raw_selectors(&mut self) -> Result<()> {
@@ -12135,10 +12135,33 @@ struct CheckedRecordRange {
     end_offset: u64,
 }
 
+/// Evidence captured from the verified source's encoded destination, not
+/// from the destination readback. The publisher must join and sync the
+/// exact write before comparing this witness with stable member bytes.
+struct InventoryInstall {
+    destination: ObjectLocation,
+    digest: ProductionIntegrityDigest,
+}
+
+impl InventoryInstall {
+    fn verify_readback(self, file: &File, path: &Path, data_end: u64) -> Result<()> {
+        let observed = LocalObjectStore::read_raw_record_with_header(
+            file, path, data_end, self.destination,
+        )?;
+        if observed.record_digest != Some(self.digest) {
+            return Err(StoreError::InvalidOptions {
+                reason: "inventory-only record differs after sync",
+            });
+        }
+        Ok(())
+    }
+}
+
 struct DecodedStoredRecord {
     header: RecordHeader,
     range: CheckedRecordRange,
     payload: Vec<u8>,
+    record_digest: Option<ProductionIntegrityDigest>,
 }
 
 fn checked_record_offset(base: u64, len: u64, segment_id: u64, record_offset: u64) -> Result<u64> {
@@ -12253,7 +12276,7 @@ fn decode_stored_record_after_header(
     } else {
         None
     };
-    if record_has_production_integrity_trailer(header.format_version) {
+    let record_digest = if record_has_production_integrity_trailer(header.format_version) {
         let mut trailer = [0_u8; INTEGRITY_TRAILER_V2_LEN];
         file.read_exact(&mut trailer)
             .map_err(|source| io_error("read_exact integrity trailer V2", path, source))?;
@@ -12263,7 +12286,7 @@ fn decode_stored_record_after_header(
             reason: "integrity trailer V2 requires a footer-bearing record",
         })?;
         let decoded_trailer = decode_integrity_trailer_v2(&trailer)?;
-        verify_integrity_trailer_v2(
+        let actual = verify_integrity_trailer_v2(
             &decoded_trailer,
             header,
             &header_bytes,
@@ -12278,12 +12301,16 @@ fn decode_stored_record_after_header(
                     reason: "integrity trailer V2 range is absent from record layout",
                 })?,
         )?;
-    }
+        Some(actual.record_digest)
+    } else {
+        None
+    };
 
     Ok(DecodedStoredRecord {
         header,
         range,
         payload,
+        record_digest,
     })
 }
 
@@ -14310,6 +14337,49 @@ mod block_device_open_tests {
                 reason: "invalid selected raw span descriptor"
             })
         ));
+    }
+
+    #[test]
+    fn inventory_install_rejects_a_different_valid_frame_after_barrier() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let file = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        let payload = b"installed bytes";
+        let location = ObjectLocation {
+            key: ObjectKey::from_name(b"exact install witness"),
+            segment_id: 0,
+            record_offset: raw_span::DATA_START,
+            payload_offset: raw_span::DATA_START + RECORD_HEADER_LEN_U64,
+            payload_len: payload.len() as u64,
+            sequence: 17,
+            payload_checksum: checksum64(payload),
+        };
+        let mut header = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Put,
+            sequence: location.sequence,
+            key: location.key,
+            payload_len: location.payload_len,
+            payload_checksum: location.payload_checksum,
+            compression_algorithm: 0,
+        };
+        let install = |header| {
+            LocalObjectStore::write_inventory_only_put(&file, &image, location, header, payload)
+                .unwrap()
+        };
+        let expected = install(header);
+        header.compression_algorithm = 1;
+        let other = install(header);
+        file.sync_data().unwrap();
+        let end = block_bootstrap_data_end();
+        // Both images are internally valid stored frames with the same
+        // key, birth and payload. The codec field changes interpretation.
+        assert!(other.verify_readback(&file, &image, end).is_ok());
+        assert!(matches!(expected.verify_readback(&file, &image, end),
+            Err(StoreError::InvalidOptions { reason: "inventory-only record differs after sync" })));
     }
 
     #[test]
