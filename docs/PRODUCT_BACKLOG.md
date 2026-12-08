@@ -4638,6 +4638,12 @@ All six 512-write arms recovered exact bytes. Median TideFS throughput and
 p95 were 28.123 MiB/s and 58.711 ms, versus OpenZFS 532.396 MiB/s and
 4.732 ms. The performance gate remains open.
 
+The exact shipped `649079cfa` CLI
+(`5d3d1b8e0d75ec07a67c7928d6dfa09d52a340f57f664ead5c2cfc23f2aee1ee`)
+repeated both cuts and the 15 focused tests. Its three matched rounds
+recovered exact bytes on both filesystems. TideFS reached 28.183 MiB/s and
+59.243 ms p95, versus OpenZFS 509.055 MiB/s and 4.999 ms p95.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
