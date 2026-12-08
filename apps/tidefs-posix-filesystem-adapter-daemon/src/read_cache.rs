@@ -81,7 +81,9 @@ impl ReadCache {
     pub(crate) fn set_budget(&mut self, governor: Governor, dataset: BudgetPartitionKey) {
         self.clear();
         let limit = governor.partition_limit(dataset, BudgetCategory::DataCache);
-        self.max_bytes = self.max_bytes.min(usize::try_from(limit).unwrap_or(usize::MAX));
+        self.max_bytes = self
+            .max_bytes
+            .min(usize::try_from(limit).unwrap_or(usize::MAX));
         self.budget = Some(ReadCacheBudget(governor, dataset));
     }
 
@@ -191,7 +193,10 @@ impl ReadCache {
         // revolution, without allocating or moving the retained payloads.
         for _ in 0..self.order.len() {
             let oldest = self.order.pop_front().expect("occupied cache has a victim");
-            let entry = self.data.get_mut(&oldest).expect("queue tracks resident entries");
+            let entry = self
+                .data
+                .get_mut(&oldest)
+                .expect("queue tracks resident entries");
             if !std::mem::take(&mut entry.referenced) {
                 self.remove(oldest);
                 return;
