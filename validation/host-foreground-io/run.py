@@ -38,8 +38,10 @@ cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
 scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
 assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'mirror', 'mirror-serial-control', 'mirror-service-loss',
-                    'receipt-read', 'receipt-control', 'receipt-corrupt')
-receipt_test = scenario.startswith('receipt-')
+                    'receipt-read', 'receipt-control', 'receipt-corrupt',
+                    'manifest-read', 'manifest-control')
+manifest_test = scenario.startswith('manifest-')
+receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
@@ -70,16 +72,29 @@ def mounted(path):
     return str(path) in targets.splitlines()
 
 
-def chunk_receipt_offset(path):
+def stalled_receipt_offset(path, inode, manifest):
     # Locate the record carrying the first chunk of the known file. Its raw
     # object key is also embedded in the v3 placement receipt. Choose the most
     # recent exact key if an older staged copy survived on the file member.
     header, chunk_header = 96, 44
     with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        data = media.find(payload[:64])
-        start = data - chunk_header - header
-        assert start >= 0 and media[start:start + 8] == b'VLOSREC1'
-        assert media[start + header:start + header + 8] == b'VFSCHNK1'
+        if manifest:
+            starts = []
+            for tag in (b'VFSCMAN1', b'VFSCMAN2'):
+                at = media.find(tag)
+                while at >= header:
+                    if (media[at - header:at - header + 8] == b'VLOSREC1'
+                            and int.from_bytes(media[at + 12:at + 20], 'little') == inode
+                            and int.from_bytes(media[at + 28:at + 36], 'little') == len(payload)):
+                        starts.append(at - header)
+                    at = media.find(tag, at + len(tag))
+            assert starts, 'the first file must have a persisted framed manifest'
+            start = max(starts, key=lambda row: int.from_bytes(media[row + 16:row + 24], 'little'))
+        else:
+            data = media.find(payload[:64])
+            start = data - chunk_header - header
+            assert start >= 0 and media[start:start + 8] == b'VLOSREC1'
+            assert media[start + header:start + header + 8] == b'VFSCHNK1'
         key = media[start + 56:start + 88]
         needle = b'TFSPRC3\0' + key
         pos = media.rfind(needle)
@@ -270,9 +285,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 # both the adapter and the kernel satisfying the test from cache.
                 a.put('first', payload)
                 a.put('second', payload[::-1])
+                inode = (a.mount / 'first').stat().st_ino
                 a.export()
                 if receipt_test:
-                    position = chunk_receipt_offset(a.member)
+                    position = stalled_receipt_offset(a.member, inode, manifest_test)
                     selected_receipt.write_text(str(position))
                 a.start()
                 first_options = ['eio'] if scenario == 'receipt-corrupt' else []
@@ -289,7 +305,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 until(ready.exists, first)
                 second.stdin.write(b'g')
                 second.stdin.flush()
-                if scenario in ('serial-read-control', 'receipt-control'):
+                if scenario in ('serial-read-control', 'receipt-control', 'manifest-control'):
                     try:
                         second.communicate(timeout=1)
                     except sp.TimeoutExpired:
