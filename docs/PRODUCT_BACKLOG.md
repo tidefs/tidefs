@@ -1333,7 +1333,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-26 current model mappings cover selected observations; the remaining rows
+28 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
@@ -1349,6 +1349,14 @@ writeback FUSE at `63bf9a7`, using clean export and fresh import between
 the two observations in each history. Strict FUSE rejected the shared
 mapping; the full scratch harness, crash recovery, and native K7 are not
 qualified by the companion.
+
+The [byte-range model](../proofs/xfstests/README.md#byte-range-histories-generic031-and-generic033)
+adds `generic/031` and `033`. The extracted images matched the pin. Strict
+and writeback FUSE at `63bf9a7` matched the `033` images, including every
+intermediate step and clean reopen. Both refused the `031` collapses
+with `EOPNOTSUPP`, leaving exact bytes and EOF unchanged. The inventory
+now marks direct collapse and insert prerequisites as FUSE gaps. Full
+scratch-harness and native K7 conformance stay open.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted

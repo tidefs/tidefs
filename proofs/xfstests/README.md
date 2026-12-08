@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
-`020`–`025`, `028`–`030`, and `486`. No mapping covers all filesystem behavior in its row.
+`020`–`025`, `028`–`031`, `033`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -38,14 +38,15 @@ gate and are reported as unresolved; this does not change their guest
 selection. `kmod-xfstests-smoke` tests two internal authority/mount labels,
 not upstream rows.
 
-The prerequisite-gap columns report two known carrier limitations for direct,
-unindented calls: ordinary FUSE does not provide FIEMAP, and the pinned
-`_scratch_mkfs_sized` has no branch for `fuse` or `tidefs`. These columns do
+The prerequisite-gap columns report known carrier limitations for direct,
+unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
+insert range, and the pinned `_scratch_mkfs_sized` has no branch for `fuse`
+or `tidefs`. These columns do
 not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **26 rows to observation models** and leaves **1,864 unmapped**.
+The TSV maps **28 rows to observation models** and leaves **1,862 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -95,6 +96,27 @@ and a fresh owner. A strict-profile probe returned `ENODEV` on the first
 shared mapping; that profile uses direct I/O. These are companion runs,
 not full upstream scratch-harness passes. Crash recovery and native K7
 are unqualified by this result.
+
+## Byte-range histories: generic/031 and generic/033
+
+`ByteRanges.v` proves how an admitted collapse relocates each byte and
+how keep-size zero changes only the union of the requested ranges, without
+extending EOF. The model covers logical byte images, not alignment checks,
+physical allocation or delayed-allocation reservations. A separate refusal
+control compares the old image, not the successful collapse image.
+
+`python3 -B test_byte_ranges.py ORACLE --pinned-suite CHECKOUT` compares the
+four operations of `031` and the 17 operations of `033` with all three
+pinned hexdumps. Build `ORACLE` as `check.sh` does. For `033`, the exact
+schedule on strict and writeback FUSE at `63bf9a7` retained 65,536 bytes
+and read back all zeros after clean export and fresh import. A separate
+replay matched all 17 intermediate byte images in each profile.
+
+On the same mounts, both `031` collapses returned `EOPNOTSUPP`, even
+though the reported 4 KiB allocation unit met the row's congruency gate.
+The refusal companion checked exact unchanged bytes and EOF around each
+call and after clean reopen. Neither result is a full scratch-harness
+pass or evidence of crash recovery. Native K7 remains unqualified.
 
 ## Extended attributes: generic/020 and generic/486
 

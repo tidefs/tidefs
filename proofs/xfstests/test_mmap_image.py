@@ -56,38 +56,41 @@ def images(output):
     sections = re.findall(r'^==== (?:Pre|Post)-Remount ==[=]?\n((?:[0-9a-f*].*\n)+)', output, re.M)
     if len(sections) != 6:
         raise ValueError("expected six pinned before/after hexdumps")
-    for section in sections:
-        image = bytearray()
-        repeat = False
-        block = b""
-        lines = section.splitlines()
-        for line in lines[:-1]:
-            if line == "*" and not repeat and len(block) == 16:
-                repeat = True
-                continue
-            addr, *values = line.partition(">")[0].split()
-            offset = int(addr, 16)
-            if repeat:
-                gap = offset - len(image)
-                if gap < 0 or gap % 16:
-                    raise ValueError("invalid hexdump repetition")
-                image.extend(block * (gap // 16))
-                repeat = False
-            if len(image) != offset or not 1 <= len(values) <= 16:
-                raise ValueError("invalid hexdump offset or width")
-            block = bytes.fromhex(" ".join(values))
-            if len(block) != len(values):
-                raise ValueError("invalid hexdump byte")
-            image.extend(block)
-        size = int(lines[-1], 16)
+    return map(decode_hexdump, sections)
+
+
+def decode_hexdump(section):
+    image = bytearray()
+    repeat = False
+    block = b""
+    lines = section.splitlines()
+    for line in lines[:-1]:
+        if line == "*" and not repeat and len(block) == 16:
+            repeat = True
+            continue
+        addr, *values = line.partition(">")[0].split()
+        offset = int(addr, 16)
         if repeat:
-            gap = size - len(image)
+            gap = offset - len(image)
             if gap < 0 or gap % 16:
-                raise ValueError("invalid terminal hexdump repetition")
+                raise ValueError("invalid hexdump repetition")
             image.extend(block * (gap // 16))
-        if len(image) != size:
-            raise ValueError("hexdump EOF mismatch")
-        yield bytes(image)
+            repeat = False
+        if len(image) != offset or not 1 <= len(values) <= 16:
+            raise ValueError("invalid hexdump offset or width")
+        block = bytes.fromhex(" ".join(values))
+        if len(block) != len(values):
+            raise ValueError("invalid hexdump byte")
+        image.extend(block)
+    size = int(lines[-1], 16)
+    if repeat:
+        gap = size - len(image)
+        if gap < 0 or gap % 16:
+            raise ValueError("invalid terminal hexdump repetition")
+        image.extend(block * (gap // 16))
+    if len(image) != size:
+        raise ValueError("hexdump EOF mismatch")
+    return bytes(image)
 
 
 def pinned(suite, row, oracle):

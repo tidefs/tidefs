@@ -44,3 +44,5 @@ Require CwdStable.
 Extraction "cwd_oracle.ml" CwdStable.accepts.
 Require MmapTruncate.
 Extraction "mmap_image.ml" MmapTruncate.expected SparseTruncate.read.
+Require ByteRanges.
+Extraction "byte_range_image.ml" ByteRanges.expected SparseTruncate.read.

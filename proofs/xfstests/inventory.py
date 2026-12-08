@@ -39,6 +39,8 @@ MODELS = {
     "generic/028": "CwdStable.v",
     "generic/029": "MmapTruncate.v",
     "generic/030": "MmapTruncate.v",
+    "generic/031": "ByteRanges.v",
+    "generic/033": "ByteRanges.v",
     "generic/486": "Xattr.v",
 }
 
@@ -85,9 +87,12 @@ def prerequisite_gaps(text, fstype):
     # Only direct, unindented calls in the pin. A match does not assert
     # the row reaches that call, or that it has no other limitations.
     gaps = []
-    fiemap = r"""^_require_xfs_io_command[ \t]+(?:fiemap|"fiemap"|'fiemap')[ \t]*$"""
-    if fstype == "fuse" and re.search(fiemap, text, re.M):
-        gaps.append("fiemap")
+    if fstype == "fuse":
+        for command, gap in (("fiemap", "fiemap"), ("fcollapse", "collapse-range"),
+                             ("finsert", "insert-range")):
+            probe = rf"""^_require_xfs_io_command[ \t]+(?:{command}|"{command}"|'{command}')[ \t]*$"""
+            if re.search(probe, text, re.M):
+                gaps.append(gap)
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):
         gaps.append("sized-scratch")
     return ",".join(gaps) or "-"
