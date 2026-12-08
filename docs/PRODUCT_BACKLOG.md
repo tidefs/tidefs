@@ -1667,12 +1667,56 @@ OpenZFS target; these VM cuts do not qualify physical power loss.
 
 ### M3/M7: attribute native block publication and standalone flush cost
 
-**Taken — release integration agent:** use the mounted native block fixture
-and lower I/O to distinguish per-write publication barriers, application
-flushes, and ext4 backing overhead. Preserve all barriers and error paths
-until the measurements and root-publication model justify a specific change.
-Scope: native block controller and its validation, not ordinary/clustered
-ublk or Pool selector and filesystem checkpoint work.
+Landed native block data-only lower sync (`8f6a2c3dd`) and its mounted
+trace/fault gate (`051aeee93`). The former still calls full-file `vfs_fsync`
+and propagates its result for every original barrier. It requires data and
+retrieval metadata, not incidental timestamps. It does not change the on-disk
+format, descriptor ordering, graph readback, or FLUSH/FUA routing. Coq 8.20.1
+rechecked `RootPublication.no_acknowledged_rollback`,
+`NativeGraphAdmission.native_write_receipt_exact`,
+`NativeGraphAdmission.native_fenced_cannot_ack` and `HeldBarrier.failed_sync`
+without added axioms. The lower filesystem and media must implement the
+barrier; VM cuts do not prove physical durability.
+
+The archived candidate `84e8b4ad4b9adc3505b4c238cabaf0b84852b2d4` installed and passed eight
+pinned-kernel VM cuts with exact ublk recovery, stale/live-writer and alias
+refusal, and retained-corruption refusal with both descriptors unchanged.
+CLI SHA-256 `f8c914a395ab97a63b646e48ebc90dc88be72c6b67a5b3d6fb7fa2d72d66c28c`,
+pinned module `aa77cb19bfd681aaf9a119d9b5baebc84ae573c3888f06950c49f83aff270334`,
+pinned log `dae458e8391f9509c47218099ac6ba41dd19ec4f8d825aaeb1ed39ce17cb80d8`.
+The separately built Ubuntu module
+`16b964dc7c8803c30ec0e2a7f16c632dc768d5450c9faac2f64f5ddce21c74c5`
+returned `EIO` on a standalone lower flush error, then continued to refuse
+reads and flushes after restoring the backing device; a fresh ublk handle
+verified the acknowledged volume. Fault console
+`e299c40cb8093e8e060e7ec9990db2e41cab36dd0596113f6f876a3f15a7b721`.
+
+The 48 aligned writes each dispatched three publication syncs (dependencies,
+backup then primary) and one standalone sync via `blkdev_fsync`. The explicit
+final `fdatasync` added one standalone sync. Both modules made all **193**
+lower calls. The old module committed 192 journal transactions and issued
+**385** backing flushes; data-only sync used 48 journal transactions and
+**241** backing flushes. Traces reconcile with diskstats and both verified
+the exact volume. Old/new console SHA-256:
+`e757effc7b457a419a674fc6d1687f37d5814cdf87da182be098865cd3dcb56d` /
+`4a16ae0ef21e1c89a90517f5ad16b6ea5f6b4beb5a41d6c6898c7b7f3206f3c4`.
+
+Three alternating matched Ubuntu cuts per arm verified every byte and hole.
+The timed cut arms measured median 0.3327 vs 5.8136 MiB/s, p95 12.145 vs
+0.731 ms (native/zvol). The independently verified clean checkpoint arms
+measured 0.3336 vs 5.6706 MiB/s and p95 11.894 vs 0.764 ms, with the checkpoint
+time excluded from those figures. Including that checkpoint, lower writes
+were 5,440 vs 1,320–1,360 sectors and flushes **243 vs 53–54**. Native p95
+spread was 14.71% in the cut arms and 7.57% in the checkpoint arms. The
+full Ubuntu run SHA-256 is
+`5cbee3d9a678887a1f8a7e789bc2ce0ae45650344ec012b795c830bf8aace5d0`.
+
+Native block still fails the performance target. Standalone flush is one real
+backing operation and still detects lower errors, so hiding it is not the
+next optimization. The remaining serialization is per-sector root publication
+and authentication; use the existing bounded canonical intent and replay work
+to remove per-sector publication from the fast path only if every carrier
+can recover or refuse an outstanding intent without serving stale state.
 
 ### M5: integrate clustered vhost-user-blk on master
 
