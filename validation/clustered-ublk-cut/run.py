@@ -190,6 +190,13 @@ def holder_tcp(frame):
     return (src, dst, frame[tcp+13], frame[tcp+tcp_len:end]) if 19202 in (src, dst) else None
 
 
+def offers_alpn(payload, name):
+    # The private guests send a single ClientHello with one ALPN name in
+    # one TCP segment. A missed classification fails the fault assertions.
+    ext = bytes((0, 16, 0, len(name) + 3, 0, len(name) + 1, len(name)))
+    return payload.startswith(b'\x16\x03') and ext + name in payload
+
+
 class Lab:
     def __init__(self, opts, tmp, stack):
         self.opts, self.tmp, self.stack = opts, tmp, stack
@@ -207,6 +214,12 @@ class Lab:
         self.return_flows = set()
         self.return_cut = set()
         self.dropped_returns = Counter()
+        self.write_flows = set()
+        self.write_calls = set()
+        self.write_cut = None
+        self.receipt_flows = set()
+        self.receipt_calls = set()
+        self.dropped_writes = 0
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
     def spawn(self, slot, mode, source=0):
@@ -274,7 +287,7 @@ class Lab:
     def cut_return_reply(self, slot, dest, tcp):
         src, dst, flags, payload = tcp
         if slot == 4 and dest <= 3 and dst == 19202:
-            if payload.startswith(b'\x16\x03') and b'\x0ftidefs-return/1' in payload:
+            if offers_alpn(payload, b'tidefs-return/1'):
                 self.return_flows.add((dest, src))
             flow = dest, src
             if flags & 1 and flow in self.return_flows and len(self.return_cut) < 3:
@@ -284,6 +297,27 @@ class Lab:
         if dest == 4 and slot <= 3 and src == 19202 and (slot, dst) in self.return_cut:
             if payload:
                 self.dropped_returns[slot] += 1
+            return bool(payload or flags & 5)
+        return False
+
+    def cut_write_reply(self, slot, dest, tcp):
+        src, dst, flags, payload = tcp
+        if slot == 4 and dest <= 3 and dst == 19202:
+            flow = dest, src
+            if offers_alpn(payload, b'tidefs-write/1'):
+                self.write_flows.add(flow)
+            if offers_alpn(payload, b'tidefs-write-receipt/1'):
+                self.receipt_flows.add(flow)
+            if flags & 1 and flow in self.write_flows and flow not in self.write_calls:
+                self.write_calls.add(flow)
+                if len(self.write_calls) == 2:
+                    # The first block is an acknowledged guard. Deliver the
+                    # second request's FIN, but never its authenticated reply.
+                    self.write_cut = flow
+            if flags & 1 and flow in self.receipt_flows and self.write_cut:
+                self.receipt_calls.add(flow)
+        if dest == 4 and src == 19202 and (slot, dst) == self.write_cut:
+            self.dropped_writes += bool(payload)
             return bool(payload or flags & 5)
         return False
 
@@ -312,7 +346,8 @@ class Lab:
                             self.dropped_reader_control[slot, dest] += 1
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
-                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
+                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp)) or
+                                    (self.opts.write_cut and self.cut_write_reply(slot, dest, tcp))):
                             continue
                         try:
                             wire.send(frame)
@@ -364,6 +399,13 @@ def run(opts, tmp):
             require({s for s, _ in lab.return_cut} == set(votes) and lab.dropped_returns[leader()],
                     'the switch did not lose the old writer’s committed return reply')
             print('Dropped writer return payload packets:', dict(lab.dropped_returns), flush=True)
+        if opts.write_cut:
+            require(lab.write_cut and lab.write_cut[0] == leader() and lab.dropped_writes and lab.receipt_calls,
+                    'no leader write reply loss and receipt lookup observed')
+            require(len(lab.write_flows) == len(lab.write_calls) == 2,
+                    'the original holder retried submission instead of settling from the receipt')
+            print(f'Lost second write reply: {lab.dropped_writes} payload packets; '
+                  f'{len(lab.write_calls)} write submissions, {len(lab.receipt_calls)} receipt queries', flush=True)
         first = 1 if opts.rxe_root else leader()
         for s in votes:
             lab.take_down(s, cut=True)
@@ -603,6 +645,7 @@ def main():
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
+    parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
@@ -624,6 +667,8 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
+    require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
+            '--write-cut requires --blocks 2 without a simultaneous return cut')
     require(not opts.reader_control_cut or opts.warm_minority_read,
             '--reader-control-cut requires --warm-minority-read')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and

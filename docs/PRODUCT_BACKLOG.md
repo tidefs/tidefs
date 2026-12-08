@@ -2288,11 +2288,17 @@ CLI SHA-256 `f1484321662d3db1dc95204d08aeb2496f9a0c972b1b214fdc7684b68263dc94`;
 return-cut console archive `4c6704867760b92e2aeac58aec19c99db1cebd02181e512ce93d90f60d40a8c5`;
 full RXE console archive `0b6dec38f5e825a1612c69baa994f375fe923fe4b49f51068e49f66f5010d3e6`.
 
-**Taken — session nine (#2743):** lose a committed write reply on the
-canonical Linux ublk carrier without patching the voter. Require a
-successful write from the exact receipt without a second data submission,
-then exact bytes after all voter kernels restart. This owns the fault
-schedule and evidence, not the durable write cost or read transport.
+The canonical `--write-cut` case (#2743) used the uninstrumented full CLI
+from `857ee45b4`. The private switch lost eight reply packets on the second
+4 KiB write; two data submissions total and one separate receipt query
+served both writes and the final flush. The original managed ublk writer
+read back both blocks and returned at index 6. After all three voter kernels
+were killed and booted again, a fresh read-only ublk guest verified both
+blocks over RXE (192 forward and 12 reverse RoCEv2 packets). This loses the
+reply without killing the leader during the write; it does not repeat the
+older in-flight leader-kill diagnostic on a packaged build. CLI SHA-256
+`d649b65d44f50bffed3f9ff6e2c3c98aefdff94583c144a3913f6acc364459f9`;
+console archive `5c5851a3b7369cece47a41ef994d7a71abf37dc8568a83535db091929472fbf9`.
 
 The managed clustered block socket now starts its reply deadline after the
 admitted ublk syscall completes. In the baseline leader-cut smoke test, the

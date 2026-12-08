@@ -190,3 +190,10 @@ the recall and later receipt connections untouched. The holder must retire
 the device and get the committed return receipt before the runner cuts any
 voter kernel. A fresh holder then verifies the original bytes. This tests
 return of a drained grant, not recovery of a dead holder's local state.
+
+Use `--write-cut --blocks 2 --member-mib 192` to lose the second 4 KiB
+write reply. The private switch lets both authenticated requests reach the
+leader and suppresses only the second response stream. Both writes and the
+flush must succeed, with two data submissions total and a separate receipt
+lookup. After all voters restart, both the guard block and the block whose
+reply was lost must match. Add `--rxe-root` to verify those bytes over RDMA.
