@@ -21,6 +21,7 @@ PAYLOAD = b'C' * (8 * BLOCK)
 SECOND_PAYLOAD = b'D' * (8 * BLOCK)
 THIRD_PAYLOAD = b'E' * (8 * BLOCK)
 BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
+LARGE_PAYLOAD = PAYLOAD * 3
 FILE = b'F' * BLOCK
 COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
 COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
@@ -43,14 +44,15 @@ def actor(kind, path):
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
             block_io(fd, len(COLD_PREFIX), COLD_DATA)
+            # RELEASE may need the owner even when READ finishes without it.
+            print('done', flush=True)
         finally:
             os.close(fd)
-        print('done', flush=True)
         return
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
         if kind != 'file':
-            block_io(fd, 2 * BLOCK, BLOCK_PAYLOADS.get(kind, PAYLOAD * 3), write=True)
+            block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
@@ -240,7 +242,6 @@ def scenario(cli, work, mode):
                 assert not select([p.stdout for p in held], [], [], 0)[0], 'block fsync replied before release'
                 operation = 'cold FUSE read' if cold else 'FUSE sync'
                 print(f'{operation} ' + ('overlapped the block hold' if overlap else 'waited'), flush=True)
-                assert overlap == mode.endswith('overlap')
                 if mode == 'full-serial':
                     assert os.write(gates['.third'], b'g') == 1
                     done(third)
@@ -265,7 +266,7 @@ def scenario(cli, work, mode):
             export()
             mount('reopen')
             for volume, disk in disks.items():
-                payload = PAYLOAD * 3 if fallback else BLOCK_PAYLOADS[volume]
+                payload = LARGE_PAYLOAD if fallback else BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
@@ -273,7 +274,9 @@ def scenario(cli, work, mode):
                     os.close(fd)
             assert file.read_bytes() == (COLD_PREFIX + COLD_DATA if cold else FILE)
             export()
-            print('exact FUSE and ublk bytes after reopen')
+            print('exact FUSE and ublk bytes after reopen', flush=True)
+            if mode != 'plain':
+                assert overlap == mode.endswith('overlap')
         except Exception:
             for path in sorted(row.glob('*.log')):
                 print(f'{path.name}:\n{path.read_text()[-4000:]}', file=sys.stderr)
