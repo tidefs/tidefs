@@ -6344,6 +6344,24 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+A holder with the exact open writer grant can now look up a name or
+read an inode range over TLS after a fresh majority check. The voter
+checks the expected logical root and reads the canonical member under
+the apply lock. Only a verified miss becomes a negative lookup. The
+test read the same inode and exact bytes at its new name and after all
+three voters reopened; stale roots and minority reads did not publish.
+Cancellation releases the read-use pin without resolving a pending
+write. The Linux client still needs a mounted consumer and tested return.
+
+The locked package from `aae063db7737c9f179b1369992d808d6ba13920a` passed installed voter restart on Linux
+`7.0.0-44-generic`. Readback itself was tested through the three-voter
+socket fixture in the pool-log suite, not a mounted client. The focused
+member and cluster-delegation Rocq suites passed too.
+
+- Installed CLI SHA-256: `2daa22c61f624ab931528ad55637ed770b06b88b204a5ceb1f88f525d1674a6c`.
+- Installed voter test log SHA-256: `ff498e4d59c134630817d9e25e0787d00454ec59a2f04db2514fe253e88e4f31`.
+- Pool-log socket test log SHA-256: `92444a8660f30982e6249da9a12d87a16aaf9b092ff8925f0d866e3b75c615c4`.
+
 The filesystem holder endpoint now commits a rename over mutually
 authenticated TLS. The client supplies names and a predecessor, never
 a successor root. The voter derives the successor from its verified
@@ -6360,8 +6378,8 @@ The locked package from `b055f6b8add1c14acff25c2a12456d7a465a0598` passed the in
 fixture with dedicated holder endpoints on Linux `7.0.0-44-generic`.
 A missing journal won over a deliberately occupied holder address;
 filesystem sockets now bind only after recovery. The focused member,
-pool-log, and cluster-delegation Rocq suites passed. Readback over
-TLS, mount integration, and tested holder return remain required;
+pool-log, and cluster-delegation Rocq suites passed. At this earlier check readback over
+TLS, mount integration, and tested holder return were not yet qualified;
 there is no local fallback for an enrolled member.
 
 - Installed CLI SHA-256: `c2b002a2d8918e69f1211863a66f3378e1dd2e53d529af8c91e2e21068121c5c`.
