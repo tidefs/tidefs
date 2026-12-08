@@ -547,8 +547,8 @@ for callers that require a pair. This API never submits or
 retries a verbs operation. The [five-guest check](five-guest-rxe.md) exercises
 it during a single block read interrupted between frame transfers. The
 [Linux block-device variant](five-guest-rxe.md#stop-the-leader-during-a-linux-direct-read)
-checks the same cut through `O_DIRECT`, then holds the writer behind a live
-consumer even after the device disappears. A separate
+checks the same cut through `O_DIRECT` on the canonical volume. Separate
+canonical tests check the retained opener and consumer boundaries. Another
 [ordering](five-guest-rxe.md#stop-the-leader-with-a-receive-outstanding) stops
 the leader after the sink posts a receive but before the matching source send.
 A definite late completion can retire that receive without installing its frame.

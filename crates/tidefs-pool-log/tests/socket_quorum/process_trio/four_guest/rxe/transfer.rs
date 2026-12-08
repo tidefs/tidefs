@@ -75,9 +75,6 @@ fn gates() -> [[u8; 16]; 2] {
     g
 }
 async fn prepare(n: &Node, cache: &VolumeCache) -> GrantOffer {
-    prepare_at(n, cache, 0).await
-}
-async fn prepare_at(n: &Node, cache: &VolumeCache, at: u64) -> GrantOffer {
     let (_, TryGrant::Granted(o)) = live(&ALL, async |id| {
         n.c.try_acquire(id, &n.h, Access::Read, Nz::MIN).await
     })
@@ -93,7 +90,7 @@ async fn prepare_at(n: &Node, cache: &VolumeCache, at: u64) -> GrantOffer {
     .publish(&mut [])
     .unwrap();
     assert!(matches!(
-        cache.inline(&n.h, o.serial, at, 4096).unwrap(),
+        cache.inline(&n.h, o.serial, 0, 4096).unwrap(),
         InlineLookup::Miss(_)
     ));
     o
@@ -121,9 +118,6 @@ mod sink;
 mod source;
 
 async fn seed(w: &Node, block: &[u8]) -> [u8; 32] {
-    seed_at(w, 0, block).await
-}
-async fn seed_at(w: &Node, at: u64, block: &[u8]) -> [u8; 32] {
     let (_, TryGrant::Granted(g)) = live(&ALL, async |id| {
         w.c.try_acquire(id, &w.h, Access::Write, Nz::MIN).await
     })
@@ -132,7 +126,7 @@ async fn seed_at(w: &Node, at: u64, block: &[u8]) -> [u8; 32] {
         panic!("no writer")
     };
     let mut op = domain()
-        .prepare_write(&w.h, g.serial, Nz::MIN, g.view.root_digest, at, block)
+        .prepare_write(&w.h, g.serial, Nz::MIN, g.view.root_digest, 0, block)
         .unwrap();
     let (_, ack) = live(&ALL, async |id| w.c.write(id, op.request()).await).await;
     let before = op.resolve(&ack).unwrap();
@@ -166,6 +160,3 @@ async fn ticket(ids: &[u64], w: &Node) -> Nz {
     };
     t
 }
-
-#[path = "block.rs"]
-mod block;

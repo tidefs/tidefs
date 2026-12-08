@@ -17,7 +17,7 @@ async fn source() {
     assert_eq!(a.ip(), addr(5, 0).ip());
     expect(&mut ctl, b'M').await;
     let cache = VolumeCache::default();
-    let o = prepare_at(&n, &cache, 0).await;
+    let o = prepare(&n, &cache).await;
     let q = Lookup {
         own: o,
         other: reader_scope(),

@@ -237,6 +237,7 @@ class Lab:
         self.read_probe_leader = None
         self.read_probe_origin = (6, b'tidefs-read/1')
         self.fragment_cut = False
+        self.attach_pair_slot = None
         self.fragment_before = 0
         self.fragment_demands = set()
         self.frame_connects = 0
@@ -481,6 +482,13 @@ class Lab:
                             self.dropped_reader_control[slot, dest] += 1
                             continue
                         if self.read_probe_leader and segment and self.cut_read_probe(slot, dest, segment):
+                            continue
+                        if (self.opts.attach_leader_cut and self.attach_pair_slot is None and
+                                slot == 6 and dest <= 3 and tcp and tcp[1] == 19202 and
+                                offers_alpn(tcp[3], b'tidefs-reader-pair/2')):
+                            # attach-reader issues this only after installing its
+                            # read grant and before starting the Linux device.
+                            self.attach_pair_slot = dest
                             continue
                         if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
@@ -771,9 +779,16 @@ def run(opts, tmp):
             require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
                     'the recovered cold block did not use cross-kernel RXE')
         if opts.leader_cut:
-            lab.wait('exact guard on the live direct reader', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
-            require(lab.roce[source, 6] and lab.roce[6, source],
-                    'the original reader did not fetch its guard over RXE')
+            if opts.attach_leader_cut:
+                lab.wait('first source-pair check before creating the Linux device',
+                         lambda: lab.attach_pair_slot is not None, 60, holders=(6,))
+                require(lab.attach_pair_slot == elected and not lab.roce and
+                        not lab.has(6, 'CUT-LEADER-ARM'),
+                        'the granting voter was not reached before Linux attachment')
+            else:
+                lab.wait('exact guard on the live direct reader', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
+                require(lab.roce[source, 6] and lab.roce[6, source],
+                        'the original reader did not fetch its guard over RXE')
             require({s for s in votes if lab.has(s, 'confirmed a fresh majority')} == {elected},
                     'a second voter reported leadership before the cut')
             with lab.vm[6].stdin as commands:
@@ -799,6 +814,12 @@ def run(opts, tmp):
                 lab.fragment_cut = False
                 lab.wait('fresh majority after leader cut',
                          lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
+                if opts.attach_leader_cut:
+                    lab.wait('first exact direct read after attachment through a survivor',
+                             lambda: lab.has(6, 'CUT-LEADER-ARM'), 60, holders=(6,))
+                    require(lab.roce[source, 6] and lab.roce[6, source],
+                            'no RXE after the pre-attachment leader cut')
+                    before = lab.roce.copy()
                 if not opts.fragment_leader_cut:
                     commands.write(b'READ-COLD\n')
                     commands.flush()
@@ -1171,7 +1192,10 @@ def run(opts, tmp):
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
         require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
                 f'missing independent Linux boots: {lab.boot_ids}')
-        if opts.fragment_leader_cut:
+        if opts.attach_leader_cut:
+            print('PASS: installed reader attached and returned through a survivor after losing its granting voter',
+                  flush=True)
+        elif opts.fragment_leader_cut:
             print('PASS: one direct Linux read completed across elected voter loss between its RXE fragments', flush=True)
         elif opts.leader_cut:
             print('PASS: live reader recovered exact cold RXE bytes after elected voter kernel loss', flush=True)
@@ -1232,6 +1256,8 @@ def main():
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
+    parser.add_argument('--attach-leader-cut', action='store_true',
+                        help='with --leader-cut, stop the granting voter before the reader device is created')
     parser.add_argument('--fragment-leader-cut', action='store_true',
                         help='with --leader-cut, stop the elected voter between fragments of the same cold read')
     parser.add_argument('--rxe-source-kill', action='store_true',
@@ -1294,8 +1320,11 @@ def main():
     require(not opts.withdraw or opts.rxe_cut, '--withdraw requires --rxe-cut')
     require(not opts.leader_cut or (opts.rxe_root and not opts.rxe_cut and not opts.handoff and opts.blocks >= 2),
             '--leader-cut requires healthy RXE and at least two blocks')
-    require(not opts.fragment_leader_cut or (opts.leader_cut and not (opts.write_cut or opts.return_cut)),
-            '--fragment-leader-cut requires --leader-cut without an additional write or return cut')
+    require(not (opts.attach_leader_cut and opts.fragment_leader_cut),
+            'choose one reader leader-cut boundary')
+    require(not (opts.attach_leader_cut or opts.fragment_leader_cut) or
+            (opts.leader_cut and not (opts.write_cut or opts.return_cut)),
+            'reader leader-cut variants require --leader-cut with no write or return cut')
     require(not opts.failed_drain or (opts.rxe_root and not (opts.rxe_cut or opts.handoff or opts.leader_cut)),
             '--failed-drain requires healthy RXE and no other fault or handoff option')
     require(not opts.cache_return_check or opts.handoff or opts.failed_drain,

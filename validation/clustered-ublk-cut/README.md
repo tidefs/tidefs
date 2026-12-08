@@ -204,6 +204,11 @@ The original `O_DIRECT` read must return exact bytes, without reissuing
 that read or refetching the first fragment. The second fragment must cross
 RXE after the new election; both grants must still return.
 
+Use `--attach-leader-cut` with `--leader-cut` instead to stop the granting
+voter at the first source-pair check, before Linux device creation and any
+RXE traffic. The same CLI process must attach through a surviving voter,
+verify direct reads over RXE, and return its grant through quorum.
+
 With `--rxe-root`, add `--failed-drain` to hold a real block descriptor
 outside the managed reader. A distinct writer queues and triggers recall.
 The source must return through quorum, but the reader must refuse drain

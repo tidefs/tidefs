@@ -4,8 +4,7 @@ from collections import Counter
 
 
 class RxeLink:
-    def __init__(self, flight=False, loss=False, attach=False, no_send=False):
-        self.attach = attach
+    def __init__(self, flight=False, loss=False, no_send=False):
         self.loss = loss
         self.no_send = no_send
         self.flight = flight
@@ -36,8 +35,6 @@ class RxeLink:
             return
         if {src, dst} != {4, 5}:
             raise RuntimeError('unexpected RDMA route')
-        if self.attach and phase != 1:
-            raise RuntimeError('RDMA before the pre-attachment stop')
         if self.loss or self.no_send:
             raise RuntimeError('unexpected RDMA packet from unsubmitted source')
         if self.flight and (phase != 1 or not self.allowed):
@@ -59,7 +56,7 @@ class RxeLink:
             raise RuntimeError('missing a guest boot identity')
         if self.no_send and (not self.allowed or self.packets):
             raise RuntimeError('missing source recall boundary or unexpected RDMA')
-        phases = () if self.no_send else (1,) if self.flight or self.attach else (0, 1)
+        phases = () if self.no_send else (1,) if self.flight else (0, 1)
         for phase in phases:
             if not (self.packets[phase, 4, 5] and self.packets[phase, 5, 4]):
                 raise RuntimeError('missing RDMA traffic on one side of the stop')

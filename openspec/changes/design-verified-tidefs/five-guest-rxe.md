@@ -104,54 +104,29 @@ frame setup; only the holder services can issue or return a grant.
 
 ## Stop the leader during a Linux direct read
 
-A process in guest 5 opens its parent’s fresh, read-only ublk device with
-`O_DIRECT`. It submits a single 4 KiB read at block 5. The source in guest 4
-loads frame 5 under its own grant and waits for its SEND completion. The
-private switch then stops and reaps the voter that authorized that frame.
-Only after the stop does the source accept the request for frame 6 and obtain
-a pair and payload from a surviving voter. The read returns all 4,096 bytes
-and matches the provisioned digest. A repeat read and a hole require no further
-frame transfers. Block zero is a hole so a kernel probe cannot warm the two
-target frames before the consumer starts.
+Use the [installed clustered volume runner](../../../validation/clustered-ublk-cut/README.md)
+with RXE and `--leader-cut --fragment-leader-cut`. On the canonical volume,
+one 4 KiB `O_DIRECT` read must return exact bytes even when the elected
+voter stops after the first fragment and before the second pair lookup
+reaches it. The runner checks two peer demands, RXE after the stop, and
+both read grants returning through the surviving quorum.
 
-The consumer closes the descriptor but keeps the block in memory. After the
-writer queues, the source returns its grant and the sink's recall observer
-tears down the device. The consumer can still hash its saved bytes. The sink
-has no return permit, and the quorum still reports the same waiting writer
-ticket. The owner confirms consumer exit before committing the sink return;
-only then does the writer obtain its grant and commit a different root. This
-checks one supervised consumer, not revocation of copies outside that owner.
-
-Use the `provision` bundles and `--rxe` switch above. In guest 4, run
-`process_trio::four_guest::rxe::transfer::block::source` from `socket_quorum`.
-For guest 5, build the adapter test binary:
-
-```sh
-cargo test --locked -p tidefs-block-volume-adapter-daemon --features native-reader-tests \
-  --test delegated_ublk --no-run
-```
-
-Use a disposable guest with `/dev/ublk-control` and **no existing ublk
-exports**. Load `ublk_drv`, set `TIDEFS_TEST_ISOLATED_UBLK=1`, and run
-`delegated_ublk --ignored --exact remote_reader::five_guest::sink --nocapture`.
-The sink starts its own consumer. Use the same private RXE addresses, GIDs,
-serial consoles, and voter commands as the queue test; no consumer callback
-supplies data or fakes the voter stop.
+The installed `--fragment-recall` case separately checks that a successor
+cannot write until a retained Linux opener drains and both grants return.
+The canonical `closing_one_device_cannot_return_the_other` component test
+covers a different lifetime: a supervised consumer holds an exact copy
+after device deletion, and the writer remains queued until consumer exit
+allows the last attachment to drain and the holder commits its return.
+Neither test revokes copies outside that owner.
 
 ## Stop the granting voter before device creation
 
-Use the same direct-read setup, but run `remote_reader::five_guest::attach_after_stop`
-in guest 5 and pass `--rxe-attach` to `private_link.py`. The sink acquires its
-read grant and waits. The host stops and reaps the granting voter before the
-sink starts the adapter with an empty cache and that same voter as its hint.
-No device exists at the stop, and the switch rejects pre-stop RDMA traffic.
-
-With only a single map lookup, attachment timed out before the consumer could
-open a device. With roster fallback, the sink obtains the complete map from a
-survivor, attaches the device, and verifies the 4 KiB direct read, repeat and
-hole. Both frame transfers occur after the stop. This is a bounded pass, not
-a promise that an election finishes in time. If no voter can answer a cold
-lookup, the adapter returns an error before creating the device.
+Use `--leader-cut --attach-leader-cut` with the installed runner. It stops
+the granting voter at the reader's first source-pair check, after grant
+receipt but before device creation. No RXE has occurred at the stop. The
+same CLI process must route the check through a survivor, attach the device,
+verify exact direct reads over RXE, and return its grant through quorum.
+This bounded case does not promise that every election finishes in time.
 
 ## Stop the leader with a receive outstanding
 

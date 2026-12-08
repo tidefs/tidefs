@@ -73,23 +73,6 @@ fn get(f: &mut fs::File) -> Vec<u8> {
     f.read_exact(&mut b).unwrap();
     b
 }
-// Public service roster shared by the four- and five-guest bundle formats.
-#[cfg(feature = "native-reader-tests")]
-fn guest_roster(
-    f: &mut fs::File,
-) -> (rustls::RootCertStore, [tidefs_pool_log::transport::Peer; 3]) {
-    use rustls::RootCertStore;
-    use tidefs_pool_log::transport::Peer;
-    let mut roots = RootCertStore::empty();
-    roots.add(get(f).into()).unwrap();
-    let peers = std::array::from_fn(|i| Peer {
-        addr: ([192, 0, 2, i as u8 + 1], 19202).into(),
-        incarnation: Nz::MIN,
-        leaf: get(f).into(),
-        name: "localhost".try_into().unwrap(),
-    });
-    (roots, peers)
-}
 #[repr(align(4096))]
 struct Aligned([u8; 4096]);
 fn open_owned_direct(write: bool, bytes: u64) -> (u32, fs::File) {

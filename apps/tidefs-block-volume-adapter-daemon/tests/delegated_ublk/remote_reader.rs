@@ -392,6 +392,3 @@ async fn run_block_sink(profile: Profile) {
     }
     println!("two kernels: ublk served two selected blocks from four demanded RXE frames, repeated read and hole with no extra fills; device drain and consumer exit before return {slot}");
 }
-
-#[path = "five_guest.rs"]
-mod five_guest;
