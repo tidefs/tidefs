@@ -2025,6 +2025,11 @@ retention, and committed source return. This tests colocated clean read
 caches, not latency, minority handling in the mixed run, or a cluster-wide
 budget. The runtime budget and quorum policy are unchanged.
 
+**Taken — Pool cache delivery, uncapped three-reader control:** repeat the
+same direct ublk contention and voter-election schedule without the ordered
+allowance. Change only the test runner and evidence, not source pairing,
+grant return, or runtime defaults.
+
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
 test. Uncapped volume and filesystem domains kept their existing wire
