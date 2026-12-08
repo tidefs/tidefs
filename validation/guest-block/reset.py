@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess as sp
 import tempfile
@@ -16,11 +17,15 @@ POOL = '07' * 16
 MEMBER = '08' * 16
 VOLUME = '04' * 16
 BYTES = 131072
+QUEUE_ENABLE_REQUEST = 'vhost_user_write req:18 flags:0x1'
+STOP_REQUEST = 'vhost_user_write req:11 flags:0x1'
+STOP_REPLY = 'vhost_user_read req:11 flags:0x5'
+NEW_RING = 'vhost_user_write req:9 flags:0x1'
 
 
 @contextmanager
-def child(argv, log):
-    with log.open('xb') as f, sp.Popen(argv, stdout=f, stderr=sp.STDOUT) as proc:
+def child(argv, log, **kwargs):
+    with log.open('xb') as f, sp.Popen(argv, stdout=f, stderr=sp.STDOUT, **kwargs) as proc:
         try:
             yield proc
         finally:
@@ -46,7 +51,7 @@ def lines(path):
 
 
 @contextmanager
-def qmp_reset(qmp, log):
+def qmp_reset(qmp, log, release):
     with socket.socket(socket.AF_UNIX) as control, log.open('x') as out:
         control.settimeout(8)
         control.connect(str(qmp))
@@ -67,6 +72,8 @@ def qmp_reset(qmp, log):
             if 'return' not in recv():
                 raise RuntimeError('QMP capability negotiation failed')
             send('system_reset')
+            if release is not None:
+                release(control, out)
             seen = set()
             for _ in range(16):
                 event = recv()
@@ -113,13 +120,27 @@ def run(opts, scratch):
                 '-initrd', initrd, '-append', f'console=ttyS0 rdinit=/init panic=-1 loglevel=3 tidefs_probe={mode}',
                 '-chardev', f'socket,id=tide,path={path}', '-device',
                 'vhost-user-blk-pci,chardev=tide,num-queues=1,queue-size=128,disable-legacy=on']
-        return [*qemu, '-qmp', f'unix:{qmp},server=on,wait=off'] if mode == 'reset' else [*qemu, '-no-reboot']
+        if not mode.startswith('reset'):
+            return [*qemu, '-no-reboot']
+        if opts.inflight:
+            qemu += ['-trace', 'enable=vhost_user_write', '-trace', 'enable=vhost_user_read']
+        return [*qemu, '-qmp', f'unix:{qmp},server=on,wait=off']
 
+    owner_env = os.environ.copy()
+    writer_log = dst / 'writer.log'
+    if opts.inflight:
+        gate = scratch / 'hold'
+        os.mkfifo(gate)
+        shim = scratch / 'hold-write.so'
+        sp.run(['cc', '-shared', '-fPIC', '-Wextra', '-Wall', '-Werror',
+                here / 'hold-write.c', '-ldl', '-o', shim], check=True)
+        owner_env.update(LD_PRELOAD=str(shim), TIDEFS_TEST_GUEST_MEMBER=str(member),
+                         TIDEFS_TEST_GUEST_WRITE_GATE=str(gate))
     initial = status()
     console = dst / 'reset.console'
-    with child(export('writable', writer, initial), dst / 'writer.log') as owner:
+    with child(export('writable', writer, initial), writer_log, env=owner_env) as owner:
         until(writer.is_socket, owner)
-        with child(boot(writer, 'reset'), console) as guest:
+        with child(boot(writer, 'reset-inflight' if opts.inflight else 'reset'), console) as guest:
             flushed = 'guest-block reset-flush-acked'
             recovered = 'guest-block reset-read-exact'
             until(lambda: flushed in lines(console), guest, owner)
@@ -130,9 +151,36 @@ def run(opts, scratch):
             (dst / 'contender.log').write_bytes(result.stdout + result.stderr)
             if result.returncode == 0 or conflict.exists() or b'MemberBusy' not in result.stderr:
                 raise RuntimeError('another writer was not refused by live custody')
-            with qmp_reset(qmp, dst / 'qmp.log') as quit_guest:
+            release = None
+            if opts.inflight:
+                until(lambda: 'guest-block hold-member-write' in lines(writer_log), guest, owner)
+                before_reset = len(lines(console))
+
+                def release(control, out):
+                    # No queue control takes place after the initial Linux boot
+                    # until system_reset causes its old queue to be disabled.
+                    until(lambda: QUEUE_ENABLE_REQUEST in lines(console)[before_reset:], guest, owner)
+                    before_release = lines(console)[before_reset:]
+                    if (STOP_REPLY in before_release or NEW_RING in before_release
+                            or select.select([control], [], [], 0.1)[0]):
+                        raise RuntimeError('reset or rebind progressed with the old write still held')
+                    print('old queue disable request observed while member write held', file=out, flush=True)
+                    with os.fdopen(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), 'wb') as f:
+                        f.write(b'x')
+
+            with qmp_reset(qmp, dst / 'qmp.log', release) as quit_guest:
                 until(lambda: recovered in lines(console), guest, owner)
-                markers = [line for line in lines(console) if line.startswith('guest-block reset-')]
+                history = lines(console)
+                if opts.inflight:
+                    stop = history.index(STOP_REQUEST, before_reset)
+                    reply = history.index(STOP_REPLY, stop + 1)
+                    rebind = history.index(NEW_RING, reply + 1)
+                    if (history.index(NEW_RING, before_reset) != rebind
+                            or rebind >= history.index(recovered)
+                            or any(line.startswith('guest-block unexpected-second-reply=') for line in history)
+                            or lines(writer_log) != ['guest-block hold-member-write', 'guest-block release-member-write']):
+                        raise RuntimeError('old request was not drained before the replacement ring')
+                markers = [line for line in history if line.startswith('guest-block reset-')]
                 if markers != [flushed, recovered]:
                     raise RuntimeError(f'wrong reset history: {markers}')
                 quit_guest()
@@ -142,10 +190,12 @@ def run(opts, scratch):
             raise RuntimeError('old backend did not exit and release its socket')
 
     tip = status()
-    if tip['generation'] != initial['generation'] + 2 or not tip['root_copies_match']:
-        raise RuntimeError('takeover plus a single write must publish precisely two generations')
+    if tip['generation'] != initial['generation'] + (3 if opts.inflight else 2) or not tip['root_copies_match']:
+        raise RuntimeError('takeover and guest writes published an unexpected number of generations')
     expected = bytearray(BYTES)
     expected[8192:12288] = bytes((i * 29 + 23) % 251 for i in range(4096))
+    if opts.inflight:
+        expected[16384:20480] = bytes([0xcb]) * 4096
     digest = hashlib.sha256(expected).hexdigest()
     with child(export('read-only', reader, tip), dst / 'reader.log') as owner:
         until(reader.is_socket, owner)
@@ -166,7 +216,7 @@ def run(opts, scratch):
         raise RuntimeError('read-only attachment changed the committed member status')
     with (dst / 'sha256.txt').open('x') as out:
         for path in (opts.cli, opts.kernel, opts.busybox, console, dst / 'reopen.console',
-                     dst / 'qmp.log', dst / 'contender.log', member):
+                     dst / 'qmp.log', dst / 'contender.log', writer_log, member):
             with path.open('rb') as f:
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
     print('guest flush, system reset, writer custody and exact fresh read-only attachment passed')
@@ -176,6 +226,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ('cli', 'kernel', 'busybox', 'artifacts'):
         p.add_argument(key, type=lambda s: Path(s).resolve())
+    p.add_argument('--inflight', action='store_true', help='hold a second guest write across queue stop initiation')
     opts = p.parse_args()
     os.umask(0o077)
     opts.artifacts.mkdir(mode=0o700)

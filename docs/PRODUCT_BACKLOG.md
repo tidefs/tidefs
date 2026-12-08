@@ -705,10 +705,18 @@ Reproduce with `validation/guest-block/reset.py`. Reset console SHA-256:
 This check does not exercise a completion held across reset, host handback
 after that reset, virtiofs, or the pinned release package.
 
-**Taken — release integration agent:** use the canonical guest block
-reset fixture to pause a second Linux block request inside the synchronous
-backend, then observe stop, detach and fresh attachment boundaries. This
-covers the in-flight block queue, not virtiofs or clustered ownership.
+The `--inflight` variant pauses a second Linux write before member payload
+I/O. QEMU initiated queue disable while the old request was held. Only
+once the test released the write did it observe the old queue's stop reply
+and then the replacement ring. The old guest did not report a second write
+result; the recovered volume contained both pages with exactly one
+publication per write. A control that released the write before reset was
+rejected. The run used installed `5670024d0` and QEMU 8.2.2; reset console
+SHA-256: `07fb4c73b3f510cd5748cb4f4c3ed1329a9c0228b284c25b8705b8bd8313b1ed`.
+The checked queue model excludes old effects after stop acknowledgment;
+this guest run observes the synchronous drain order, not a deliberately
+injected post-stop completion. Host handback, virtiofs and exact release
+acceptance remain open.
 
 ### M3: exact-package native handoff gate
 

@@ -78,8 +78,18 @@ and remove its socket. A fresh read-only attachment reads the entire volume
 before and after rebinding its driver; the runner compares both hashes with
 an independently generated disk image, including the holes.
 
-This test resets a guest after the flush completed. It does not cut the
-backend or host, hold a completion across reset, or test host ublk handback.
+To overlap reset with a second direct write, add `--inflight` and use
+an unused artifact directory. This variant needs a dynamically linked CLI
+and QEMU with the `vhost_user_write` and `vhost_user_read` trace events.
+A test-only shim pauses that write before its first member payload write.
+The runner starts reset while the write is paused and checks that the old
+queue does not report stop or let a new ring start until the pause is
+released. The write can commit without returning to the old guest. Fresh
+readback requires both pages exactly; the root must advance once per write,
+not twice for the interrupted request.
+
+This exercises synchronous drain before a new queue. It does not inject a
+stale callback after stop acknowledgment, cut the host, or test ublk handback.
 
 ## Live slot reuse on a guest block device
 

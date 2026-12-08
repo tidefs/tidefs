@@ -29,8 +29,9 @@ static int flushes(unsigned long long *count)
     return fclose(f) ? -1 : ok;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    CHECK(argc == 1 || (argc == 2 && strcmp(argv[1], "inflight") == 0));
     _Alignas(FRAME) unsigned char page[FRAME], expected[FRAME];
     const unsigned char hole[FRAME] = {0};
     unsigned long long bytes = 0, before = 0, after = 0;
@@ -50,6 +51,12 @@ int main(void)
         CHECK(fsync(fd) == 0 && flushes(&after) == 0 && after > before);
         CHECK(pread(fd, page, FRAME, OFFSET) == FRAME && memcmp(page, expected, FRAME) == 0);
         puts("guest-block reset-flush-acked");
+        CHECK(fflush(stdout) == 0);
+        if (argc == 2) {
+            memset(page, 0xcb, FRAME);
+            ssize_t n = pwrite(fd, page, FRAME, 4 * FRAME);
+            printf("guest-block unexpected-second-reply=%zd\n", n);
+        }
     }
     CHECK(fflush(stdout) == 0);
     /* No close or clean shutdown before the harness resets the machine. */
