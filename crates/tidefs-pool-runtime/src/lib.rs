@@ -511,9 +511,10 @@ impl PoolRuntime {
     /// Open the canonical composition carried by `pool`, or an unpublished
     /// empty composition for a genuinely fresh Pool.
     pub fn open(pool: Pool) -> Result<Self> {
+        let (root_bytes, pending_selection) = pool.read_canonical_root_for_open()?;
         let root =
-            match pool.get_with_current_receipt(DeviceIoClass::Data, canonical_pool_root_key())? {
-                Some((bytes, _receipt)) => decode_pool_root(&bytes)?,
+            match root_bytes {
+                Some(bytes) => decode_pool_root(&bytes)?,
                 None => CanonicalPoolRoot {
                     generation: 0,
                     catalog: DatasetCatalog::new(),
@@ -553,6 +554,9 @@ impl PoolRuntime {
         runtime.root.catalog.validate_published_lineage()?;
         runtime.validate_snapshot_roots()?;
         runtime.validate_volume_clones()?;
+        if let Some(pending) = pending_selection {
+            runtime.pool.finish_canonical_root_open(pending)?;
+        }
         if !runtime.pool.is_read_only() {
             runtime.last_volume_reclaim =
                 runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);

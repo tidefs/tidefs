@@ -24,9 +24,16 @@ pub(super) fn encode(
     let Some(capacity) = capacity.filter(|size| *size <= raw_span::MAX_CHECKPOINT_BYTES) else {
         return Ok(None);
     };
+    let canonical_receipt = crate::pool::canonical_root_receipt_key();
     if index.iter().any(|(key, current)| {
         retired.contains(&current.sequence)
-            || history.get(key).and_then(|records| records.last()) != Some(current)
+            || if *key == canonical_receipt {
+                // The independent selector, not this inventory, owns which
+                // birth is live. A later unselected append may be present.
+                !history.get(key).is_some_and(|records| records.contains(current))
+            } else {
+                history.get(key).and_then(|records| records.last()) != Some(current)
+            }
     }) {
         return Err(invalid("raw checkpoint index differs from its put history"));
     }
@@ -42,7 +49,7 @@ pub(super) fn encode(
             bytes.push(if retired.contains(&record.sequence) {
                 2
             } else {
-                u8::from(index.get(key) == Some(record))
+                u8::from(*key != canonical_receipt && index.get(key) == Some(record))
             });
         }
     }
@@ -65,6 +72,7 @@ pub(super) fn decode(
     let mut sequences = BTreeSet::new();
     let mut previous = None;
     let mut retired = BTreeSet::new();
+    let canonical_receipt = crate::pool::canonical_root_receipt_key();
     for entry in entries.chunks_exact(ENTRY) {
         let key = ObjectKey::from_bytes32(entry[..32].try_into().unwrap());
         let record_offset = read_u64(&entry[32..40]);
@@ -86,6 +94,7 @@ pub(super) fn decode(
             || previous.is_some_and(|prior| prior >= (key, sequence))
             || index.contains_key(&key)
             || kind > 2
+            || (key == canonical_receipt && kind == 1)
         {
             return Err(invalid("invalid raw checkpoint record"));
         }
