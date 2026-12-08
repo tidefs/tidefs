@@ -43,7 +43,8 @@ unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
 insert range. Its scratch device is a FUSE mount label, not a block device
 on which the pinned `_init_flakey` can drop writes, and it cannot satisfy
 `_require_local_device $SCRATCH_DEV` or `_require_block_device $SCRATCH_DEV`.
-Ordinary FUSE also cannot satisfy `_require_freeze`. The pinned `_scratch_mkfs_sized` has
+Ordinary FUSE also cannot satisfy `_require_freeze`, the whiteout rename
+probe, or the immutable/append-only flag probe. The pinned `_scratch_mkfs_sized` has
 no branch for `fuse` or `tidefs`. The pinned `_require_logstate` helper
 also does not admit either type. The `godown -f` shutdown probe returns
 `EOPNOTSUPP` on both tested FUSE profiles. Native K7 intentionally does not
@@ -53,7 +54,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **69 rows to partial models** and leaves **1,821 unmapped**.
+The TSV maps **71 rows to partial models** and leaves **1,819 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1588,3 +1589,39 @@ extracted `check-member-read` binary. The caller must supply the actual
 member used by the FUSE owner. This is not a full pinned-row result: the
 FUSE runner's scratch label is not a local block device. It does not
 qualify native K7 or recovery after power loss.
+
+
+## Whiteout rename and inode flags: generic/078 and generic/079
+
+The `Rename.v` whiteout model distinguishes replacement on a carrier that
+supports whiteouts from refusal on TideFS FUSE. Success moves the original
+inode to the destination and leaves a whiteout at the source. Refusal
+preserves both names. Missing-source and incompatible-type errors can take
+precedence over the flag check; a compatible rename on FUSE returns
+`EINVAL`, even when the target directory is nonempty.
+
+The extracted `078` projection matches the pinned expected output. On
+ext4, the companion observed 20 replacements and 30 unchanged refusals
+across the 50 same-directory and cross-directory cases. Successful cases
+left a `(0,0)` character device and moved the original name's exact inode
+and contents. Strict and writeback FUSE each refused all 50 cases without
+changing the names, identities, or contents. These checks do not model
+aliases, permission failures, concurrent mutation, or recovery.
+
+`InodeFlags.v` models one regular file and an actor authorized to change
+its flags on supporting carriers. Immutable data cannot be overwritten,
+appended, truncated, or unlinked; append-only data retains its prefix.
+Unsupported flag ioctls and denied mutations preserve the modeled file.
+The model does not cover directory flags, ACLs, caller authorization,
+pre-existing writable mappings, or recovery.
+
+The pinned `t_immutable` helper passed all four root and non-root checks
+on ext4. The extracted companion also verified the flag transitions,
+mutation responses, and exact file images. Strict and writeback FUSE
+both refused `FS_IOC_GETFLAGS` and `FS_IOC_SETFLAGS` with `EOPNOTSUPP` and
+left the file unchanged. The ordinary append and unlink controls passed
+on both after the failed flag requests. The daemon's internal mutation
+guards do not expose this ioctl interface. Full mounted support requires
+an authorized, durable flag-setting path and enforcement after reopen
+across all mutation paths. Neither FUSE row passes its prerequisite;
+native K7 remains unqualified.

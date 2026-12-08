@@ -26,7 +26,7 @@ fi
 cp "$src/fallocate_receipt.ml" "$src/zerorange_identity.c" "$src/zerorange_identity.h" "$src/test_zerorange_identity.c" "$work/"
 cp "$src/FsStress.v" "$src/check_fsstress.ml" "$src/Collapse.v" "$src/check_collapse.ml" "$src/DirStress.v" "$src/check_dirstress.ml" "$src/DbRecords.v" "$src/check_dbrecords.ml" "$src/ExtentMap.v" "$src/check_extentmap.ml" "$src/ZeroRange.v" "$src/check_zerorange.ml" "$src/Nametest.v" "$src/NametestSchedule.v" "$src/check_nametest.ml" "$src/Permname.v" "$src/check_permname.ml" "$src/Symlinks.v" "$src/check_symlinks.ml" "$src/Atime.v" "$src/check_atime.ml" "$src/Links.v" "$src/Tmpfile.v" "$src/CopyChain.v" "$src/observe_copies.ml" "$src/RowRun.v" "$src/Extract.v" "$src/check_summary.ml" "$src/observe_links.ml" "$src/tmpfile_plan.ml" "$work/"
 cp "$src/FillSpace.v" "$src/SparseTruncate.v" "$src/observe_truncate.ml" "$work/"
-cp "$src/Rename.v" "$src/observe_rename.ml" "$src/rename_syscall.c" "$work/"
+cp "$src/Rename.v" "$src/InodeFlags.v" "$src/observe_flags.ml" "$src/flags_syscall.c" "$src/observe_rename.ml" "$src/rename_syscall.c" "$work/"
 cp "$src/Xattr.v" "$src/observe_xattr.ml" "$src/xattr_syscall.c" "$work/"
 cp "$src/CwdStable.v" "$src/observe_cwd.ml" "$work/"
 cp "$src/MmapTruncate.v" "$src/check_mmap_image.ml" "$work/"
@@ -62,6 +62,7 @@ rocq c -q CopyChain.v
 rocq c -q SparseTruncate.v
 rocq c -q FillSpace.v
 rocq c -q Rename.v
+rocq c -q InodeFlags.v
 rocq c -q Xattr.v
 rocq c -q CwdStable.v
 rocq c -q MmapTruncate.v
@@ -82,7 +83,7 @@ rocq c -q XattrDirsync.v
 rocq c -q ExtentAccounting.v
 rocq c -q SparseRace.v
 rocq c -q MemberRead.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting SparseRace MemberRead > audit 2>&1 || { cat audit >&2; exit 1; }
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename InodeFlags Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting SparseRace MemberRead > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 ocamlopt -o check-sparse-race sparse_race.mli sparse_race.ml check_sparse_race.ml
@@ -192,6 +193,12 @@ fi
 if [ "$(uname -s)" = Linux ]; then
   ocamlopt -ccopt '-std=c11 -Wall -Wextra -Werror' -c rename_syscall.c
   ocamlopt -I +unix -o observe-rename unix.cmxa rename_syscall.o rename_oracle.mli rename_oracle.ml observe_rename.ml
+  ocamlopt -ccopt '-std=c11 -Wall -Wextra -Werror' -c flags_syscall.c
+  ocamlopt -I +unix -o observe-flags unix.cmxa flags_syscall.o inode_flags.mli inode_flags.ml observe_flags.ml
+  ./observe-rename --project 078 > whiteout-projection
+  test "$(wc -l < whiteout-projection)" -eq 51
+  test "$(grep -c -- ' -> char/' whiteout-projection)" -eq 20
+  ./observe-flags --self-test
   ocamlopt -ccopt '-std=c11 -Wall -Wextra -Werror' -c xattr_syscall.c
   ocamlopt -I +unix -o observe-xattr unix.cmxa xattr_syscall.o xattr_oracle.mli xattr_oracle.ml observe_xattr.ml
   ocamlopt -I +unix -o observe-cwd unix.cmxa cwd_oracle.mli cwd_oracle.ml observe_cwd.ml

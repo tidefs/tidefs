@@ -36,7 +36,7 @@ Require Import SparseTruncate.
 Extraction "sparse_truncate.ml" SparseTruncate.empty SparseTruncate.eof
   SparseTruncate.step SparseTruncate.match_byte.
 Require Rename.
-Extraction "rename_oracle.ml" Rename.schedule Rename.step.
+Extraction "rename_oracle.ml" Rename.schedule Rename.step Rename.whiteout_step.
 Require Xattr.
 Extraction "xattr_oracle.ml" Xattr.snapshots Xattr.replace_images.
 From Stdlib Require Import ExtrOcamlNativeString.
@@ -85,3 +85,5 @@ Require SparseRace.
 Extraction "sparse_race.ml" SparseRace.accepts_size SparseRace.fstest_eof SparseRace.fstest_block.
 Require MemberRead.
 Extraction "member_read.ml" MemberRead.verdict MemberRead.expected.
+Require InodeFlags.
+Extraction "inode_flags.ml" InodeFlags.step.

@@ -67,9 +67,10 @@ generic/400
 generic/401
 
 # --- Immutable/append-only flags ---
-#   FS_IMMUTABLE_FL/FS_APPEND_FL enforcement is now wired into the FUSE adapter
-#   (write/truncate/chmod/chown/unlink/rmdir/rename/symlink/mkdir/link/fallocate).
-#   generic/079 exercises immutable/append-only behavior and should pass.
+#   Mounted FUSE returns EOPNOTSUPP for FS_IOC_GETFLAGS and FS_IOC_SETFLAGS.
+#   The engine's internal guards do not implement the _require_chattr ia probe.
+#   Keep generic/079 excluded until the mount admits and enforces the flags.
+generic/079
 
 
 # --- Row-classified FUSE ioctl/kernel-specific exclusions (#1934) ---

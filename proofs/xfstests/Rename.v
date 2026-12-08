@@ -88,3 +88,40 @@ Theorem accepts_held_replace_exact src dst source_gone named held links :
   accepts_held_replace src dst source_gone named held links = true <->
   source_gone = true /\ named = src /\ held = dst /\ links = 0.
 Proof. unfold accepts_held_replace; rewrite !andb_true_iff, !Nat.eqb_eq; intuition congruence. Qed.
+
+(* generic/078: unrelated parents, no aliases or competing actor, and
+   a privileged caller. VFS lookups and type checks can fail before the
+   filesystem handles the flag. ext4 and TideFS FUSE model distinct paths. *)
+Inductive whiteout_result := WhiteoutDone | WhiteoutRefused (why : refusal) | FlagUnsupported.
+Inductive whiteout_source := Kept (original : binding) | WhiteoutMarker.
+Definition whiteout_step supported (before : names) : whiteout_result * (whiteout_source * binding) :=
+  let original := (Kept (fst before), snd before) in
+  match reject Replace before with
+  | Some NotEmpty => if supported : bool then (WhiteoutRefused NotEmpty, original)
+                     else (FlagUnsupported, original)
+  | Some other => (WhiteoutRefused other, original)
+  | None => if supported : bool then (WhiteoutDone, (WhiteoutMarker, fst before))
+            else (FlagUnsupported, original)
+  end.
+
+Theorem unsupported_whiteout_preserves_both before :
+  fst (whiteout_step false before) <> WhiteoutDone /\
+  snd (whiteout_step false before) = (Kept (fst before), snd before).
+Proof. unfold whiteout_step; destruct (reject Replace before) as [[]|]; simpl; split; congruence. Qed.
+
+Theorem whiteout_refusal_preserves_both supported before result after :
+  whiteout_step supported before = (result, after) -> result <> WhiteoutDone ->
+  after = (Kept (fst before), snd before).
+Proof.
+  unfold whiteout_step. destruct supported, (reject Replace before) as [[]|];
+    intros H R; inversion H; congruence.
+Qed.
+
+Theorem whiteout_moves_source_to_target supported before after :
+  whiteout_step supported before = (WhiteoutDone, after) ->
+  supported = true /\ after = (WhiteoutMarker, fst before) /\ fst before <> None.
+Proof.
+  unfold whiteout_step. destruct supported, (reject Replace before) as [[]|] eqn:E;
+    intro H; try discriminate. inversion H. split; [reflexivity|]. split; [reflexivity|].
+  destruct before as [[src|] dst]; [discriminate|discriminate E].
+Qed.

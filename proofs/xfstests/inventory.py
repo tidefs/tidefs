@@ -82,6 +82,8 @@ MODELS = {
     "generic/074": "SparseRace.v",
     "generic/075": "ExtentAccounting.v",
     "generic/076": "MemberRead.v",
+    "generic/078": "Rename.v",
+    "generic/079": "InodeFlags.v",
     "generic/486": "Xattr.v",
 }
 
@@ -142,6 +144,10 @@ def prerequisite_gaps(text, fstype):
             gaps.append("block-scratch-device")
         if re.search(r"^_require_freeze[ \t]*$", text, re.M):
             gaps.append("filesystem-freeze")
+        if re.search(r"^_require_renameat2[ \t]+whiteout[ \t]*$", text, re.M):
+            gaps.append("rename-whiteout")
+        if re.search(r"^_require_chattr[ \t]+ia[ \t]*$", text, re.M):
+            gaps.append("inode-flags")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_require_scratch_shutdown[ \t]*$", text, re.M):
         gaps.append("scratch-shutdown")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):

@@ -4,6 +4,8 @@ open Unix
 
 external rename_status : string -> string -> int -> int = "tidefs_observe_rename"
 
+external whiteout_device : string -> int = "tidefs_whiteout_device"
+
 let flag = function Replace -> 0 | NoReplace -> 1 | Exchange -> 2
 let status = function
   | None -> 0 | Some Missing -> 1 | Some Exists -> 2 | Some IsDir -> 3
@@ -126,9 +128,58 @@ let observe root =
   Printf.printf "rename companion: %d successes, %d unchanged refusals; exact identities and contents\n"
     !accepted !refused
 
+let whiteout_code = function
+  | WhiteoutDone -> 0
+  | WhiteoutRefused why -> status (Some why)
+  | FlagUnsupported -> -22
+
+let whiteout_projection () =
+  Printf.printf "QA output created by 078\n";
+  List.iter (fun (cross, pair) ->
+    Printf.printf "%s" (describe cross pair);
+    match whiteout_step true pair with
+    | WhiteoutDone, (_, b) -> Printf.printf "char/%s.\n" (label b)
+    | WhiteoutRefused Missing, _ -> print_endline "No such file or directory"
+    | WhiteoutRefused IsDir, _ -> print_endline "Is a directory"
+    | WhiteoutRefused NotDir, _ -> print_endline "Not a directory"
+    | WhiteoutRefused NotEmpty, _ -> print_endline "Directory not empty"
+    | _ -> failwith "unreachable reference result") schedule
+
+let observe_whiteout root supported =
+  let count = ref 0 in
+  List.iteri (fun i (cross, ((src, dst) as before)) ->
+    let dir = Filename.concat root (Printf.sprintf "whiteout-%02d" i) in
+    mkdir dir 0o700;
+    let left = if cross then Filename.concat dir "x" else dir in
+    let right = if cross then Filename.concat dir "y" else dir in
+    if cross then (mkdir left 0o700; mkdir right 0o700);
+    let a = Filename.concat left "src" and b = Filename.concat right "dst" in
+    setup a src; setup b dst;
+    let a0 = snapshot a and b0 = snapshot b in
+    check_seed src a0; check_seed dst b0;
+    let result, (expected_source, _) = whiteout_step supported before in
+    let sys = rename_status a b 4 in
+    if sys <> whiteout_code result then
+      failwith (Printf.sprintf "%s: syscall result expected %d, got %d" (describe cross before) (whiteout_code result) sys);
+    (match expected_source with
+    | WhiteoutMarker ->
+        let marker = lstat a in
+        if marker.st_kind <> S_CHR || whiteout_device a <> 0 || snapshot b <> a0 then
+          failwith "missing (0,0) character whiteout or changed destination image";
+        Option.iter (fun old -> if old.object_id = ino marker then failwith "whiteout reused live source inode") a0;
+        unlink a; remove b a0; incr count
+    | Kept _ ->
+        if snapshot a <> a0 || snapshot b <> b0 then failwith "refused whiteout changed a name";
+        remove a a0; remove b b0);
+    if cross then (rmdir left; rmdir right);
+    rmdir dir) schedule;
+  Printf.printf "078: %d whiteouts, %d unchanged refusals\n" !count (List.length schedule - !count)
+
 let () = match Array.to_list Sys.argv with
   | [_; root] -> observe root
+  | [_; "--whiteout"; supported; root] -> observe_whiteout root (bool_of_string supported)
+  | [_; "--project"; "078"] -> whiteout_projection ()
   | [_; "--project"; "023"] -> project Replace "023"
   | [_; "--project"; "024"] -> project NoReplace "024"
   | [_; "--project"; "025"] -> project Exchange "025"
-  | _ -> Printf.eprintf "usage: observe-rename DIR | --project 023|024|025\n"; exit 2
+  | _ -> Printf.eprintf "usage: observe-rename DIR | --project 023|024|025|078 | --whiteout true|false DIR\n"; exit 2
