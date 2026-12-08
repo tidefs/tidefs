@@ -1187,13 +1187,7 @@ fn dispatch_request(
             mounted_filesystem_request(&request, name, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::SnapshotScrub => {
-            let source = match required_request_arg_str(&request.args, "target")
-                .and_then(canonical_snapshot_source)
-            {
-                Ok(source) => source,
-                Err(error) => return live_admin_typed_error(error),
-            };
-            mounted_filesystem_request(&request, source, admin, export_completion, shutdown)
+            snapshot_scrub(&request, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::DatasetList
         | LivePoolAdminCommand::DatasetSetStrategy
@@ -1365,6 +1359,87 @@ impl BlockExportState {
 enum SnapshotSourceKind {
     MountedFilesystem,
     Volume,
+}
+
+fn snapshot_scrub(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    if let Err(error) = validate_request_arg_names(&request.args, &["target"]) {
+        return live_admin_typed_error(error);
+    }
+    let target = match required_request_arg_str(&request.args, "target") {
+        Ok(target) => target,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    let source = match canonical_snapshot_source(target) {
+        Ok(source) => source,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    // No second import, filesystem engine lock, or export admission. The
+    // committed root stays pinned across turns even if its name disappears.
+    let begin = snapshot_scrub_turn(admin, shutdown, |runtime| {
+        runtime.begin_volume_snapshot_scrub(target)
+    });
+    let result = match begin {
+        Ok(Some(mut scrub)) => loop {
+            match snapshot_scrub_turn(admin, shutdown, |runtime| scrub.step(runtime)) {
+                Ok(Some(report)) => break Ok(report),
+                Ok(None) => thread::yield_now(),
+                Err(error) => break Err(error),
+            }
+        },
+        Ok(None) => return mounted_filesystem_request(request, source, admin, completion, shutdown),
+        Err(error) => Err(error),
+    };
+    let exit = i32::from(result.is_err());
+    if request.output.wants_json() {
+        let report = result.as_ref().ok();
+        let output = json!({
+            "pool": request.pool,
+            "target": format!("{}/{}", request.pool, target),
+            "pass": exit == 0,
+            "state_source": "live-owner",
+            "repair_attempted": false,
+            "snapshot_generation": report.map(|r| r.snapshot_generation),
+            "volume_generation": report.map(|r| r.volume_generation),
+            "map_nodes": report.map(|r| r.map_nodes),
+            "span_leaves": report.map(|r| r.span_leaves),
+            "payloads": report.map(|r| r.payloads),
+            "scan_error": result.as_ref().err(),
+        });
+        return LivePoolAdminResponse::command_report_machine_json(exit, output.to_string());
+    }
+    let subject = format!("snapshot scrub: {}/{target}", request.pool);
+    let text = match result {
+        Ok(report) => format!("{subject}\n  pass: yes (retained volume generation {})\n  verified: {} map nodes, {} span leaves, {} payload references\n  repair: not attempted",
+            report.volume_generation, report.map_nodes, report.span_leaves, report.payloads),
+        Err(error) => format!("{subject}\n  pass: no\n  scan error: {error}\n  repair: not attempted"),
+    };
+    LivePoolAdminResponse::command_report_text(exit, text)
+}
+
+fn snapshot_scrub_turn<T>(
+    admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
+    verify: impl FnOnce(&tidefs_pool_runtime::PoolRuntime) -> tidefs_pool_runtime::Result<T>,
+) -> Result<T, String> {
+    let checked = |runtime: &tidefs_pool_runtime::PoolRuntime| {
+        if shutdown.load(Ordering::Acquire) {
+            return Err("Pool owner is shutting down".to_string());
+        }
+        verify(runtime).map_err(|error| error.to_string())
+    };
+    match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => checked(pool_owner.borrow().pool_runtime()),
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { runtime } => {
+            let guard = runtime.lock().map_err(|_| "shared Pool runtime lock poisoned".to_string())?;
+            checked(&guard)
+        }
+    }
 }
 
 fn snapshot_mutation(

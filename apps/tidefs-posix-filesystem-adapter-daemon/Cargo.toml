@@ -24,6 +24,7 @@ libc = "0.2"
 tidefs-local-filesystem = { workspace = true, features = ["encryption"] }
 tidefs-block-volume-adapter-daemon = { workspace = true, optional = true }
 tidefs-pool-import = { workspace = true }
+tidefs-pool-runtime = { workspace = true }
 tidefs-dataset-lifecycle = { workspace = true }
 tidefs-dataset-catalog = { workspace = true }
 tidefs-invalidation-feed = { workspace = true }

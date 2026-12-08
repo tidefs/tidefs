@@ -772,7 +772,7 @@ pub struct SnapshotExtractArgs {
 
 #[derive(Args, Debug)]
 pub struct SnapshotScrubArgs {
-    /// <pool>@<snapshot> or <pool>/<filesystem>@<snapshot>; source must be mounted
+    /// <pool>@<snapshot> or <pool>/<dataset>@<snapshot>; filesystems must be mounted
     target: NamedSnapshotTarget,
 
     /// Output the verification result as JSON

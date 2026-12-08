@@ -32,6 +32,8 @@ use tidefs_local_object_store::{
 
 mod replicated_volume;
 mod volume_ranges;
+mod volume_snapshot_scrub;
+pub use volume_snapshot_scrub::{VolumeSnapshotScrub, VolumeSnapshotScrubReport};
 pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
@@ -3681,6 +3683,13 @@ fn visit_volume_root_object_keys(
     visit_volume_map_object_keys(pool, reference, root.geometry.map_level(), visit)
 }
 
+fn distinct_volume_payloads(spans: Vec<volume_ranges::Span>) -> impl Iterator<Item = volume_ranges::Span> {
+    let mut verified = BTreeSet::new();
+    spans.into_iter().filter(move |span| verified.insert((
+        span.reference.object_key, span.reference.digest, span.object_blocks,
+    )))
+}
+
 fn visit_volume_map_object_keys(
     pool: &Pool,
     reference: ImmutableObjectRef,
@@ -3692,16 +3701,9 @@ fn visit_volume_map_object_keys(
     for &child in node.children.values() {
         if expected_level == 0 {
             visit(child.object_key);
-            let mut verified = BTreeSet::new();
-            for span in volume_leaf_spans(pool, child)? {
-                if verified.insert((
-                    span.reference.object_key,
-                    span.reference.digest,
-                    span.object_blocks,
-                )) {
-                    load_volume_span(pool, span)?;
-                    visit(span.reference.object_key);
-                }
+            for span in distinct_volume_payloads(volume_leaf_spans(pool, child)?) {
+                load_volume_span(pool, span)?;
+                visit(span.reference.object_key);
             }
         } else {
             visit_volume_map_object_keys(pool, child, expected_level - 1, visit)?;
