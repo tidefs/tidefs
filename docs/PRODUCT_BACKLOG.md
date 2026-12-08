@@ -342,6 +342,12 @@ was released. All tested files matched after reopen. This admits ready work
 to the existing serialized publisher; it does not change placement order,
 executor ownership, overwrite durability, or the root format.
 
+**Taken — independent sibling reads (snajpagent):** retain an admitted cold
+read when a different attached filesystem holds a typed file-write barrier.
+Check exact nonzero-offset bytes on Linux FUSE, plus withdrawal for a rewrite
+in the reader's own dataset. Keep global mutation and reclaim withdrawal,
+raw lease rules, and the existing member eligibility unchanged.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
