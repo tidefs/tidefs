@@ -621,7 +621,7 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
-        if opts.leader_cut or opts.rxe_source_kill or opts.reader_host_ram.startswith('fuse-'):
+        if opts.leader_cut or opts.rxe_source_kill or opts.read_timing or opts.reader_host_ram.startswith('fuse-'):
             # Elect with the two voters that do not host the source. Keep
             # a non-source majority for either kernel cut.
             other = next(s for s in votes if s not in (first, source))
