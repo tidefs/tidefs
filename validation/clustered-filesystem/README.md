@@ -61,3 +61,26 @@ append or republish the already committed rename. `--reply-cut abandon`
 unmounts without resolving it; the replacement holder must still be refused.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
+
+## Separate Linux VM recovery
+
+Run `machine.py` in private mount and network namespaces on a Linux test
+host with `/dev/fuse`, KVM, static BusyBox, QEMU, GNU cpio and gzip, OpenSSL,
+e2fsprogs, and a C compiler with static libc. The kernel needs built-in
+virtio PCI, block and network, ext4, devtmpfs, and FUSE. No guest has a
+network connection outside the test switch. Supply a fresh output directory
+for each run:
+
+```sh
+python3 validation/clustered-filesystem/machine.py \
+    /path/to/installed/bin/tidefsctl /path/to/vmlinuz /path/to/busybox /path/to/output
+```
+
+The default kills the leader VM after `rename` and `fsync` succeed. Add
+`--reply-cut` to withhold the authenticated rename reply and kill that voter
+before FUSE sees it. The original consumer must see `EIO` and recover with
+`fsync` on its open descriptor through the surviving pair. Both runs verify
+readback after restarting all voters on their original disks, committed grant
+return, and replacement writer readback. The offline check uses copies of
+the disks to verify each member/journal pair contains exactly one committed
+rename. This is a VM cut on a shared physical host, not a physical power cut.

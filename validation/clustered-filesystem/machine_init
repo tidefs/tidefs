@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin
+fail() { echo "FS-FAIL: $*"; poweroff -f; }
+mount -t devtmpfs devtmpfs /dev || fail devtmpfs
+mount -t proc proc /proc || fail proc
+mount -t sysfs sysfs /sys || fail sysfs
+mount -t tmpfs -o mode=0755 tmpfs /run || fail tmpfs
+mkdir -p /run/tidefs/import
+read -r slot </slot
+read -r pool </pool
+read -r dataset </dataset
+read -r seed </seed
+mode=voter
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; esac
+done
+ip link set lo up || fail loopback
+ip link set eth0 up || fail ethernet
+ip addr add "192.0.2.$slot/24" dev eth0 || fail address
+mount -t ext4 -o noatime /dev/vda /state || fail state
+chmod 0700 /state || fail state-mode
+read -r boot </proc/sys/kernel/random/boot_id
+echo "FS-BOOT $slot $boot"
+set -- --pool-id "$pool" --dataset-id "$dataset" --root "$seed" --ca /cert/ca.der
+if [ "$slot" -le 3 ]; then
+    set -- "$@" --slot "$slot" --state-dir /state/journal --private-key "/cert/v$slot.key" \
+        --peer-address 192.0.2.1:17650 192.0.2.2:17650 192.0.2.3:17650 \
+        --peer-name v1 v2 v3 --peer-incarnation 1 1 1 \
+        --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
+        --filesystem-member /state/member --filesystem-member-id "$(cat /member)" \
+        --holder-service-address "192.0.2.$slot:17660" --holder-service-incarnation 1 \
+        --holder-service-certificate "/cert/s$slot.der" --holder-service-key "/cert/s$slot.key" \
+        --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+        --writer-incarnation 1 1 --writer-certificate /cert/w1.der /cert/w2.der
+    if [ "$mode" = bootstrap ]; then set -- "$@" --bootstrap-filesystem; fi
+    tidefsctl cluster voter "$@" || fail voter
+    fail 'voter exited unexpectedly'
+fi
+case "$mode" in
+    first|lost) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    replacement) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+    *) fail 'invalid holder mode' ;;
+esac
+set -- "$@" --holder-id "$id" --holder-incarnation 1 --state-dir /state/holder \
+    --holder-certificate "/cert/w$who.der" --holder-key "/cert/w$who.key" \
+    --service-address 192.0.2.1:17660 192.0.2.2:17660 192.0.2.3:17660 \
+    --service-name s1 s2 s3 --service-incarnation 1 1 1 \
+    --service-certificate /cert/s1.der /cert/s2.der /cert/s3.der
+mkdir -m 0700 /state/holder
+tidefsctl cluster filesystem-mount /mnt "$@" >/mount.log 2>&1 &
+owner=$!
+n=0
+until grep -Fq ' /mnt ' /proc/self/mountinfo; do
+    if ! kill -0 "$owner" || [ "$n" -ge 400 ]; then cat /mount.log; fail 'mount did not start'; fi
+    n=$((n + 1)); sleep .05
+done
+consumer "$mode" || { cat /mount.log; fail 'mounted consumer'; }
+umount /mnt || fail unmount
+wait "$owner" || { cat /mount.log; fail 'holder did not return'; }
+echo 'FS-COMMITTED-RETURN'
+poweroff -f

@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Run the packaged canonical filesystem through separate Linux voter and FUSE VMs."""
+import argparse
+from contextlib import ExitStack
+import errno
+import json
+import os
+from pathlib import Path
+import runpy
+import selectors
+import shutil
+import socket
+import subprocess as sp
+import time
+
+from reply_cut import RENAME
+from seed import DATA, FS, POOL, Lab as Seed, durable, fingerprint, require
+
+HERE = Path(__file__).resolve().parent
+VOTERS = (1, 2, 3)
+
+
+def stage(opts):
+    out = opts.output
+    seed = Seed(opts.cli, out)
+    helpers = runpy.run_path(str(HERE.parent / 'clustered-ublk-cut/run.py'))
+    runtime = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
+    cert = out / 'cert'
+    cert.mkdir()
+    helpers['certificates'](cert)
+    roots = set()
+    for i in VOTERS:
+        seed.init(i)
+        with seed.mounted(i) as mount:
+            durable(mount / 'source', DATA)
+        root = seed.seed(i)
+        roots.add(root)
+        _, common = seed.member(i)
+        directory = out / f'build-state-{i}'
+        directory.mkdir(mode=0o700)
+        seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
+                 '--slot', str(i), '--state-dir', directory / 'journal', '--create')
+        # The filesystem voter currently admits a regular canonical file,
+        # not a raw block path. Persist that file and the matching journal on
+        # this VM's dedicated raw ext4 disk, not in the boot archive.
+        shutil.copyfile(seed.member(i)[0], directory / 'member')
+    require(len(roots) == 1, 'independent members do not share the logical seed')
+    root = roots.pop()
+    inputs = out / 'inputs.txt'
+    with inputs.open('x') as meta:
+        for path in (opts.cli, opts.kernel, opts.busybox):
+            print(f'{fingerprint(path)}  {path}', file=meta)
+        print(f'seed {root}', file=meta)
+    for i in (*VOTERS, 4, 5):
+        state = out / f'state-{i}.raw'
+        with state.open('xb') as f:
+            f.truncate(32 << 20)
+        args = ('-d', out / f'build-state-{i}') if i in VOTERS else ()
+        sp.run(['mkfs.ext4', '-q', *args, state], check=True)
+    base = out / 'boot-files'
+    for directory in ('bin', 'dev', 'proc', 'sys', 'run', 'state', 'mnt', 'cert'):
+        (base / directory).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(opts.cli, base / 'bin/tidefsctl')
+    shutil.copyfile(opts.busybox, base / 'bin/busybox')
+    shutil.copyfile(HERE / 'machine_init', base / 'init')
+    sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+            HERE / 'machine_consumer.c', '-o', base / 'bin/consumer'], check=True)
+    for executable in ('init', 'bin/tidefsctl', 'bin/busybox'):
+        (base / executable).chmod(0o755)
+    for name in ('sh', 'mount', 'umount', 'ip', 'cat', 'mkdir', 'chmod', 'grep', 'sleep', 'poweroff'):
+        (base / 'bin' / name).symlink_to('busybox')
+    for path in runtime(opts.cli):
+        target = base / path.relative_to('/')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        target.chmod(0o755)
+    for name, value in (('pool', POOL), ('dataset', FS), ('seed', root)):
+        (base / name).write_text(value + '\n')
+    public = ('ca.der', *(f'{role}{i}.der' for role in 'vsw' for i in VOTERS))
+    for name in public:
+        shutil.copyfile(cert / name, base / 'cert' / name)
+    for i in (*VOTERS, 4, 5):
+        (base / 'slot').write_text(f'{i}\n')
+        (base / 'member').write_text(f'{i:02x}' * 16 + '\n')
+        keys = (f'v{i}.key', f's{i}.key') if i in VOTERS else (f'w{i-3}.key',)
+        for name in keys:
+            path = base / 'cert' / name
+            shutil.copyfile(cert / name, path)
+            path.chmod(0o600)
+        helpers['archive'](base, out / f'boot-{i}.gz')
+        for name in keys:
+            (base / 'cert' / name).unlink()
+    return root, helpers
+
+
+class Machines:
+    def __init__(self, opts, stack, helpers):
+        self.opts = opts
+        self.segment = helpers['tcp_segment']
+        self.offers_alpn = helpers['offers_alpn']
+        self.drop_rename = False
+        self.rename_flows = set()
+        self.requests = set()
+        self.leader_at_cut = None
+        self.stack = stack
+        self.selector = stack.enter_context(selectors.DefaultSelector())
+        self.active = {}
+        self.messages = {}
+        self.boots = set()
+        self.mac = {i: bytes((2, 0, 0, 23, 0, i)) for i in range(1, 6)}
+        self.media = {p: (p.stat().st_dev, p.stat().st_ino) for p in
+                      opts.output.glob('*.raw')}
+
+    def start(self, slot, round_name, mode='voter'):
+        require(slot not in self.active, f'disk already active: {slot}')
+        out = self.opts.output
+        guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with guest:
+            args = ['qemu-system-x86_64', '-machine', f'q35,accel={self.opts.accel}',
+                    '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '768',
+                    '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
+                    '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
+                    '-initrd', str(out / f'boot-{slot}.gz'), '-append',
+                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode}',
+                    '-netdev', f'socket,id=n,fd={guest.fileno()}',
+                    '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
+            path = out / f'state-{slot}.raw'
+            st = path.stat()
+            require((st.st_dev, st.st_ino) == self.media[path], f'disk replaced: {path}')
+            args += ['-drive', f'if=none,id=d,file={path},format=raw,cache=none',
+                     '-device', 'virtio-blk-pci,drive=d,serial=fs-state']
+            proc = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE,
+                            stdout=sp.PIPE, stderr=sp.STDOUT)
+        log = (out / f'{round_name}-{slot}.log').open('xb')
+        self.stack.callback(log.close)
+        self.stack.callback(self.clean, proc, switch)
+        switch.setblocking(False)
+        self.active[slot] = (proc, switch, log, bytearray())
+        self.messages[slot] = []
+        self.selector.register(proc.stdout, selectors.EVENT_READ, (slot, False))
+        self.selector.register(switch, selectors.EVENT_READ, (slot, True))
+
+    @staticmethod
+    def clean(proc, switch):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        proc.stdin.close()
+        proc.stdout.close()
+        switch.close()
+
+    def stop(self, slot, cut):
+        proc, switch, log, _ = self.active.pop(slot)
+        self.selector.unregister(switch)
+        self.selector.unregister(proc.stdout)
+        if cut:
+            require(proc.poll() is None, f'VM {slot} not live at cut')
+            proc.kill()
+            require(proc.wait(timeout=10) == -9, f'VM {slot} did not receive abrupt cut')
+            log.write(b'\nHOST: SIGKILL QEMU\n')
+            log.flush()
+        else:
+            require(proc.wait(timeout=10) == 0, f'holder VM {slot} failed to power off')
+        switch.close()
+
+    def send(self, slot, command):
+        proc = self.active[slot][0]
+        proc.stdin.write(command.encode() + b'\n')
+        proc.stdin.flush()
+
+    def heard(self, slot, marker):
+        return any(marker in line for line in self.messages.get(slot, ()))
+
+    def intercept(self, slot, dest, frame):
+        if not self.drop_rename or 4 not in (slot, dest):
+            return False
+        tcp = self.segment(frame)
+        if tcp is None:
+            return False
+        src, dst, flags, payload = tcp
+        if slot == 4 and dest in VOTERS and dst == 17660:
+            flow = dest, src
+            if self.offers_alpn(payload, RENAME):
+                self.rename_flows.add(flow)
+            if flags & 1 and flow in self.rename_flows:
+                self.requests.add(flow)
+        elif dest == 4 and slot in VOTERS and src == 17660 and (slot, dst) in self.requests:
+            # After the client's protected request and FIN, the successful
+            # reply begins with its own TLS record. The envelope alone is
+            # 68 plaintext bytes; close/alert-only traffic is much shorter.
+            if (self.leader_at_cut is None and len(payload) >= 5 and payload[:3] == b'\x17\x03\x03'
+                    and int.from_bytes(payload[3:5], 'big') >= 68):
+                self.leader_at_cut = slot
+            return bool(payload or flags & 5)
+        return False
+
+    def wait(self, reason, ready, seconds=30):
+        stop_at = time.monotonic() + seconds
+        while not ready():
+            left = stop_at - time.monotonic()
+            require(left > 0, f'timeout: {reason}')
+            for key, _ in self.selector.select(min(left, .5)):
+                slot, network = key.data
+                if slot not in self.active:
+                    continue
+                proc, link, log, partial = self.active[slot]
+                if network:
+                    try:
+                        frame = link.recv(65536)
+                    except BlockingIOError:
+                        continue
+                    if len(frame) < 14:
+                        continue
+                    for dest, (_, peer, _, _) in list(self.active.items()):
+                        if dest != slot and (frame[:6] == self.mac[dest] or frame[0] & 1):
+                            if self.intercept(slot, dest, frame):
+                                if self.leader_at_cut == slot:
+                                    self.stop(slot, cut=True)
+                                    print(f'killed leader VM {slot} before its TLS rename reply reached FUSE', flush=True)
+                                    break
+                                continue
+                            try:
+                                peer.send(frame)
+                            except (BlockingIOError, ConnectionRefusedError):
+                                pass
+                            except OSError as err:
+                                if dest in VOTERS or err.errno != errno.ENOTCONN:
+                                    raise
+                    continue
+                data = os.read(proc.stdout.fileno(), 65536)
+                if not data:
+                    require(slot not in VOTERS and self.heard(slot, 'FS-COMMITTED-RETURN'),
+                            f'unexpected console EOF: VM {slot}')
+                    self.stop(slot, cut=False)
+                    continue
+                log.write(data)
+                log.flush()
+                partial.extend(data)
+                while b'\n' in partial:
+                    line, _, tail = partial.partition(b'\n')
+                    partial[:] = tail
+                    msg = line.rstrip(b'\r').decode(errors='replace')
+                    self.messages[slot].append(msg)
+                    require(not any(k in msg for k in ('FS-FAIL:', 'Kernel panic', 'BUG:')),
+                            f'VM {slot}: {msg}')
+                    if msg.startswith('FS-BOOT '):
+                        _, identity, boot = msg.split()
+                        require(int(identity) == slot and boot not in self.boots, 'reused boot')
+                        self.boots.add(boot)
+                require(len(partial) < 65536, 'oversized guest console line')
+
+    def quorum(self, votes):
+        return all(self.heard(slot, 'holder service on') for slot in votes) and any(
+            self.heard(slot, 'confirmed a fresh majority') for slot in votes)
+
+
+def check_sealed_records(opts, root):
+    # The ext4 journal may still require replay after SIGKILL. Work only on
+    # copies; neither the original media nor the TideFS journal is repaired.
+    checked = []
+    for i in VOTERS:
+        scratch = opts.output / f'verify-{i}'
+        scratch.mkdir(mode=0o700)
+        state = scratch / 'disk.raw'
+        shutil.copyfile(opts.output / f'state-{i}.raw', state)
+        proc = sp.run(['e2fsck', '-p', state], capture_output=True)
+        require(proc.returncode in (0, 1, 2), f'ext4 recovery for {i}: {proc.stderr!r}')
+        for operation in ('rdump /journal .', 'dump /member member'):
+            sp.run(['debugfs', '-R', operation, state], cwd=scratch,
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True)
+        verify = Seed(opts.cli, scratch)
+        verify.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
+                   '--canonical-member', f'{i:02x}' * 16, '--devices', scratch / 'member',
+                   '--root', root, '--slot', str(i), '--state-dir', scratch / 'journal')
+        # The installed verifier checks the journal's hashes/binding and the
+        # exact member apply cursor. Count only normal records marked committed.
+        image = (scratch / 'journal/image').read_bytes()
+        require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
+        bound = json.loads(image[40:])
+        entries = (scratch / 'journal/entries').read_bytes()
+        at = 0
+        renames = []
+        while at < bound['end']:
+            length = int.from_bytes(entries[at:at+4], 'little')
+            record = entries[at+36:at+36+length]
+            require(len(record) == length and length >= 17, 'invalid journal record extent')
+            index = int.from_bytes(record[8:16], 'little')
+            if record[16] == 2 and index <= bound['committed']['index']:
+                payload = record[21:]
+                require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
+                if payload.startswith(b'TFSRENA1'):
+                    renames.append((index, payload))
+            at += (36 + length + 4095) // 4096 * 4096
+        require(at == bound['end'] and len(renames) == 1, f'voter {i} did not commit exactly one rename')
+        require(renames[0][1].endswith(b'sourcedestination'), f'wrong committed names on voter {i}')
+        checked.append(renames[0])
+    require(len(set(checked)) == 1, 'voters disagree on the committed rename record')
+    print(f'all three reopened members verified exactly one committed rename at index {checked[0][0]}')
+
+
+def workload(opts):
+    root, helpers = stage(opts)
+    with ExitStack() as stack:
+        m = Machines(opts, stack, helpers)
+        for slot in (2, 3, 1):
+            m.start(slot, 'initial', 'bootstrap' if slot == 1 else 'voter')
+        m.wait('initial majority', lambda: m.quorum(VOTERS), 45)
+        leader = next(i for i in VOTERS if m.heard(i, 'confirmed a fresh majority'))
+        m.start(4, 'consumer', 'lost' if opts.reply_cut else 'first')
+        m.wait('FUSE descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
+        m.drop_rename = opts.reply_cut
+        m.send(4, 'RENAME')
+        if opts.reply_cut:
+            m.wait('committed reply dropped and leader stopped', lambda: m.leader_at_cut is not None)
+            leader = m.leader_at_cut
+            m.wait('kernel reports EIO and keeps the write pending', lambda: m.heard(4, 'FS-RENAME-REPLY-LOST'))
+            m.drop_rename = False
+        else:
+            m.wait('rename and fsync', lambda: m.heard(4, 'FS-ACKED-RENAME'))
+            m.stop(leader, cut=True)
+            print(f'killed leader VM {leader} after Linux rename and fsync returned', flush=True)
+        others = tuple(i for i in VOTERS if i != leader)
+        m.wait('surviving majority', lambda: m.quorum(others))
+        m.send(4, 'CHECK')
+        m.wait('open descriptor and exact bytes from surviving majority',
+               lambda: m.heard(4, 'FS-SURVIVING-QUORUM-EXACT'))
+        for slot in others:
+            m.stop(slot, cut=True)
+        for slot in VOTERS:
+            m.start(slot, 'cold')
+        m.wait('cold majority', lambda: m.quorum(VOTERS), 45)
+        m.send(4, 'CHECK')
+        m.wait('cold read and clean holder return', lambda: 4 not in m.active)
+        require(m.heard(4, 'FS-COLD-QUORUM-EXACT'), 'cold readback marker missing')
+        m.start(5, 'replacement', 'replacement')
+        m.wait('replacement readback and committed return', lambda: 5 not in m.active)
+        require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
+        for slot in VOTERS:
+            m.stop(slot, cut=True)
+        require(len(m.boots) == 8, f'wrong independent boot count: {len(m.boots)}')
+    check_sealed_records(opts, root)
+    print(f'independent Linux VM cut, cold readback and grant handback passed: {root}')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ('cli', 'kernel', 'busybox'):
+        p.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
+    p.add_argument('output', type=lambda s: Path(s).resolve())
+    p.add_argument('--reply-cut', action='store_true',
+                   help='drop the protected rename reply and kill that voter before its delivery')
+    p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
+    args = p.parse_args()
+    require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+            'run only in an isolated mount namespace')
+    os.umask(0o077)
+    args.output.mkdir()
+    workload(args)
+
+
+if __name__ == '__main__':
+    main()

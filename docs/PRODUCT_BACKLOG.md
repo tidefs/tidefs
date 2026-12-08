@@ -6580,6 +6580,27 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+Three separate Linux voter VMs each owned a canonical member file and
+its journal on a private raw ext4 disk (`cache=none`); a fourth Linux VM
+held the mounted descriptor. The runner killed the leader after the
+acknowledged rename in one run and before the protected reply reached
+the holder in another. In the lost-reply run the syscall and a pending
+FD read returned EIO, then `fsync` recovered the rename through the
+two surviving voters. Both runs cut the remaining voters, cold opened
+all three original disks, and read the same inode from the original
+mount. A fifth VM acquired a writer grant after committed return and
+read the renamed file. Installed offline verification checked all three
+member/journal pairs and exactly one committed rename at index 3.
+
+- Tested package source: `d928aff3262cf7ca5c0f9289b8ff3da3e4d31f30`.
+- Installed CLI SHA-256: `7061aa6d24146f7dd4aaaeb7e548ca82bef72bf37308a9e8432b3c6e425646cb`.
+- Linux `7.0.0-44-generic` kernel SHA-256: `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9`.
+- Acknowledged rename cut log SHA-256: `b5abf9dd7ff7f7e154fe18f0faf211e5db6771ca7defe7f506e1cd584b65d6e2`.
+- Lost rename reply cut log SHA-256: `5b75998c5838c4c0df5dd0bd468a3ca0f9c76a50e2ad557f60353f31c033ed4e`.
+
+The VMs share one physical host. These checks do not qualify physical
+power loss, raw block filesystem voters, or the FPGA participant.
+
 A retained FUSE descriptor can now resolve an ambiguous earlier rename
 with `fsync`. A syscall-level `rename` retry alone cannot do this: Linux
 can issue a lookup before dispatching it, and the mount refuses lookups
