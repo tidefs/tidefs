@@ -2184,6 +2184,16 @@ Native writeback still needs a custody-bound ordered batch and a real
 checkpoint path using this receipt; no new performance claim follows
 from sharing the publication code.
 
+### M3/M7: run bounded native replayable overwrites on the same member
+
+**Taken — release integration agent:** carry aligned native indexed
+shape-preserving writes through the replayable intent/checkpoint boundary
+under the existing exclusive custody. Verify cold ublk replay of a native
+acknowledgment and full-window checkpoint; remeasure the matched sync
+workload without changing lower flush/error observability. This covers
+native block, portable canonical replayable machinery and the same-member
+fixture, not ordinary named Pool or allocator reuse.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
