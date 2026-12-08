@@ -390,11 +390,12 @@ The baseline `59dcfc92b` waited. Owner-selected reads remain exclusive.
 The raw generation cannot advance until the last detached pin leaves.
 No append, on-disk format, or clustered authority change.
 
-**Taken — sparse new-file preparation (snajpagent):** move preparation of
-an already buffered, bounded sparse new file with one nonzero-offset write
-off the Pool owner. A disjoint mount should sync while that encoder is
-held. Verify the leading hole and exact bytes after reopen. Preserve the
-same two credits, layout, placement, and ordered publication.
+**Sparse new-file preparation:** the bounded detached path also accepts one
+buffered extent ending at EOF after a leading hole. In the [Linux FUSE cut](../validation/local-write-preparation/README.md),
+the root synced while the sparse child's encoder was held; on `fed25c4bb`
+it waited. Both files reopened with exact bytes, and `SEEK_HOLE` and
+`SEEK_DATA` confirmed the leading hole. The two credits, placement and
+ordered publication are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
