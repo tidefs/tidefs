@@ -3406,6 +3406,10 @@ qualification. See [the reproduction](../validation/clustered-ublk-cut/README.md
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — session nine (#2709):** make full cutover the standing repository
+rule in `AGENTS.md`, `CONTRIBUTING.md`, and `docs/UNRELEASED_AUTHORITY_POLICY.md`.
+Keep named external contracts and distinct current product modes.
+
 TODO (parked): Remove the unused hash-partitioned B+tree wrapper left by the
 retired namespace package. Keep the shared tree and on-disk formats.
 
