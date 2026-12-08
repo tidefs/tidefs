@@ -1958,6 +1958,12 @@ selector transition, reclaim work, or sidecars. Keep the payload flush,
 strict receipt readback, rollback, and final consumer boundary. Do not
 change receipt recovery or widen the window for a torn selecting record.
 
+**Taken — session six:** check a fully framed but damaged canonical
+receipt before FUSE acknowledges and after a confirmed acknowledgement.
+Keep the two outcomes distinct: a cut before selection must preserve the
+predecessor; damage to a selected checkpoint must not silently roll back an
+acknowledged write. Do not infer publication from a record checksum failure.
+
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
