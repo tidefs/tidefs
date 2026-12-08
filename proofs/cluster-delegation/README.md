@@ -28,6 +28,13 @@ encoding and collision resistance of its digest; it proves neither claim.
 `validation/clustered-filesystem/seed.py` checks the real CLI and Linux FUSE
 path, including corruption and writer-custody refusals.
 
+`FilesystemBinding.v` models voter enrollment in the selected member root.
+Ordinary writable admission refuses a bound member. A voter can reopen only
+with the exact selected enrollment and verified local journal. A cut before
+binding may leave an orphan journal, but the journal is not authority on an
+unbound member. The model assumes recovered inputs and exclusive custody;
+binding a voter in the real carrier still needs an end-to-end cold reopen.
+
 `FilesystemApply.v` composes the existing one-directory rename rule with
 committed writer admission and exact reply recovery. A new success requires
 an open grant and the exact logical predecessor. A repeated operation digest

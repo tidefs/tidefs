@@ -5790,6 +5790,16 @@ The read-only `cluster filesystem-seed` prerequisite is complete. Next bind
 one voter-local canonical member to the exact committed filesystem history,
 so root publication and its apply stamp recover together without letting an
 ordinary local editor bypass the voter. The seed report itself stays read-only.
+`proofs/cluster-delegation/FilesystemBinding.v` checks this admission rule.
+Keep the binding under the selected canonical lifecycle reference, not a
+sidecar that local FUSE or the native mount could ignore. For the first
+one-dataset append-only profile, the voter must durably create its exact
+journal before binding the seed under exclusive member custody. Publish
+and verify both descriptor copies before acknowledging enrollment or
+starting the listener. Refuse reconnect with a substituted or missing
+journal; do not generate its replacement on an already bound member. A
+crash may leave an orphan journal that is not authority on an unbound
+member. This is the pending implementation, not observed carrier behavior.
 
 The locked Nix package from `6d969d538a5f3ac4e67d37f705d89d5b0ae67c66` passed
 `validation/clustered-filesystem/seed.py` on Linux `7.0.0-44-generic`. Two
