@@ -62,3 +62,5 @@ Extraction "metadata_recovery.ml" MetadataRecovery.accept_hundred MetadataRecove
   MetadataRecovery.accept_listing MetadataRecovery.accept_empty_cleanup.
 Require DataRecovery.
 Extraction "data_recovery.ml" DataRecovery.expected DataRecovery.image_at.
+Require InsertRange.
+Extraction "insert_range.ml" InsertRange.schedule InsertRange.attempt.

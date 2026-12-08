@@ -52,7 +52,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **51 rows to observation models** and leaves **1,839 unmapped**.
+The TSV maps **55 rows to observation models** and leaves **1,835 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1312,3 +1312,23 @@ profiles recovered the precise punched image after file-only fsync of
 the punches, with unchanged EOF and both mutation times newer than
 before the punches. This does not qualify the pinned `dm-flakey` write
 drop, a whole-machine power cut, or native K7.
+
+## Insert-range images and refusals: generic/058, generic/060, generic/061, and generic/063
+
+`InsertRange.v` proves how an aligned insertion preserves the prefix,
+adds zeros, shifts the suffix, and grows EOF. Refusing an insertion leaves
+its input image unchanged. The extracted schedule covers all 15 stages
+for each combination of fresh or reused inodes and optional syncs. It
+keeps the explicit sync in stage 13 even in the delayed allocation variants.
+The model covers logical byte images, not physical allocation or delayed
+writeback. The predicted images match all 60 checksums in the pinned
+outputs.
+
+An ext4 loop mount confirmed all 60 success images byte for byte. Strict
+and writeback TideFS FUSE at `tidefs@acb808a` instead returned
+`EOPNOTSUPP` for all 60 operations on each profile. Each refusal preserved
+all prepared bytes, exact EOF, inode identity, mtime, and ctime. For reused
+inodes, the FUSE companion prepares the predicted predecessor with ordinary
+writes, not a successful insertion. These are byte and refusal checks,
+not full pinned rows. They do not qualify FIEMAP or success on FUSE or
+native K7.

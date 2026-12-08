@@ -1779,6 +1779,13 @@ also preserved the exact two punched ranges, EOF, and updated mutation
 times after file fsync and owner loss. The pinned device-mapper fault
 and native K7 checks remain open.
 
+The [insert-range model](../proofs/xfstests/README.md#insert-range-images-and-refusals-generic058-generic060-generic061-and-generic063)
+checks the logical images of `generic/058`, `060`, `061`, and `063`.
+Ext4 matched all 60 success images. Strict and writeback TideFS FUSE at
+`tidefs@acb808a` refused all 60 requests per profile without changing
+bytes, size, inode identity, or mutation times. TideFS insert success,
+FIEMAP, and the native K7 checks are not qualified by these results.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
