@@ -749,6 +749,14 @@ pub struct RawReceiptIdentity {
     receipt: ObjectLocation,
 }
 
+/// Placement witness for the exact current object on a supported raw Pool.
+/// Compare only against strict evidence obtained under the same Pool owner.
+#[derive(Debug, Eq, PartialEq)]
+pub enum RawProtectionIdentity {
+    Singleton(RawReceiptIdentity),
+    Mirror(Box<[RawReceiptIdentity; 2]>),
+}
+
 /// Persisted object/stripe locator authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlacementReceipt {
@@ -14170,6 +14178,45 @@ impl Pool {
         })
     }
 
+    pub fn has_complete_raw_protection_mirror(&self) -> bool {
+        self.devices.len() == 2
+            && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
+            && self.class_map.get(IoClass::Metadata) == [0, 1]
+            && self.pending_deletions.is_empty()
+            && self.has_complete_raw_canonical_roster(
+                IoClass::Data, Self::canonical_root_key(), self.class_map.get(IoClass::Data),
+            )
+            && self.devices.iter().all(|member| member.status().state == DeviceState::Online)
+    }
+
+    pub fn any_member_has_raw_history(&self, keys: impl IntoIterator<Item = ObjectKey>) -> bool {
+        keys.into_iter().any(|key| self.devices.iter().any(|device| {
+            device.store().version_locations_across_stores(key).iter().any(|slots| !slots.is_empty())
+        }))
+    }
+
+    /// A cache hit for a mirror requires exact live slots on BOTH members.
+    /// A missing slot, topology transition, or deletion handoff is a miss;
+    /// only the strict reader can establish fresh evidence in that case.
+    pub fn raw_protection_identity(&self, class: IoClass, key: ObjectKey) -> Option<RawProtectionIdentity> {
+        if self.devices.len() != 2 {
+            return self.raw_receipt_identity(class, key).map(RawProtectionIdentity::Singleton);
+        }
+        if !matches!(class, IoClass::Data | IoClass::Metadata)
+            || key == Self::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(key)
+            || !self.has_complete_raw_protection_mirror()
+        {
+            return None;
+        }
+        let receipt_key = placement_receipt_object_key(key);
+        let member = |index: usize| {
+            let (payload, receipt) = self.devices[index].store().raw_evidence_locations(key, receipt_key)?;
+            Some(RawReceiptIdentity { member: self.device_guids[index], topology: self.placement_epoch, payload, receipt })
+        };
+        Some(RawProtectionIdentity::Mirror(Box::new([member(0)?, member(1)?])))
+    }
+
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
         self.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| true)
             .map(|report| report.0)
@@ -21721,6 +21768,34 @@ mod tests {
             file.seek(SeekFrom::Start(offset)).unwrap();
             assert_eq!(observer.stream_position().unwrap(), offset);
         }
+    }
+
+    #[test]
+    fn mirrored_raw_reclaim_witness_requires_both_current_payload_and_receipt_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        }, &options).unwrap();
+        assert!(pool.has_complete_raw_protection_mirror());
+        let key = ObjectKey::from_name(b"stable mirrored reclaim edge");
+        let bytes = b"stable committed payload";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        let first = pool.raw_protection_identity(IoClass::Data, key).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.to_vec(), receipt.clone())));
+        assert_eq!(pool.raw_protection_identity(IoClass::Data, key).as_ref(), Some(&first));
+        pool.devices[1].put_pool_internal(key, b"unreceipted target").unwrap();
+        assert_eq!(pool.raw_protection_identity(IoClass::Data, key), None);
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
+        pool.devices[1].put_pool_internal(key, bytes).unwrap();
+        let receipt_key = placement_receipt_object_key(key);
+        pool.devices[1].put_pool_internal(receipt_key, &receipt.encode().unwrap()).unwrap();
+        assert_ne!(pool.raw_protection_identity(IoClass::Data, key).as_ref(), Some(&first));
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.to_vec(), receipt)));
+        pool.devices[1].delete_pool_internal(receipt_key).unwrap();
+        assert_eq!(pool.raw_protection_identity(IoClass::Data, key), None);
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
     }
 
     #[test]

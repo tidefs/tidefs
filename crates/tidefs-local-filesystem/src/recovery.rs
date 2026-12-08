@@ -7,7 +7,7 @@ use tidefs_local_object_store::{
     checksum64,
     pool::{
         is_strict_read_authority_error, PendingReplicatedRepairRecoveryEvidence, PlacementReceipt,
-        Pool, RawReceiptIdentity, ReplicatedTargetReadOutcome,
+        Pool, RawProtectionIdentity, ReplicatedTargetReadOutcome,
     },
     CrashInjectionPoint, DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey,
     ObjectLocation, StoreError,
@@ -1719,8 +1719,8 @@ struct CheckedReclaimEntry {
     keyspace: FilesystemObjectKeyspace,
     role: TransactionManifestObjectRole,
     checksum: IntegrityDigest64,
-    identity: RawReceiptIdentity,
-    dedup: Option<([ObjectKey; 2], RawReceiptIdentity)>,
+    identity: RawProtectionIdentity,
+    dedup: Option<([ObjectKey; 2], RawProtectionIdentity)>,
 }
 
 impl ReclaimEntryEvidence {
@@ -1742,6 +1742,39 @@ impl ReclaimEntryEvidence {
         }
     }
 
+    pub(crate) fn record_sealed_metadata(
+        &mut self,
+        pool: &Pool,
+        keyspace: FilesystemObjectKeyspace,
+        entries: impl IntoIterator<Item = TransactionManifestEntry>,
+    ) {
+        for entry in entries {
+            if Self::entry_class(entry.role) != Some(DeviceIoClass::Metadata) {
+                continue;
+            }
+            if let Some(identity) = pool.raw_protection_identity(DeviceIoClass::Metadata, entry.object_key) {
+                self.remember(keyspace, &entry, identity, None);
+            }
+        }
+    }
+
+    fn remember(
+        &mut self,
+        keyspace: FilesystemObjectKeyspace,
+        entry: &TransactionManifestEntry,
+        identity: RawProtectionIdentity,
+        dedup: Option<([ObjectKey; 2], RawProtectionIdentity)>,
+    ) {
+        // Stop caching new edges when full rather than flushing all stable
+        // evidence partway through every large-root walk. Misses stay strict.
+        if self.entries.len() >= Self::MAX_ENTRIES && !self.entries.contains_key(&entry.object_key) {
+            return;
+        }
+        self.entries.insert(entry.object_key, CheckedReclaimEntry {
+            keyspace, role: entry.role, checksum: entry.checksum, identity, dedup,
+        });
+    }
+
     fn observe(
         &mut self,
         pool: &Pool,
@@ -1751,40 +1784,39 @@ impl ReclaimEntryEvidence {
     ) -> Result<(Option<[ObjectKey; 2]>, bool)> {
         let identity = Self::entry_class(entry.role)
             .filter(|_| entry.object_key != keyspace.transaction_superblock(root.transaction_id))
-            .and_then(|class| pool.raw_receipt_identity(class, entry.object_key));
-        if let Some(identity) = identity {
+            .and_then(|class| pool.raw_protection_identity(class, entry.object_key));
+        if let Some(identity) = &identity {
             if let Some(prior) = self.entries.get(&entry.object_key) {
                 if prior.keyspace == keyspace
                     && prior.role == entry.role
                     && prior.checksum == entry.checksum
-                    && prior.identity == identity
-                    && prior.dedup.is_none_or(|(keys, canonical)| {
-                        pool.raw_receipt_identity(DeviceIoClass::Data, keys[0]) == Some(canonical)
+                    && prior.identity == *identity
+                    && prior.dedup.as_ref().is_none_or(|(keys, canonical)| {
+                        pool.raw_protection_identity(DeviceIoClass::Data, keys[0]).as_ref() == Some(canonical)
                     })
                 {
-                    return Ok((prior.dedup.map(|(keys, _)| keys), false));
+                    return Ok((prior.dedup.as_ref().map(|(keys, _)| *keys), false));
                 }
             }
         }
-        validate_pool_transaction_metadata_entry(pool, entry, root, keyspace)?;
+        validate_pool_transaction_metadata_entry_with(entry, root, keyspace, |key, reason| {
+            if pool.has_complete_raw_protection_mirror() {
+                // Reclaim's reusable evidence covers both target slots.
+                pool.get_with_current_receipt(DeviceIoClass::Metadata, key)?
+                    .map(|(bytes, _)| bytes)
+                    .ok_or(FileSystemError::CorruptState { reason })
+            } else {
+                read_pool_transaction_object(pool, key, reason)
+            }
+        })?;
         let dependencies = pool_retained_chunk_dependencies(pool, keyspace, entry)?;
         if let Some(identity) = identity {
             let dedup = dependencies.and_then(|keys| {
-                pool.raw_receipt_identity(DeviceIoClass::Data, keys[0])
+                pool.raw_protection_identity(DeviceIoClass::Data, keys[0])
                     .map(|identity| (keys, identity))
             });
             if dependencies.is_none() || dedup.is_some() {
-                // Direct bound on resident work; it is not an authoritative
-                // index. Replacing an entry at capacity is still useful.
-                if self.entries.len() >= Self::MAX_ENTRIES
-                    && !self.entries.contains_key(&entry.object_key)
-                {
-                    self.entries.clear();
-                }
-                self.entries.insert(
-                    entry.object_key,
-                    CheckedReclaimEntry { keyspace, role: entry.role, checksum: entry.checksum, identity, dedup },
-                );
+                self.remember(keyspace, entry, identity, dedup);
             }
         }
         // Conservatively charge all uncached work, including structural checks.
@@ -2165,15 +2197,6 @@ fn object_keys_for_validated_root_candidate<S: CommittedRootRecoverySource>(
         keys.insert(canonical_key);
     }
     Ok(keys)
-}
-
-pub(crate) fn has_raw_recovery_slot_history(store: &LocalObjectStore) -> bool {
-    (0..FILESYSTEM_ROOT_SLOT_COUNT).any(|slot| {
-        store
-            .version_locations_across_stores(root_slot_object_key(slot))
-            .iter()
-            .any(|locations| !locations.is_empty())
-    })
 }
 
 pub(crate) fn reclaim_protected_content_keys_pool(
@@ -4338,6 +4361,17 @@ fn validate_pool_transaction_metadata_entry(
     root: &RootCommitRecord,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<Option<Vec<u8>>> {
+    validate_pool_transaction_metadata_entry_with(entry, root, keyspace, |key, reason| {
+        read_pool_transaction_object(pool, key, reason)
+    })
+}
+
+fn validate_pool_transaction_metadata_entry_with(
+    entry: &TransactionManifestEntry,
+    root: &RootCommitRecord,
+    keyspace: FilesystemObjectKeyspace,
+    read: impl FnOnce(ObjectKey, &'static str) -> Result<Vec<u8>>,
+) -> Result<Option<Vec<u8>>> {
     let superblock_key = keyspace.transaction_superblock(root.transaction_id);
     match entry.role {
         TransactionManifestObjectRole::TransactionSuperblock => {
@@ -4359,11 +4393,7 @@ fn validate_pool_transaction_metadata_entry(
                     reason: "canonical manifest repeats a transaction metadata object key",
                 });
             }
-            let bytes = read_pool_transaction_object(
-                pool,
-                entry.object_key,
-                "canonical manifest metadata object has no Pool placement receipt",
-            )?;
+            let bytes = read(entry.object_key, "canonical manifest metadata object has no Pool placement receipt")?;
             if checksum64(&bytes) != entry.checksum {
                 return Err(FileSystemError::CorruptState {
                     reason: "canonical manifest metadata object checksum mismatch",
@@ -7217,6 +7247,41 @@ mod receipt_validation_tests {
         ));
         pool.put(DeviceIoClass::Data, canonical, &chunk).unwrap();
         assert_eq!(evidence.observe(&pool, &entry, &root, keyspace).unwrap(), (dependencies, true));
+    }
+
+    #[test]
+    fn sealed_publication_seeds_only_exact_current_reclaim_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = crate::LocalFileSystem::open_with_block_devices(
+            dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/file", 0o644).unwrap();
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        let root = root_commit_from_summary(&fs.selected_committed_root_summary().unwrap());
+        let (_, manifest, _) = read_pool_authenticated_transaction_manifest(
+            fs.store.pool(), &root, RootAuthenticationKey::demo_key(), keyspace,
+        ).unwrap();
+        let entry = manifest.entries.iter().find(|entry| {
+            entry.role == TransactionManifestObjectRole::TransactionInode
+                && fs.filesystem.idle_reclaim_evidence.entries.contains_key(&entry.object_key)
+        }).expect("publication provides exact reclaim evidence without a prior walk").clone();
+        let evidence = &mut fs.filesystem.idle_reclaim_evidence;
+        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, false));
+        let valid = fs.store.pool().get_requiring_placement_receipt(DeviceIoClass::Metadata, entry.object_key)
+            .unwrap().unwrap();
+        fs.store.pool_mut().put(DeviceIoClass::Metadata, entry.object_key, b"different sealed metadata").unwrap();
+        assert!(matches!(
+            evidence.observe(fs.store.pool(), &entry, &root, keyspace),
+            Err(FileSystemError::CorruptState { reason: "canonical manifest metadata object checksum mismatch" })
+        ));
+        fs.store.pool_mut().put(DeviceIoClass::Metadata, entry.object_key, &valid).unwrap();
+        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, true));
+        assert_eq!(evidence.observe(fs.store.pool(), &entry, &root, keyspace).unwrap(), (None, false));
     }
 
     #[test]

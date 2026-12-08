@@ -523,6 +523,7 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) inode_write_ids: BTreeSet<InodeId>,
     pub(crate) directory_write_ids: BTreeSet<InodeId>,
     pub(crate) extent_map_write_ids: Vec<InodeId>,
+    pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
 fn current_transaction_metadata_writes(
@@ -619,6 +620,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             &BTreeMap::new(),
             None,
             None,
+            false,
         )?
         .root,
     )
@@ -640,6 +642,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
     mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
     let (prior_manifest, mut obsolete) =
@@ -648,6 +651,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         signed,
         manifest,
         extent_map_write_ids,
+        sealed_metadata,
     } = prepare_state_with_pool_at_transaction_inner(
         runtime.pool_mut(),
         state,
@@ -655,6 +659,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         root_authentication_key,
         Some(&prior_manifest),
         chunk_evidence,
+        retain_reclaim_evidence,
     )?;
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
@@ -762,6 +767,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         inode_write_ids,
         directory_write_ids,
         extent_map_write_ids,
+        sealed_metadata,
     })
 }
 
@@ -801,6 +807,7 @@ pub(crate) fn prepare_initial_filesystem_transaction(
         root_authentication_key,
         None,
         None,
+        false,
     )
     .map(|prepared| prepared.signed)
 }
@@ -819,6 +826,7 @@ pub(crate) fn prepare_vacant_snapshot_transaction(
         root_authentication_key,
         None,
         None,
+        false,
     )
     .map(|prepared| prepared.signed)
 }
@@ -829,6 +837,7 @@ struct PreparedFilesystemTransaction {
     signed: RootCommitRecord,
     manifest: Option<TransactionManifestRecord>,
     extent_map_write_ids: Vec<InodeId>,
+    sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
 fn prepare_state_with_pool_at_transaction_inner(
@@ -838,6 +847,7 @@ fn prepare_state_with_pool_at_transaction_inner(
     root_authentication_key: RootAuthenticationKey,
     prior_manifest: Option<&TransactionManifestRecord>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
 ) -> Result<PreparedFilesystemTransaction> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
@@ -899,8 +909,17 @@ fn prepare_state_with_pool_at_transaction_inner(
                 )
             })
             .transpose()?;
+        let sealed_metadata = if retain_reclaim_evidence {
+            // Do not seed an inherited edge from its manifest checksum. A
+            // receipt for some bytes is not evidence that these exact bytes
+            // were staged and validated by this transaction.
+            manifest.iter().flat_map(|manifest| &manifest.entries)
+                .filter(|entry| batch.pending.get(&entry.object_key)
+                    .is_some_and(|bytes| checksum64(bytes) == entry.checksum))
+                .cloned().collect()
+        } else { Vec::new() };
         batch.finish()?;
-        return Ok(PreparedFilesystemTransaction { signed, manifest, extent_map_write_ids });
+        return Ok(PreparedFilesystemTransaction { signed, manifest, extent_map_write_ids, sealed_metadata });
     }
 }
 
@@ -1896,6 +1915,7 @@ mod prior_manifest_tests {
             auth,
             None,
             None,
+            false,
         )
         .unwrap()
         .signed;

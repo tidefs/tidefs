@@ -515,9 +515,17 @@ fn load_legacy_filesystem_reclaim_queue(
     Ok(queue)
 }
 
+fn has_raw_reclaim_fallback_roots(pool: &Pool) -> bool {
+    pool.any_member_has_raw_history((0..FILESYSTEM_ROOT_SLOT_COUNT).map(root_slot_object_key))
+}
+
 fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
-    pool.has_single_raw_checkpoint_inventory()
-        && !recovery::has_raw_recovery_slot_history(pool.raw_primary_store())
+    pool.has_single_raw_checkpoint_inventory() && !has_raw_reclaim_fallback_roots(pool)
+}
+
+fn canonical_reclaim_evidence_enabled(pool: &Pool) -> bool {
+    (pool.has_single_raw_checkpoint_inventory() || pool.has_complete_raw_protection_mirror())
+        && !has_raw_reclaim_fallback_roots(pool)
 }
 
 // These independently decoded filesystem tables have no new state to
@@ -7169,7 +7177,7 @@ impl PoolDatasetOwner {
         // A compatibility root ring has independent publication authority.
         // Leave those durable obligations to the existing synchronous path
         // at commit/pressure/export instead of scanning that ring on idle.
-        if recovery::has_raw_recovery_slot_history(self.store.pool().raw_primary_store()) {
+        if has_raw_reclaim_fallback_roots(self.store.pool()) {
             self.filesystem.idle_reclaim_preparation = None;
             self.filesystem.idle_reclaim_protection = None;
             self.filesystem.idle_reclaim_evidence.clear();
@@ -7481,7 +7489,7 @@ impl PoolDatasetOwner {
             // The mounted commit's rotating handoff can use the same exact
             // receipt witnesses as the idle walk. Explicit drains still do
             // a full cold check, including any legacy fallback roots.
-            let result = if rotate && checkpoint_retirement_enabled(self.store.pool()) {
+            let result = if rotate && canonical_reclaim_evidence_enabled(self.store.pool()) {
                 self.collect_canonical_reclaim_protected_keys()
             } else {
                 self.collect_reclaim_protected_content_keys()
@@ -16894,6 +16902,7 @@ impl PoolDatasetOwner {
             let transaction_id = transaction_id.ok_or(FileSystemError::CorruptState {
                 reason: "mounted commit lost its selected transaction identity",
             })?;
+            let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
             let publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
@@ -16902,6 +16911,7 @@ impl PoolDatasetOwner {
                 &self.filesystem.pending_snapshot_root_rewrites,
                 checkpoint_retirement.then_some(&self.filesystem.reclaim_queue),
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
+                retain_reclaim_evidence,
             ) {
                 Ok(publication) => publication,
                 Err(error) => {
@@ -16935,6 +16945,10 @@ impl PoolDatasetOwner {
                 });
             }
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
+            let keyspace = self.object_keyspace();
+            self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
+                self.store.pool(), keyspace, publication.sealed_metadata,
+            );
             self.mark_metalogue_committed(
                 publication.root.transaction_id,
                 &publication.inode_write_ids,
@@ -20716,16 +20730,25 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn rotating_raw_handoff_checks_held_roots_after_a_receipt_changes() {
+        rotating_raw_handoff_checks_held_roots(1);
+    }
+
+    #[test]
+    fn rotating_mirror_handoff_checks_held_roots_after_a_receipt_changes() {
+        rotating_raw_handoff_checks_held_roots(2);
+    }
+
+    fn rotating_raw_handoff_checks_held_roots(copies: u8) {
         let root = tempfile::tempdir().unwrap();
-        let member = root.path().join("member.img");
-        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
-        let mut fs = LocalFileSystem::open_with_block_devices(
-            root.path(),
-            &[member],
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .unwrap();
+        let members = (0..copies).map(|index| {
+            let member = root.path().join(format!("member-{index}.img"));
+            std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+            member
+        }).collect::<Vec<_>>();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            root.path(), &members, "tidefs", PoolRedundancyPolicy::replicated(copies),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap();
         fs.stop_background_scheduler();
         fs.enable_idle_reclaim();
         fs.create_file("/keep", 0o644).unwrap();
@@ -20738,7 +20761,7 @@ mod orphan_index_integration_tests {
         fs.create_snapshot("hold").unwrap();
         fs.replace_file("/keep", &vec![0x44; size * 2]).unwrap();
         fs.sync_all().unwrap();
-        assert!(checkpoint_retirement_enabled(fs.store.pool()));
+        assert!(canonical_reclaim_evidence_enabled(fs.store.pool()));
 
         let key = fs.object_keyspace().content_chunk(old, old_version, 0);
         assert!(fs
@@ -20748,7 +20771,7 @@ mod orphan_index_integration_tests {
         let witness = fs
             .store
             .pool()
-            .raw_receipt_identity(DeviceIoClass::Data, key)
+            .raw_protection_identity(DeviceIoClass::Data, key)
             .unwrap();
         let candidate = ObjectKey::from_name(b"independent-unreachable-reclaim-candidate");
         let queued = ReclaimObjectKey(*candidate.as_bytes());
@@ -20773,7 +20796,7 @@ mod orphan_index_integration_tests {
             .put(DeviceIoClass::Data, key, b"wrong receipted payload")
             .unwrap();
         assert_ne!(
-            fs.store.pool().raw_receipt_identity(DeviceIoClass::Data, key),
+            fs.store.pool().raw_protection_identity(DeviceIoClass::Data, key),
             Some(witness),
         );
         let drain = |fs: &mut LocalFileSystem| {
