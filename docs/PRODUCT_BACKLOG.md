@@ -3151,8 +3151,7 @@ any image. It also passed nine focused Store tests, 55 fault-enabled Runtime
 tests, and the three real named ublk recovery tests. The default Nix install
 (CLI SHA-256 `070f7c26815c0da92683d922e67a6806ff72bddb809b741a8bef35de194c4d76`)
 passed the ordinary and explicit-member VM suites and the named ublk ext4
-shutdown and fresh-owner reopen gate. Exact `6b7feaaf6` package and gates
-are tracked separately from this candidate evidence.
+shutdown and fresh-owner reopen gate.
 
 That installed candidate measured 95.6–105.7 durable overwrites/s, p95
 14.22–15.24 ms, versus the matched OpenZFS zvol's 334.1–428.8/s, p95
@@ -3162,12 +3161,33 @@ flushes per arm; OpenZFS wrote 3,408–3,432 sectors and issued 162 flushes.
 This does not meet throughput or latency parity. These are VM/process tests,
 not physical power-cut qualification.
 
-**Taken — session six, selector flush cost:** model and test a change that
-persists redundant selector copies in one barrier without overwriting the
-live selection, even if every write in the updating pair tears. Keep the
-verified prepare, strict restart checks and owner acknowledgement. This
-claim does not cover dependency/owner-flush attribution, EC readback, or
-native ZFS comparisons.
+The exact landed revision `6b7feaaf6` passed all nine Linux VM gates, nine
+focused Store tests, 55 fault-enabled Runtime tests and three named ublk
+recovery tests. The full-volume test recovered the last flushed data after
+`ENOSPC` on overwrite 533 and owner loss. Idle close took 177 ms. The exact
+Cargo CLI SHA-256 was
+`dcff5a9238fbd63ffd6fd7d0525f49d29cbe37789c506e3b7e01b77318b2ea96`.
+The default Nix install (CLI SHA-256
+`5c6fe616a38248fc25bfafbf3fe313405be35674d782e26e48f77eff4f612d41`)
+passed ordinary FUSE, explicit-member FUSE and ublk, and named ublk ext4
+shutdown and fresh-owner reopen. The explicit-member gate retried after a
+QEMU guest IO-APIC timer panic before TideFS started. No physical power cut
+was tested.
+
+Do not put the two live selector copies behind one flush: a cut can tear
+both. Writing a disjoint pair avoids that cut, but must also invalidate
+both old copies durably before acknowledgement. Otherwise loss of both
+new copies can reopen the old checkpoint instead of refusing. Keep the
+current two selector barriers and do not add another pair to the format.
+
+**Taken — session six, singleton checkpoint preparation:** prepare the
+canonical root payload and its exact, still-unselected receipt in one raw
+member batch. Keep the dependency barrier, both selector barriers, final
+owner acknowledgement, and the existing rules for other carriers and
+placements. Require exact persisted readback of both records before either
+selector changes, and exercise cuts and damaged prepares. This claim does
+not cover immutable batch or owner-flush attribution, file checkpoint
+fan-in, multi-member preparation, EC readback, or native ZFS comparisons.
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
