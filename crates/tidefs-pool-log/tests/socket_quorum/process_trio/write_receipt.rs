@@ -21,7 +21,8 @@ async fn lost(cut: Cut) {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let d = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start_mode(d.path(), 1, &ca, &c, true);
+    let (domain, _) = canonical::seed(d.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(d.path(), 1, &ca, &c, true, Some(&domain));
     let wc = trio.client(&roots, &c[6]);
     let next = trio.client(&roots, &c[8]);
     let holder = |s, i: usize| {
@@ -34,8 +35,15 @@ async fn lost(cut: Cut) {
         )
         .unwrap()
     };
-    let w = holder(scope(), 6);
-    let w2 = holder(second_scope(), 8);
+    let writer = scope_for(&domain);
+    let w = holder(writer, 6);
+    let w2 = holder(
+        Scope {
+            holder: [45; 16],
+            ..writer
+        },
+        8,
+    );
     let (slot, o) = trio.writer(&wc, &w).await;
     let id = slot as u64 + 1;
     // One in-process, pinned TLS terminator forwards an entire call or nothing;
@@ -56,7 +64,7 @@ async fn lost(cut: Cut) {
         }
     }
     let look = Client::new(
-        domain(),
+        domain,
         routes,
         roots.clone(),
         vec![c[6].cert.clone()],
@@ -234,21 +242,21 @@ async fn receipt_requires_original_identity_and_operands_even_for_reused_op() {
     let _lock = ELECTION_EXPERIMENT.lock().await;
     let d = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let t = Trio::start_mode(d.path(), 1, &ca, &c, true);
+    let (domain, _) = canonical::seed(d.path(), [42; 16]);
+    let t = Trio::start_fixture(d.path(), 1, &ca, &c, true, Some(&domain));
     let wc = t.client(&roots, &c[6]);
     let foreign = t.client(&roots, &c[8]);
     let w = Holder::start(
         d.path(),
-        scope(),
+        scope_for(&domain),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
     )
     .unwrap();
     let (_, o) = t.writer(&wc, &w).await;
-    let domain = domain();
     let mut original = domain
-        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, b"aaaa")
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, &[0xa1; BLOCK])
         .unwrap();
     let (_, ack) = retry(async |i| wc.write(i, original.request()).await).await;
     let written = original.resolve(&ack).unwrap();
@@ -263,7 +271,7 @@ async fn receipt_requires_original_identity_and_operands_even_for_reused_op() {
     .await;
     assert_eq!(hit.outcome(), written);
     let mut other = domain
-        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, b"bbbb")
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, &[0xb2; BLOCK])
         .unwrap();
     assert!(observe_slot(|| wc.write_receipt(id, other.request()))
         .await
