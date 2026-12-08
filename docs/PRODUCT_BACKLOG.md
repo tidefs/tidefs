@@ -2259,6 +2259,12 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — adaptive pool delivery, mounted checkpoint fan-in:** compare serial
+file `fsync` and eight pre-staged independent file `fsync` calls on ordinary
+`2+1` FUSE and matched OpenZFS RAIDZ1. Use existing paths and verify each
+file after reopen. This is separate from close batching, worker admission,
+selector work, and the native or clustered comparisons.
+
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
 kept the excluded member `Present` and `Offline` in live status, refused
