@@ -2113,10 +2113,14 @@ versus 395 ms. All six alternating trials returned exact bytes after clean
 reopen. The local gate still fails. This comparison does not isolate the
 parity workers or qualify degraded import.
 
-**Taken — adaptive pool delivery:** repeat the matched healthy local 16 MiB
-`2+1` FUSE / OpenZFS RAIDZ1 control on one integrated build after the receipt
-read changes. Keep the same host, file-backed geometry, sync calls and exact
-readback. This is separate from native zvol and clustered comparisons.
+The same healthy comparison on integrated release build
+`tidefs/tidefs@ce8e8047c` still misses the gate. Across three alternating
+trials, median durable-write throughput was 0.773 MiB/s on TideFS and
+9.890 MiB/s on OpenZFS RAIDZ1, with median run p95 of 2.04 and 0.36 s.
+Median first-read throughput after reopen was 39.8 and 737.5 MiB/s; it did
+not flush host caches. Both read passes in all six runs returned exact
+bytes. This does not isolate the receipt-read changes, qualify independent
+member failure or power-loss recovery, or replace timed xfstests.
 
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
