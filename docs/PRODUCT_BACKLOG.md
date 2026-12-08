@@ -7248,11 +7248,46 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered rename member apply:** Group
-only the immutable dependencies of the bound rename before publishing its
-exact root and applied cursor. Preserve separate backup/primary publication
-and readback. Own the filesystem voter caller in `tidefs-local-member`,
-not ordinary rename, clustered block apply, or the voter journal.
+Clustered filesystem voters now persist the five or six immutable
+rename dependencies in one checked batch, then publish the same backup
+and primary descriptors separately. The applied cursor and new namespace
+share one selected root; neither staged references nor an incomplete pair
+can acknowledge the edit. The ordinary local namespace path, clustered
+block path, and voter journal are unchanged.
+
+The focused member test reconstructed cuts with complete and torn leaves
+and with neither, backup-only, or both root copies persisted. Before a
+valid new backup, reopen selected the old namespace and cursor; replay
+then installed the exact committed edit. After a valid new backup, reopen
+checked the exact applied prefix and did not publish twice. Rocq checked
+credit admission and cut ordering. The installed package passed the
+three mounted tests and all six acknowledged/lost-reply VM cuts.
+
+Three alternating installed runs with the same verified 96-pair workload:
+
+| Rename member publication | Trial | Durable pairs/s | Pair p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Individual dependency flushes | 1 | 54.413 | 20.072 |
+| Individual dependency flushes | 2 | 57.441 | 18.923 |
+| Individual dependency flushes | 3 | 53.833 | 20.165 |
+| Individual dependency flushes | median | 54.413 | 20.072 |
+| One dependency flush | 1 | 61.754 | 18.290 |
+| One dependency flush | 2 | 66.910 | 15.700 |
+| One dependency flush | 3 | 65.995 | 16.081 |
+| One dependency flush | median | 65.995 | 16.081 |
+
+A separate 24-rename trace (including startup and handback) measured 171
+→ 75 member `fsync`s per voter: four fewer per rename. The journal stayed at
+30 entry syncs plus 60 each on boundary file and directory. This is a
+local VM result, not a physical power-loss qualification or performance
+parity. The next measurement should separate the remaining quorum proposal
+and journal costs from Linux pathname revalidation; neither authority nor
+publication barriers should be removed without equivalent recovery rules.
+
+- Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (control `863bf8dcb738ffc2178a27acd6874d297a45653f`).
+- Installed CLI SHA-256: `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`.
+- Six trial logs (before 1–3, then after 1–3) SHA-256: `3f7a54e19760d3e2913a8290b5134d475c81660f6331f35fcf58a78cbc3dcaff`.
+- After-run voter syscall logs SHA-256: `f75ab14ba8226d4945a64b78adf4a5bfb9e726d9ed4a18c104318cd42af722f7`.
 
 Clustered rename latency attribution: three installed diagnostic runs on
 Linux `7.0.0-44-generic`, each with 96 measured pairs and eight warmups.
