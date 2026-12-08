@@ -2650,13 +2650,6 @@ Untraced log SHA-256 `4b842b8440b94787328aaf5a8b9058ec57fa4d9a37e4ba017307c35a3a
 
 ### M3/M7: separate native intent I/O from verification cost
 
-**Taken — release integration agent:** cut repeated digest work during
-bounded canonical native replayable window rotation. Reuse a digest only
-for exact input bytes read anew, not for an offset or a cached verdict.
-Keep both intent copies, stability barriers, and independent post-seal
-media reads. Benchmark before retaining any cache. No changes to named
-ublk, cluster caches, file I/O, or the on-media layout.
-
 With the same 48 serialized AIO writes on Linux `7.0.0-44-generic`, a
 scratch instrumented native module spent 38.329 ms in the write worker:
 19.691 ms in pair publication (18.893 ms in the lower sync calls),
@@ -2669,6 +2662,27 @@ and the real native export returned all 2,048 expected blocks. The normal
 trace parser rejected the instrumented symbol naming; attribution used
 balanced worker/phase spans and separately counted lower flush events.
 Scratch console SHA-256 `af6036a7c97b7a1a942a0c5b1eefa7152077ed2edd5ea529ac6a15c0b408b863`.
+
+Do not ship the rotation digest cache. A prototype retained full 4 KiB
+inputs and reused a BLAKE3 result only after comparing freshly read bytes;
+it left both graph inspections, both intent copies and all barriers in
+place. The closed `SharedFrame` prototype lemmas and the focused byte
+comparison test passed. Clean reopen, VM cuts, checkpoint `EIO`/fencing
+with ublk replay, and standalone flush `EIO`/fencing all passed.
+
+Six interleaved clean pairs (control `f09672019`, prototype `5c05dcd44`,
+same CLI and kernel) recovered the same digest and all 2,048 blocks every
+time. Median foreground throughput moved from 4.688 to 4.952 MiB/s and
+end-to-end native checkpoint from 23.093 to 21.465 ms. The prototype cost
+about 2 MiB per replayable writer and still missed OpenZFS: 5.066 versus
+6.138 MiB/s in the cut arms, and 22.034 versus 7.925 ms for clean
+checkpoint. It did not reduce backing sectors or flushes. Preserve the
+existing validation and spend the memory budget elsewhere; separate the
+predicted graph work from post-publication readback before replacing it.
+These are short nested-VM samples, not release acceptance.
+
+Paired log SHA-256 `4cfb7c73070bb391e167c6df6656a1402cc860ab3241e5424ab171a7eea54858`.
+Clean, cut and fault log SHA-256 `9254367108ffb151594a3e38e09b8b0686859f22bc247924bd93de51c707c8f5`.
 
 ### M5: integrate clustered vhost-user-blk on master
 
