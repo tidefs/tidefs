@@ -4554,10 +4554,13 @@ volume test installed a refreshed map after a write and reopened with
 exact bytes. Both live-pack tests and all four signed loopback mirror
 cases passed. This checks worker pacing, not installed ublk throughput.
 
-**Taken — adaptive pool delivery, S3 read fallback outage:** check whether
-consecutive canonical reads repeat the range timeout after a local pack
-miss even when the member can serve exact bytes. Use the existing signed
-loopback seam; no changes to retrieval policy or remote authority.
+In the Linux signed loopback test on `tidefs/tidefs@67f010af4`, two
+consecutive reads after a local pack miss each issued a range GET to an
+endpoint that withheld its response. The reads took 2.07 s and 2.02 s,
+versus 1.45 ms for a member-only read of the same range. All three
+returned exact bytes. This shows a repeated timeout in the canonical
+volume owner, not a mounted ublk latency measurement. Retrieval order
+and authority are unchanged.
 
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still
