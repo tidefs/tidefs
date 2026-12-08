@@ -12,42 +12,6 @@ pub struct ReaderDevice<'a> {
     pub cache: &'a VolumeCache,
     pub first: u64,
 }
-/// Serve only the quorum's bounded inline volume from an independently recovered
-/// member with the same logical map. No member import, voter payload fallback or
-/// inference from the member generation. The owner keeps the projection alive.
-/// Both the device and each read still use the installed holder grant.
-pub fn run_member_read_device(
-    spec: ReaderDevice<'_>,
-    map: &tidefs_local_member::VolumeProjection<'_>,
-    stop: Arc<AtomicBool>,
-    confirm: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let (cache, h, o) = (spec.cache, spec.holder, spec.offer);
-    if (map.pool(), map.dataset().0, map.capacity(), map.digest())
-        != (
-            o.scope.pool,
-            o.scope.dataset,
-            VOLUME_BYTES,
-            o.view.root_digest,
-        )
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "member is not the granted inline volume map",
-        ));
-    }
-    serve_reads(spec, VOLUME_BYTES, stop, None, |_, block| {
-        if block >= VOLUME_BYTES as usize / BLOCK {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        cache
-            .prepare(h, o.serial, map, (block * BLOCK) as u64, BLOCK)
-            .and_then(|r| r.publish_owned())
-            .map(Some)
-            .map_err(|e| io::Error::other(format!("delegated member read: {e:?}")))
-    })?
-    .finish_quiesced(confirm)
-}
 struct Backend<F> {
     block_count: usize,
     read: F,

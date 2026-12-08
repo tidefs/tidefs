@@ -195,6 +195,12 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
             SyncGuarantee::Local,
         )
         .unwrap();
+    let root_hex = |runtime: &PoolRuntime| {
+        blake3::Hash::from_bytes(runtime.dataset_root(dataset).unwrap().digest)
+            .to_hex()
+            .to_string()
+    };
+    let stale_root = root_hex(&runtime);
     let mut volume = runtime.open_volume("test").unwrap();
     let data: [u8; 4096] = std::array::from_fn(|i| (i as u8).wrapping_mul(47).wrapping_add(17));
     volume.write_blocks(&runtime, 17, &data).unwrap();
@@ -205,9 +211,8 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let digest = blake3::Hash::from_bytes(runtime.dataset_root(dataset).unwrap().digest)
-        .to_hex()
-        .to_string();
+    let digest = root_hex(&runtime);
+    assert_ne!(digest, stale_root);
     drop(runtime);
     let launch = |root: &str, create| {
         let mut cmd = config.command_with_root(1, create, &pool, root);
@@ -221,13 +226,14 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     assert!(!no_storage.status.success());
     assert!(String::from_utf8_lossy(&no_storage.stderr).contains("--control-only"));
     assert!(!dir.path().join("state-1").exists());
-    let wrong = launch(&"90".repeat(32), true).output().unwrap();
-    assert!(!wrong.status.success());
+    // A real earlier root for this same Pool and dataset must not start a voter.
+    let wrong = launch(&stale_root, true).output().unwrap();
+    let refusal = String::from_utf8_lossy(&wrong.stderr);
     assert!(
-        String::from_utf8_lossy(&wrong.stderr).contains("recovered volume does not match"),
-        "{}",
-        String::from_utf8_lossy(&wrong.stderr)
+        !wrong.status.success() && !refusal.contains("listening on"),
+        "{refusal}"
     );
+    assert!(refusal.contains("recovered volume does not match"), "{refusal}");
     assert!(!dir.path().join("state-1").exists());
 
     let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
