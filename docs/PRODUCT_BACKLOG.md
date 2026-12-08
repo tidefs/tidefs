@@ -3371,6 +3371,14 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
+**Taken — session six, standalone named block after reboot:** let the ordinary
+explicit-device `block attach` start a new disk through the existing Pool
+import and root recovery once the old kernel is gone, without a FUSE mount
+and export. Keep exact same-boot orphan recovery and live-owner routing; do
+not create a second disk when same-boot custody cannot be resolved. Verify
+this with the installed fenced-owner guest cut and existing same-boot named
+recovery gates. No new import/recovery command or disk encoding.
+
 On `8eede3ac`, a Linux 7.0.0-44 guest cut after an acknowledged `fdatasync`
 recovered the exact live page, guard and snapshot through ordinary Pool import
 and named ublk attach. A second cut stopped the same production binary after
