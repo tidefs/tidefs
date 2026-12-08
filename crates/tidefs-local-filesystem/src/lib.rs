@@ -2144,6 +2144,7 @@ pub struct FilesystemDatasetEngine {
     idle_reclaim_protection: Option<IdleReclaimProtection>,
     idle_reclaim_preparation: Option<IdleReclaimPreparation>,
     idle_reclaim_evidence: recovery::ReclaimEntryEvidence,
+    publication_chunk_evidence: content::PublicationChunkEvidence,
     idle_reclaim_error: Option<FileSystemError>,
     idle_reclaim_turn_owed: bool,
     #[cfg(feature = "quorum-write")]
@@ -6133,6 +6134,7 @@ impl PoolDatasetOwner {
             idle_reclaim_protection: None,
             idle_reclaim_preparation: None,
             idle_reclaim_evidence: recovery::ReclaimEntryEvidence::default(),
+            publication_chunk_evidence: content::PublicationChunkEvidence::default(),
             idle_reclaim_error: None,
             idle_reclaim_turn_owed: false,
             #[cfg(feature = "quorum-write")]
@@ -16692,6 +16694,7 @@ impl PoolDatasetOwner {
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
                 checkpoint_retirement.then_some(&self.filesystem.reclaim_queue),
+                checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
             ) {
                 Ok(publication) => publication,
                 Err(error) => {

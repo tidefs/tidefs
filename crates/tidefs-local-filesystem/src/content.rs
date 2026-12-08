@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::TryFrom;
 use std::thread::{self, JoinHandle};
 use std::vec;
@@ -9,7 +9,9 @@ use rayon::prelude::*;
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
-use tidefs_local_object_store::pool::{PlacementReceipt, PoolStoreMut, PrepublicationParent};
+use tidefs_local_object_store::pool::{
+    PlacementReceipt, PoolStoreMut, PrepublicationParent, RawReceiptIdentity,
+};
 use tidefs_local_object_store::worker_budget::WorkerBudget;
 use tidefs_local_object_store::DeviceIoClass;
 use tidefs_local_object_store::Pool;
@@ -728,6 +730,49 @@ impl MountedPatchPredecessor {
     }
 }
 
+/// Bounded, mount-local evidence for publication, never for a user read.
+/// The exact chunk reference includes the expected receipt generation and
+/// plaintext length. The Pool's witness binds the selected physical births.
+#[derive(Debug, Default)]
+pub(crate) struct PublicationChunkEvidence {
+    verified: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
+}
+
+impl PublicationChunkEvidence {
+    pub(crate) fn verify(
+        &mut self,
+        reader: &MountedContentReadAuthority<'_>,
+        inode_id: InodeId,
+        reference: &ContentChunkRef,
+        retained: bool,
+    ) -> Result<()> {
+        const MAX_VERIFIED_CHUNKS: usize = 8_192;
+        let key = reader.keyspace.content_chunk(
+            inode_id,
+            reference.data_version,
+            reference.chunk_index,
+        );
+        let witness = reader.pool.raw_receipt_identity(DeviceIoClass::Data, key);
+        if retained && witness.is_some_and(|witness| {
+            self.verified.get(&key).is_some_and(|(checked_ref, checked_birth)| {
+                checked_ref == reference && *checked_birth == witness
+            })
+        }) {
+            return Ok(());
+        }
+        let (_, redirect) = reader.read_chunk_with_redirect(inode_id, reference)?;
+        // A redirect also depends on an independently placed canonical
+        // object. Keep both reads strict rather than retaining partial evidence.
+        if let Some(witness) = witness.filter(|_| !redirect && !reference.is_hole()) {
+            if self.verified.len() >= MAX_VERIFIED_CHUNKS && !self.verified.contains_key(&key) {
+                self.verified.clear();
+            }
+            self.verified.insert(key, (reference.clone(), witness));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct MountedContentReadAuthority<'a> {
     pool: &'a Pool,
     keyspace: FilesystemObjectKeyspace,
@@ -805,13 +850,25 @@ impl<'a> MountedContentReadAuthority<'a> {
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
     ) -> Result<ContentChunkObject> {
+        self.read_chunk_with_redirect(inode_id, chunk_ref)
+            .map(|(chunk, _)| chunk)
+    }
+
+    fn read_chunk_with_redirect(
+        &self,
+        inode_id: InodeId,
+        chunk_ref: &ContentChunkRef,
+    ) -> Result<(ContentChunkObject, bool)> {
         if chunk_ref.is_hole() {
-            return Ok(ContentChunkObject {
-                inode_id,
-                data_version: 0,
-                chunk_index: chunk_ref.chunk_index,
-                bytes: vec![0_u8; chunk_ref.len as usize],
-            });
+            return Ok((
+                ContentChunkObject {
+                    inode_id,
+                    data_version: 0,
+                    chunk_index: chunk_ref.chunk_index,
+                    bytes: vec![0_u8; chunk_ref.len as usize],
+                },
+                false,
+            ));
         }
 
         let key = content_chunk_object_key_for_version(
@@ -849,7 +906,6 @@ impl<'a> MountedContentReadAuthority<'a> {
                 .read_current_object(canonical_key)?
                 .map(|(canonical, _receipt)| canonical))
         })?
-        .map(|(chunk, _resolved_via_dedup)| chunk)
         .ok_or(FileSystemError::CorruptState {
             reason: "Pool-authorized content chunk checksum or decode mismatch",
         })

@@ -5385,6 +5385,7 @@ impl PoolDatasetOwner {
                         self.filesystem.root_authentication_key,
                         &snapshot_rewrites,
                         None,
+                        None,
                     )?
                     .root;
                 self.store.pool_mut().sync_all()?;

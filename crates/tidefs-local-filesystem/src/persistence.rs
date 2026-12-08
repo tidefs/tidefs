@@ -12,7 +12,7 @@ use tidefs_reclaim_queue_core::BPlusTreeReclaimQueue;
 use tidefs_types_vfs_core::InodeId;
 
 use crate::constants::*;
-use crate::content::MountedContentReadAuthority;
+use crate::content::{MountedContentReadAuthority, PublicationChunkEvidence};
 use crate::decode_content_layout;
 #[cfg(any(test, feature = "replication-io"))]
 use crate::dedup::DedupIndex;
@@ -609,6 +609,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             root_authentication_key,
             &BTreeMap::new(),
             None,
+            None,
         )?
         .root,
     )
@@ -629,6 +630,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
     mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
     let (prior_manifest, mut obsolete) =
@@ -640,6 +642,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             identity,
             root_authentication_key,
             Some(&prior_manifest),
+            chunk_evidence,
         )?;
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
@@ -782,6 +785,7 @@ pub(crate) fn prepare_initial_filesystem_transaction(
         TransactionIdentity::VacantRingSuccessor(transaction_id),
         root_authentication_key,
         None,
+        None,
     )
     .map(|prepared| prepared.signed)
 }
@@ -798,6 +802,7 @@ pub(crate) fn prepare_vacant_snapshot_transaction(
         state,
         TransactionIdentity::VacantSnapshotSource(floor),
         root_authentication_key,
+        None,
         None,
     )
     .map(|prepared| prepared.signed)
@@ -816,6 +821,7 @@ fn prepare_state_with_pool_at_transaction_inner(
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
     prior_manifest: Option<&TransactionManifestRecord>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
 ) -> Result<PreparedFilesystemTransaction> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
@@ -831,8 +837,12 @@ fn prepare_state_with_pool_at_transaction_inner(
     let prior_index = prior_manifest
         .map(TransactionManifestIndex::new)
         .transpose()?;
-    let content_entries =
-        pool_content_manifest_entries_for_state(pool, state, prior_index.as_ref())?;
+    let content_entries = pool_content_manifest_entries_for_state(
+        pool,
+        state,
+        prior_index.as_ref(),
+        chunk_evidence,
+    )?;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
         let root = persist_transaction_objects_with_precomputed_content(
@@ -903,7 +913,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
             reason: "mounted transaction id precedes filesystem state generation",
         });
     }
-    let content_entries = pool_content_manifest_entries_for_state(pool, state, None)?;
+    let content_entries = pool_content_manifest_entries_for_state(pool, state, None, None)?;
     let root = persist_transaction_objects_with_precomputed_content(
         pool.raw_primary_store_mut(),
         state,
@@ -1161,6 +1171,16 @@ pub(crate) fn transaction_manifest_entries_for_pool_content_in_keyspace(
     inode: &InodeRecord,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<Vec<TransactionManifestEntry>> {
+    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None)
+}
+
+fn checked_pool_content_manifest_entries(
+    pool: &Pool,
+    inode: &InodeRecord,
+    keyspace: FilesystemObjectKeyspace,
+    prior_manifest: Option<&TransactionManifestIndex<'_>>,
+    mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
+) -> Result<Vec<TransactionManifestEntry>> {
     if inode.size == 0 {
         return Ok(Vec::new());
     }
@@ -1187,8 +1207,7 @@ pub(crate) fn transaction_manifest_entries_for_pool_content_in_keyspace(
             if chunk_ref.is_hole() {
                 continue;
             }
-            let _ = authority.read_chunk(manifest.inode_id, chunk_ref)?;
-            entries.push(TransactionManifestEntry {
+            let entry = TransactionManifestEntry {
                 role: TransactionManifestObjectRole::VersionedContentChunk,
                 object_key: keyspace.content_chunk(
                     manifest.inode_id,
@@ -1196,7 +1215,15 @@ pub(crate) fn transaction_manifest_entries_for_pool_content_in_keyspace(
                     chunk_ref.chunk_index,
                 ),
                 checksum: chunk_ref.checksum,
-            });
+            };
+            if let Some(evidence) = chunk_evidence.as_deref_mut() {
+                let retained = prior_manifest
+                    .and_then(|prior| prior.entry(entry.object_key)) == Some(&entry);
+                evidence.verify(&authority, manifest.inode_id, chunk_ref, retained)?;
+            } else {
+                authority.read_chunk(manifest.inode_id, chunk_ref)?;
+            }
+            entries.push(entry);
         }
     }
     Ok(entries)
@@ -1206,6 +1233,7 @@ fn pool_content_manifest_entries_for_state(
     pool: &Pool,
     state: &FileSystemState,
     prior_manifest: Option<&TransactionManifestIndex<'_>>,
+    mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
 ) -> Result<BTreeMap<InodeId, Vec<TransactionManifestEntry>>> {
     let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
     let mut entries = BTreeMap::new();
@@ -1237,7 +1265,13 @@ fn pool_content_manifest_entries_for_state(
             (Some(prior), Some(last_transaction)) => {
                 prior.content_entries(inode, last_transaction, keyspace)?
             }
-            _ => transaction_manifest_entries_for_pool_content_in_keyspace(pool, inode, keyspace)?,
+            _ => checked_pool_content_manifest_entries(
+                pool,
+                inode,
+                keyspace,
+                prior_manifest,
+                chunk_evidence.as_deref_mut(),
+            )?,
         };
         entries.insert(inode.inode_id, inode_entries);
     }
@@ -1782,6 +1816,7 @@ mod prior_manifest_tests {
             &state,
             TransactionIdentity::VacantRingSuccessor(first),
             auth,
+            None,
             None,
         )
         .unwrap()
