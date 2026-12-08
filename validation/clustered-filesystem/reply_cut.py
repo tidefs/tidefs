@@ -2,11 +2,43 @@
 """Loopback fixture relay: withhold protected replies without terminating TLS."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
-from socket import SHUT_WR, create_connection
+from socket import IPPROTO_TCP, SHUT_RDWR, SHUT_WR, TCP_NODELAY, create_connection
 from socketserver import BaseRequestHandler, ThreadingTCPServer
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 RENAME = b'tidefs-filesystem-rename/1'
+OBSERVE = b'tidefs-filesystem-observe/2'
+
+
+class ObservationStreams:
+    def __init__(self):
+        self.lock = Lock()
+        self.live = set()
+        self.accepted = 0
+
+    def add(self, conn):
+        with self.lock:
+            self.live.add(conn)
+            self.accepted += 1
+
+    def discard(self, conn):
+        with self.lock:
+            self.live.discard(conn)
+
+    def count(self):
+        with self.lock:
+            return self.accepted
+
+    def disconnect(self):
+        with self.lock:
+            closed = 0
+            for conn in self.live:
+                try:
+                    conn.shutdown(SHUT_RDWR)
+                    closed += 1
+                except OSError:
+                    pass
+            return closed
 
 
 def first_record(sock):
@@ -28,11 +60,12 @@ class Relay(ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, slot, offers_alpn, cutting, result):
+    def __init__(self, slot, offers_alpn, cutting, result, streams):
         self.slot = slot
         self.offers_alpn = offers_alpn
         self.cutting = cutting
         self.result = result
+        self.streams = streams
         super().__init__(('127.0.0.1', 17670 + slot), Exchange)
 
 
@@ -40,11 +73,17 @@ class Exchange(BaseRequestHandler):
     def handle(self):
         client = self.request
         client.settimeout(6)
+        client.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
         relay = self.server
+        stream = None
         try:
             hello = first_record(client)
+            if relay.streams is not None and relay.offers_alpn(hello, OBSERVE):
+                stream = relay.streams
+                stream.add(client)
             cut = relay.cutting.is_set() and relay.offers_alpn(hello, RENAME)
             with closing(create_connection(('127.0.0.1', 17660 + relay.slot), timeout=6)) as server:
+                server.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
                 server.sendall(hello)
                 protected = Event()
 
@@ -77,14 +116,17 @@ class Exchange(BaseRequestHandler):
             # Refusal/stop is expected. Evidence uses only completed legs and
             # an independently committed and applied namespace change.
             return
+        finally:
+            if stream is not None:
+                stream.discard(client)
 
 
 @contextmanager
-def relays(slots, offers_alpn, cutting, result):
+def relays(slots, offers_alpn, cutting, result, streams=None):
     live = []
     try:
         for slot in slots:
-            relay = Relay(slot, offers_alpn, cutting, result)
+            relay = Relay(slot, offers_alpn, cutting, result, streams)
             thread = Thread(target=relay.serve_forever, kwargs={'poll_interval': .05}, daemon=True)
             live.append((relay, thread))
             thread.start()

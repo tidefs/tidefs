@@ -67,6 +67,15 @@ unmounts without resolving it; the replacement holder must still be refused.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
 
+Add `--observe-stream` to count holder-to-voter TLS connections across 64
+verified reads on one file descriptor. The relay closes the warm stream
+and the next read must reconnect and return the same bytes. An idle
+stream must also rotate; the workload then proceeds through the existing
+minority, cold restart, and handback checks. The relay never terminates TLS. The framed observation protocol
+uses `tidefs-filesystem-observe/2`. Deploy the holder and all voters from
+the same package; the older EOF-delimited observation protocol is not
+negotiated. The on-disk format and mutation protocol are unchanged.
+
 Add `--overwrite` to replace bytes in an existing file without extending it.
 The workload checks an identical-byte write, an out-of-range write refusal,
 and unchanged file identity. It can also drop the encrypted write reply

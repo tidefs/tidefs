@@ -1,18 +1,60 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{
-    wire::{bad, body, header, n, nz, send, server_id, HEADER},
+    wire::{bad, header, n, nz, server_id, HEADER},
     *,
 };
 use tidefs_canonical_frame::{namespace_wire::valid_name, MAX_PAYLOAD};
 use tidefs_delegation_rpc::{Access, Holder};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(super) const ALPN: &[u8] = b"tidefs-filesystem-observe/1";
+pub(super) const ALPN: &[u8] = b"tidefs-filesystem-observe/2";
 const CALL: u16 = 0x031a;
 const REPLY: u16 = 0x031b;
 const PREFIX: usize = 105;
 const RESULT: usize = 49;
+
+// Unlike the single-exchange RPC sender, do not half-close after a frame.
+async fn send_frame(
+    stream: &mut (impl AsyncWrite + Unpin),
+    header: &[u8; HEADER],
+    body: &[u8],
+) -> io::Result<()> {
+    stream.write_all(header).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
+}
+
+// The checked length bounds this frame. EOF would close the connection,
+// and bytes from any next frame are checked independently by its header.
+async fn frame_body(stream: &mut (impl AsyncRead + Unpin), len: usize) -> io::Result<Vec<u8>> {
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).await?;
+    Ok(body)
+}
+
+// TLS identity can be reused; the grant, round, majority, selected root and
+// member bytes cannot. Server ingress still enforces the original 3s maximum
+// total worker lifetime, including handshake and all idle time.
+const OBSERVATIONS_PER_STREAM: u8 = 32;
+const REUSE_IDLE: Duration = Duration::from_millis(100);
+const CONTINUATION_IDLE: Duration = Duration::from_millis(125);
+const REUSE_AGE: Duration = Duration::from_secs(2);
+pub(super) type IdleSlot = std::sync::Mutex<Option<ObservationStream>>;
+pub(super) struct ObservationStream {
+    tls: tokio_rustls::client::TlsStream<TcpStream>,
+    started: tokio::time::Instant,
+    returned: tokio::time::Instant,
+    used: u8,
+}
+
+impl ObservationStream {
+    fn reusable(&self) -> bool {
+        self.used < OBSERVATIONS_PER_STREAM
+            && self.started.elapsed() < REUSE_AGE
+            && self.returned.elapsed() < REUSE_IDLE
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum FilesystemObservation<'a> {
@@ -150,12 +192,39 @@ impl Server {
             .iter()
             .find(|row| row.maximum == Access::Write && row.holder.leaf == *leaf)
             .ok_or_else(denied)?;
-        let scope = enrolled.holder.scope;
+        let mut previous = 0;
+        for _ in 0..OBSERVATIONS_PER_STREAM {
+            previous = self
+                .observe_filesystem_round(stream, enrolled.holder.scope, leaf, v, previous)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn observe_filesystem_round(
+        &self,
+        stream: &mut tokio_rustls::server::TlsStream<TcpStream>,
+        scope: tidefs_delegation_rpc::Scope,
+        leaf: &CertificateDer<'static>,
+        v: &Voter,
+        previous: u64,
+    ) -> io::Result<u64> {
         let mut h = [0; HEADER];
-        stream.read_exact(&mut h).await?;
+        if previous != 0 {
+            // A parked observation stream cannot consume ingress capacity
+            // for the full lifetime without sending a next frame. Once it
+            // starts one, the outer worker deadline still bounds all work.
+            timeout(CONTINUATION_IDLE, stream.read_exact(&mut h[..1]))
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+            stream.read_exact(&mut h[1..]).await?;
+        } else {
+            stream.read_exact(&mut h).await?;
+        }
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
-        if !(PREFIX..=PREFIX + 255).contains(&len)
+        if round.get() <= previous
+            || !(PREFIX..=PREFIX + 255).contains(&len)
             || h != header(
                 scope.pool,
                 scope.holder,
@@ -167,7 +236,7 @@ impl Server {
         {
             return Err(bad());
         }
-        let b = body(stream, len).await?;
+        let b = frame_body(stream, len).await?;
         if b[..16] != scope.dataset
             || n(&b, 16) != self.id
             || nz(&b, 24)? != self.inc
@@ -222,7 +291,7 @@ impl Server {
             }
             FilesystemResult::Absent => out.resize(RESULT, 0),
         }
-        send(
+        send_frame(
             stream,
             &header(
                 scope.pool,
@@ -234,7 +303,8 @@ impl Server {
             ),
             &out,
         )
-        .await
+        .await?;
+        Ok(round.get())
     }
 }
 
@@ -285,8 +355,10 @@ impl Client {
         pin.publish_writer_observation(|| ())
             .map_err(|_| denied())?;
         let grant = pin.serial();
-        let peer = &self.peers[index(id)?];
-        let (_credit, round) = self.admission()?;
+        let i = index(id)?;
+        let peer = &self.peers[i];
+        let slot = &self.filesystem_idle[i];
+        let _credit = self.credit()?;
         let mut b = scope.dataset.to_vec();
         for n in [id, peer.incarnation.get(), grant.get()] {
             b.extend(n.to_le_bytes());
@@ -294,6 +366,61 @@ impl Client {
         b.extend(root);
         b.extend(self.domain.wire_root());
         request.encode(&mut b)?;
+        let (result, mut stream) = timeout(LIMIT, async {
+            let idle = slot.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(mut stream) = idle.filter(ObservationStream::reusable) {
+                let round = self.next_round()?;
+                match self
+                    .filesystem_round(&mut stream, scope, id, round, request, &b)
+                    .await
+                {
+                    Ok(result) => return Ok((result, stream)),
+                    // A read-only observation can be retried on a fresh
+                    // connection with a new round within the same deadline.
+                    // Never do this for a malformed or mismatched reply.
+                    Err(e) if interrupted(&e) => (),
+                    Err(e) => return Err(e),
+                }
+                pin.publish_writer_observation(|| ())
+                    .map_err(|_| denied())?;
+            }
+            let round = self.next_round()?;
+            let started = tokio::time::Instant::now();
+            let mut stream = ObservationStream {
+                tls: Self::connect(peer, &self.read_tls, ALPN).await?,
+                started,
+                returned: started,
+                used: 0,
+            };
+            let result = self
+                .filesystem_round(&mut stream, scope, id, round, request, &b)
+                .await?;
+            Ok((result, stream))
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+        let published = pin
+            .publish_writer_observation(|| publish(result))
+            .map_err(|_| denied())?;
+        stream.returned = tokio::time::Instant::now();
+        if stream.reusable() {
+            if let Ok(mut idle) = slot.lock() {
+                *idle = Some(stream);
+            }
+        }
+        Ok(published)
+    }
+
+    async fn filesystem_round(
+        &self,
+        stream: &mut ObservationStream,
+        scope: tidefs_delegation_rpc::Scope,
+        id: u64,
+        round: Nz,
+        request: FilesystemObservation<'_>,
+        b: &[u8],
+    ) -> io::Result<FilesystemResult> {
+        let peer = &self.peers[index(id)?];
         let h = header(
             scope.pool,
             scope.holder,
@@ -302,68 +429,86 @@ impl Client {
             CALL,
             b.len(),
         );
-        let observed = timeout(LIMIT, async {
-            let mut s = Self::connect(peer, &self.read_tls, ALPN).await?;
-            send(&mut s, &h, &b).await?;
-            let mut reply = [0; HEADER];
-            s.read_exact(&mut reply).await?;
-            let len = u32::from_le_bytes(reply[16..20].try_into().unwrap()) as usize;
-            if !(RESULT..=RESULT + MAX_PAYLOAD).contains(&len)
-                || reply
-                    != header(
-                        scope.pool,
-                        server_id(id),
-                        peer.incarnation,
-                        round,
-                        REPLY,
-                        len,
-                    )
+        stream.used += 1;
+        let s = &mut stream.tls;
+        send_frame(s, &h, b).await?;
+        let mut reply = [0; HEADER];
+        s.read_exact(&mut reply).await?;
+        let len = u32::from_le_bytes(reply[16..20].try_into().unwrap()) as usize;
+        if !(RESULT..=RESULT + MAX_PAYLOAD).contains(&len)
+            || reply
+                != header(
+                    scope.pool,
+                    server_id(id),
+                    peer.incarnation,
+                    round,
+                    REPLY,
+                    len,
+                )
+        {
+            return Err(bad());
+        }
+        let out = frame_body(s, len).await?;
+        if out[..32] != digest(&h, b) {
+            return Err(bad());
+        }
+        match out[32] {
+            0 if !matches!(request, FilesystemObservation::Directory)
+                && len == RESULT
+                && out[33..].iter().all(|&b| b == 0) =>
             {
-                return Err(bad());
+                Ok(FilesystemResult::Absent)
             }
-            let out = body(&mut s, len).await?;
-            if out[..32] != digest(&h, &b) {
-                return Err(bad());
+            2 if matches!(request, FilesystemObservation::Directory)
+                && out[33..RESULT].iter().all(|&b| b == 0) =>
+            {
+                decode_directory(&out[RESULT..]).map(FilesystemResult::Directory)
             }
-            match out[32] {
-                0 if !matches!(request, FilesystemObservation::Directory)
-                    && len == RESULT
-                    && out[33..].iter().all(|&b| b == 0) =>
-                {
-                    Ok(FilesystemResult::Absent)
+            1 => {
+                let file = NamedFile {
+                    inode: nz(&out, 33)?,
+                    size: u32::from_le_bytes(out[41..45].try_into().unwrap()),
+                    links: u32::from_le_bytes(out[45..49].try_into().unwrap()),
+                };
+                if !request.matches(file, len - RESULT) {
+                    return Err(bad());
                 }
-                2 if matches!(request, FilesystemObservation::Directory)
-                    && out[33..RESULT].iter().all(|&b| b == 0) =>
-                {
-                    decode_directory(&out[RESULT..]).map(FilesystemResult::Directory)
-                }
-                1 => {
-                    let file = NamedFile {
-                        inode: nz(&out, 33)?,
-                        size: u32::from_le_bytes(out[41..45].try_into().unwrap()),
-                        links: u32::from_le_bytes(out[45..49].try_into().unwrap()),
-                    };
-                    if !request.matches(file, len - RESULT) {
-                        return Err(bad());
-                    }
-                    Ok(FilesystemResult::File(file, out[RESULT..].to_vec()))
-                }
-                _ => Err(bad()),
+                Ok(FilesystemResult::File(file, out[RESULT..].to_vec()))
             }
-        })
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
-        .and_then(|v| v);
-        observed.and_then(|v| {
-            pin.publish_writer_observation(|| publish(v))
-                .map_err(|_| denied())
-        })
+            _ => Err(bad()),
+        }
     }
 }
 
 #[cfg(test)]
 mod directory_wire_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn two_observation_frames_do_not_use_eof() {
+        let (mut client, mut server) = tokio::io::duplex(128);
+        timeout(Duration::from_secs(1), async {
+            tokio::join!(
+                async {
+                    for n in [1, 2] {
+                        send_frame(&mut client, &[n; HEADER], &[n, n])
+                            .await
+                            .unwrap();
+                        assert_eq!(frame_body(&mut client, 1).await.unwrap(), [n]);
+                    }
+                },
+                async {
+                    for n in [1, 2] {
+                        assert_eq!(frame_body(&mut server, HEADER).await.unwrap(), [n; HEADER]);
+                        assert_eq!(frame_body(&mut server, 2).await.unwrap(), [n, n]);
+                        server.write_all(&[n]).await.unwrap();
+                    }
+                },
+            );
+        })
+        .await
+        .expect("an observation frame must not require a TCP half-close");
+    }
 
     #[test]
     fn ordered_raw_names_share_an_inode_but_cannot_duplicate_rows() {

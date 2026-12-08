@@ -118,6 +118,7 @@ pub struct Client {
     round: AtomicU64,
     calls: Semaphore,
     recall_calls: Semaphore,
+    filesystem_idle: [filesystem_read::IdleSlot; 3],
 }
 impl Client {
     /// Capacity bound into the authenticated voter domain.
@@ -185,6 +186,7 @@ impl Client {
             round: AtomicU64::new(1),
             calls: Semaphore::new(12),
             recall_calls: Semaphore::new(2),
+            filesystem_idle: Default::default(),
         })
     }
     /// Optional second address per slot. The name, leaf and incarnation cannot

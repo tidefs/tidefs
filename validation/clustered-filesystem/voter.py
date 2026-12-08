@@ -14,7 +14,7 @@ import subprocess as sp
 import time
 from threading import Event
 
-from reply_cut import relays
+from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -35,6 +35,8 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'abandon'),
                    help='drop encrypted mutation replies; retry exactly or refuse unmount return')
+    p.add_argument('--observe-stream', action='store_true',
+                   help='test bounded observation TLS reuse and force a warm stream closed')
     edit = p.add_mutually_exclusive_group()
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
@@ -44,8 +46,8 @@ def main():
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
         p.error('--rename-preflight requires a mounted rename workload')
-    if args.reply_cut and not args.mounted:
-        p.error('--reply-cut requires --mounted')
+    if (args.reply_cut or args.observe_stream) and not args.mounted:
+        p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
             'run only in an isolated network namespace')
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
@@ -183,7 +185,8 @@ def main():
 
     cutting = Event()
     dropped = Queue()
-    port = 17670 if args.reply_cut else 17660
+    streams = ObservationStreams() if args.observe_stream else None
+    port = 17670 if args.reply_cut or streams is not None else 17660
     def fail_with(err, action, failure):
         try:
             action()
@@ -225,8 +228,8 @@ def main():
     stack = ExitStack()
     directory = ExitStack()
     try:
-        if args.reply_cut:
-            stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped))
+        if args.reply_cut or streams is not None:
+            stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         for i in SLOTS:
             start('mounted', i)
@@ -265,6 +268,26 @@ def main():
         with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if streams is not None:
+                # More observations than fit into one connection must rotate
+                # through fresh authentications without a handshake per read.
+                starting = streams.count()
+                for _ in range(64):
+                    require(os.pread(opened.fileno(), len(DATA), 0) == DATA,
+                            'sequential verified read changed bytes')
+                now = streams.count()
+                new_connections = now - starting
+                require(2 <= new_connections <= 8,
+                        f'expected bounded reuse and rotation across 64 observations: {starting} -> {now}')
+                require(streams.disconnect() >= 1, 'no warm observation stream to disconnect')
+                require(os.pread(opened.fileno(), len(DATA), 0) == DATA and streams.count() > now,
+                        'a disconnected observation stream did not reconnect')
+                now = streams.count()
+                time.sleep(.15)
+                require(os.pread(opened.fileno(), len(DATA), 0) == DATA and streams.count() > now,
+                        'an idle stream failed to rotate')
+                print(f'64 verified reads used {new_connections} new TLS connections; disconnect and idle expiry recovered', flush=True)
+
             if args.overwrite:
                 fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
                           'out-of-range overwrite was admitted')

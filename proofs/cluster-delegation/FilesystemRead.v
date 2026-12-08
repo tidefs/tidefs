@@ -57,3 +57,33 @@ Proof.
   - intro H. now exists a.
 Qed.
 End RenamePreflight.
+
+(* The connection carries only authenticated framing. The server spends an
+   increasing request number from a fixed budget before asking for a fresh
+   observation. A missing/truncated/uncertain reply cannot re-enter the pool. *)
+Definition observation_frame previous round used limit :=
+  (previous <? round) && (used <? limit).
+Definition keep_observation_stream complete exact open := complete && exact && open.
+Definition stream_observe authenticated previous round used limit majority writer root expected verified value :=
+  if authenticated && observation_frame previous round used limit
+  then observe majority writer root expected verified value else None.
+
+Theorem observation_stream_needs_fresh_authority authenticated previous round used limit majority writer root expected verified value output :
+  stream_observe authenticated previous round used limit majority writer root expected verified value = Some output ->
+  authenticated = true /\ previous < round /\ used < limit /\
+  majority = true /\ writer = true /\ root = expected /\ verified = true /\ output = value.
+Proof.
+  unfold stream_observe, observation_frame.
+  destruct (authenticated && ((previous <? round) && (used <? limit))) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. destruct E as [A [B C]].
+  apply Nat.ltb_lt in B. apply Nat.ltb_lt in C.
+  intro H. apply filesystem_observation_requires_majority_and_exact_selected_root in H.
+  tauto.
+Qed.
+
+Theorem observation_stream_discards_incomplete_or_recalled complete exact open :
+  keep_observation_stream complete exact open = true ->
+  complete = true /\ exact = true /\ open = true.
+Proof.
+  unfold keep_observation_stream. repeat rewrite andb_true_iff. tauto.
+Qed.
