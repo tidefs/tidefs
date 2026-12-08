@@ -91,3 +91,43 @@ Print Assumptions reused_slot_refused.
 Print Assumptions other_boot_refused.
 Print Assumptions serving_requires_record.
 Print Assumptions refusal_preserves_retry_record.
+
+(* An explicit standalone attachment may create a new disk after the boot
+   boundary only through normal Pool import, not by using a missing owner
+   endpoint or an ACTIVE label as authority. A successful exclusive fresh
+   import includes an atomic test that the import record did not exist.
+   A disk record without its import record is unresolved same-boot state. *)
+Inductive ImportRecord := Unclaimed | LiveOwner | StaleOwner.
+Inductive AttachDecision := Route | Create | Recover | Refuse.
+Definition choose_active_attach (reachable disk_record : bool)
+    (custody : ImportRecord) : AttachDecision :=
+  match custody with
+  | StaleOwner => if disk_record then Recover else Refuse
+  | _ =>
+      if reachable then Route else
+        match custody with
+        | Unclaimed => if disk_record then Refuse else Create
+        | _ => Refuse
+        end
+  end.
+
+Theorem new_disk_requires_unclaimed_import disk_record reachable custody :
+  choose_active_attach reachable disk_record custody = Create ->
+  custody = Unclaimed /\ reachable = false /\ disk_record = false.
+Proof. destruct reachable, disk_record, custody; simpl; intuition discriminate. Qed.
+
+Theorem cold_pool_uses_new_disk : choose_active_attach false false Unclaimed = Create.
+Proof. reflexivity. Qed.
+
+Theorem unresolved_active_disk_never_creates reachable custody :
+  choose_active_attach reachable true custody <> Create.
+Proof. destruct reachable, custody; discriminate. Qed.
+
+Theorem same_boot_stale_owner_keeps_recovery reachable :
+  choose_active_attach reachable true StaleOwner = Recover.
+Proof. reflexivity. Qed.
+
+Print Assumptions new_disk_requires_unclaimed_import.
+Print Assumptions cold_pool_uses_new_disk.
+Print Assumptions unresolved_active_disk_never_creates.
+Print Assumptions same_boot_stale_owner_keeps_recovery.
