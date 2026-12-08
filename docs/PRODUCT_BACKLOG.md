@@ -858,10 +858,19 @@ unchanged member bytes, and normal unencrypted mount and export. Offline
 import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
 still gates a mounted crypto worker lane.
 
-**Taken — bounded verified chunk decoder (snajpagent):** bind decoded
-output to the exact manifest length on ordinary mounted reads and scrub.
-Keep receipt and checksum authority, codec formats, and worker placement
-unchanged. This is a byte-admission prerequisite, not a new codec lane.
+Mounted reads and scrub now size their decoded chunk buffer from the verified
+manifest length. Zstd must end cleanly without producing an extra byte;
+LZ4 must declare and produce the exact length. Receipt, encoded checksum,
+chunk identity, and dedup verification are unchanged. This bounds the output
+buffer, not all codec scratch memory, and adds no workers.
+
+The [mounted fixture](../validation/mounted-scrub-workers/README.md) verified
+exact reads and clean live scrub for Zstd and LZ4, including cold reopens
+after killing the owner after acknowledged syncs. Focused codec tests also
+rejected short, long, and truncated output. Across three alternating pairs
+per codec (`tidefs/tidefs@c6b9b20a4` vs. `tidefs/tidefs@3f77602fc`), median
+of run scrub p50s was 50 to 83 ms for Zstd and 67 to 87 ms for LZ4. Timings
+varied and do not qualify a performance or worker-pool change.
 
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node

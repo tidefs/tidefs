@@ -1610,10 +1610,33 @@ pub(crate) fn decode_content_chunk_frame(bytes: &[u8]) -> Result<ContentChunkFra
 }
 
 pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
+    decode_content_chunk_with_length(bytes, None)
+}
+
+/// The manifest, not the encoded frame, sets the output allocation.
+pub(crate) fn decode_content_chunk_exact(
+    bytes: &[u8],
+    expected_len: u32,
+) -> Result<ContentChunkObject> {
+    decode_content_chunk_with_length(bytes, Some(expected_len))
+}
+
+fn decode_content_chunk_with_length(
+    bytes: &[u8],
+    expected: Option<u32>,
+) -> Result<ContentChunkObject> {
     let ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload } =
         decode_content_chunk_frame(bytes)?;
+    let mismatch = || FileSystemError::CorruptState {
+        reason: "decoded content chunk length does not match manifest",
+    };
     let result_bytes = match algorithm {
-        ContentCompressionAlgorithm::None => payload.to_vec(),
+        ContentCompressionAlgorithm::None => {
+            if expected.is_some_and(|len| payload.len() != len as usize) {
+                return Err(mismatch());
+            }
+            payload.to_vec()
+        }
         ContentCompressionAlgorithm::Zstd => {
             #[cfg(not(feature = "data-policy"))]
             return Err(FileSystemError::Unsupported {
@@ -1621,9 +1644,27 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
                 reason: "zstd content decoding requires the data-policy feature",
             });
             #[cfg(feature = "data-policy")]
-            zstd::decode_all(payload).map_err(|_| FileSystemError::CorruptState {
-                reason: "zstd decompression of content chunk payload failed",
-            })?
+            {
+                use std::io::Read;
+
+                let failure = |_| FileSystemError::CorruptState {
+                    reason: "zstd decompression of content chunk payload failed",
+                };
+                if let Some(len) = expected {
+                    let mut reader =
+                        zstd::stream::read::Decoder::with_buffer(payload).map_err(failure)?;
+                    let mut out = vec![0; len as usize];
+                    reader.read_exact(&mut out).map_err(failure)?;
+                    // Read through the frame boundary so neither extra output
+                    // nor a malformed trailer passes as a complete chunk.
+                    if reader.read(&mut [0]).map_err(failure)? != 0 {
+                        return Err(mismatch());
+                    }
+                    out
+                } else {
+                    zstd::decode_all(payload).map_err(failure)?
+                }
+            }
         }
         ContentCompressionAlgorithm::Lz4 => {
             #[cfg(not(feature = "data-policy"))]
@@ -1632,11 +1673,27 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
                 reason: "lz4 content decoding requires the data-policy feature",
             });
             #[cfg(feature = "data-policy")]
-            lz4_flex::block::decompress_size_prepended(payload).map_err(|_| {
-                FileSystemError::CorruptState {
+            {
+                let failure = |_| FileSystemError::CorruptState {
                     reason: "lz4 decompression of content chunk payload failed",
+                };
+                if let Some(len) = expected {
+                    let Some((declared, block)) = payload.split_at_checked(4) else {
+                        return Err(mismatch());
+                    };
+                    if declared != len.to_le_bytes() {
+                        return Err(mismatch());
+                    }
+                    let mut out = vec![0; len as usize];
+                    let decoded = lz4_flex::block::decompress_into(block, &mut out).map_err(failure)?;
+                    if decoded != out.len() {
+                        return Err(mismatch());
+                    }
+                    out
+                } else {
+                    lz4_flex::block::decompress_size_prepended(payload).map_err(failure)?
                 }
-            })?
+            }
         }
     };
 
@@ -2058,6 +2115,46 @@ impl ConflictInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_length_bounds_plain_chunk_output() {
+        let inode = sample_file_inode(0, BTreeMap::new());
+        let bytes = b"plain chunk";
+        let stored = encode_content_chunk(&inode, 7, bytes, &ContentCompressionPolicy::default())
+            .unwrap();
+        let len = bytes.len() as u32;
+        assert_eq!(decode_content_chunk_exact(&stored, len).unwrap().bytes, bytes);
+        assert!(decode_content_chunk_exact(&stored, len - 1).is_err());
+        assert!(decode_content_chunk_exact(&stored, len + 1).is_err());
+    }
+
+    #[cfg(feature = "data-policy")]
+    #[test]
+    fn manifest_length_bounds_compressed_chunk_output() {
+        let inode = sample_file_inode(0, BTreeMap::new());
+        let bytes = vec![b'x'; 128 * 1024 + 29];
+        let len = bytes.len() as u32;
+        for (algorithm, level) in [(ContentCompressionAlgorithm::Zstd, 3),
+                                   (ContentCompressionAlgorithm::Lz4, 0)] {
+            let policy = ContentCompressionPolicy { algorithm, level, min_savings_bytes: 64 };
+            let mut stored = encode_content_chunk(&inode, 7, &bytes, &policy).unwrap();
+            assert_eq!(decode_content_chunk_frame(&stored).unwrap().algorithm, algorithm);
+            let decoded = decode_content_chunk_exact(&stored, len).unwrap();
+            assert_eq!(decoded.bytes, bytes);
+            assert_eq!(decoded.inode_id, inode.inode_id);
+            assert_eq!(decoded.data_version, inode.data_version);
+            assert_eq!(decoded.chunk_index, 7);
+            assert!(decode_content_chunk_exact(&stored, len - 1).is_err());
+            assert!(decode_content_chunk_exact(&stored, len + 1).is_err());
+            // Shorten the payload and repair its outer framing length. The
+            // decoder must reject the incomplete compressed block itself.
+            stored.pop();
+            let payload_len = (stored.len() - 44) as u64;
+            stored[36..44].copy_from_slice(&payload_len.to_le_bytes());
+            assert!(decode_content_chunk_frame(&stored).is_ok());
+            assert!(decode_content_chunk_exact(&stored, len).is_err());
+        }
+    }
 
     fn sample_file_inode(
         xattr_storage_kind: u8,

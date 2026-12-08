@@ -16,12 +16,20 @@ parser = argparse.ArgumentParser()
 parser.add_argument('binary', type=Path)
 parser.add_argument('expect', choices=['serial', 'workers'])
 parser.add_argument('--damage', action='store_true')
+parser.add_argument('--codec', choices=['zstd', 'lz4'])
+parser.add_argument('--kill-after-sync', action='store_true')
 args = parser.parse_args()
+if args.codec and args.damage:
+    parser.error('--damage looks for uncompressed payload bytes')
 ctl = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 chunk = 128 * 1024
 size = 8 * 1024 * 1024
 payload = hashlib.shake_256(b'tidefs mounted scrub wave fixture').digest(size)
+if args.codec:
+    payload = b''.join(payload[i:i+chunk//4] + b'q' * (3*chunk//4)
+                       for i in range(0, size, chunk)) + b'last chunk'
+expected_blocks = 65 + int(bool(args.codec))
 with tempfile.TemporaryDirectory(prefix='tidefs-scrub-wave-') as scratch:
     scratch = Path(scratch)
     name = 'qasc' + secrets.token_hex(4)
@@ -45,14 +53,24 @@ with tempfile.TemporaryDirectory(prefix='tidefs-scrub-wave-') as scratch:
         return report, 1000 * (time.monotonic() - start)
 
     def threads():
-        return sorted(t for c in Path(f'/proc/{child.pid}/task').glob('*/comm')
-                      if c.exists() and (t := c.read_text().strip()).startswith('tidefs-scrub-'))
+        names = []
+        for path in Path(f'/proc/{child.pid}/task').glob('*/comm'):
+            try:
+                name = path.read_text().strip()
+            except FileNotFoundError:
+                continue
+            if name.startswith('tidefs-scrub-'):
+                names.append(name)
+        return sorted(names)
 
     def summary(report):
         return tuple(report[k] for k in ('blocks_scanned','blocks_clean','blocks_corrupt','blocks_unreadable','blocks_no_checksum'))
 
     try:
         cli('pool','create',name,'--file-devices','--no-mount','--devices',member)
+        if args.codec:
+            cli('pool','set',name,f'compression.algorithm={args.codec}','--devices',member)
+
         def start_mount(*flags):
             with log.open('wb') as out:
                 child = sp.Popen([ctl,'pool','mount',name,mount,*flags,'--devices',member],stdin=sp.DEVNULL,stdout=out,stderr=sp.STDOUT,env=env)
@@ -79,14 +97,30 @@ with tempfile.TemporaryDirectory(prefix='tidefs-scrub-wave-') as scratch:
         fd = os.open(mount, os.O_DIRECTORY | os.O_RDONLY)
         os.fsync(fd)
         os.close(fd)
-        cli('pool','export',name)
-        assert child.wait(timeout=15) == 0
+        if args.kill_after_sync:
+            child.kill()
+            assert child.wait(timeout=15) == -9
+            if is_mounted():
+                sp.run(['umount','--lazy','--no-canonicalize',mount],check=True,timeout=10)
+        else:
+            cli('pool','export',name)
+            assert child.wait(timeout=15) == 0
+        if args.codec:
+            algorithm = {'zstd': 1, 'lz4': 2}[args.codec]
+            with member.open('rb') as backing, mmap.mmap(backing.fileno(),0,access=mmap.ACCESS_READ) as media:
+                offset = 0
+                encoded_chunks = 0
+                while (offset := media.find(b'VFSCHNK1', offset)) >= 0:
+                    encoded_chunks += int(media[offset+10:offset+12] == algorithm.to_bytes(2, 'little'))
+                    offset += 8
+                assert encoded_chunks >= 64, encoded_chunks
         child = start_mount('--read-only')
         assert not threads()
         warm, _ = scan()
-        assert warm['pass'] and not warm['repair_attempted'] and warm['blocks_clean'] == 65, warm
-        expected_workers = 2 if args.expect == 'workers' else 0
-        assert len(threads()) == expected_workers, threads()
+        assert warm['pass'] and not warm['repair_attempted'] and warm['blocks_clean'] == expected_blocks, warm
+        if not args.codec:
+            expected_workers = 2 if args.expect == 'workers' else 0
+            assert len(threads()) == expected_workers, threads()
         trials = []
         for _ in range(5):
             same, duration = scan()
@@ -120,7 +154,13 @@ with tempfile.TemporaryDirectory(prefix='tidefs-scrub-wave-') as scratch:
             restored, _ = scan()
             assert restored['pass'] and summary(restored) == summary(warm), restored
             assert filename.read_bytes() == payload
-        print(json.dumps({'binary':ctl.name, 'workers':threads(), 'samples_ms':trials, 'p50_ms':round(statistics.median(trials),3), 'damage_tested':args.damage}),flush=True)
+        read_ms = None
+        if args.codec:
+            started = time.monotonic()
+            assert filename.read_bytes() == payload
+            read_ms = round(1000 * (time.monotonic() - started), 3)
+        print(json.dumps({'codec': args.codec, 'owner_killed': args.kill_after_sync,
+                          'read_ms': read_ms, 'binary':ctl.name, 'workers':threads(), 'samples_ms':trials, 'p50_ms':round(statistics.median(trials),3), 'damage_tested':args.damage}),flush=True)
     except BaseException:
         if log.exists(): print(log.read_text(), flush=True)
         raise

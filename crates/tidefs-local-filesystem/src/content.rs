@@ -1340,7 +1340,7 @@ fn try_decode_checked_chunk(
     } else {
         (raw_bytes, false)
     };
-    let Ok(chunk) = decode_content_chunk(chunk_bytes) else {
+    let Ok(chunk) = crate::encoding::decode_content_chunk_exact(chunk_bytes, chunk_ref.len) else {
         return Ok(None);
     };
     if let Some(canonical_key) = resolved_canonical_key {
@@ -1353,11 +1353,10 @@ fn try_decode_checked_chunk(
     // chunk_index checks: the canonical data may have been written by
     // a different inode, with a different data version, and at a
     // different chunk offset (cross-file and intra-file dedup, #841).
-    if (!resolved_via_dedup
+    if !resolved_via_dedup
         && (chunk.inode_id != inode_id
             || chunk.data_version != chunk_ref.data_version
-            || chunk.chunk_index != chunk_ref.chunk_index))
-        || chunk.bytes.len() != chunk_ref.len as usize
+            || chunk.chunk_index != chunk_ref.chunk_index)
     {
         return Ok(None);
     }
