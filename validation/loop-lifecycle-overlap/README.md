@@ -2,7 +2,7 @@
 
 Run this test only on an authorized Linux QA host with permission to allocate
 loop devices and mount FUSE. It needs Python 3.11 or later, `losetup`,
-`blockdev`, `udevadm`, `findmnt`, `fusermount3`, and about 1.5 GiB of scratch
+`blockdev`, `udevadm`, `findmnt`, `fusermount3`, a C compiler, and about 2 GiB of scratch
 space. Pass the installed `tidefsctl` and an empty directory you own with mode
 `0700`. Do not pass real devices.
 
@@ -19,8 +19,12 @@ rebuild-only FUSE owner must refuse overlap with its survivor. The test
 compares the whole images and checks the same roster, no replacement evidence,
 and the exact acknowledged bytes live and on a fresh read-only mount.
 Adjacent mappings must still support replacement and rebuild, with the exact
-successor roster and payload. The test detaches its loops and leaves the
-backing images in scratch for diagnosis.
+successor roster and payload. The recovery case kills the FUSE owner after
+it records the replacement identity but before it writes to the candidate. A
+retry at the same locator with an overlapping mapping must leave the images
+and evidence unchanged. Restoring the disjoint mapping must allow the
+original replacement identity to complete. The test detaches its loops and
+leaves the backing images in scratch for diagnosis.
 
 Exit zero with `LOOP-LIFECYCLE-OVERLAP-PASS` is the acceptance result. This test
 does not certify independent failure domains, arbitrary stacked block

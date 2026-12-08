@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import struct
 import subprocess as sp
 import sys
@@ -43,8 +44,13 @@ def test(kind, alias):
             os.posix_fallocate(f.fileno(), 0, size)
     loops, owner = [], None
 
-    def loop(path, offset):
-        dev = sp.check_output(['losetup', '--show', '--find', '--offset', str(offset), '--sizelimit', str(MEMBER), path], text=True, timeout=20).strip()
+    def loop(path, offset, locator=None):
+        command = ['losetup', '--offset', str(offset), '--sizelimit', str(MEMBER)]
+        if locator is None:
+            dev = sp.check_output([*command, '--show', '--find', path], text=True, timeout=20).strip()
+        else:
+            sp.run([*command, locator, path], check=True, timeout=20)
+            dev = locator
         assert re.fullmatch(r'/dev/loop[0-9]+', dev)
         loops.append(dev)
         with open(dev, 'rb', buffering=0) as f:
@@ -64,13 +70,13 @@ def test(kind, alias):
             assert (p.returncode == 0) == success, p
         return p
 
-    def mount(phase, paths, *flags):
+    def mount(phase, paths, *flags, owner_env=env):
         nonlocal owner
         assert owner is None and not os.path.ismount(mnt)
         log = row / (phase + '.log')
         with log.open('xb') as f:
             owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, *flags, '--devices', *paths],
-                             stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=env)
+                             stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=owner_env)
         stop = time.monotonic() + 15
         while not os.path.ismount(mnt) and owner.poll() is None and time.monotonic() < stop:
             time.sleep(.025)
@@ -93,6 +99,44 @@ def test(kind, alias):
         with path.open('rb') as f:
             return hashlib.file_digest(f, 'sha256').hexdigest()
 
+    def detach(dev):
+        sp.run(['losetup', '--detach', dev], check=True, timeout=20)
+        loops.remove(dev)
+        settle()
+
+    def start_interrupted_rebuild(old_guid, candidate):
+        nonlocal owner
+        cut, ready = row / 'cut.so', row / 'cut.ready'
+        source = Path(__file__).resolve().parents[1] / 'missing-mirror-rebuild' / 'cut.c'
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
+                '-shared', '-o', cut, source, '-ldl'], check=True, timeout=20, env=env)
+        mount('interrupted', (survivor,), *flags, owner_env=dict(
+            env, LD_PRELOAD=str(cut), TIDEFS_TEST_CUT_MODE='blank',
+            TIDEFS_TEST_CUT_CANDIDATE=candidate, TIDEFS_TEST_CUT_READY=str(ready)))
+        with (row / 'interrupted-command.log').open('xb') as log:
+            req = sp.Popen([cli, 'device', 'rebuild', pool, old_guid, candidate, '--json'],
+                           stdout=log, stderr=sp.STDOUT, env=env)
+            try:
+                status = Path(f'/proc/{owner.pid}/status')
+                deadline = time.monotonic() + 15
+                while req.poll() is None and owner.poll() is None and time.monotonic() < deadline:
+                    if ready.exists() and next(line for line in status.read_text().splitlines()
+                                               if line.startswith('State:')).split()[1] == 'T':
+                        break
+                    time.sleep(.025)
+                else:
+                    raise AssertionError('owner did not stop before candidate initialization')
+                owner.kill()
+                assert owner.wait(timeout=12) == -signal.SIGKILL
+                owner = None
+                assert req.wait(timeout=10) != 0, 'interrupted rebuild acknowledged'
+            finally:
+                if req.poll() is None:
+                    req.kill()
+                    req.wait(timeout=8)
+        sp.run(['fusermount3', '-u', mnt], check=True, timeout=8)
+        assert not os.path.ismount(mnt)
+
     try:
         old = loop(old_img, MEMBER if old_img == shared else 0)
         survivor = loop(survivor_img, MEMBER if survivor_img == shared else 0)
@@ -114,23 +158,40 @@ def test(kind, alias):
         assert set(initial) == {old, survivor} and evidence is None
         export()
         if kind == 'rebuild':
-            sp.run(['losetup', '--detach', old], check=True, timeout=20)
-            loops.remove(old)
-            settle()
+            detach(old)
             assert not sp.check_output(['losetup', '-j', old_img], text=True, timeout=8).strip()
             current = (survivor,)
             flags = ('--read-only', '--rebuild-only')
         else:
             current = (old, survivor)
             flags = ()
+        resuming = alias == 'resume'
+        adjacent = alias == 'adjacent'
+        offset = 0 if adjacent else LABEL
+        if resuming:
+            # Use a disjoint mapping first; after the owner has died, preserve
+            # its durable locator but present overlapping media at that path.
+            assert kind == 'rebuild'
+            candidate = loop(shared, 0)
+            settle()
+            with shared.open('rb') as f:
+                before_candidate = hashlib.sha256(f.read(MEMBER)).digest()
+            start_interrupted_rebuild(initial[old], candidate)
+            with shared.open('rb') as f:
+                assert hashlib.sha256(f.read(MEMBER)).digest() == before_candidate
+            detach(candidate)
+            loop(shared, offset, candidate)
+            settle()
         mount('operation', current, *flags)
         assert path.read_bytes() == payload
         present_before, evidence = roster()
-        assert present_before == {dev: initial[dev] for dev in current} and evidence is None
-        adjacent = alias == 'adjacent'
-        offset = 0 if adjacent else LABEL
-        candidate = loop(shared, offset)
-        settle()
+        assert present_before == {dev: initial[dev] for dev in current}
+        if resuming:
+            assert evidence['new_device_path'] == candidate and evidence['complete'] is False, evidence
+        else:
+            assert evidence is None
+            candidate = loop(shared, offset)
+            settle()
         # The candidate Store scan ends before the overlapping trailing label.
         # This is not a guard failure caused by filling the candidate's log.
         with shared.open('rb') as f:
@@ -157,13 +218,25 @@ def test(kind, alias):
             assert result['status'] == 'refused' and result['topology_committed'] is False, result
             protected = old if alias == 'predecessor' else survivor
             assert f'overlapping media ranges with {protected}' in result['message'], result
-            assert roster() == (present_before, None)
+            assert roster() == (present_before, evidence)
         assert path.read_bytes() == payload
         export()
-        cold_flags = ('--read-only', '--rebuild-only') if kind == 'rebuild' and not adjacent else ('--read-only',)
+        if resuming:
+            detach(candidate)
+            loop(shared, 0, candidate)
+            settle()
+            mount('restored', current, *flags)
+            assert roster() == (present_before, evidence)
+            result = json.loads(ctl('device', kind, pool, target, candidate, '--json').stdout)
+            assert result['status'] == 'completed' and result['topology_committed'] is True, result
+            assert result['new_device_guid'] == evidence['new_device_guid']
+            current = (candidate, survivor)
+            assert path.read_bytes() == payload
+            export()
+        cold_flags = ('--read-only', '--rebuild-only') if kind == 'rebuild' and not (adjacent or resuming) else ('--read-only',)
         mount('cold', current, *cold_flags)
         assert path.read_bytes() == payload
-        if adjacent:
+        if adjacent or resuming:
             assert roster()[0] == {survivor: initial[survivor], candidate: result['new_device_guid']}
         else:
             assert roster() == (present_before, None)
@@ -189,6 +262,6 @@ def test(kind, alias):
 
 
 for kind, alias in (('replace', 'survivor'), ('replace', 'predecessor'), ('rebuild', 'survivor'),
-                    ('replace', 'adjacent'), ('rebuild', 'adjacent')):
+                    ('replace', 'adjacent'), ('rebuild', 'adjacent'), ('rebuild', 'resume')):
     test(kind, alias)
 print('LOOP-LIFECYCLE-OVERLAP-PASS', flush=True)
