@@ -2550,10 +2550,26 @@ recover its exact committed position without it.
 The [zero-truncate companion](../proofs/xfstests/README.md#acl-inheritance-and-zero-truncate-generic077)
 found and fixed the removal of ACLs and user xattrs on zero truncate. Both
 FUSE profiles preserve those attributes after sync and owner loss. The
-repeat-copy space-reuse failure remains open: once the 256 MiB member is
-full, a second copy can truncate all destinations and then get `ENOSPC`
-on each rewrite. Keep the mounted Pool open while testing reuse and check
-cold recovery separately.
+repeat-copy space-reuse failure remains open. In a separate diagnostic on
+exact default package `tidefs/tidefs@81c79e99` (Linux `7.0.0-44-generic`),
+file and directory syncs separated fill, truncate-all and refill on a
+256 MiB member with an independent 1 MiB guard. Strict FUSE rewrote 53 of
+its 59 previously synced 4 MiB files, and `--enable-reclaim` also rewrote
+53 of 59. Ext4 rewrote all 54 of its initial full files. These three arms
+kept the same mount through refill and verified all accepted bytes and
+file lengths after a clean export or unmount and a fresh read-only mount.
+This differs from the earlier immediate-rewrite test that failed each
+replacement; it does not pass pinned `generic/077`.
+
+With `--writeback-cache`, every write to file 60 returned success (4 MiB
+in total), but its first `fsync` returned `ENOSPC`, before any truncate.
+After killing the owner, a fresh read-only mount recovered all 59 synced
+files and the guard exactly. File 60 was absent, and the read-only mount
+and export did not change the member. This was an explicit sync refusal,
+not loss of acknowledged data and not a writeback refill result. Refill
+and cold writeback log SHA-256, respectively:
+`c4c81ed9245e0df3e93cee868e771371adfd94f26b65130edd81ff49924add77`,
+`abb4ef23c8f5f649c454939024bccd6924e8f2a31f2b88e2ade5f7bbbf3bf746`.
 
 **Taken — session five, xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
