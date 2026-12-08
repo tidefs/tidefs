@@ -667,6 +667,26 @@ def run(opts, tmp):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
+            if opts.read_timing:
+                orders = ((('hot', 'miss'), ('miss', 'hot'), ('hot', 'miss'))
+                          if opts.reader_cache_frames else (('miss',),) * 3)
+                for order in orders:
+                    for arm in order:
+                        rx, tcp = lab.roce.copy(), lab.traffic.copy()
+                        start = len(lab.lines[6])
+                        commands.write(f'time-{arm}\n'.encode())
+                        commands.flush()
+                        marker = f'CUT-TIMING {arm} 32 '
+                        lab.wait(marker, lambda: any(line.startswith(marker)
+                                 for line in lab.lines[6][start:]), 240)
+                        fwd = lab.roce[source, 6] - rx[source, 6]
+                        rev = lab.roce[6, source] - rx[6, source]
+                        require((fwd == rev == 0) if arm == 'hot' else (fwd >= 64 and rev >= 64),
+                                f'{marker}: unexpected RXE traffic {fwd}/{rev}')
+                        require(any(lab.traffic[s, 6] > tcp[s, 6] for s in votes),
+                                f'{marker}: no voter response')
+                        print(f'TIMING {arm}: {fwd}/{rev} RXE datagrams (includes conditioning)', flush=True)
+                # With retention enabled the last measured read warmed the last block again.
             if opts.reader_cache_frames is None:
                 commands.write(b'READ-WARM\n')
                 commands.flush()
@@ -909,6 +929,8 @@ def main():
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
     parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full'], default='none',
                         help='probe one free or exclusively held host RAM slot on the reader guest')
+    parser.add_argument('--read-timing', action='store_true',
+                        help='time paired RAM hits and RXE misses on the same live device')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
@@ -960,6 +982,10 @@ def main():
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
             '--reader-host-ram requires --reader-cache-frames 2')
+    require(not opts.read_timing or (opts.warm_minority_read and (
+            opts.reader_cache_frames == 0 or
+            (opts.reader_cache_frames == 2 and opts.reader_host_ram == 'free'))),
+            '--read-timing needs zero frames or a two-frame reader with a free host slot')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),
