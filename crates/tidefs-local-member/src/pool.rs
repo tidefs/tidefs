@@ -386,6 +386,66 @@ fn read_data<E: From<Error>>(
     include!("volume_range.inc")
 }
 
+// Request-local staging for the plain replayable member. Do not fetch through
+// gaps or choose a route here: the caller has already checked the live map.
+fn read_adjacent_data(
+    reader: &MemberReader,
+    v: &Volume,
+    offset: u64,
+    len: usize,
+    end: u64,
+) -> Result<Vec<u8>, Error> {
+    const FRAMES: usize = 8;
+    let mut buffer: Option<(u64, Vec<u8>)> = None;
+    let mut unbatched_until = 0;
+    read_data(v.capacity, offset, len, |q| {
+        let Some(p) = v.chunks.get(&q) else {
+            return Ok(None);
+        };
+        let last = (end - 1) / CHUNK;
+        let section = |bytes: &[u8]| {
+            tidefs_canonical_frame::verify(&p.frame, bytes)?;
+            let start = tidefs_canonical_frame::HEADER_BYTES;
+            Ok(Some(
+                bytes[start..start + p.frame.payload_len as usize].to_vec(),
+            ))
+        };
+        if let Some((first, bytes)) = &buffer {
+            if q >= *first && q - *first < (bytes.len() / FRAME_BYTES) as u64 {
+                let i = (q - *first) as usize * FRAME_BYTES;
+                return section(&bytes[i..i + FRAME_BYTES]);
+            }
+        }
+        buffer = None;
+        if q >= unbatched_until && q < last && !reader.layout.external(p) {
+            reader.check_placement(p)?;
+            let mut count = 1;
+            for next in q + 1..=last.min(q + FRAMES as u64 - 1) {
+                let Some(next) = v.chunks.get(&next) else {
+                    break;
+                };
+                if reader.layout.external(next)
+                    || p.offset.checked_add((count * FRAME_BYTES) as u64) != Some(next.offset)
+                    || reader.check_placement(next).is_err()
+                {
+                    break;
+                }
+                count += 1;
+            }
+            if count > 1 {
+                let mut bytes = vec![0; count * FRAME_BYTES];
+                if reader.file.read_exact_at(&mut bytes, p.offset).is_ok() {
+                    let payload = section(&bytes[..FRAME_BYTES])?;
+                    buffer = Some((q, bytes));
+                    return Ok(payload);
+                }
+                unbatched_until = q + count as u64;
+            }
+        }
+        reader.read_frame(p).map(Some)
+    })
+}
+
 #[derive(Default)]
 struct Retained {
     // Set by the shared volume walker for both catalogs and all captured maps.
@@ -2123,6 +2183,12 @@ impl AttachedVolume {
                 offset,
                 end,
             )?;
+            if self.packed.is_none()
+                && reader.layout.format == crate::MemberFormat::Replayable
+                && !reader.replay_frames
+            {
+                return read_adjacent_data(reader, v, offset, len, end).map_err(Stop::Storage);
+            }
             let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader()));
             read_data(v.capacity, offset, len, |q| {
                 let Some(p) = v.chunks.get(&q) else {
