@@ -99,7 +99,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-flush-error'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error'))
     p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
     p.add_argument('--dm-flakey', type=lambda s: Path(s).resolve())
     opts = p.parse_args()
@@ -177,7 +177,7 @@ def measure_indexed(opts, dst):
 
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
-    disk_mib = 128 if profile.startswith('compare-') or profile == 'native-flush-trace' else 96 if profile.startswith('cost-') else 64
+    disk_mib = 128 if profile.startswith('compare-') or profile in ('native-flush-trace', 'native-replay-trace') else 96 if profile.startswith('cost-') else 64
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
@@ -221,9 +221,11 @@ def boot(opts, dst, disk, profile):
     if profile == 'native-flush-error':
         markers = ['M3B:lower-flush-failed', 'M3B:fenced-after-lower-restored',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile == 'native-flush-trace':
+    if profile in ('native-flush-trace', 'native-replay-trace'):
         markers = ['M3B:trace-begin', 'M3B:trace-end', 'M3B:write-cost-exact seeds=240 blocks=2048',
                    'M3B:native-writer-excludes-alternate-name', 'M3B:exit=0']
+    if profile == 'native-replay-trace':
+        markers.append('M3B:native-replayable-volume')
     if profile == 'native-indexed-corrupt':
         markers = ['M3B:ublk-seeded-indexed-volume', 'M3B:native-writer-excludes-alternate-name',
                    'M3B:native-rejected-retained-corruption-before-publication', 'M3B:exit=0']
@@ -254,8 +256,8 @@ def boot(opts, dst, disk, profile):
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
         raise SystemExit(f'native handoff did not pass; see {console}')
-    if profile == 'native-flush-trace':
-        attribute_trace(lines, console)
+    if profile in ('native-flush-trace', 'native-replay-trace'):
+        attribute_trace(lines, console, profile == 'native-replay-trace')
     print(f'{profile}: fixture boot through stop: {time.monotonic() - start:.3f}s')
     for line in lines:
         if line.startswith('M3B:') or line.startswith('M3B-host:'):
@@ -273,7 +275,7 @@ def boot(opts, dst, disk, profile):
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
 
 
-def attribute_trace(lines, console):
+def attribute_trace(lines, console, replayable):
     start = lines.index('M3B:trace-begin')
     end = lines.index('M3B:trace-end')
     trace = lines[start + 1:end]
@@ -293,34 +295,48 @@ def attribute_trace(lines, console):
         raise SystemExit(f'out-of-order trace markers; see {console}')
     backing, export = (dev.replace(':', ',') for dev in match.groups())
     total = 0
-    for phase, lo, hi, expected in (('writes', *where[:2], (48, 96, 48)),
+    publication = ('Pair', 'seal') if replayable else ('write_sector', 'confirm')
+    roles = (*publication, 'tidefs_rw_operate')
+    writes = (48, 1, 48) if replayable else (48, 96, 48)
+    for phase, lo, hi, expected in (('writes', *where[:2], writes),
                                     ('final-fdatasync', *where[1:], (0, 0, 1))):
         counts = Counter()
+        by_role = {role: Counter() for role in roles}
+        caller_role = None
         for line in trace[lo + 1:hi]:
             if 'tidefs_rw_sync <-' in line:
                 # Rust mangling varies, but these exact function names are retained.
                 caller = line.rsplit(' <-', 1)[-1]
-                for name in ('write_sector', 'confirm', 'tidefs_rw_operate'):
-                    if name in caller:
-                        counts[name] += 1
-                        break
-                else:
+                caller_role = next((name for name in roles if name in caller), None)
+                if caller_role is None:
                     raise SystemExit(f'unknown native barrier caller: {caller}')
+                counts[caller_role] += 1
             elif 'ext4_sync_file <-' in line:
                 counts['ext4'] += 1
             elif 'jbd2_journal_commit_transaction <-' in line:
                 counts['journal'] += 1
+                if caller_role:
+                    by_role[caller_role]['journal'] += 1
             elif f'block_rq_issue: {backing} FF ' in line:
                 counts['backing'] += 1
+                if caller_role:
+                    by_role[caller_role]['backing'] += 1
             elif f'block_rq_issue: {export} FF ' in line:
                 counts['export'] += 1
-        if (tuple(counts[name] for name in ('write_sector', 'confirm', 'tidefs_rw_operate')) != expected
+        if (tuple(counts[name] for name in roles) != expected
                 or counts['ext4'] != sum(expected) or counts['export'] != expected[2]):
             raise SystemExit(f'unexpected {phase} native sync counts {counts}; see {console}')
         total += counts['backing']
-        print(f'{phase}: readback-publication syncs={counts["write_sector"]}+{counts["confirm"]} '
-              f'standalone={counts["tidefs_rw_operate"]} ext4={counts["ext4"]} '
-              f'journal={counts["journal"]} backing-flushes={counts["backing"]}')
+        detail = ', '.join(f'{name}={counts[name]}' for name in roles)
+        print(f'{phase}: {detail}, ext4={counts["ext4"]}, journal={counts["journal"]}, '
+              f'backing-flushes={counts["backing"]}')
+        if replayable:
+            # This workload has one synchronous submitter and an ordered worker.
+            # A request outside a barrier interval could still be ext4 background
+            # activity. This grouping is by event order, not a Linux causality proof.
+            for name in roles:
+                print(f'{phase}: after {name} journal={by_role[name]["journal"]} '
+                      f'backing-flushes={by_role[name]["backing"]}')
     lower = [line for line in lines if line.startswith('M3B:write-cost-lower ')]
     if len(lower) != 1 or not lower[0].endswith(f' flushes={total}'):
         raise SystemExit(f'backing request trace did not reconcile with diskstat; see {console}')

@@ -45,14 +45,14 @@ fi
 $bb mount -t ext4 "$lower" /work
 case "$mode" in
     flat|native-rw|native-cut|native-flush-error|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
-    native-flush-trace|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
+    native-flush-trace|native-replay-trace|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
 esac
 case "$mode" in
     cost-small-*) cost=small ;;
-    native-flush-trace|cost-large-*|compare-*) cost=large ;;
+    native-flush-trace|native-replay-trace|cost-large-*|compare-*) cost=large ;;
     *) cost= ;;
 esac
 pool=07070707070707070707070707070707
@@ -186,8 +186,9 @@ if [ "${mode##*-}" = recovery ]; then
 fi
 umask 077
 set --
+if [ "$mode" = native-replay-trace ]; then replayable=--replayable; fi
 if [ -n "$replayable" ]; then
-    [ "$mode" = compare-native-cut ]
+    { [ "$mode" = compare-native-cut ] || [ "$mode" = native-replay-trace ]; }
     set -- "$replayable"
 fi
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
@@ -239,7 +240,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
         $bb umount /work
         exit 0
     fi
-    if [ "$mode" = native-flush-trace ]; then
+    if [ "$mode" = native-flush-trace ] || [ "$mode" = native-replay-trace ]; then
         trace_native_flush
         indexed-cost verify /dev/tidefs "$cost"
         $bb rmmod tidefs_block_kmod
