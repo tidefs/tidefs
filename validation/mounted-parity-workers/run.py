@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import argparse
+import errno
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import secrets
+import statistics
+import subprocess as sp
+import tempfile
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument('binary', type=Path)
+parser.add_argument('expect', choices=['serial', 'workers'])
+parser.add_argument('--damage', action='store_true')
+args = parser.parse_args()
+ctl = args.binary.resolve(strict=True)
+env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
+size = 8 * 1024 * 1024
+payload = hashlib.shake_256(b'tidefs mounted parity worker fixture').digest(size)
+with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
+    scratch = Path(scratch)
+    name = 'qaec' + secrets.token_hex(4)
+    members = [scratch / f'member-{n}' for n in range(4)]
+    mount = scratch / 'mnt'
+    for member in members:
+        with member.open('xb') as f:
+            f.truncate(128 << 20)
+    mount.mkdir()
+    log = scratch / 'mount.log'
+    child = None
+
+    def mounted():
+        return sp.run(['findmnt', '-rn', '-M', mount], stdout=sp.DEVNULL, timeout=8).returncode == 0
+
+    def cli(*row):
+        p = sp.run([ctl, *row], env=env, text=True, capture_output=True, timeout=60)
+        assert p.returncode == 0, (row, p.stderr, p.stdout)
+        return p.stdout
+
+    def wait_ready(process):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and process.poll() is None:
+            if mounted():
+                try:
+                    cli('pool', 'status', name)
+                    return
+                except AssertionError:
+                    pass
+            time.sleep(.025)
+        raise AssertionError(log.read_text())
+
+    def export():
+        cli('pool', 'export', name)
+        assert child.wait(timeout=15) == 0
+        assert not mounted()
+
+    def threads():
+        return sorted(t for c in Path(f'/proc/{child.pid}/task').glob('*/comm')
+                      if c.exists() and (t := c.read_text().strip()).startswith('tidefs-parity-'))
+
+    def begin_mount(*flags):
+        with log.open('wb') as out:
+            return sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, '--devices', *members],
+                            stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
+
+    try:
+        cli('pool', 'create', name, '--file-devices', '--no-mount',
+            '--redundancy', 'erasure=3+1', '--devices', *members)
+        child = begin_mount()
+        wait_ready(child)
+        assert not threads()
+        filename = mount / 'content'
+        start = time.monotonic()
+        with filename.open('xb') as f:
+            assert f.write(payload) == len(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        fd = os.open(mount, os.O_DIRECTORY | os.O_RDONLY)
+        os.fsync(fd)
+        os.close(fd)
+        write_sync = round(1000 * (time.monotonic() - start), 3)
+        names = threads()
+        assert len(names) == (2 if args.expect == 'workers' else 0), names
+        export()
+        child = begin_mount('--read-only')
+        wait_ready(child)
+        assert not threads()
+        samples = []
+        fd = os.open(filename, os.O_RDONLY | os.O_DIRECT)
+        try:
+            with mmap.mmap(-1, 1 << 20) as buf:
+                for offset in range(0, size, len(buf)):
+                    start = time.monotonic()
+                    assert os.preadv(fd, [buf], offset) == len(buf)
+                    samples.append(round(1000 * (time.monotonic() - start), 3))
+                    assert buf[:] == payload[offset:offset + len(buf)]
+                assert not threads(), threads()
+                if args.damage:
+                    # Change one byte of the first systematic shard. Its
+                    # raw record and receipted digest are left unchanged.
+                    needle = payload[2333:2397]
+                    positions = []
+                    for member in members:
+                        with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                            pos = media.find(needle)
+                            if pos != -1:
+                                assert media.find(needle, pos + 1) == -1
+                                positions.append((member, pos))
+                    assert len(positions) == 1, positions
+                    member, pos = positions[0]
+                    with member.open('r+b', buffering=0) as f:
+                        assert os.pwrite(f.fileno(), bytes([needle[0] ^ 0x80]), pos) == 1
+                        os.fsync(f.fileno())
+                        try:
+                            try:
+                                os.preadv(fd, [buf], 0)
+                            except OSError as error:
+                                assert error.errno == errno.EIO, error
+                            else:
+                                raise AssertionError('strict read accepted a damaged raw shard')
+                        finally:
+                            assert os.pwrite(f.fileno(), needle[:1], pos) == 1
+                            os.fsync(f.fileno())
+                    assert os.preadv(fd, [buf], 0) == len(buf)
+                    assert buf[:] == payload[:len(buf)]
+        finally:
+            os.close(fd)
+        export()
+        print(json.dumps({'binary': ctl.name, 'write_workers': names, 'write_sync_ms': write_sync,
+                          'read_median_ms': statistics.median(samples), 'range_reads_ms': samples,
+                          'damage_tested': args.damage}), flush=True)
+    except BaseException:
+        if log.exists(): print(log.read_text(), flush=True)
+        raise
+    finally:
+        if child is not None and child.poll() is None:
+            p = sp.run([ctl, 'pool', 'export', name], env=env, capture_output=True, timeout=15)
+            if p.returncode == 0:
+                child.wait(timeout=15)
+            else:
+                child.kill()
+                child.wait(timeout=10)
+        if mounted():
+            sp.run(['umount', mount], check=True, timeout=10)
