@@ -5726,6 +5726,13 @@ it and left preexisting output unchanged. The live block device and a
 separate member reopen returned exact data. This does not adopt files
 after a crash, enforce a byte quota, or qualify a flash tier.
 
+A Linux ublk fault test also checks retirement after unlink. If the first
+directory sync fails, clean detach retries it and counts the pack only
+after the sync succeeds. A persistent sync error stops cleanup and
+credits no retirements, even though the old name is gone. Both cases kept
+preexisting output intact and returned exact data on the live block
+device and after reopening the member. Runtime behavior is unchanged.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
