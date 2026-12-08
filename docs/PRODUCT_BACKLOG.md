@@ -282,8 +282,9 @@ fix does not extend the eligible read range or the FUSE session boundary.
    admitted direct handle on a `noatime` child of a single-raw-member Pool,
    the request selects its range and verifies its receipts without waiting
    for a typed file writer's member barrier on the primary or a sibling
-   dataset. Same-session dispatch,
-   multiple read views, and transformed or redundant members are still open.
+   dataset. The Pool retains up to two views on distinct attached datasets.
+   Same-session dispatch, concurrent raw pins, and transformed or redundant
+   members are still open.
 2. **Dataset/range execution and progress.** Admit independent staged writes
    without the Pool owner held through member I/O. Preserve overlapping
    conflicts, ordered durability and exact reopen. Reserve service for small
@@ -374,11 +375,13 @@ waited, while the primary synced independently. All files matched after
 reopen. The two-image bound and existing Pool publisher are unchanged. A
 queued close still needs the head of its own lane to make progress.
 
-**Taken — bounded independent read views for two attached mounts (snajpagent):**
-allow two distinct eligible FUSE datasets to keep one open read view each.
-Check exact sequential cold reads from both while an unrelated writer holds
-the member barrier, and verify that a rewrite withdraws only the affected
-view. Keep a single active raw read pin and the existing global withdrawal.
+**Bounded read views for two attached mounts:** the [Linux FUSE regression](../validation/local-read-progress/README.md)
+returned exact bytes from two attached datasets, sequentially, while the
+primary writer's member barrier was held. On `52e4b4c07` the second reader
+waited. A rewrite withdrew only its own view: the original handle waited
+and returned replacement bytes, and the other child still overlapped. There
+is at most one view per dataset; the single active raw read pin and global
+withdrawal on reclaim and other unscoped mutations are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
