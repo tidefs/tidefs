@@ -8797,9 +8797,14 @@ impl LocalObjectStore {
             let pinned = self
                 .snapshot_extent_pin_set
                 .is_pinned(&ReclaimObjectKey(*key.as_bytes()));
+            // The local commit-group anchor is a mutable singleton. Raw
+            // replay selects its last PUT; no Pool receipt or root names a
+            // prior copy. The replay check below verifies the current one
+            // before a new inventory can replace the old selector.
+            let superseded_local_anchor = *key == committed_root_key() && current.is_some();
             versions.retain(|version| {
                 let retired = self.retired_raw_births.contains(&version.sequence);
-                let keep = (!retired && !obsolete_metadata)
+                let keep = (!retired && !obsolete_metadata && !superseded_local_anchor)
                     || Some(version) == current
                     || exact.contains(version)
                     || pinned

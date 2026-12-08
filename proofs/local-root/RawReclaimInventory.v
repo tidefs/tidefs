@@ -2,36 +2,37 @@
 From Stdlib Require Import Arith Bool List Lia.
 Import ListNotations.
 
-(* Only the reserved, root-owned reclaim-row family has a current-value-only
-   reader. Its obsolete versions need not be included in the successor
-   inventory. Other families can be selected by filesystem recovery or Pool
-   member repair. Exact pins and pending reclaim authorities override the
-   family rule. The selector protocol is abstracted by the set of images still
-   admissible after interruption, not the contents of volatile memory. *)
+(* Only explicitly classified, current-value-only metadata may omit older
+   versions: reclaim rows with settled authority and the local commit-group
+   anchor with a current value. Other families can be selected by filesystem
+   recovery or Pool member repair. Exact pins and pending reclaim authorities
+   override the family rule. The selector protocol is abstracted by the set
+   of images still admissible after interruption, not the contents of volatile
+   memory. The durable predecessor replay and I/O checks are assumptions. *)
 Record allocation := {
   birth : nat;
-  queue_row : bool;
+  current_value_only : bool;
   current : bool;
   held : bool;
 }.
-Definition retained r := negb (queue_row r && negb (current r) && negb (held r)).
+Definition retained r := negb (current_value_only r && negb (current r) && negb (held r)).
 Definition project image := filter retained image.
 
-Lemma omitted_is_unheld_obsolete_queue_row image r :
+Lemma omitted_is_unheld_superseded_metadata image r :
   In r image -> ~ In r (project image) ->
-  queue_row r = true /\ current r = false /\ held r = false.
+  current_value_only r = true /\ current r = false /\ held r = false.
 Proof.
   intros H No. unfold project in No.
   assert (R : retained r = false).
   { destruct (retained r) eqn:E; auto. exfalso. apply No. now apply filter_In. }
-  unfold retained in R. destruct (queue_row r), (current r), (held r); easy.
+  unfold retained in R. destruct (current_value_only r), (current r), (held r); easy.
 Qed.
 
 Theorem projected_current_lookup image r :
   In r (project image) /\ current r = true <-> In r image /\ current r = true.
 Proof.
   unfold project. rewrite filter_In. split; [tauto|].
-  intros [H C]; repeat split; auto. unfold retained. rewrite C. now destruct (queue_row r).
+  intros [H C]; repeat split; auto. unfold retained. rewrite C. now destruct (current_value_only r).
 Qed.
 
 Inductive publication := Prepared | OneSelector | BothSelectors.
@@ -45,13 +46,13 @@ Definition running phase image :=
   match phase with BothSelectors => project image | _ => image end.
 
 Theorem exact_reader_survives_each_cut phase image r :
-  In r image -> (held r = true \/ queue_row r = false) ->
+  In r image -> (held r = true \/ current r = true \/ current_value_only r = false) ->
   forall choice, In choice (recoverable phase image) -> In r choice.
 Proof.
   intros H P choice C.
   assert (K : In r (project image)).
   { unfold project. apply filter_In. split; auto. unfold retained.
-    destruct P as [P|P]; rewrite P; now destruct (queue_row r), (current r). }
+    destruct P as [P|[P|P]]; rewrite P; now destruct (current_value_only r), (current r). }
   destruct phase; simpl in C; intuition congruence.
 Qed.
 
