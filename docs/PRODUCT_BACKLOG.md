@@ -4736,6 +4736,25 @@ repeated both cuts and the 15 focused tests. Its three matched rounds
 recovered exact bytes on both filesystems. TideFS reached 28.183 MiB/s and
 59.243 ms p95, versus OpenZFS 509.055 MiB/s and 4.999 ms p95.
 
+Mounted singleton raw deletion now checks and classifies each exact
+candidate under the Pool borrow that publishes its handoff. Redirects,
+protected objects and uncertain receipts cannot be retired by the batch.
+The filesystem does not repeat the pre-removal barrier for rows the Pool
+has already sealed and read back; the serial handoff keeps its ordering.
+`RawDeletionHandoff.v` checks the admitted-row and queue/prefix invariants,
+not the Rust implementation or persisted member I/O.
+
+The installed candidate (SHA-256
+`11a922edec4eeb44c14c9df7ad9d1f78db30b0f22cd82def274b2ac414f8839b`)
+passed 15 raw checkpoint tests, all 11 two-row replay cut points, the
+256 MiB mounted owner kill and the 512 MiB whole-guest cut. Three fresh
+matched runs recovered exact bytes; medians were 30.165 MiB/s and
+52.756 ms p95 against OpenZFS 494.259 MiB/s and 4.983 ms p95. The gate
+remains open. Three dedup reclaim fault fixtures fail at the same setup
+assertion (four unrelated queue rows, expected zero) on the candidate and
+its unmodified control with the test accessor fixed. That run does not
+qualify the feature-enabled redirect fault path.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
