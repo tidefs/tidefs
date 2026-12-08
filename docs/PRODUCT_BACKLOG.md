@@ -816,12 +816,16 @@ candidate runs verified paths, metadata and file bytes after export and
 read-only reopen. This is a smaller workload, not a Linux-tree or OpenZFS
 comparison. Readback and recovery time still need separate measurements.
 
-**Taken — session eight: Index evictable mounted pages.** On the
-32,768-file archive slice, capacity eviction spent 4.5% of owner CPU
-searching past ineligible pages. Bound that search in `tidefs-cache-core` and
-preserve least-recently-used selection among clean pages, dirty and poisoned
-page retention, and budget accounting. Measure cache saturation and a matched
-mounted archive slice; this does not change content placement, FLUSH, or fsync.
+Keeping the ineligible prefix of the clean-page eviction search removed
+repeated scans in the cache saturation test, but did not give a repeatable
+mounted extraction gain. In the 16,384-file archive pair, extract plus
+explicit syncs took 97.74 s on the base and 112.17 s on the candidate. With
+the order reversed, it took 80.27 s on the candidate and 107.69 s on the
+base. Owner CPU went in opposite directions too. All four runs verified
+17,314 paths, 88,510,127 file bytes, and five symlink targets on both passes
+after the immediate owner kill, and again after clean export and reopen.
+Keep the existing cache path; this candidate did not ship. Do not retry the
+full archive on the strength of the faster run.
 
 On the same Linux `7.0.0-44-generic` QA guest, an OpenZFS mirror of two
 4 GiB loop members extracted the pinned Linux 7.0 archive in 72.24 s.
