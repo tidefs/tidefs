@@ -3736,6 +3736,17 @@ p95 224.126, 223.948 and 222.400 ms. OpenZFS reached 477.271, 448.896 and
 569.061 MiB/s at p95 5.184, 5.399 and 4.347 ms. The throughput gap is
 still about 34 times and the p95 gap about 43 times on the medians.
 
+**Taken — session three, singleton raw filesystem deletion handoff:**
+A separate traced `fbca77b7d` run measured 251 fast writes (median 25.07 ms)
+at roughly 16 member sync calls per write. For the 36 writes above 200 ms,
+the reclaimer used a median 50.82 ms and issued a total of 1,242 individual
+pending-deletion phase updates; the trace includes other distinct costs as
+well. Batch only the already nominated, unheld direct pairs on a healthy
+single raw member. Verify the same exact receipts, persist the existing
+handoff before removing either member of a pair, and retain every unsettled
+obligation on failure or reopen. This is separate from changing the raw
+selector, the filesystem queue encoding or the named intent write path.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
