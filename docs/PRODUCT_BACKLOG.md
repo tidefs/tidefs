@@ -7631,11 +7631,25 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered filesystem seed installer:**
-Install one verified offline seed image onto an explicitly selected blank
-Linux block device before enrollment. Test exact identity, wrong geometry,
-interruption, busy/nonblank refusal and raw-voter handback. No general raw
-Pool formatter, allocator, or fence changes.
+`cluster filesystem-install-seed` now installs a verified regular-file
+seed onto a dedicated blank Linux block device of the same capacity and
+preserves the source member ID. It syncs and checks the payload before
+publishing the two labels, then verifies the installed member. Enrollment
+remains a separate command. Do not attach both copies; there is no device
+formatting, force overwrite, or remote fencing in this command.
+
+The previous package had no installer. The replacement copied all three
+images byte-for-byte, refused busy/wrong-capacity/wrong-root/nonblank media
+without changes, and refused to read a seed after SIGKILL during a payload
+write. Retrying on the partial nonblank target also failed without changes.
+Voters enrolled from the completed raw installations and cold-reopened
+exactly one committed rename after each VM cut (acknowledged and lost reply).
+Regular-file mounted regression passed. The installer cut is a process cut,
+not physical power loss.
+
+- Tested package source: `a1238684dd4791e1b53bc0b235c5eccc6b02def8`.
+- Installed CLI SHA-256: `1d42dbff31386346ce566b303d6b4be98aad51a5ac9319fcb356559ef3f43533`.
+- Logs (installer plus acknowledged cut, lost reply, file carrier), SHA-256: `763aee13294a225813a6143c49486dedaeeaa77b53dda55a04bac68ed5016223`.
 
 Clustered filesystem seed, enrollment, and voter startup accept a
 preprovisioned canonical append-only member on a dedicated Linux block
@@ -7656,7 +7670,7 @@ replacement writer. The regular-file mounted regression also passed.
 This is Linux block-path and VM recovery evidence, not independent
 physical media, physical power loss, hard-loss fencing or FPGA evidence.
 The append-only path still scans for abandoned nonzero bytes at takeover;
-no large-device recovery bound or raw provisioning CLI was established.
+no large-device recovery bound was established by that admission test.
 
 - Tested package source: `e0ab974a2df732272152a94f9ca2da6afce65d53`.
 - Installed CLI SHA-256: `a0fba3d510f1597c0a8ed14bb387c852572eb28b06359ab7f3482a39a70a7307`.
