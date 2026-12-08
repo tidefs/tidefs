@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Exercise clean-cache RAM admission in two independent ordinary FUSE owners."""
+
+import argparse
+from contextlib import ExitStack
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+
+RUNTIME = Path('/run/tidefs')
+PAYLOAD_LIMIT = 32 << 20
+INODE_LIMIT = 8 << 20
+ROOT = '0' * 32
+
+
+def mounted(point):
+    targets = sp.check_output(['findmnt', '-rn', '-o', 'TARGET'], text=True, timeout=5)
+    return str(point) in targets.splitlines()
+
+
+class Pool:
+    def __init__(self, cli, row, byte):
+        self.cli = cli
+        self.row = row
+        self.row.mkdir()
+        self.member = row / 'member'
+        self.mnt = row / 'mnt'
+        self.mnt.mkdir()
+        self.name = 'qram' + secrets.token_hex(4)
+        self.env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='37' * 32)
+        self.env.pop('LD_PRELOAD', None)
+        self.owner = None
+        self.payload = byte * (64 << 10)
+        self.file = self.mnt / 'payload'
+
+    def ctl(self, *args):
+        p = sp.run([self.cli, *args], env=self.env, text=True, capture_output=True, timeout=60)
+        assert p.returncode == 0, (args, p.stdout, p.stderr)
+        return p.stdout
+
+    def mount(self, phase):
+        assert self.owner is None and not mounted(self.mnt)
+        log = self.row / f'{phase}.log'
+        with log.open('xb') as out:
+            self.owner = sp.Popen([self.cli, 'pool', 'mount', self.name, self.mnt,
+                                   '--devices', self.member], stdin=sp.DEVNULL,
+                                  stdout=out, stderr=sp.STDOUT, env=self.env)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and self.owner.poll() is None:
+            if mounted(self.mnt):
+                p = sp.run([self.cli, 'pool', 'status', self.name, '--json'], env=self.env,
+                           text=True, capture_output=True, timeout=5)
+                if p.returncode == 0:
+                    return
+            time.sleep(.025)
+        raise AssertionError(log.read_text())
+
+    def seed(self):
+        with self.member.open('xb') as f:
+            f.truncate(256 << 20)
+        self.ctl('pool', 'create', self.name, '--file-devices', '--no-mount',
+                 '--devices', self.member)
+        self.mount('seed')
+        with self.file.open('xb') as f:
+            assert f.write(self.payload) == len(self.payload)
+            f.flush()
+            os.fsync(f.fileno())
+        self.export()
+
+    def assert_status(self, admission, has_payload):
+        status = json.loads(self.ctl('pool', 'status', self.name, '--json'))
+        assert status['mounted_cache_host_admission'] == admission, status
+        payload = status['mounted_read_cache']
+        inode = status['mounted_inode_cache']
+        limit = (0, 0) if admission == 'bypassed' else (PAYLOAD_LIMIT, INODE_LIMIT)
+        for row, cap in zip((payload, inode), limit):
+            assert row['limit_bytes'] == cap and row['dataset_limit_bytes'] == cap // 2, row
+            assert row['retained_bytes'] <= cap // 2, row
+        if admission == 'bypassed':
+            assert payload['datasets'] == inode['datasets'] == [], (payload, inode)
+        else:
+            assert 0 < inode['retained_bytes'], inode
+            if has_payload:
+                assert payload['datasets'] == [dict(dataset_id=ROOT, retained_bytes=len(self.payload))], payload
+            else:
+                assert payload['retained_bytes'] == 0, payload
+
+    def read(self, stack, admission):
+        assert self.file.stat().st_size == len(self.payload)
+        f = stack.enter_context(self.file.open('rb', buffering=0))
+        assert f.read() == self.payload
+        self.assert_status(admission, admission != 'bypassed')
+        return f
+
+    def export(self):
+        self.ctl('pool', 'export', self.name)
+        assert self.owner.wait(timeout=45) == 0 and not mounted(self.mnt)
+        self.owner = None
+
+    def kill(self):
+        self.owner.kill()
+        assert self.owner.wait(timeout=10) == -signal.SIGKILL
+        self.owner = None
+        self.unmount()
+
+    def unmount(self):
+        if mounted(self.mnt):
+            sp.run(['umount', '--lazy', '--no-canonicalize', self.mnt], check=True, timeout=10)
+        assert not mounted(self.mnt)
+
+    def close(self):
+        if self.owner is not None and self.owner.poll() is None:
+            self.owner.kill()
+            self.owner.wait(timeout=10)
+        self.unmount()
+
+
+def configure(policy):
+    directory = RUNTIME / 'cache-ram'
+    directory.mkdir(mode=0o755)
+    (directory / 'limit').write_text({'invalid': 'oops', 'zero': '0'}.get(policy, '1') + '\n')
+    if policy == 'one':
+        (directory / 'slot-0').touch(exist_ok=False)
+    return directory
+
+
+def assert_locked(slot, held):
+    with slot.open('rb') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            assert held, slot
+        else:
+            assert not held, slot
+
+
+def main(cli, scratch):
+    if (os.geteuid() != 0
+            or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
+            or sp.check_output(['findmnt', '-rn', '-M', RUNTIME, '-o', 'FSTYPE'],
+                               text=True, timeout=5).strip() != 'tmpfs'
+            or any(RUNTIME.iterdir())):
+        raise ValueError('run as root with a fresh private tmpfs at /run/tidefs')
+    work = Path(tempfile.mkdtemp(prefix='mounted-ram-', dir=scratch))
+    print('fixture:', work, flush=True)
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'a', b'a'), Pool(cli, work / 'b', b'b')
+        stack.callback(b.close)
+        stack.callback(a.close)
+        a.seed()
+        b.seed()
+        a.mount('unconfigured')
+        with ExitStack() as reads:
+            a.read(reads, 'not_configured')
+        a.export()
+        policy = configure('one')
+        slot = policy / 'slot-0'
+        a.mount('reserved')
+        b.mount('bypassed')
+        with ExitStack() as reads:
+            a.read(reads, 'reserved')
+            b.read(reads, 'bypassed')
+            assert_locked(slot, True)
+        a.export()
+        assert_locked(slot, False)
+        # A mount that was denied doesn't change its budget mid-generation.
+        with ExitStack() as reads:
+            b.read(reads, 'bypassed')
+        b.export()
+        b.mount('after-export')
+        # Keep the payload resident through owner death. Closing this exact
+        # descriptor can then report the disconnected FUSE endpoint.
+        reads = ExitStack()
+        killed = False
+        try:
+            b.read(reads, 'reserved')
+            assert_locked(slot, True)
+            b.kill()
+            killed = True
+            assert_locked(slot, False)
+        finally:
+            try:
+                reads.close()
+            except OSError as error:
+                if not killed or error.errno != errno.ENOTCONN:
+                    raise
+        a.mount('after-kill')
+        with ExitStack() as reads:
+            a.read(reads, 'reserved')
+        a.export()
+        b.mount('recovery')
+        with ExitStack() as reads:
+            b.read(reads, 'reserved')
+        b.export()
+        print('one slot: exact bypass, clean return, killed-owner return, exact reopen', flush=True)
+        slot.unlink()
+        for case in ('missing', 'invalid', 'zero'):
+            (policy / 'limit').unlink()
+            policy.rmdir()
+            policy = configure(case)
+            a.mount(case)
+            with ExitStack() as reads:
+                a.read(reads, 'bypassed')
+            a.export()
+        print('missing slot, malformed policy and zero limit: exact uncached reads', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('scratch', type=Path)
+    args = parser.parse_args()
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))

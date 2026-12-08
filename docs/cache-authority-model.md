@@ -73,7 +73,14 @@ live daemon cache has been consolidated onto cache-core.
    spend the other's reservation. An inode lookup or directory reply does not
    require retention. ARC charges use record weights; they are not an RSS
    measurement and exclude ARC bookkeeping, the live namespace, transient
-   replies, the kernel page cache, and dirty bytes. Other owners are not covered.
+   replies, the kernel page cache, and dirty bytes.
+
+   Ordinary Linux FUSE owners can share a host reservation policy. Each
+   admitted Pool reserves its full 40 MiB envelope for the lifetime of the
+   governor. A Pool that did not reserve a slot serves reads normally but
+   retains neither class; it can retry admission on the next mount. The
+   [host setup and two-owner check](../validation/mounted-ram-admission/README.md)
+   explain the policy scope and crash behavior.
 
 4. The local-filesystem `page_cache/` module is classified as **Derived**. It
    mirrors object-store content for read acceleration and must never be cited
