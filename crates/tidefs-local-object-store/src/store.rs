@@ -13790,6 +13790,61 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_packs_an_untouched_fragmented_window_and_reopens() {
+        const MIB: usize = 1 << 20;
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 * MIB as u64).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let open = || {
+            LocalObjectStore::open_block_device_writable_existing(
+                &image,
+                block_options(raw_span::TARGET),
+                id,
+            ).unwrap()
+        };
+        let mut store = open();
+        let dead_bytes = vec![0x34; 5 * MIB];
+        let guard_keys: Vec<_> = (0..8).map(|i| ObjectKey::from_name([i])).collect();
+        for (i, &guard) in guard_keys.iter().enumerate() {
+            let dead = ObjectKey::from_name([0xff, i as u8]);
+            store.put(dead, &dead_bytes).unwrap();
+            store.put(guard, &[i as u8; 321]).unwrap();
+            store.delete_and_retire_raw_current(dead).unwrap();
+        }
+        // The last retirement reduces the current append tail below the
+        // direct checkpoint's window. That first checkpoint can select
+        // without copying the guards, leaving a fragmented empty window.
+        let tail = ObjectKey::from_name(b"retired tail after the last guard");
+        store.put(tail, &dead_bytes).unwrap();
+        store.delete_and_retire_raw_current(tail).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        let selected = store.raw_span.unwrap();
+        let before = selected.end - selected.start;
+        assert!(selected.has_empty_checkpoint(store.current_offset));
+        assert!(before < 32 * MIB as u64, "first window was {before} bytes");
+        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        let after = store.raw_span.unwrap();
+        assert!(after.has_empty_checkpoint(store.current_offset));
+        assert!(after.end - after.start > 62 * MIB as u64);
+        assert_eq!(store.checkpoint_raw_online().unwrap(), 0);
+        assert!(!store.raw_online_checkpoint_due());
+        drop(store);
+        let mut store = open();
+        assert_eq!(store.raw_span.unwrap().epoch(), after.epoch());
+        for (i, &guard) in guard_keys.iter().enumerate() {
+            assert_eq!(store.get(guard).unwrap().unwrap(), [i as u8; 321]);
+        }
+        let reused = ObjectKey::from_name(b"new durable bytes");
+        store.put(reused, &dead_bytes).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        assert_eq!(open().get(reused).unwrap().unwrap(), dead_bytes);
+    }
+
+    #[test]
     fn raw_checkpoint_reuses_ranges_for_several_device_capacities() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);

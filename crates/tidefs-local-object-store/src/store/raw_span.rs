@@ -598,6 +598,40 @@ mod checkpoint_activation_tests {
     use super::*;
 
     #[test]
+    fn checkpoint_pack_placement_matches_every_aligned_placement() {
+        let at = |sector| DATA_START + sector * ALIGN;
+        let limit = at(12);
+        for predecessor in 0_u16..1 << 8 {
+            let held: Vec<_> = (0..8)
+                .filter(|&sector| predecessor & (1 << sector) != 0)
+                .map(|sector| at(sector + 2)..at(sector + 3))
+                .collect();
+            // Some records stay at their exact addresses; the others
+            // belong only to the predecessor after selection.
+            let fixed: Vec<_> = held.iter().step_by(2).cloned().collect();
+            let staging = free_gaps(limit, held);
+            for sectors in 1..=4 {
+                let size = sectors * ALIGN;
+                let expected = (0..=12 - sectors)
+                    .map(at)
+                    .filter(|&start| {
+                        staging.iter().any(|g| g.start <= start && start + size <= g.end)
+                    })
+                    .map(|start| {
+                        let mut retained = fixed.clone();
+                        retained.push(start..start + size);
+                        largest_gap(&free_gaps(limit, retained)).map_or(0, |g| g.end - g.start)
+                    })
+                    .max();
+                assert_eq!(
+                    checkpoint_pack_start(limit, &staging, fixed.clone(), size).map(|(_, size)| size),
+                    expected,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn detached_checkpoint_never_clears_the_predecessors_records_before_selection() {
         let file = tempfile::tempfile().unwrap();
         let path = Path::new("checkpoint member");
