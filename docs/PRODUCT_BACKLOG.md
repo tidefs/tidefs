@@ -2227,13 +2227,27 @@ Integrated-run console archive SHA-256:
 This qualifies reply loss for grant issuance, not ambiguous writes, a
 packaged workload or physical RNICs.
 
-**Taken — session nine:** diagnose an unexplained healthy writer return
-refusal observed during development of the queued-reply test, before the
-switch cut any traffic. Linux reported ublk drain and final flush complete;
-the CLI then reported TLS EOF without a committed return. Later runs
-returned normally. Own the managed holder's return and receipt path, not
-Raft or Pool write cost or pre-I/O read recovery. This is not a passed
-healthy-path acceptance result.
+A healthy ublk writer once reported an unconfirmed return with TLS EOF
+after local drain. The underlying disconnect was not reproduced without an
+injected fault. With `--return-cut`, stock `644d491d7` timed out after all
+three initial return replies were lost. The fixed CLI kept the drained
+permit across route retries, recovered the exact committed return at
+index 12, and retired without reopening the device. A fresh writer reread
+all eight blocks after restarting all voter kernels. The same candidate
+also completed the uncut 1,024-block gate: write and flush 58.406 s,
+pre-cut readback 10.462 s, and post-cut exact RXE readback 190.967 s, with
+32,896 forward and 2,056 reverse RoCEv2 packets and separate returns at
+indices 1028, 1032 and 1034. The `RecallWorker.v` and `ReleaseReceipt.v`
+properties passed. This is a release Cargo build, not package qualification.
+CLI SHA-256 `f1484321662d3db1dc95204d08aeb2496f9a0c972b1b214fdc7684b68263dc94`;
+return-cut console archive `4c6704867760b92e2aeac58aec19c99db1cebd02181e512ce93d90f60d40a8c5`;
+full RXE console archive `0b6dec38f5e825a1612c69baa994f375fe923fe4b49f51068e49f66f5010d3e6`.
+
+**Taken — session nine (#2743):** lose a committed write reply on the
+canonical Linux ublk carrier without patching the voter. Require a
+successful write from the exact receipt without a second data submission,
+then exact bytes after all voter kernels restart. This owns the fault
+schedule and evidence, not the durable write cost or read transport.
 
 The managed clustered block socket now starts its reply deadline after the
 admitted ublk syscall completes. In the baseline leader-cut smoke test, the

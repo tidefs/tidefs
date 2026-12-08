@@ -187,7 +187,7 @@ def holder_tcp(frame):
         return None
     src = int.from_bytes(frame[tcp:tcp+2], 'big')
     dst = int.from_bytes(frame[tcp+2:tcp+4], 'big')
-    return (src, dst, frame[tcp+13], end - tcp - tcp_len) if 19202 in (src, dst) else None
+    return (src, dst, frame[tcp+13], frame[tcp+tcp_len:end]) if 19202 in (src, dst) else None
 
 
 class Lab:
@@ -204,6 +204,9 @@ class Lab:
         self.issue_cut = None
         self.issue_flows = set()
         self.dropped_issues = Counter()
+        self.return_flows = set()
+        self.return_cut = set()
+        self.dropped_returns = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
     def spawn(self, slot, mode, source=0):
@@ -268,6 +271,22 @@ class Lab:
             return bool(payload or flags & 5)
         return False
 
+    def cut_return_reply(self, slot, dest, tcp):
+        src, dst, flags, payload = tcp
+        if slot == 4 and dest <= 3 and dst == 19202:
+            if payload.startswith(b'\x16\x03') and b'\x0ftidefs-return/1' in payload:
+                self.return_flows.add((dest, src))
+            flow = dest, src
+            if flags & 1 and flow in self.return_flows and len(self.return_cut) < 3:
+                # Drop the reply on the first three return submissions, not
+                # the earlier self-close or the subsequent receipt replay.
+                self.return_cut.add(flow)
+        if dest == 4 and slot <= 3 and src == 19202 and (slot, dst) in self.return_cut:
+            if payload:
+                self.dropped_returns[slot] += 1
+            return bool(payload or flags & 5)
+        return False
+
     def wait(self, what, done, limit, holders=()):
         deadline = time.monotonic() + limit
         while not done():
@@ -292,7 +311,8 @@ class Lab:
                         if self.cut_reader_control and tcp and 6 in (slot, dest):
                             self.dropped_reader_control[slot, dest] += 1
                             continue
-                        if self.opts.issue_cut and tcp and self.cut_issue_reply(slot, dest, tcp):
+                        if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
+                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
                             continue
                         try:
                             wire.send(frame)
@@ -340,6 +360,10 @@ def run(opts, tmp):
         lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holders=(4,))
         require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
                 and lab.has(4, 'CUT-HOLDER-DONE write'), 'no usable old-writer evidence')
+        if opts.return_cut:
+            require({s for s, _ in lab.return_cut} == set(votes) and lab.dropped_returns[leader()],
+                    'the switch did not lose the old writer’s committed return reply')
+            print('Dropped writer return payload packets:', dict(lab.dropped_returns), flush=True)
         first = 1 if opts.rxe_root else leader()
         for s in votes:
             lab.take_down(s, cut=True)
@@ -579,6 +603,7 @@ def main():
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
+    parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')

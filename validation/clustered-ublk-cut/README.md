@@ -183,3 +183,10 @@ writer and requires a committed return of the previously issued serial, no
 serving socket or Linux device, and exact readback and a new durable write
 from a distinct writer. No production binary hooks or voter failures are
 used to cut the reply. This does not test loss of an acknowledged write.
+
+Use `--return-cut --blocks 8 --member-mib 192` to lose the first return
+reply from each voter after the original writer drains. The switch leaves
+the recall and later receipt connections untouched. The holder must retire
+the device and get the committed return receipt before the runner cuts any
+voter kernel. A fresh holder then verifies the original bytes. This tests
+return of a drained grant, not recovery of a dead holder's local state.
