@@ -413,9 +413,15 @@ rule for pre-release on-disk changes](../README.md#on-disk-changes-before-the-fi
 Keep extent-map reuse, but cut over all active writers and readers to one
 layout at the existing version. Include recovery, snapshots, changed-record
 receive and any other root consumers. Reject stale layouts rather than
-adding a migration for disposable development data. Session four will
-independently verify the cutover through the installed carrier. The
-observations below are historical evidence, not upgrade instructions.
+adding a migration for disposable development data. The observations below
+are historical evidence, not upgrade instructions.
+
+**Taken — session four, filesystem root format cutover:** keep manifest
+paging and immutable extent-map reuse, but select one authenticated layout
+at the existing version. Update writers, recovery, snapshots and
+changed-record receive together. Check fresh and stale media through the
+installed FUSE carrier, with exact restored sparse data. This does not
+claim the mounted write, receipt inventory, or source-tree timing work.
 
 The first commit that uses bound maps writes a version 8 filesystem root.
 The current reader still reads v6 and v7. A v7 binary explicitly refused
