@@ -120,12 +120,25 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
-**Taken — session six, reopen after interrupted standalone ublk close:**
-check exact same-boot recovery when Linux has already retired the disk but
-Pool export fails or the owner dies before releasing custody. An old open
-block device must still require exact recovery; ambiguity must fail closed.
-Keep numeric detach, mounted export, clustered leases and on-disk encoding
-unchanged.
+Standalone named ublk can reopen after export fails with the original
+Linux slot already gone. The installed `adaef719b` returned `EIO` when
+the first Pool export label write failed, then tried to recover the vanished
+disk. The exact default Nix install from `eab7a14d4d42358c5cf48bbbf500442a5143bda1`
+(CLI SHA-256 `05b2f89e322b910b76a9637ce4da5d0c09595c8f19a015f7c4da97009c021bf0`)
+returned `EIO` for the same failure on Linux `7.3.8`, reattached by name
+without a reboot under a new disk sequence, read the last synced page and
+its unchanged guard, and exported cleanly. The same run still recovered a
+live orphan through the original descriptor. Linux `7.0.0-44-generic`
+passed busy export, named recovery and ordinary FUSE receipt-cut recovery.
+
+The [retirement gate](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+log SHA-256 is `e0be3fde78206b0f8331e3f9f719578b1975c320eebb0cee5c7eb08f14775294`.
+The checked model separates an exact existing disk, a retired slot and an
+ambiguous observation. Only a kernel control `ENODEV` in the same boot
+admits fresh allocation under the stale carrier claim; an occupied slot
+still requires exact-disk recovery. This test injects a label-write error
+before the update, not a cut through label publication or physical power
+loss.
 
 The ordinary ublk device advertises a volatile cache, not native FUA. Linux
 uses a post-flush for FUA requests on this queue. The adapter's write-zeroes
