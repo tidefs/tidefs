@@ -593,11 +593,6 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
-**Taken — mounted codec stage timing (snajpagent):** separate member and
-receipt validation, Zstd verification, and executor wait in a disposable
-mounted scrub comparison. Keep the unqualified codec lane disabled in the
-product and do not change foreground read or write authority.
-
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node
 cap of zero vs. three, the build that overlapped receipt reads with decode
@@ -606,10 +601,26 @@ increased the median of run p50s for a 1 MiB read from 5.0 to 17.4 ms
 8.5 vs. 17.2 ms (`e17765803`). Moving shared decode to live `pool scrub`
 kept ordinary reads unchanged, but handing verified bytes directly from
 scrub readers to codec workers raised the median scan time from 149 to
-309 ms (`b8f33dba8`, 12 MiB in seven scans per run). Run-to-run variance
-was high. These builds do not qualify a default codec lane. The next
-comparison needs per-stage CPU and wait time, rather than a larger batch
-alone. The existing write-preparation and scrub lanes remain enabled.
+309 ms (`b8f33dba8`, 12 MiB in seven scans per run). Run-to-run variance was high.
+
+A follow-up instrumented the same mounted scrub prototype on a Linux guest.
+Each scan verified 95 Zstd chunks and one sparse hole. Across three
+alternating pairs, the median summed Zstd thread CPU time per scan was
+7.6 ms on the existing path and 6.7 ms on the worker path. The worker
+path's elapsed time in the combined member-read and codec scope ranged
+from 34 to 443 ms across run medians. That scope includes work and wait,
+not just queue time. The uninstrumented control also ran slower with the
+worker path enabled (176 vs. 283 ms, median of run p50s).
+
+A second comparison kept the exact member-read and receipt checks the
+same. Decoding on the read workers instead of handing off to separate
+codec workers put median command p50 at 451 vs. 366 ms. The runs
+varied widely, with substantial guest CPU steal. Removing the handoff did
+not reliably improve elapsed time, and the measurements do not identify
+a single cause for the slow runs. Keep the existing write-preparation
+and scrub lanes. Before proposing a default shared codec lane, repeat on
+a less contended host and track worker runnable wait separately from CPU
+and member I/O.
 
 Live `pool repair` uses the scrub/repair lane to compare two exact raw
 mirror payloads when both records can be leased and each is 64–256 KiB.
