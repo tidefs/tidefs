@@ -210,7 +210,7 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
             consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
             cat /holder.log
             ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
-            echo 'CUT-MINORITY-REFUSED'
+            echo "CUT-MINORITY-REFUSED $count"
             # The host collected the refusal, not a local poweroff as a fence.
             IFS= read -r action </dev/ttyS0 || fail 'missing minority guest stop command'
             [ "$action" = STOP-READER ] || fail 'invalid minority guest stop command'

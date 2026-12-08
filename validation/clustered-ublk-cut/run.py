@@ -552,8 +552,9 @@ def run(opts, tmp):
             commands = lab.vm[6].stdin
             commands.write(b'READ-IN-MINORITY\n')
             commands.flush()
-            lab.wait('read refused with one voter', lambda: lab.has(6, 'CUT-MINORITY-REFUSED'), 30)
-            require(lab.has(6, f'CUT-REFUSED-BLOCK {opts.blocks}') and lab.roce == before and
+            lab.wait('exact block refused with one voter',
+                     lambda: lab.has(6, f'CUT-MINORITY-REFUSED {opts.blocks}'), 30)
+            require(lab.roce == before and
                     lab.traffic[6, source] > controls[6, source] and
                     lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal with an idle RDMA path')
             require(not lab.has(source, 'grant returned at committed index'), 'lone source committed return')
