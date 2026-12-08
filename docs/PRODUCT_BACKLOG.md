@@ -178,6 +178,20 @@ carriers reopened after clean export. On 64+96 MiB members, FUSE synced
 and reopened all 143 MiB exactly. These runs do not establish sustained
 physical reuse, power-loss behavior on physical drives, or OpenZFS parity.
 
+On that same installed revision, six alternating durable overwrite arms
+used fresh 64 MiB block volumes on the same 1 GiB loop member, one direct
+4 KiB write and `fsync` at a time (160 per arm). TideFS measured
+123.15/127.83/99.38 ops/s at 11.16/11.45/15.64 ms p95. OpenZFS
+2.2.2 userspace with the 2.4.1 kernel module (`volblocksize=4K`,
+`sync=standard`, compression off) measured 351.15/340.29/208.68 ops/s at
+3.89/3.97/9.04 ms p95. The medians were 123.15 vs. 340.29 ops/s and
+11.45 vs. 3.97 ms p95. TideFS wrote 7,208 sectors and issued 480 backing
+flushes per arm, versus 3,360–3,408 sectors and 162 flushes for OpenZFS.
+All six arms verified 32 updated pages and an independent guard after
+reopen. The short matched workload fails the performance gate; it does not
+replace timed xfstests or sustained reuse. Log SHA-256:
+`a1ded5e6a7651596ebedc29822199b6d049d2183bb58849edc53fd4031a7b670`.
+
 A standalone ublk owner now serves additional named volumes without FUSE.
 The prior installed `7a034cb7a` refused the second volume. The exact
 installed `c961f58540209180b9d8a63deb602658459f3771` (CLI SHA-256
