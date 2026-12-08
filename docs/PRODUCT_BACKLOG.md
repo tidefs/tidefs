@@ -2590,6 +2590,11 @@ checked child detach and a directory lookup with retention denied. These
 are accounting and correctness results, not latency isolation or OpenZFS
 parity. Block, node-wide and cluster-wide residency remain open.
 
+**Taken — Pool cache delivery, mounted clean payload replacement:** verify
+that ordinary mounted FUSE demand, not just insertion order, protects a
+recently reused whole-file copy under the existing dataset limit. Keep inode
+ARC, writeback, Pool open views, and block or cluster transport out of scope.
+
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
 to wait on the installed control. A candidate released the Pool owner
