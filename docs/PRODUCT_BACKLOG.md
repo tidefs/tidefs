@@ -2839,11 +2839,22 @@ IOPS, but the slower reader's median p95 rose from 7.4 to 9.2 ms. Guest CPU
 steal and individual timings varied. Fewer calls did not establish a
 representative consumer win; the receipt-only window remains in place.
 
-**Taken — Pool cache delivery, clustered reader residency:** bound retained
-peer-read payloads on the actual managed reader, including a zero-residency
-control. Verify which exact blocks miss or hit over RXE under a smaller
-budget and keep fresh quorum checks in both cases. This covers one reader's
-RAM payload cache, not the node aggregate, remote tiers or writer handoff.
+The managed clustered block reader accepts `cache_frames` from 0 to 32
+(default 32) for retained immutable payloads. A 4 KiB block uses two
+frames. A zero limit serves verified private results without retaining
+payload; neither policy changes voter or read-grant checks. The model checks
+`retain_at_most_limit` and `zero_limit_retains_nothing`.
+
+On Linux 7.0.0-44 with nested KVM, real managed ublk and RXE, the same
+optimized CLI seeded and read three exact blocks. With two frames, probing
+the last, first, then last block produced 0/0, 32/2, and 32/2 forward/reverse
+RoCEv2 datagrams. With no retained frames, each probe produced 32/2. Every
+probe still received voter control traffic. After cutting two voters, both
+settings refused the same final block without payload or a grant return.
+One run per setting passed the final runner; the preceding attempt in each
+case failed earlier at writer readback. This is a per-attachment residency
+limit, not a byte charge for transient buffers, a dataset or node quota,
+remote-tier admission, or a performance or availability qualification.
 
 The paired durable-write comparison on release build `afd3a1521` missed
 the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote
