@@ -2174,6 +2174,40 @@ fn fallocate_and_zero_range_enospc_leave_authority_projection_stable() {
 }
 
 #[test]
+fn fallocate_capacity_refusals_preserve_the_pending_group() {
+    let root = temp_root("fallocate-refusal-pending-group");
+    // Leave room to publish the accepted write, but not the requested holes.
+    let capacity = 8 * u64::from(content_chunk_size());
+    let holes = 2 * capacity;
+    let mut fs = LocalFileSystem::open_with_capacity(&root, StoreOptions::test_fast(), capacity)
+        .expect("open filesystem");
+    fs.create_file("/holes", 0o600).unwrap();
+    fs.truncate_file("/holes", holes).unwrap();
+    fs.fsync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+    fs.create_file("/pending", 0o600).unwrap();
+    fs.write_file("/pending", 0, b"accepted").unwrap();
+
+    for mode in [0, FALLOC_FL_KEEP_SIZE, FALLOC_FL_ZERO_RANGE] {
+        let result = match mode {
+            0 => fs.fallocate_file("/holes", 0, holes),
+            FALLOC_FL_KEEP_SIZE => fs.fallocate_keep_size("/holes", 0, holes),
+            _ => fs.zero_range("/holes", 0, holes),
+        };
+        assert!(matches!(result, Err(FileSystemError::NoSpace { .. })));
+        assert_eq!(fs.read_file("/pending").unwrap(), b"accepted");
+        assert_eq!(fs.read_file("/holes").unwrap(), vec![0; holes as usize]);
+    }
+    fs.fsync_all().unwrap();
+    drop(fs);
+    let fs = LocalFileSystem::open_with_capacity(&root, StoreOptions::test_fast(), capacity)
+        .expect("reopen filesystem");
+    assert_eq!(fs.read_file("/pending").unwrap(), b"accepted");
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn direct_write_superseding_buffered_dirty_bytes_releases_dirty_charge() {
     let root = temp_root("direct-supersedes-buffered-dirty");
     let data_len = content_chunk_size() as usize;
