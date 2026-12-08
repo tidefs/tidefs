@@ -4587,6 +4587,18 @@ still-selectable records. The [funding model](../proofs/local-root/FundedRefill.
 checks those implications and rechecks the full pending claim after selection.
 It does not establish that the current allocator can provide such a workspace.
 Session five retains the mounted admission path and the full-copy gate.
+On both profiles, a diagnostic that published nonempty zero truncates
+under checkpoint pressure wrote 232,521,728 bytes on pass two of the
+unchanged companion, but left 21 previously populated files short. A checkpoint turn
+at admission refusal alone left every destination empty: the reclaim path
+requires quiescence, and the open group still held permits for previously
+materialized data. The [truncate release model](../proofs/local-root/TruncateRelease.v)
+checks the required order, not progress: only a verified truncate root can
+remove the predecessor from the protection set, and only a verified
+checkpoint can offer newly freed credit. This narrows the joint boundary:
+request placement after the truncate publication, before admitting any
+unfunded replacement prefix. The stock placement still falls short, so
+neither mounted diagnostic is a candidate for release.
 
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
