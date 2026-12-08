@@ -512,6 +512,37 @@ fn load_filesystem_reclaim_queue(
     Ok(queue)
 }
 
+fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
+    pool.has_single_raw_checkpoint_inventory()
+        && !recovery::has_raw_recovery_slot_history(pool.raw_primary_store())
+}
+
+fn pending_filesystem_reclaim_queue(
+    pool: &Pool,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+) -> Result<Option<(ObjectKey, Vec<u8>)>> {
+    let encoded = queue.encode();
+    let key = keyspace.scope(filesystem_reclaim_queue_object_key());
+    let changed = match pool.get_with_current_receipt(DeviceIoClass::Data, key)? {
+        Some((bytes, _)) => {
+            let current = BPlusTreeReclaimQueue::decode(&bytes).map_err(|_| {
+                FileSystemError::CorruptState {
+                    reason: "mounted filesystem reclaim queue failed integrity-checked decode",
+                }
+            })?;
+            current
+                .validate()
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "mounted filesystem reclaim queue failed B+tree validation",
+                })?;
+            bytes != encoded
+        }
+        None => !queue.is_empty(),
+    };
+    Ok(changed.then_some((key, encoded)))
+}
+
 /// Derive the exact content keys named by one inode record. Chunk keys come
 /// from the strict Pool-readable manifest, including each chunk reference's
 /// own data version; they are never guessed from raw-store scans.
@@ -2092,6 +2123,7 @@ pub struct IdleReclaimSlice {
 #[derive(Debug)]
 pub struct FilesystemDatasetEngine {
     mounted_reclaim_cursor: Option<ReclaimObjectKey>,
+    checkpoint_reclaim_cursor: Option<ReclaimObjectKey>,
     idle_reclaim_protection: Option<IdleReclaimProtection>,
     idle_reclaim_preparation: Option<IdleReclaimPreparation>,
     idle_reclaim_error: Option<FileSystemError>,
@@ -5955,6 +5987,7 @@ impl PoolDatasetOwner {
 
         let filesystem = FilesystemDatasetEngine {
             mounted_reclaim_cursor: None,
+            checkpoint_reclaim_cursor: None,
             idle_reclaim_protection: None,
             idle_reclaim_preparation: None,
             idle_reclaim_error: None,
@@ -6438,36 +6471,11 @@ impl PoolDatasetOwner {
     }
 
     fn pending_reclaim_queue_publication(&self) -> Result<Option<(ObjectKey, Vec<u8>)>> {
-        let (encoded, empty) = {
-            let queue = self.filesystem.reclaim_queue.lock().unwrap();
-            (queue.encode(), queue.is_empty())
-        };
-        let key = self
-            .object_keyspace()
-            .scope(filesystem_reclaim_queue_object_key());
-        let current = self
-            .store
-            .pool()
-            .get_with_current_receipt(DeviceIoClass::Data, key)?;
-        let changed = match current {
-            Some((current_bytes, _receipt)) => {
-                let current_queue =
-                    BPlusTreeReclaimQueue::decode(&current_bytes).map_err(|_| {
-                        FileSystemError::CorruptState {
-                            reason:
-                                "mounted filesystem reclaim queue failed integrity-checked decode",
-                        }
-                    })?;
-                current_queue
-                    .validate()
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "mounted filesystem reclaim queue failed B+tree validation",
-                    })?;
-                current_bytes != encoded
-            }
-            None => !empty,
-        };
-        Ok(changed.then_some((key, encoded)))
+        pending_filesystem_reclaim_queue(
+            self.store.pool(),
+            self.object_keyspace(),
+            &self.filesystem.reclaim_queue.lock().unwrap(),
+        )
     }
 
     /// Persist the exact mounted reclaim queue through current Pool receipt
@@ -6889,18 +6897,89 @@ impl PoolDatasetOwner {
             self.filesystem.idle_reclaim_protection = None;
             return Ok(IdleReclaimSlice::default());
         }
+        let checkpoint_due = self.store.pool().has_raw_online_checkpoint_work();
+        let singleton = self.store.pool().has_single_raw_checkpoint_inventory();
+        let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
-        // A checkpoint can make modest progress on each new append while
-        // carrying the same unreachable payload forward. Give an authenticated
-        // unlink handoff its turn before staging another raw inventory.
+        let authority = self
+            .filesystem
+            .idle_reclaim_protection
+            .as_ref()
+            .filter(|plan| plan.pool_generation == generation)
+            .map(|plan| Arc::clone(&plan.keys));
         if !(queue_pending && self.filesystem.idle_reclaim_turn_owed)
-            && self.store.pool().has_raw_online_checkpoint_work()
+            && checkpoint_due
+            && (authority.is_some() || !singleton || !queue_pending)
         {
-            match self.store.pool_mut().checkpoint_one_raw_member_online() {
-                Ok(checkpoint_bytes) if checkpoint_bytes != 0 => {
-                    self.filesystem.idle_reclaim_turn_owed = queue_pending;
+            let keyspace = self.object_keyspace();
+            let queue_key = keyspace.scope(filesystem_reclaim_queue_object_key());
+            let mut candidates = Vec::new();
+            if singleton {
+                if let Some(protected) = &authority {
+                    let mut entries = self.filesystem.reclaim_queue.lock().unwrap().dequeue_batch(
+                        self.filesystem.checkpoint_reclaim_cursor.as_ref(),
+                        LOCAL_RECLAIM_BATCH,
+                    );
+                    if entries.is_empty() && self.filesystem.checkpoint_reclaim_cursor.is_some() {
+                        entries = self
+                            .filesystem
+                            .reclaim_queue
+                            .lock()
+                            .unwrap()
+                            .dequeue_batch(None, LOCAL_RECLAIM_BATCH);
+                    }
+                    self.filesystem.checkpoint_reclaim_cursor = entries.last().map(|(key, _)| *key);
+                    for (id, entry) in entries {
+                        let key = ObjectKey::from_bytes(id.0);
+                        if protected.contains(&key) {
+                            continue;
+                        }
+                        match entry.family {
+                            ReclaimQueueFamily::FilesystemMetadata => candidates.push(key),
+                            ReclaimQueueFamily::Extent => {
+                                // A redirect also owns a logical reference;
+                                // it must run the ordered dedup handoff.
+                                match self
+                                    .store
+                                    .pool()
+                                    .get_with_current_receipt(DeviceIoClass::Data, key)
+                                {
+                                    Ok(Some((bytes, _))) if encoding::is_dedup_redirect(&bytes) => {
+                                        continue
+                                    }
+                                    Err(_) => continue,
+                                    _ => candidates.push(key),
+                                }
+                            }
+                            _ => continue,
+                        }
+                    }
+                }
+            }
+            match self
+                .store
+                .pool_mut()
+                .checkpoint_one_raw_member_online_with_retirement(Some(queue_key), &candidates)
+            {
+                Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 => {
+                    let drained = retired.len();
+                    if drained != 0 {
+                        // Selector is durable; the old queue is harmless on retry.
+                        let keys: BTreeSet<_> = retired
+                            .into_iter()
+                            .map(|key| ReclaimObjectKey(*key.as_bytes()))
+                            .collect();
+                        self.filesystem.reclaim_queue.lock().unwrap().delete_batch(&keys)
+                            .map_err(|_| FileSystemError::CorruptState {
+                                reason: "mounted filesystem reclaim queue failed to rebuild after checkpoint",
+                            })?;
+                    }
+                    // Even when the inventory batch made progress, a redirect
+                    // may still need the separate ordered handoff.
+                    self.filesystem.idle_reclaim_turn_owed = self.reclaim_queue_depth() != 0;
                     return Ok(IdleReclaimSlice {
                         checkpoint_bytes,
+                        entries_drained: drained,
                         ..IdleReclaimSlice::default()
                     });
                 }
@@ -6919,7 +6998,7 @@ impl PoolDatasetOwner {
             self.filesystem.idle_reclaim_turn_owed = false;
             return Ok(IdleReclaimSlice::default());
         }
-        let pool_generation = self.store.generation();
+        let pool_generation = generation;
         if let Some(protection) = &self.filesystem.idle_reclaim_protection {
             if protection.pool_generation == pool_generation {
                 self.filesystem.idle_reclaim_turn_owed = false;
@@ -7101,9 +7180,10 @@ impl PoolDatasetOwner {
             } else {
                 None
             };
-            let mut batch = q.dequeue_batch(after, limit);
+            let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
+            let mut batch = q.dequeue_batch_matching(after, limit, ordinary);
             if after.is_some() && batch.is_empty() {
-                batch = q.dequeue_batch(None, limit);
+                batch = q.dequeue_batch_matching(None, limit, ordinary);
             }
             batch
         };
@@ -7127,7 +7207,7 @@ impl PoolDatasetOwner {
         // receipt keeps the exact queue entry pending.
         let keyspace = self.object_keyspace();
         let mut strict_preflight = BTreeMap::new();
-        for (object_key, _entry) in &batch {
+        for (object_key, _) in &batch {
             let local_key = tidefs_local_object_store::ObjectKey::from_bytes(object_key.0);
             if protected_keys.contains(&local_key) {
                 continue;
@@ -7179,7 +7259,7 @@ impl PoolDatasetOwner {
             let mut completed_keys = BTreeSet::new();
             let mut performed_logical_handoff = false;
 
-            for (object_key, _entry) in &batch {
+            for (object_key, _) in &batch {
                 let local_key = tidefs_local_object_store::ObjectKey::from_bytes(object_key.0);
                 let Some(preflight) = strict_preflight.get(&local_key) else {
                     continue;
@@ -16428,11 +16508,11 @@ impl PoolDatasetOwner {
         }
         if must_persist {
             self.sync_extent_allocator_to_state()?;
-            // Reclaim obligations created by this mutation must reach Pool
-            // placement authority before the transaction sync and committed
-            // root can make their source objects unreachable. The transaction
-            // object sync inside persist_state_with_pool orders both writes.
-            self.persist_local_reclaim_queue(false)?;
+            let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
+            if !checkpoint_retirement {
+                // Leave the compatibility/non-singleton publication order unchanged.
+                self.persist_local_reclaim_queue(false)?;
+            }
             let transaction_id = transaction_id.ok_or(FileSystemError::CorruptState {
                 reason: "mounted commit lost its selected transaction identity",
             })?;
@@ -16442,6 +16522,7 @@ impl PoolDatasetOwner {
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
+                checkpoint_retirement.then_some(&self.filesystem.reclaim_queue),
             ) {
                 Ok(publication) => publication,
                 Err(error) => {

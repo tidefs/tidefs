@@ -106,11 +106,14 @@ pub enum QueueFamily {
     /// Triggered when inode `nlink` reaches 0 and all open handles are
     /// closed.
     InodeTombstone = 3,
+
+    /// Immutable filesystem transaction metadata no longer needed by a root.
+    FilesystemMetadata = 4,
 }
 
 impl QueueFamily {
     /// Number of queue families.
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 5;
 
     /// Stable name string for logging / diagnostic output.
     #[must_use]
@@ -120,6 +123,7 @@ impl QueueFamily {
             QueueFamily::Locator => "locator",
             QueueFamily::Rebake => "rebake",
             QueueFamily::InodeTombstone => "inode_tombstone",
+            QueueFamily::FilesystemMetadata => "filesystem_metadata",
         }
     }
 
@@ -146,6 +150,7 @@ impl QueueFamily {
             1 => Some(Self::Locator),
             2 => Some(Self::Rebake),
             3 => Some(Self::InodeTombstone),
+            4 => Some(Self::FilesystemMetadata),
             _ => None,
         }
     }
@@ -1263,7 +1268,7 @@ mod tests {
 
     #[test]
     fn queue_family_count() {
-        assert_eq!(QueueFamily::COUNT, 4);
+        assert_eq!(QueueFamily::COUNT, 5);
     }
 
     // ── ReclaimQueueEntry ─────────────────────────────────────────────

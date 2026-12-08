@@ -89,6 +89,7 @@ pub struct ReclaimQueueStats {
     pub locator_entries: usize,
     pub rebake_entries: usize,
     pub inode_tombstone_entries: usize,
+    pub filesystem_metadata_entries: usize,
 }
 
 impl ReclaimQueueStats {
@@ -98,6 +99,7 @@ impl ReclaimQueueStats {
         locator_entries: 0,
         rebake_entries: 0,
         inode_tombstone_entries: 0,
+        filesystem_metadata_entries: 0,
     };
 
     #[must_use]
@@ -111,6 +113,7 @@ impl ReclaimQueueStats {
             + self.locator_entries
             + self.rebake_entries
             + self.inode_tombstone_entries
+            + self.filesystem_metadata_entries
     }
 
     #[must_use]
@@ -120,6 +123,7 @@ impl ReclaimQueueStats {
             QueueFamily::Locator => self.locator_entries,
             QueueFamily::Rebake => self.rebake_entries,
             QueueFamily::InodeTombstone => self.inode_tombstone_entries,
+            QueueFamily::FilesystemMetadata => self.filesystem_metadata_entries,
         }
     }
 }
@@ -329,11 +333,22 @@ impl BPlusTreeReclaimQueue {
         start_after: Option<&ObjectKey>,
         limit: usize,
     ) -> Vec<(ObjectKey, ReclaimQueueEntry)> {
+        self.dequeue_batch_matching(start_after, limit, |_| true)
+    }
+
+    /// Peek a bounded number of matching entries without allocating the whole tree.
+    pub fn dequeue_batch_matching(
+        &self,
+        start_after: Option<&ObjectKey>,
+        limit: usize,
+        mut matches: impl FnMut(&ReclaimQueueEntry) -> bool,
+    ) -> Vec<(ObjectKey, ReclaimQueueEntry)> {
         let start = start_after
             .copied()
             .map_or(Bound::Unbounded, Bound::Excluded);
         self.tree
             .range_scan((start, Bound::Unbounded))
+            .filter(|(_, entry)| matches(entry))
             .take(limit)
             .map(|(key, entry)| (*key, *entry))
             .collect()
@@ -404,6 +419,7 @@ impl BPlusTreeReclaimQueue {
                 QueueFamily::Locator => s.locator_entries += 1,
                 QueueFamily::Rebake => s.rebake_entries += 1,
                 QueueFamily::InodeTombstone => s.inode_tombstone_entries += 1,
+                QueueFamily::FilesystemMetadata => s.filesystem_metadata_entries += 1,
             }
         }
         s
@@ -1139,6 +1155,7 @@ mod tests {
             locator_entries: 2,
             rebake_entries: 4,
             inode_tombstone_entries: 1,
+            filesystem_metadata_entries: 0,
         };
         assert_eq!(s.count_for_family(QueueFamily::Extent), 3);
         assert_eq!(s.count_for_family(QueueFamily::Locator), 2);

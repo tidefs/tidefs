@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 use tidefs_dataset_lifecycle::DatasetId;
 use tidefs_local_object_store::{
     checksum64, pool::Pool, DeviceIoClass, LocalObjectStore, ObjectKey, StoreError,
 };
 use tidefs_pool_runtime::{DatasetRootKind, DatasetRootUpdate, PoolRuntime};
+use tidefs_reclaim_queue_core::BPlusTreeReclaimQueue;
 use tidefs_types_vfs_core::InodeId;
 
 use crate::constants::*;
@@ -144,6 +146,7 @@ fn write_transaction_manifest_payload(
     store.put_transaction_metadata(key, &manifest_marker(bytes.len()))
 }
 
+#[cfg(any(test, feature = "replication-io"))]
 pub(crate) fn get_pool_transaction_manifest_payload(
     pool: &Pool,
     key: ObjectKey,
@@ -351,7 +354,7 @@ fn load_authenticated_runtime_manifest(
     runtime: &PoolRuntime,
     dataset_id: DatasetId,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<TransactionManifestRecord> {
+) -> Result<(TransactionManifestRecord, Vec<ObjectKey>)> {
     let root_bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
     let root = decode_root_commit(&root_bytes)?;
     let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
@@ -362,14 +365,18 @@ fn load_authenticated_runtime_manifest(
     }
 
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
-    let manifest_bytes = get_pool_transaction_manifest_payload(
-        runtime.pool(),
-        keyspace.transaction_manifest(root.transaction_id),
-        &root,
-    )?
-    .ok_or(FileSystemError::CorruptState {
-        reason: "canonical filesystem transaction manifest is missing",
-    })?;
+    let key = keyspace.transaction_manifest(root.transaction_id);
+    let stored = get_pool_transaction_metadata(runtime.pool(), key)?.ok_or(
+        FileSystemError::CorruptState {
+            reason: "canonical filesystem transaction manifest is missing",
+        },
+    )?;
+    let mut objects = vec![keyspace.transaction_superblock(root.transaction_id), key];
+    let manifest_bytes =
+        read_transaction_manifest_payload(key, stored, Some(root.manifest_entry_count), |page| {
+            objects.push(page);
+            get_pool_transaction_metadata(runtime.pool(), page)
+        })?;
     if checksum64(&manifest_bytes) != root.manifest_checksum
         || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
             != authentication.manifest_digest
@@ -387,7 +394,7 @@ fn load_authenticated_runtime_manifest(
             reason: "canonical filesystem transaction manifest does not match its root",
         });
     }
-    Ok(manifest)
+    Ok((manifest, objects))
 }
 
 // Check exactly the bytes to be submitted, not arbitrary pre-existing objects.
@@ -607,6 +614,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             TransactionIdentity::VacantRingSuccessor(transaction_id),
             root_authentication_key,
             &BTreeMap::new(),
+            None,
         )?
         .root,
     )
@@ -626,9 +634,10 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
+    mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
-    let prior_manifest =
+    let (prior_manifest, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
     let PreparedFilesystemTransaction { signed, manifest } =
         prepare_state_with_pool_at_transaction_inner(
@@ -703,12 +712,49 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             bytes: snapshot_bytes,
         },
     ));
+    if let Some(queue) = mounted_reclaim_queue {
+        let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
+        let mut queue = queue.lock().unwrap();
+        obsolete.extend(superseded_transaction_metadata(&prior_manifest, &successor_manifest));
+        for key in obsolete {
+            queue.insert(crate::ReclaimQueueEntry::new(
+                crate::ReclaimObjectKey(*key.as_bytes()),
+                -1,
+                crate::ReclaimQueueFamily::FilesystemMetadata,
+            ));
+        }
+        // The predecessor can still be selected if publication fails. Its
+        // authenticated manifest protects these queued candidates until then.
+        if let Some((key, encoded)) =
+            crate::pending_filesystem_reclaim_queue(runtime.pool(), keyspace, &queue)?
+        {
+            runtime.pool_mut().put(DeviceIoClass::Data, key, &encoded)?;
+        }
+    }
     runtime.publish_metadata_with_roots(&updates)?;
     Ok(FilesystemStatePublication {
         root: signed,
         inode_write_ids,
         directory_write_ids,
     })
+}
+
+/// Only immutable transaction metadata is admitted here. The consumer must
+/// subtract current and retained snapshot roots again before handing it off.
+fn superseded_transaction_metadata(
+    old: &TransactionManifestRecord,
+    next: &TransactionManifestRecord,
+) -> Vec<ObjectKey> {
+    let live: std::collections::HashSet<_> =
+        next.entries.iter().map(|entry| entry.object_key).collect();
+    old.entries
+        .iter()
+        .filter_map(|entry| match entry.role {
+            TransactionManifestObjectRole::VersionedContent
+            | TransactionManifestObjectRole::VersionedContentChunk => None,
+            _ => (!live.contains(&entry.object_key)).then_some(entry.object_key),
+        })
+        .collect()
 }
 
 /// Write and sync a complete filesystem transaction without choosing its

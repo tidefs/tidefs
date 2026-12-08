@@ -12827,15 +12827,15 @@ impl Pool {
             && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
-    fn has_single_raw_checkpoint_inventory(&self) -> bool {
+    /// Whether this Pool may combine exact object retirement with a raw checkpoint.
+    pub fn has_single_raw_checkpoint_inventory(&self) -> bool {
         matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot())
-            && self.properties.redundancy_policy
-                == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && self.class_map.get(IoClass::Data) == [0]
+            && self.class_map.get(IoClass::Metadata) == [0]
             && self.expected_device_count == 1
             && !self.locked
-            && self.receipt_generation_authority_state
-                == ReceiptGenerationAuthorityState::Converged
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
             && self.replacement.is_none()
             && self.replacement_evidence.is_none()
             && self.device_removal_marker.is_none()
@@ -12846,35 +12846,83 @@ impl Pool {
     }
 
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
+        self.checkpoint_one_raw_member_online_with_retirement(None, &[])
+            .map(|report| report.0)
+    }
+
+    /// Authorize exact singleton checkpoint omissions under the same mutable
+    /// borrow as selection. `latest` is a receipted auxiliary object whose
+    /// consumer never uses older versions. `unreachable_immutable` must contain only
+    /// immutable keys excluded by every currently selectable root and all
+    /// other semantic owners. Removing them must require no side effects
+    /// beyond retiring the exact payload and receipt.
+    /// A returned key was absent from the successfully selected inventory.
+    pub fn checkpoint_one_raw_member_online_with_retirement(
+        &mut self,
+        latest: Option<ObjectKey>,
+        unreachable_immutable: &[ObjectKey],
+    ) -> Result<(u64, Vec<ObjectKey>)> {
         if !self.has_raw_online_checkpoint_work() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
-        let projection = if self.has_single_raw_checkpoint_inventory() {
-            self.plan_raw_pool_checkpoint_projection()?
-        } else {
-            None
-        };
-        for device in &mut self.devices {
-            if device.raw_online_checkpoint_due() {
-                return if let Some(projection) = projection {
-                    device
-                        .store_mut()
-                        .checkpoint_raw_online_with_projection(projection)
-                } else {
-                    device.checkpoint_raw_online()
-                };
+        if self.has_single_raw_checkpoint_inventory() {
+            let root = Self::canonical_root_key();
+            if let Some(projection) = self.plan_raw_pool_checkpoint_projection(root)? {
+                let mut retained_latest = vec![projection];
+                if let Some(key) = latest.filter(|&key| key != root) {
+                    retained_latest.extend(self.plan_raw_pool_checkpoint_projection(key)?);
+                }
+                let mut retire = Vec::new();
+                for &key in unreachable_immutable {
+                    // Do not consume a separate deletion protocol's state
+                    // or weaken unrelated Pool authority.
+                    if key == root
+                        || Some(key) == latest
+                        || crate::is_pool_placement_scan_internal_key(key)
+                        || crate::store::is_pool_pending_deletion_key(key)
+                        || self
+                            .pending_deletions
+                            .values()
+                            .any(|d| d.receipt.object_key == key)
+                    {
+                        continue;
+                    }
+                    if let Some(pair) = self.plan_raw_pool_checkpoint_projection(key)? {
+                        retire.push((key, pair.receipt));
+                    } else {
+                        let receipt = placement_receipt_object_key(key);
+                        if self.devices[0].store().location_of(key).is_none()
+                            && self.devices[0].store().location_of(receipt).is_none()
+                        {
+                            // Reopen after checkpoint but before queue ack.
+                            // The store still checks histories and holds.
+                            retire.push((key, receipt));
+                        }
+                    }
+                }
+                return self.devices[0]
+                    .store_mut()
+                    .checkpoint_raw_online_with_projection(&retained_latest, &retire);
             }
         }
-        Ok(0)
+        for device in &mut self.devices {
+            if device.raw_online_checkpoint_due() {
+                return device
+                    .checkpoint_raw_online()
+                    .map(|bytes| (bytes, Vec::new()));
+            }
+        }
+        Ok((0, Vec::new()))
     }
 
     fn plan_raw_pool_checkpoint_projection(
         &self,
+        root: ObjectKey,
     ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
-        let root = Self::canonical_root_key();
         if self
-            .pending_deletion_for_subject(IoClass::Data, root)
-            .is_some()
+            .pending_deletions
+            .values()
+            .any(|d| d.receipt.object_key == root)
         {
             return Ok(None);
         }
@@ -25809,7 +25857,7 @@ mod tests {
             "selected inventory, not per-replacement queue rows, owns checkpoint retirement"
         );
         assert!(
-            pool.plan_raw_pool_checkpoint_projection()
+            pool.plan_raw_pool_checkpoint_projection(root)
                 .unwrap()
                 .is_some()
         );
@@ -25818,7 +25866,7 @@ mod tests {
         pool.devices[0].put(root, b"checkpoint C").unwrap();
         pool.sync_all().unwrap();
         assert!(
-            pool.plan_raw_pool_checkpoint_projection()
+            pool.plan_raw_pool_checkpoint_projection(root)
                 .unwrap()
                 .is_none()
         );
@@ -25869,7 +25917,7 @@ mod tests {
         pool.devices[0].put(root, b"checkpoint E").unwrap();
         pool.sync_all().unwrap();
         assert!(
-            pool.plan_raw_pool_checkpoint_projection()
+            pool.plan_raw_pool_checkpoint_projection(root)
                 .unwrap()
                 .is_none()
         );

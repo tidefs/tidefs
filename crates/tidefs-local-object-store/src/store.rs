@@ -7991,7 +7991,7 @@ impl LocalObjectStore {
                 self.read_location(*location)?;
             }
             let (raw_checkpoint_bytes, raw_omitted_reclaim_rows) =
-                self.checkpoint_raw_inventory(protected_exact_locations, false, None)?;
+                self.checkpoint_raw_inventory(protected_exact_locations, false, &[], &[], &mut Vec::new())?;
             return Ok(StoreRetentionCompactionReport {
                 raw_checkpoint_bytes,
                 raw_omitted_reclaim_rows,
@@ -8599,7 +8599,9 @@ impl LocalObjectStore {
         if expected & RawReadLease::HELD != 0 {
             return Ok(None);
         }
-        let current_file = self.current_file.try_clone()
+        let current_file = self
+            .current_file
+            .try_clone()
             .map_err(|error| io_error("retain raw member read handle", &self.root, error))?;
         let mut lease = RawReadLease {
             current_file,
@@ -8615,7 +8617,11 @@ impl LocalObjectStore {
     pub(crate) fn leased_raw_record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
         Some(LeasedRawRecord {
             location: self.index.get(&key).copied()?,
-            checksum: self.options.verify_read_checksums.then(|| self.checksums.get(&key).copied()).flatten(),
+            checksum: self
+                .options
+                .verify_read_checksums
+                .then(|| self.checksums.get(&key).copied())
+                .flatten(),
         })
     }
 
@@ -8639,33 +8645,32 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
-        self.checkpoint_raw_online_inner(None)
+        self.checkpoint_raw_online_with_projection(&[], &[])
+            .map(|report| report.0)
     }
 
     pub(crate) fn checkpoint_raw_online_with_projection(
         &mut self,
-        projection: RawPoolCheckpointProjection,
-    ) -> Result<u64> {
-        self.checkpoint_raw_online_inner(Some(projection))
-    }
-
-    fn checkpoint_raw_online_inner(
-        &mut self,
-        projection: Option<RawPoolCheckpointProjection>,
-    ) -> Result<u64> {
+        latest: &[RawPoolCheckpointProjection],
+        unreachable: &[(ObjectKey, ObjectKey)],
+    ) -> Result<(u64, Vec<ObjectKey>)> {
         if !self.raw_online_checkpoint_due() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
         self.raw_checkpoint_attempt = Some(self.next_sequence);
-        self.checkpoint_raw_inventory(&[], true, projection)
-            .map(|(bytes, _)| bytes)
+        let mut retired = Vec::new();
+        let (bytes, _) =
+            self.checkpoint_raw_inventory(&[], true, latest, unreachable, &mut retired)?;
+        Ok((bytes, retired))
     }
 
     fn checkpoint_raw_inventory(
         &mut self,
         protected_exact_locations: &[ObjectLocation],
         online: bool,
-        authority: Option<RawPoolCheckpointProjection>,
+        latest: &[RawPoolCheckpointProjection],
+        unreachable: &[(ObjectKey, ObjectKey)],
+        retired_keys: &mut Vec<ObjectKey>,
     ) -> Result<(u64, usize)> {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok((0, 0));
@@ -8683,26 +8688,67 @@ impl LocalObjectStore {
         }
         // A live lease and a new append window may never overlap. Parked
         // plans from the predecessor cannot reacquire after the advance.
-        if self.raw_read_generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            if state & RawReadLease::HELD != 0 {
-                None
-            } else {
-                state.checked_add(2)
-            }
-        }).is_err() {
+        if self
+            .raw_read_generation
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                if state & RawReadLease::HELD != 0 {
+                    None
+                } else {
+                    state.checked_add(2)
+                }
+            })
+            .is_err()
+        {
             return Ok((0, 0));
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
         let mut projected = self.history.clone();
         let mut projected_index = self.index.clone();
-        let completed = authority.map_or_else(Vec::new, |authority| {
-            self.project_raw_pool_checkpoint(
-                &authority,
+        let mut completed = Vec::new();
+        for authority in latest {
+            completed.extend(self.project_raw_pool_checkpoint(
+                authority,
                 &exact,
                 &mut projected,
                 &mut projected_index,
-            )
-        });
+            ));
+        }
+        let mut omitted_keys = Vec::new();
+        for &(key, receipt) in unreachable {
+            // Pair removal is indivisible. Do not orphan any held birth or
+            // consume a lower queue row without its own release evidence.
+            if [key, receipt].into_iter().any(|key| {
+                let logical = ReclaimObjectKey(*key.as_bytes());
+                self.snapshot_extent_pin_set.is_pinned(&logical)
+                    || self.dead_object_reclaim_queue.entry(&logical).is_some()
+                    || self.history.get(&key).is_some_and(|versions| {
+                        versions.iter().any(|location| {
+                            exact.contains(location)
+                                || self
+                                    .dead_object_reclaim_queue
+                                    .entry(&receipt_bound_physical_lifetime_id(key, *location))
+                                    .is_some()
+                        })
+                    })
+            }) {
+                continue;
+            }
+            // Only exact, currently selected immutable pairs, or a wholly
+            // absent pair on retry. Do not erase unverified raw history.
+            if self.history.get(&key).map_or(0, Vec::len)
+                != usize::from(self.index.contains_key(&key))
+                || self.history.get(&receipt).map_or(0, Vec::len)
+                    != usize::from(self.index.contains_key(&receipt))
+                || self.index.contains_key(&key) != self.index.contains_key(&receipt)
+            {
+                continue;
+            }
+            for k in [key, receipt] {
+                projected.remove(&k);
+                projected_index.remove(&k);
+            }
+            omitted_keys.push(key);
+        }
         let mut omitted = 0;
         let mut retained_retirements = BTreeSet::new();
         projected.retain(|key, versions| {
@@ -8877,9 +8923,10 @@ impl LocalObjectStore {
         self.sync_with_raw_transition(&path, true, "sync raw member inventory", Some(transition))?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
-        if !copies.is_empty() || !completed.is_empty() {
+        if !copies.is_empty() || !completed.is_empty() || !omitted_keys.is_empty() {
             self.replace_index(projected_index);
         }
+        retired_keys.extend(omitted_keys);
         let removed = self.dead_object_reclaim_queue.ack_reclaimed(&completed);
         debug_assert_eq!(removed, completed.len());
         self.history = projected;
@@ -13414,7 +13461,7 @@ mod block_device_open_tests {
         owner.sync_data().unwrap();
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
         let epoch = owner.raw_span.unwrap().epoch();
-        assert_eq!(owner.checkpoint_raw_inventory(&[], false, None).unwrap(), (0, 0));
+        assert_eq!(owner.checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new()).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
         assert_eq!(lease.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
         disk.write_all_at(b"X", held.location.payload_offset).unwrap();
@@ -13424,7 +13471,7 @@ mod block_device_open_tests {
         lease.park();
         assert!(lease.resume());
         lease.park();
-        assert!(owner.checkpoint_raw_inventory(&[], false, None).unwrap().0 > 0);
+        assert!(owner.checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new()).unwrap().0 > 0);
         assert!(owner.raw_span.unwrap().epoch() > epoch);
         assert!(!lease.resume(), "a parked predecessor cannot resume across a checkpoint");
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
