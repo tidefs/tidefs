@@ -79,17 +79,6 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
 fn ro() -> BackendError {
     io::Error::from_raw_os_error(libc::EROFS).into()
 }
-/// Serve a preloaded complete map. `fetch` must install the exact frame in the
-/// cache; its return value does not prove residency. No implicit TCP fallback.
-/// Uncertain device or consumer teardown deliberately retains the attachment pin.
-pub fn run_delegated_read_device(
-    spec: ReaderDevice<'_>,
-    stop: Arc<AtomicBool>,
-    fetch: impl Fn(FrameRef) -> io::Result<()>,
-    confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    serve_reader_queue(spec, stop, None, fetch)?.finish_quiesced(confirm_consumers_gone)
-}
 // Return the still-pinned queue only after successful kernel teardown.
 // A kernel error must not reach consumer confirmation or release this pin.
 pub(super) fn serve_reader_queue<'a>(

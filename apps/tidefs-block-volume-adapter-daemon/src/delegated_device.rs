@@ -225,8 +225,10 @@ impl Drop for Stop {
     }
 }
 
+#[cfg(feature = "delegated-peer-reader")]
 mod reader;
-pub use reader::{run_delegated_read_device, ReaderDevice};
+#[cfg(feature = "delegated-peer-reader")]
+pub use reader::ReaderDevice;
 
 #[cfg(feature = "delegated-peer-reader")]
 mod peer_reader;

@@ -77,23 +77,7 @@ fn canonical_seed(dir: &Path) -> (Domain, PathBuf) {
 }
 impl Group {
     pub async fn start(dir: &Path) -> Self {
-        let (domain, seed) = canonical_seed(dir);
-        Self::launch(dir, domain, Some(&seed)).await
-    }
-    #[cfg(feature = "native-reader-tests")]
-    fn reader_identity(&self) -> tidefs_rdma_stage::peer::Identity {
-        let reader = &self.creds[6];
-        tidefs_rdma_stage::peer::Identity::new(
-            self.roots.clone(),
-            vec![reader.cert.clone()],
-            reader.key.clone_key(),
-        )
-        .unwrap()
-    }
-    pub async fn inline_reader_fixture(dir: &Path) -> Self {
-        Self::launch(dir, Domain::empty_volume([51; 16], [52; 16]), None).await
-    }
-    async fn launch(dir: &Path, d: Domain, seed: Option<&Path>) -> Self {
+        let (d, seed) = canonical_seed(dir);
         let ca_key = KeyPair::generate().unwrap();
         let mut cp = CertificateParams::default();
         cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -154,22 +138,18 @@ impl Group {
             )
             .unwrap();
             let journal = dir.join(format!("voter-{id}"));
-            let v = if let Some(seed) = seed {
-                let member = dir.join(format!("member-{id}"));
-                fs::copy(seed, &member).unwrap();
-                Voter::open_canonical(
-                    &journal,
-                    d.clone(),
-                    id,
-                    net.clone(),
-                    owner(dir, &member),
-                    "vol".to_owned(),
-                    true,
-                )
-                .await
-            } else {
-                Voter::create(&journal, d.clone(), id, net.clone()).await
-            }
+            let member = dir.join(format!("member-{id}"));
+            fs::copy(&seed, &member).unwrap();
+            let v = Voter::open_canonical(
+                &journal,
+                d.clone(),
+                id,
+                net.clone(),
+                owner(dir, &member),
+                "vol".to_owned(),
+                true,
+            )
+            .await
             .unwrap();
             let srv = Server::new(
                 d.clone(),
@@ -221,6 +201,16 @@ impl Group {
             recall: rp,
             creds,
         }
+    }
+    #[cfg(feature = "native-reader-tests")]
+    fn reader_identity(&self) -> tidefs_rdma_stage::peer::Identity {
+        let reader = &self.creds[6];
+        tidefs_rdma_stage::peer::Identity::new(
+            self.roots.clone(),
+            vec![reader.cert.clone()],
+            reader.key.clone_key(),
+        )
+        .unwrap()
     }
 }
 
@@ -418,5 +408,6 @@ async fn submitted_eio_does_not_roll_back_the_write() {
 #[path = "lost_ack.rs"]
 mod lost_ack;
 
+#[cfg(feature = "native-reader-tests")]
 #[path = "shared_reader.rs"]
 mod shared_reader;

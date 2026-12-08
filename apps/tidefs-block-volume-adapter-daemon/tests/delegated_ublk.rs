@@ -63,6 +63,7 @@ fn owns(n: u32, pid: u32) -> bool {
             && i.flags & TIDEFS_UBLK_FIXED_FEATURES.bits() == TIDEFS_UBLK_FIXED_FEATURES.bits()
     })
 }
+#[cfg(feature = "native-reader-tests")]
 fn get(f: &mut fs::File) -> Vec<u8> {
     let mut n = [0; 4];
     f.read_exact(&mut n).unwrap();
@@ -73,6 +74,7 @@ fn get(f: &mut fs::File) -> Vec<u8> {
     b
 }
 // Public service roster shared by the four- and five-guest bundle formats.
+#[cfg(feature = "native-reader-tests")]
 fn guest_roster(
     f: &mut fs::File,
 ) -> (rustls::RootCertStore, [tidefs_pool_log::transport::Peer; 3]) {

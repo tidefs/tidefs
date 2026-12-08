@@ -811,10 +811,10 @@ flush, reset, multi-block atomicity or a storage power-loss boundary.
 ### Delegated reader at the Linux block queue
 
 The Linux adapter owns the ublk queue, device lifetime and consumer shutdown.
-`run_delegated_read_device` pins an installed read grant for that lifetime and
-accepts a callback for missing frames. `run_peer_read_device` connects the
-same device to the cluster reader. Neither entry point owns a second copy of
-the grant table, cache map or block-assembly rules.
+`serve_canonical_peer_reader` pins the installed grant for that lifetime.
+It stages blocks against the committed canonical witness and uses only the
+configured RDMA peer for missing payload. The remaining inline peer fixture
+uses `run_peer_read_device`. Neither path owns a second grant table.
 
 | Layer | Responsibility on a peer-backed read |
 | --- | --- |
@@ -890,12 +890,13 @@ this with two fresh Linux devices, a retained application copy and a queued
 writer, all in one guest. This differs from two holders with independent
 grants sharing immutable cache bytes.
 
-`cluster::shared_reader::sibling_close_refuses_fully_fetched_read` pauses a
-4 KiB direct read after the first frame slice has been captured and the last
-frame has been fetched and verified. Its sibling closes the shared grant before
-the read resumes. Linux returns `EIO` and leaves the caller's buffer unchanged.
-No writer is queued; the authority still reports no recall. The test fetches
-frames from a voter over TLS in one guest, not over RDMA.
+The canonical quorum test stages both fragments for a real committed block
+under an authenticated witness, then closes the sibling queue without an
+authority recall. Publication leaves the caller's bytes and both cache entries
+untouched. This test injects verified fixture bytes at the staging boundary;
+it does not exercise a peer transport. The installed `--fragment-recall`
+test separately checks unchanged `EIO` through direct Linux I/O when quorum
+recall interrupts a cold RDMA read between its two fragments.
 
 See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 
