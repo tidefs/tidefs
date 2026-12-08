@@ -54,7 +54,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **73 rows to partial models** and leaves **1,817 unmapped**.
+The TSV maps **74 rows to partial models** and leaves **1,816 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1678,3 +1678,27 @@ second pass truncated all destination files but could not write any of
 those bytes back (`ENOSPC`). The ACL fix does not address this. Ext4
 preserved all 54 full files through the same two-pass companion despite
 returning `ENOSPC` on each pass.
+
+
+## Device-mapper snapshot overflow: generic/081
+
+`SnapshotOverflow.v` models one writable device-mapper snapshot with
+an explicit usable copy budget. A write to new chunks within budget
+succeeds; an overflow invalidates the snapshot, and reads and writes to
+the invalid snapshot return `EIO`. The model does not promise atomicity
+of the overflowing request or describe a TideFS dataset snapshot.
+
+The unmodified pinned row passed on ext4 with both a loop scratch device
+and an ordinary 384 MiB TideFS named ublk scratch volume. On each, ext4
+accepted the buffered 5 MiB write and returned `EIO` on `fsync` when the
+4 MiB LVM snapshot overflowed. The row checks for kernel diagnostics;
+it does not require the write or sync to succeed. Neither run qualifies
+an ordinary TideFS FUSE mount or native K7 as the tested filesystem.
+
+A separate direct-I/O companion used a 256 MiB origin and a 4 MiB copy
+area on each scratch carrier. It read back the initial 2 MiB snapshot
+write, observed `Invalid` and `EIO` on the overflow and the next read,
+and verified that the origin digest and guard bytes did not change. The
+extracted checker distinguishes these observations from an immediate
+failure, false success, or changed origin. Neither run tests a crash or
+a remount after overflow.

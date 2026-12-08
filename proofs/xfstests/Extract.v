@@ -91,3 +91,5 @@ Require InodeFlags.
 Extraction "inode_flags.ml" InodeFlags.step.
 Require MappedTime.
 Extraction "mapped_time.ml" MappedTime.eligibility.
+Require SnapshotOverflow.
+Extraction "snapshot_overflow.ml" SnapshotOverflow.write SnapshotOverflow.read SnapshotOverflow.accepts.

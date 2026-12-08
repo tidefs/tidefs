@@ -86,6 +86,7 @@ MODELS = {
     "generic/078": "Rename.v",
     "generic/079": "InodeFlags.v",
     "generic/080": "MappedTime.v",
+    "generic/081": "SnapshotOverflow.v",
     "generic/486": "Xattr.v",
 }
 
@@ -152,6 +153,8 @@ def prerequisite_gaps(text, fstype):
             gaps.append("inode-flags")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_require_scratch_shutdown[ \t]*$", text, re.M):
         gaps.append("scratch-shutdown")
+    if fstype in {"fuse", "tidefs"} and re.search(r"^_require_dm_target[ \t]+snapshot[ \t]*$", text, re.M):
+        gaps.append("dm-snapshot-scratch")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):
         gaps.append("sized-scratch")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_require_logstate[ \t]*$", text, re.M):

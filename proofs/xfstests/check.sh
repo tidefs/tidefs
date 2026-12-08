@@ -43,6 +43,7 @@ cp "$src/ShiftRoundtrip.v" "$src/check_shift_roundtrip.ml" "$work/"
 cp "$src/NestedReplay.v" "$src/check_nested_replay.ml" "$work/"
 cp "$src/MountControl.v" "$src/check_mount_control.ml" "$src/AppendReserve.v" "$src/check_append_reserve.ml" "$src/XattrDirsync.v" "$src/check_xattr_dirsync.ml" "$work/"
 cp "$src/ExtentAccounting.v" "$src/SparseRace.v" "$src/check_sparse_race.ml" "$src/MemberRead.v" "$src/check_member_read.ml" "$work/"
+cp "$src/SnapshotOverflow.v" "$src/check_snapshot_overflow.ml" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -84,9 +85,12 @@ rocq c -q XattrDirsync.v
 rocq c -q ExtentAccounting.v
 rocq c -q SparseRace.v
 rocq c -q MemberRead.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename InodeFlags Xattr CwdStable MmapTruncate MappedTime ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting SparseRace MemberRead > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q SnapshotOverflow.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename InodeFlags Xattr CwdStable MmapTruncate MappedTime ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl AppendReserve XattrDirsync ExtentAccounting SparseRace MemberRead SnapshotOverflow > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
+ocamlopt -o check-snapshot-overflow snapshot_overflow.mli snapshot_overflow.ml check_snapshot_overflow.ml
+./check-snapshot-overflow
 ocamlopt -o check-mapped-time mapped_time.mli mapped_time.ml check_mapped_time.ml
 ./check-mapped-time
 ocamlopt -o check-sparse-race sparse_race.mli sparse_race.ml check_sparse_race.ml
