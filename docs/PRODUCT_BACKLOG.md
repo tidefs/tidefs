@@ -1547,6 +1547,10 @@ still requires the exact selected leaf, a clean range, and verification of the
 admitted extent. Retaining metadata does not pin payload extents. No changes
 to the existing FUSE cache, raw installer, or format.
 
+**Taken — adaptive storage, mounted manifest scaling:** measure metadata
+work for an identical read window as the backing file grows. Singleton
+read-only FUSE only; no cache, allocator, or runtime changes.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
