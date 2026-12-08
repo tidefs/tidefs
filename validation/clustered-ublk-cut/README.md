@@ -143,6 +143,15 @@ needs the existing host reservation as well as a granted cluster slot.
 Neither the cap nor a clean return accounts for unrelated kernel or
 in-flight transport buffers.
 
+Run `--ram-contention --blocks 3 --rxe-root PATH` on this candidate to
+test one cluster slot with free host RAM on each reader. The runner wires
+two independent source routes, checks the first reader's hit and the
+second reader's bypass, and repeats both probes on the same devices after
+killing the elected non-source voter. After the first reader drains and
+returns, a new reader on a third route must receive the slot; the already
+attached bypassed reader must remain uncached. The runner does not measure
+comparative performance or qualify a physical RNIC.
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer

@@ -54,18 +54,24 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     rdma link add rxe0 type rxe netdev "$iface" || fail 'enable private RXE'
     # The private switch has a fixed roster. Install only its configured
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
-    if [ "$mode" = source ]; then remote=6; else remote=$source; fi
+    if [ "$mode" = source ]; then remote=$source_remote; else remote=$source; fi
     ip-full -6 neigh replace "fe80::ff:fe00:c0$remote" lladdr "02:00:00:00:0c:0$remote" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     printf 'CUT-RXE-GID %s %s\n' "$slot" "$(cat /sys/class/infiniband/rxe0/ports/1/gids/0)"
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
-create|reopen|source)
+create|reopen|reopen-after-source|source)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ]; then set -- --create; else set --; fi
     if [ "$rxe" = 1 ]; then
-        set -- "$@" --reader-id "$reader1" "$reader2" --reader-incarnation 1 1 \
-            --reader-certificate /cert/r1.der /cert/r2.der
+        if [ "$ram_contention" = 1 ]; then
+            set -- "$@" --reader-id "$reader1" "$reader2" "$reader3" "$reader4" "$reader5" "$reader6" \
+                --reader-incarnation 1 1 1 1 1 1 \
+                --reader-certificate /cert/r1.der /cert/r2.der /cert/r3.der /cert/r4.der /cert/r5.der /cert/r6.der
+        else
+            set -- "$@" --reader-id "$reader1" "$reader2" --reader-incarnation 1 1 \
+                --reader-certificate /cert/r1.der /cert/r2.der
+        fi
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
     if [ "$peer_cache_slots" != unset ]; then set -- "$@" --peer-cache-slots "$peer_cache_slots"; fi
@@ -91,7 +97,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-ram-contention|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -170,6 +176,35 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
     if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
+    fi
+    if [ "$mode" = read-ram-contention ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'no host RAM reservation'
+        outcome=bypassed
+        [ "$slot" = 7 ] || outcome=allowed
+        grep -Fxq "cluster block attach-reader: cache cluster admission $outcome" /holder.log || fail 'wrong cluster RAM allowance'
+        disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)
+        endpoint=$(stat -Lc '%d:%i' "$socket")
+        echo "CUT-RAM-READY $outcome"
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN)
+                    consumer read-one "$socket" "$count" || { cat /holder.log; fail "exact $action"; }
+                    kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
+                        [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'reader attachment changed'
+                    echo "CUT-RAM-EXACT $action";;
+                RETURN-READER)
+                    kill -TERM "$pid" || fail 'signal reader'
+                    wait "$pid" || { cat /holder.log; fail 'unclean reader return'; }
+                    cat /holder.log
+                    check_reader_return
+                    [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'reader endpoint or disk remains'
+                    echo 'CUT-RAM-RETURNED'
+                    poweroff -f;;
+                *) fail 'invalid RAM contention command';;
+            esac
+        done
+        fail 'missing RAM contention command'
     fi
     if [ "$mode" = write-minority ]; then
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before minority'; }
