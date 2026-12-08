@@ -6467,9 +6467,8 @@ impl Pool {
         )
     }
 
-    fn write_placement_receipt_with_durability(
-        &mut self,
-        indices: &[usize],
+    fn validate_placement_receipt_publication(
+        &self,
         receipt: &PlacementReceipt,
         durability: ReceiptPublicationDurability,
     ) -> Result<()> {
@@ -6493,6 +6492,16 @@ impl Pool {
                 reason: "placement receipt generation exceeds the durable high-water reservation",
             });
         }
+        Ok(())
+    }
+
+    fn write_placement_receipt_with_durability(
+        &mut self,
+        indices: &[usize],
+        receipt: &PlacementReceipt,
+        durability: ReceiptPublicationDurability,
+    ) -> Result<()> {
+        self.validate_placement_receipt_publication(receipt, durability)?;
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let encoded = receipt.encode()?;
         if durability == ReceiptPublicationDurability::Immediate
@@ -6914,6 +6923,67 @@ impl Pool {
         )
     }
 
+    /// Both raw records remain unreachable until this one member's real
+    /// prepare barrier, exact readback, and normal selector publication.
+    fn publish_single_raw_checkpoint(
+        &mut self,
+        payload: &[u8],
+        receipt: &mut PlacementReceipt,
+        predecessor: Option<&PlacementReceipt>,
+    ) -> Result<StoredObject> {
+        let key = receipt.object_key;
+        receipt.targets[0].stored_digest = receipt.payload_digest;
+        self.validate_placement_receipt_publication(receipt, ReceiptPublicationDurability::Immediate)?;
+        let encoded = receipt.encode()?;
+        // Do not hide a changed or damaged selected receipt by appending a
+        // successor. The absence case must have proved virgin raw genesis.
+        if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != predecessor
+            || (predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, &[0]))
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical checkpoint predecessor changed before preparation",
+            });
+        }
+        if let Some(predecessor) = predecessor {
+            self.get_with_receipt_strict(predecessor)?.ok_or(StoreError::InvalidOptions {
+                reason: "canonical checkpoint has no recoverable predecessor payload",
+            })?;
+        }
+        self.devices[0].begin_prepublication_append_batch();
+        let result = (|| {
+            let object = self.devices[0].put_prepublication(key, payload)?;
+            let birth = self.devices[0].store_mut().stage_raw_canonical_receipt(&encoded)?;
+            self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
+            if self.devices[0].get(key)?.as_deref() != Some(payload) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "canonical checkpoint did not persist the exact prepared root",
+                });
+            }
+            #[cfg(test)]
+            if std::mem::take(&mut self.fail_placement_receipt_verification_once) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "test fault: placement receipt verification failed",
+                });
+            }
+            // This also reads the exact prepared receipt birth and its
+            // parent, before touching either copy of the active selector.
+            self.select_canonical_roster_receipt(&[0], receipt, &encoded, &[(0, birth)])?;
+            Ok(object)
+        })();
+        self.devices[0].store_mut().clear_prepublication_batch_readback();
+        self.record_device_write_result(0, payload.len(), &result);
+        self.health = compute_health(&self.devices);
+        self.record_health_transitions();
+        if result.is_err() {
+            // An error may leave a partly installed append, or may have
+            // reached a selector. No rollback append is needed or allowed.
+            // The old exact selected birth remains available until selection.
+            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+        }
+        result
+    }
+
     // A cold import can select an older receipted root while a newer,
     // unselected append is indexed. Preserve the same exact acknowledged
     // bytes if a later prepare fails before it can select its own receipt.
@@ -6995,6 +7065,14 @@ impl Pool {
             && target_indices.as_slice() == [(0, 0)]
             && self.devices[0].has_single_raw_receipt_slot()
             && self.devices[0].store().has_synchronous_record_appends();
+        if verify_checkpoint_prepare
+            && self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(IoClass::Data, key, indices)
+            && self.devices[0].store().can_batch_raw_checkpoint_prepare()
+            && (checkpoint.is_some() || self.has_unselected_canonical_genesis(IoClass::Data, key, indices))
+        {
+            return self.publish_single_raw_checkpoint(payload, receipt, checkpoint);
+        }
         let mut previous_payloads = Vec::with_capacity(target_indices.len());
         let virgin = checkpoint.is_none()
             && self.has_unselected_canonical_genesis(IoClass::Data, key, indices);
@@ -26311,6 +26389,41 @@ mod tests {
             .load_dead_object_reclaim_queue_for_root()
             .unwrap();
         assert!(queue.entry(&pending[0].reclaim_object_id).is_some());
+    }
+
+    #[test]
+    fn single_raw_checkpoint_failed_prepare_keeps_exact_selection_and_fences_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, selected) = pool.put_with_receipt(IoClass::Data, key, b"acknowledged").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.raw_primary_store().can_batch_raw_checkpoint_prepare());
+        let before = pool.raw_primary_store().raw_member_next_record().unwrap();
+        pool.fail_placement_receipt_verification_once = true;
+        assert_invalid_options_reason_contains(
+            pool.put_with_receipt(IoClass::Data, key, b"unselected"),
+            "test fault: placement receipt verification failed",
+        );
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(before + 2));
+        assert_eq!(pool.devices[0].get(key).unwrap().as_deref(), Some(&b"unselected"[..]));
+        assert!(pool.sync_all().is_err());
+        assert!(pool.put_with_receipt(IoClass::Data, key, b"unexpected").is_err());
+        drop(pool);
+
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((b"acknowledged".to_vec(), selected))
+        );
+        let (_, next) = pool.put_with_receipt(IoClass::Data, key, b"retry").unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((b"retry".to_vec(), next))
+        );
     }
 
     #[test]

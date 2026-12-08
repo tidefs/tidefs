@@ -3489,8 +3489,9 @@ and verified them again after clean export and reopen. These were disposable
 nested-KVM guest cuts, not physical power cuts.
 
 The exact installed `6b7feaaf6` package reached 63.7–63.9 durable
-4 KiB overwrites/s, p95 20.41–22.37 ms, versus the matched OpenZFS 2.2.2
-zvol's 267.1–302.8/s, p95 5.29–5.94 ms. Linux 7.0.0-44, the same
+4 KiB overwrites/s, p95 20.41–22.37 ms, versus the matched OpenZFS
+zvol's 267.1–302.8/s, p95 5.29–5.94 ms (2.2.2 userspace, 2.4.1 kernel
+module). Linux 7.0.0-44, the same
 `loop0` and 1 GiB backing images, a fresh 64 MiB volume per arm, and one
 `fsync` after each direct write. All four 160-operation arms reopened with
 all 32 overwritten pages and a guard exact. TideFS wrote 11,648 512-byte
@@ -3511,6 +3512,20 @@ placements. Require exact persisted readback of both records before either
 selector changes, and exercise cuts and damaged prepares. This claim does
 not cover immutable batch or owner-flush attribution, file checkpoint
 fan-in, multi-member preparation, EC readback, or native ZFS comparisons.
+
+The installed shared-prepare candidate `655345aca` against its exact parent
+`8ea37b019` removed one backing flush per durable overwrite without changing
+acknowledgement. Four interleaved 160-operation arms per TideFS build on the
+same 1 GiB loop backing and a fresh 64 MiB volume measured 107.1–122.1/s
+(p95 11.19–14.72 ms) versus 87.4–99.7/s (p95 13.72–17.84 ms). Each arm
+went from 960 to 800 flushes and from 11,648 to 10,328 written 512-byte sectors.
+The two OpenZFS arms reached 411.2 and 551.4/s (162 flushes each); all ten
+arms reopened with all 32 pages and an independent guard exact. The same
+candidate passed installed named ublk ext4 shutdown/reopen and QEMU cuts
+through the confirmed shared prepare, including first publication and
+matched receipt damage before selection and after acknowledgement. These
+are candidate results, not exact landed evidence. OpenZFS-class performance
+remains open.
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)

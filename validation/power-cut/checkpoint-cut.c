@@ -16,6 +16,7 @@ static _Thread_local unsigned char root_key[32];
 static _Thread_local int receipt_fd = -1;
 static _Thread_local off_t receipt_offset;
 static _Thread_local uint64_t receipt_generation;
+static _Thread_local int shared_prepare;
 
 static int is_pool_root(const unsigned char *header, size_t len)
 {
@@ -68,6 +69,51 @@ ssize_t write(int fd, const void *buf, size_t count)
     return n;
 }
 
+// The singleton may stage two complete frames and the zero stop header in
+// one positioned write. Check the record framing and exact logical key;
+// do not identify a root or a receipt by magic found inside user data.
+static uint64_t le64_at(const unsigned char *p)
+{
+    uint64_t value;
+    memcpy(&value, p, sizeof(value));
+    return le64toh(value);
+}
+
+static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t count,
+                                     off64_t base)
+{
+    enum { HEADER = 96, OVERHEAD = HEADER + 16 + 112 };
+    if (count < 2 * OVERHEAD + HEADER || memcmp(buf, "VLOSREC1", 8) ||
+        buf[15] || !is_pool_root(buf + HEADER, count - HEADER)) return;
+    uint64_t root_len = le64_at(buf + 24);
+    if (root_len < 18 || root_len > count - 2 * OVERHEAD - HEADER) return;
+    size_t receipt = OVERHEAD + root_len;
+    const unsigned char *row = buf + receipt;
+    uint64_t receipt_len = le64_at(row + 24);
+    if (receipt_len < 77 || receipt_len != count - receipt - OVERHEAD - HEADER ||
+        memcmp(row, "VLOSREC1", 8) || row[15] != 2 ||
+        memcmp(row + 56, "TFSPRCPT", 8) ||
+        memcmp(row + HEADER, "TFSPRC3\0", 8) ||
+        memcmp(row + HEADER + 8, buf + 56, 32)) return;
+    for (size_t i = count - HEADER; i < count; ++i) if (buf[i]) return;
+    struct stat target, opened;
+    const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
+    if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(37);
+    if (opened.st_rdev != target.st_rdev) return;
+    if (root_fd != -1) _exit(38);
+    root_fd = fd;
+    root_offset = base + HEADER;
+    root_generation = le64_at(buf + HEADER + 10);
+    shared_prepare = 1;
+    if (!root_generation) _exit(39);
+    if (access("/observe-receipt", F_OK) == 0) {
+        receipt_fd = fd;
+        receipt_offset = base + receipt + HEADER;
+        receipt_generation = le64_at(row + HEADER + 48);
+        if (!receipt_generation) _exit(40);
+    }
+}
+
 // Raw receipt selector has two 80-byte copies at the next two sectors
 // after the Store's raw span selectors. Verify actual authority bytes
 // before reporting the test cut, and never intercept unrelated writes.
@@ -100,7 +146,10 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             selector_offset = offset;
         }
     }
-    return real(fd, buf, count, offset);
+    ssize_t n = real(fd, buf, count, offset);
+    if (n >= 0 && (size_t)n == count && access("/arm", F_OK) == 0)
+        observe_checkpoint_batch(fd, buf, count, offset);
+    return n;
 }
 
 int fdatasync(int fd)
@@ -128,7 +177,9 @@ int fdatasync(int fd)
         }
         int rc = real(fd);
         if (rc) return rc;
+        if (shared_prepare) mark("fuse-shared-prepare-durable", root_offset, root_generation);
         mark("fuse-selecting-receipt-written", receipt_offset, receipt_generation);
+        shared_prepare = 0;
         receipt_fd = -1;
         root_fd = -1;
         if (cut) for (;;) pause();
@@ -142,6 +193,7 @@ int fdatasync(int fd)
         !is_pool_root(header, sizeof(header))) _exit(24);
     memcpy(&generation, header + 10, sizeof(generation));
     if (le64toh(generation) != root_generation) _exit(25);
+    if (shared_prepare) mark("fuse-shared-prepare-durable", root_offset, root_generation);
     mark("fuse-root-payload-durable", root_offset, root_generation);
     for (;;) pause();
 }

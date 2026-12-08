@@ -6418,12 +6418,13 @@ impl LocalObjectStore {
         self.enospc_bytes_written = self.enospc_bytes_written.saturating_add(payload_len);
         let selecting_receipt = self.raw_receipt_selection.is_some()
             && key == crate::pool::canonical_root_receipt_key();
-        if selecting_receipt && self.prepublication_tail_verification_deferred {
+        let staging_receipt = matches!(replication, PutReplication::StageCanonicalReceipt);
+        let deferred_receipt_prepare = staging_receipt && self.prepublication_tail_verification_deferred;
+        if selecting_receipt && self.prepublication_tail_verification_deferred && !deferred_receipt_prepare {
             return Err(StoreError::InvalidOptions {
-                reason: "canonical receipt selection requires its own prepared append",
+                reason: "canonical receipt cannot be selected in a buffered append",
             });
         }
-        let staging_receipt = matches!(replication, PutReplication::StageCanonicalReceipt);
         let append = self.append_record_with_prepare(
             RecordKind::Put,
             key,
@@ -6442,7 +6443,7 @@ impl LocalObjectStore {
                 return Err(error);
             }
         };
-        if selecting_receipt {
+        if selecting_receipt && !deferred_receipt_prepare {
             // Persist first, verify exact effective bytes, then expose the birth.
             // No later append or projection may run on an unknown selection.
             self.raw_span_transition_uncertain = true;
@@ -6629,6 +6630,17 @@ impl LocalObjectStore {
         {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical receipt prepare changed the requested bytes",
+            });
+        }
+        if self.prepublication_tail_verification_deferred
+            && key == crate::pool::Pool::canonical_root_key()
+            && effective_payload.as_ref() != payload
+        {
+            let domain = DomainTag::ReadVerify.derive_key();
+            return Err(StoreError::ObjectChecksumMismatch {
+                key,
+                expected: ObjectDigest::compute(payload, &domain),
+                actual: ObjectDigest::compute(&effective_payload, &domain),
             });
         }
         let pool_metadata_family = is_strict_pool_authority_key(key);
@@ -7691,9 +7703,32 @@ impl LocalObjectStore {
         self.delete(ObjectKey::from_name(name))
     }
 
+    /// A clean directly attached raw member can append the canonical root
+    /// and receipt behind the same barrier. The existing batch, not either
+    /// append, must close the raw tail and flush before the caller verifies.
+    pub(crate) fn can_batch_raw_checkpoint_prepare(&self) -> bool {
+        self.has_synchronous_record_appends()
+            && self.raw_receipt_selection.is_some()
+            && self.can_reuse_dependency_barrier(self.next_sequence)
+    }
+
+    pub(crate) fn sync_raw_checkpoint_prepare(&mut self) -> Result<()> {
+        let prepared_tail = self.current_offset;
+        self.sync_prepublication_batch()?;
+        self.verify_block_device_tail_terminator(prepared_tail)?;
+        // A serial span seal may move the active offset. Both the prepared
+        // record prefix and the empty successor must still be scan-bounded.
+        if self.current_offset != prepared_tail {
+            self.verify_block_device_tail_terminator(self.current_offset)?;
+        }
+        Ok(())
+    }
+
     /// Prepare a receipt record without changing the selected index. The
-    /// caller owns the roster-wide prepare and selects this exact lifetime.
+    /// caller owns the durability barrier and selects this exact lifetime.
+    /// A buffered append does not establish that the receipt reached media.
     pub(crate) fn stage_raw_canonical_receipt(&mut self, payload: &[u8]) -> Result<u64> {
+        self.ensure_pool_raw_mutation_allowed()?;
         if !self.supports_raw_retirement() || self.raw_receipt_selection.is_none() {
             return Err(StoreError::InvalidOptions {
                 reason: "staging canonical receipt requires a direct raw member",
@@ -7772,6 +7807,11 @@ impl LocalObjectStore {
 
     pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
         self.ensure_writable("select prepared canonical receipt")?;
+        if self.prepublication_tail_verification_deferred {
+            return Err(StoreError::InvalidOptions {
+                reason: "selecting canonical receipt before its append batch was sealed",
+            });
+        }
         let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
             reason: "raw canonical member selection unavailable",
         })?;

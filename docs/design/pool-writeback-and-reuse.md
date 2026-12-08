@@ -177,10 +177,24 @@ read-only import makes no changes. Once selection was attempted, a failed
 operation fences further writes; it cannot safely restore predecessor bytes.
 This rule does not admit missing members or apply to topology transitions.
 
+For one clean, synchronous, directly attached raw member, the prepared root
+and its receipt can share one raw append batch and one durability barrier.
+The Pool checks the exact selected predecessor (or proves virgin genesis)
+and the proposed receipt before staging. The Store closes and verifies the
+tail, persists the batch and rereads the tail. The Pool checks the exact
+root bytes, and the Store verifies the receipt's exact encoded bytes and
+physical parent before writing either selector. A failed prepare does not
+need a rollback append: the predecessor is still selected. Fence the owner
+if the batch or selection fails and reopen to resolve the actual media.
+Keep the dependency and final acknowledgement barriers; use the existing
+separate prepares where record appends are asynchronous, member authority
+has pending work or the direct singleton condition does not hold.
+
 The carrier gate covers both sides of selection, absence during first mount,
-and damaged pre- and post-acknowledgement records. For barrier reduction, keep
-root and receipt unreachable until activation; do not infer safety from
-observed timing. Requalify named ublk at the same durability.
+and damaged pre- and post-acknowledgement records. A cut at the first
+prepare barrier may now leave both new records on a singleton; the
+selector, not their presence, determines what can reopen. No member format
+change is needed.
 
 ## The write path
 
