@@ -52,7 +52,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **56 rows to observation models** and leaves **1,834 unmapped**.
+The TSV maps **57 rows to observation models** and leaves **1,833 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1356,3 +1356,23 @@ with the extracted checker and put both attr tools on `PATH`.
 
 This does not qualify the optional `security.*` variant, a full pinned-row
 run, native K7, or durability across a cut during restore.
+
+## Alternating insert and collapse: generic/064
+
+`ShiftRoundtrip.v` proves the alternating insert and collapse sequence
+restores an arbitrary source prefix and preserves its untouched tail.
+For the pinned 100-block fixture, all 100 operations are in range. The
+midpoint has 50 logical data runs, and the final image has the original
+bytes and EOF. A logical data run is not a FIEMAP record: the separate
+pinned record-count check accepts 50 through 53 at the midpoint and
+requires the initial and final counts to match.
+
+A 4 KiB ext4 loop reference matched the exact bytes and EOF after every
+operation, reported FIEMAP counts of 1, 50, and 1, and passed a read-only
+filesystem check on the unmounted midpoint image. On strict and writeback
+TideFS FUSE at `tidefs@acb808a`, all 100 shifts and the FIEMAP query returned
+`EOPNOTSUPP` on each profile. The companion seeded each modeled predecessor
+without relying on a successful earlier shift and verified unchanged
+bytes, EOF, inode, block count, mtime, and ctime after each refusal.
+These checks do not qualify shift success or FIEMAP on TideFS, native K7,
+or a full pinned-row run.

@@ -1861,6 +1861,12 @@ on six inode types. The strict and writeback FUSE companion verified all
 The optional `security.*` variant, full pinned row, and native K7 remain
 unqualified.
 
+The [range-shift round-trip model](../proofs/xfstests/README.md#alternating-insert-and-collapse-generic064)
+for `generic/064` proves the logical bytes and EOF return to their starting
+values. The ext4 reference matched all 100 intermediate images and the
+pinned FIEMAP count checks. Both TideFS FUSE profiles instead refused each
+shift without mutation. TideFS shift success and native K7 remain open.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)

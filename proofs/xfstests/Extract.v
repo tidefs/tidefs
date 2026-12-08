@@ -67,3 +67,6 @@ Extraction "insert_range.ml" InsertRange.schedule InsertRange.attempt.
 Require XattrRestore.
 Extraction "xattr_restore.ml" XattrRestore.fixture XattrRestore.steps XattrRestore.snapshots
   XattrRestore.final_inode XattrRestore.view XattrRestore.tree XattrRestore.rebuilt.
+Require ShiftRoundtrip.
+Extraction "shift_roundtrip.ml" ShiftRoundtrip.original ShiftRoundtrip.schedule
+  ShiftRoundtrip.observations ShiftRoundtrip.acceptable_extents.

@@ -69,6 +69,7 @@ MODELS = {
     "generic/061": "InsertRange.v",
     "generic/062": "XattrRestore.v",
     "generic/063": "InsertRange.v",
+    "generic/064": "ShiftRoundtrip.v",
     "generic/486": "Xattr.v",
 }
 
