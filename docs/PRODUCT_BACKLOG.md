@@ -2376,12 +2376,23 @@ verify the final outstanding window without redefining a block flush.
 
 ### M3/M7: measure clean handoff of the final native intent window
 
-**Taken — release integration agent:** time the native replayable arm's
-actual final-window fold separately from the original synchronized write
-interval. Use a clean native-to-userspace handoff of the same volume and
-prove that the resulting member is readable without replay. Keep the
-existing VM-cut comparison and OpenZFS transaction-group checkpoint.
-Scope: `validation/ublk-to-native`, no new storage or flush semantics.
+Landed in `4082e2e22`. `--compare-zvol --replayable --checkpoint-after-ack`
+requires the pending-window refusal after native unload, times the existing
+ublk handoff, graceful stop and ext4 sync, then checks the exact clean root
+and every sector from a new boot through native read-only admission. The
+zvol arm times `zpool sync` plus ext4 sync, then exports and cold imports.
+The elapsed times describe these workflows, not isolated seal costs. No
+service, format or flush semantics changed.
+
+Linux 7.0.0-44 KVM archive `9267421ca`: three matched clean pairs and
+three VM-loss pairs all verified the full volume. Native clean write
+throughput/p95 were 4.156 MiB/s and 0.811 ms versus 5.847 MiB/s and
+0.691 ms. The separately timed handoff took 180.772 ms median and wrote
+280 backing sectors with 6 flushes; zvol took 7.514 ms and wrote 80
+sectors with 2 flushes. In the cut arms, native throughput/p95 were
+4.269 MiB/s and 0.752 ms versus 5.796 MiB/s and 0.767 ms. Combined log
+SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
+The throughput gate still fails. This is not physical-power evidence.
 
 ### M5: integrate clustered vhost-user-blk on master
 
