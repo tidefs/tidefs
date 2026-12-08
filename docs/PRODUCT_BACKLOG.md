@@ -1338,6 +1338,11 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, preallocated file under sibling file pressure:**
+exercise a synced unwritten file while another file grows through ordinary
+FUSE. Keep the promised range writable and recover both acknowledged files
+on reopen. This is separate from unconditional fill, reclaim and statfs work.
+
 **Recovery of selected file reservations.** Mounted recovery restores the
 filesystem's unwritten byte count from the selected Pool root before replay
 can publish another root. On a single 96 MiB member, a process exit after
