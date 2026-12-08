@@ -1520,12 +1520,16 @@ singleton write path do not qualify it to land. The design separates physical
 placement, read verification and ordered durability; it does not claim their
 implementation or take over adjacent allocator/reclaim work.
 
-**Taken — snajpagent, local provider custody at Pool takeover:** make a
-held exact import-record lock outlive its owner for delegated member I/O.
-Exercise ordinary FUSE owner loss, refusal while provider custody remains,
-and exact reopen after release. This is the import seam only; it does not
-change standalone ublk startup recovery, its carrier record, or raw range
-allocation.
+**Local import waits for delegated member custody.** On disposable Linux
+FUSE, release `631354e63` refused both writable and read-only mounts after
+owner kill while a separate open description held the exact import record.
+Neither the record nor any byte on the member changed. After its last
+reference closed, reimport returned the exact synced file and exported
+cleanly. The `78248202a` control replaced a still-held record. The focused
+import suite passed 129 tests, including clean export refusal while a
+provider holds a reference. This [fixture](../validation/import-provider-custody/README.md)
+proves the import boundary, not a live executor, data-path concurrency or
+power-cut recovery. The carrier does not yet delegate member I/O.
 
 Route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.

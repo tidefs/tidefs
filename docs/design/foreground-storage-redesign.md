@@ -149,6 +149,14 @@ executor or blocking another Pool's control/completion reserve. Compare
 registered shared buffers and any kernel-direct data plumbing on real
 members before choosing the transport. Cancellation is not terminal release.
 
+On the local Linux import path, pass the provider a shared lock on the
+exact admitted import record. Takeover and clean export require the
+conflicting exclusive lock. The provider must retain that open file
+description until its last operation is terminal. This is a coarse
+Pool-level exclusion at owner turnover, not a per-extent allocator lease
+while the owner is alive. The [mounted test](../../validation/import-provider-custody/README.md)
+checks the import transition; it does not qualify the future data transport.
+
 Scrub/repair, trim and rebalance/rebake each have a separate lane and a
 minimum progress budget. They verify or prepare against pinned state and
 return ownership changes to the same Pool publisher. Shared compute pools
