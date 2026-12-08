@@ -359,3 +359,72 @@ Theorem deletion_and_missing_copy_are_not_genesis generation others :
   admit_unpublished true (cons None others) = false /\
   admit_unpublished false others = false.
 Proof. repeat split; reflexivity. Qed.
+
+(* The Pool prepares all members before exposing the first successor choice.
+   A mixed roster requires the identical verified successor, an exact parent
+   link on each member, and every successor payload target. A member reported
+   as unreadable has not supplied any evidence. The model does not make
+   a nonempty roster complete or assert that digests/barriers are sound. *)
+Inductive roster_member :=
+| Predecessor (exact_prepare : bool)
+| Successor (exact_prepare : bool)
+| InvalidMember.
+
+Definition valid_roster_member member :=
+  match member with InvalidMember => false | _ => true end.
+Definition prepared_member member :=
+  match member with Predecessor x | Successor x => x | InvalidMember => false end.
+Definition selected_member member :=
+  match member with Successor _ => true | _ => false end.
+
+Inductive roster_decision := KeepPredecessor | CompleteSuccessor | RefuseRoster.
+Definition decide_roster (complete : bool) (members : list roster_member) :=
+  if complete && negb (Nat.eqb (length members) 0) && forallb valid_roster_member members then
+    if existsb selected_member members then
+      if forallb prepared_member members then CompleteSuccessor else RefuseRoster
+    else KeepPredecessor
+  else RefuseRoster.
+
+Theorem unselected_prepare_cannot_publish_roster members :
+  members <> nil -> forallb valid_roster_member members = true ->
+  existsb selected_member members = false ->
+  decide_roster true members = KeepPredecessor.
+Proof. intros Nonempty Valid Staged. destruct members; [contradiction|].
+  unfold decide_roster. simpl length. cbn - [forallb existsb]. now rewrite Valid, Staged.
+Qed.
+
+Theorem split_roster_with_exact_prepare_completes :
+  decide_roster true [Successor true; Predecessor true] = CompleteSuccessor.
+Proof. reflexivity. Qed.
+
+Theorem split_roster_without_exact_prepare_refuses :
+  decide_roster true [Successor true; Predecessor false] = RefuseRoster /\
+  decide_roster true [InvalidMember; Successor true; Predecessor true] = RefuseRoster /\
+  decide_roster false [Successor true] = RefuseRoster.
+Proof. repeat split; reflexivity. Qed.
+
+Definition select_prepared member :=
+  match member with Predecessor true => Successor true | _ => member end.
+
+Theorem convergence_preserves_selected_roster members :
+  decide_roster true members = CompleteSuccessor ->
+  decide_roster true (map select_prepared members) = CompleteSuccessor.
+Proof.
+  unfold decide_roster. rewrite map_length.
+  assert (V : forallb valid_roster_member (map select_prepared members) =
+              forallb valid_roster_member members).
+  { induction members as [|m t IH]; [reflexivity|]. simpl. destruct m as [[|]|[|]|]; simpl; now rewrite ?IH. }
+  assert (P : forallb prepared_member (map select_prepared members) =
+              forallb prepared_member members).
+  { induction members as [|m t IH]; [reflexivity|]. simpl. destruct m as [[|]|[|]|]; simpl; now rewrite ?IH. }
+  assert (S : existsb selected_member members = true ->
+              existsb selected_member (map select_prepared members) = true).
+  { clear V P. induction members as [|m t IH]; [discriminate|]. simpl. destruct m as [[|]|[|]|]; simpl; try reflexivity; exact IH. }
+  rewrite V, P. destruct (_ && _ && _); [|discriminate].
+  destruct (existsb selected_member members) eqn:E; [now rewrite S|discriminate].
+Qed.
+
+Print Assumptions unselected_prepare_cannot_publish_roster.
+Print Assumptions split_roster_with_exact_prepare_completes.
+Print Assumptions split_roster_without_exact_prepare_refuses.
+Print Assumptions convergence_preserves_selected_roster.

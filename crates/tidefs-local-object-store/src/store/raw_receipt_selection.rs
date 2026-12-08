@@ -13,10 +13,11 @@ pub(super) struct ReceiptBirth {
 }
 
 impl ReceiptBirth {
-    pub fn from_record(sequence: u64, parent: u64, payload: &[u8]) -> Self {
+    pub fn from_record(sequence: u64, parent: u64, roster_prepared: bool, payload: &[u8]) -> Self {
         let mut hash = blake3::Hasher::new_derive_key("tidefs:raw-member:selected-receipt");
         hash.update(&sequence.to_le_bytes());
         hash.update(&parent.to_le_bytes());
+        hash.update(&[u8::from(roster_prepared)]);
         hash.update(payload);
         Self { sequence, digest: *hash.finalize().as_bytes() }
     }
@@ -107,6 +108,10 @@ impl Selection {
 
     pub const fn is_virgin(self) -> bool {
         self.choice.generation == 0 && self.choice.receipt.is_none()
+    }
+
+    pub const fn is_initial_publication(self) -> bool {
+        self.choice.generation == 1 && self.choice.receipt.is_some()
     }
 
     pub const fn receipt(self) -> Option<ReceiptBirth> {

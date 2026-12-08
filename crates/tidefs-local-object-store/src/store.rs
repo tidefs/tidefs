@@ -632,6 +632,16 @@ enum PutReplication<'a> {
     None,
     Ordinary,
     RawAuthority(&'a [u8]),
+    /// A complete Pool roster will select these bytes only after all members
+    /// have acknowledged a durable, exact prepare.
+    StageCanonicalReceipt,
+}
+
+pub(crate) struct RawCanonicalReceiptChoice {
+    pub bytes: Vec<u8>,
+    // None means no provable parent. Some(None) means provable genesis.
+    pub parent: Option<Option<Vec<u8>>>,
+    pub roster_prepared: bool,
 }
 
 /// One borrowed raw member interval set. It cannot change index or placement,
@@ -1531,7 +1541,7 @@ impl LocalObjectStore {
         let parent = decoded.header.raw_receipt_parent.ok_or(StoreError::InvalidOptions {
             reason: "canonical raw receipt lacks its selection ancestry link",
         })?;
-        let birth = raw_receipt_selection::ReceiptBirth::from_record(location.sequence, parent, &decoded.payload);
+        let birth = raw_receipt_selection::ReceiptBirth::from_record(location.sequence, parent, decoded.header.raw_receipt_prepared, &decoded.payload);
         Ok((decoded, birth))
     }
 
@@ -6421,13 +6431,15 @@ impl LocalObjectStore {
                 reason: "canonical receipt selection requires its own prepared append",
             });
         }
-        let append = self.append_record(
+        let staging_receipt = matches!(replication, PutReplication::StageCanonicalReceipt);
+        let append = self.append_record_with_prepare(
             RecordKind::Put,
             key,
             payload,
             checksum,
             sequence,
             compression_algorithm,
+            staging_receipt,
         );
         let location = match append {
             Ok(location) => location,
@@ -6457,10 +6469,12 @@ impl LocalObjectStore {
                     reason: "staged raw canonical receipt failed exact readback",
                 });
             }
-            self.set_raw_receipt_selection(Some(birth))?;
+            if !staging_receipt {
+                self.set_raw_receipt_selection(Some(birth))?;
+            }
             self.raw_span_transition_uncertain = false;
         }
-        if self.index.contains_key(&key) {
+        if !staging_receipt && self.index.contains_key(&key) {
             if !internal_metadata {
                 self.tombstone_count = self.tombstone_count.saturating_add(1);
             }
@@ -6496,10 +6510,12 @@ impl LocalObjectStore {
         }
         self.history.entry(key).or_default().push(location);
         self.index_receipt_bound_physical_lifetime(key, location)?;
-        self.set_index_location(key, location);
+        if !staging_receipt {
+            self.set_index_location(key, location);
+        }
         self.next_sequence = next_sequence;
 
-        if !matches!(replication, PutReplication::None) {
+        if !matches!(replication, PutReplication::None | PutReplication::StageCanonicalReceipt) {
             // Fan out ordinary logical objects and replica-consensus Pool
             // authority to every configured store replica.
             let total_replicas = self.replicas.len();
@@ -7680,6 +7696,102 @@ impl LocalObjectStore {
 
     pub fn delete_named(&mut self, name: impl AsRef<[u8]>) -> Result<bool> {
         self.delete(ObjectKey::from_name(name))
+    }
+
+    /// Prepare a receipt record without changing the selected index. The
+    /// caller owns the roster-wide prepare and selects this exact lifetime.
+    pub(crate) fn stage_raw_canonical_receipt(&mut self, payload: &[u8]) -> Result<u64> {
+        if !self.supports_raw_retirement() || self.raw_receipt_selection.is_none() {
+            return Err(StoreError::InvalidOptions {
+                reason: "staging canonical receipt requires a direct raw member",
+            });
+        }
+        let effective = self.prepare_payload_with_fault_injection(payload)?;
+        if effective.as_ref() != payload {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical receipt prepare changed the requested bytes",
+            });
+        }
+        let key = crate::pool::canonical_root_receipt_key();
+        self.put_inner(key, payload, 0, false, PutReplication::StageCanonicalReceipt, None)
+            .map(|stored| stored.sequence)
+    }
+
+    fn raw_receipt_at_birth(
+        &self,
+        sequence: u64,
+    ) -> Result<(ObjectLocation, DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
+        let key = crate::pool::canonical_root_receipt_key();
+        let records = self.history.get(&key).map_or(&[][..], Vec::as_slice);
+        let location = records.binary_search_by_key(&sequence, |location| location.sequence)
+            .ok().map(|pos| records[pos]).filter(|_| !self.retired_raw_births.contains(&sequence))
+            .ok_or(StoreError::InvalidOptions { reason: "raw canonical receipt birth absent or retired" })?;
+        let (decoded, birth) = Self::raw_receipt_birth(&self.current_file, &self.root, self.capacity_bytes(), location)?;
+        Ok((location, decoded, birth))
+    }
+
+    /// Exact current bytes and their selected parent. A zero parent is
+    /// admissible as genesis only when the caller can verify the exact
+    /// transition across the complete roster; it is not read-time fallback.
+    pub(crate) fn read_raw_canonical_choice(&self) -> Result<Option<RawCanonicalReceiptChoice>> {
+        let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
+            reason: "raw canonical member selection unavailable",
+        })?;
+        let Some(chosen) = selection.receipt() else {
+            if selection.is_virgin() { return Ok(None); }
+            return Err(StoreError::InvalidOptions { reason: "raw canonical choice explicitly cleared" });
+        };
+        let (_, decoded, verified) = self.raw_receipt_at_birth(chosen.sequence)?;
+        if verified != chosen {
+            return Err(StoreError::InvalidOptions { reason: "raw canonical choice failed exact readback" });
+        }
+        let parent = decoded.header.raw_receipt_parent.expect("verified raw receipt link");
+        // An explicit clear followed by a new append also has parent zero, but
+        // only generation one can be a successor of a virgin choice.
+        let parent = match parent {
+            0 if selection.is_initial_publication() => Some(None),
+            0 => None,
+            parent => Some(Some(self.raw_receipt_at_birth(parent)?.1.payload)),
+        };
+        Ok(Some(RawCanonicalReceiptChoice {
+            bytes: decoded.payload,
+            parent,
+            roster_prepared: decoded.header.raw_receipt_prepared,
+        }))
+    }
+
+    /// Find a fully verified prepare linked to the still-current choice, not
+    /// merely a later append with the same logical generation.
+    pub(crate) fn find_raw_canonical_prepare(&self, payload: &[u8]) -> Result<Option<u64>> {
+        let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
+            reason: "raw canonical member selection unavailable",
+        })?;
+        let parent = selection.receipt().map_or(0, |selected| selected.sequence);
+        let key = crate::pool::canonical_root_receipt_key();
+        let Some(loc) = self.history.get(&key).and_then(|records| records.last()) else {
+            return Ok(None);
+        };
+        if loc.sequence <= parent { return Ok(None); }
+        let (_, record, _) = self.raw_receipt_at_birth(loc.sequence)?;
+        Ok((record.header.raw_receipt_prepared && record.header.raw_receipt_parent == Some(parent)
+            && record.payload == payload).then_some(loc.sequence))
+    }
+
+    pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
+        self.ensure_writable("select prepared canonical receipt")?;
+        let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
+            reason: "raw canonical member selection unavailable",
+        })?;
+        let (location, record, birth) = self.raw_receipt_at_birth(sequence)?;
+        let parent = selection.receipt().map_or(0, |selected| selected.sequence);
+        if !record.header.raw_receipt_prepared || record.payload != payload
+            || record.header.raw_receipt_parent != Some(parent)
+        {
+            return Err(StoreError::InvalidOptions { reason: "raw canonical prepare does not extend the exact current choice" });
+        }
+        self.set_raw_receipt_selection(Some(birth))?;
+        self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
+        Ok(())
     }
 
     pub(crate) fn has_unselected_raw_genesis(&self) -> bool {
@@ -9166,6 +9278,7 @@ impl LocalObjectStore {
                 if expected.payload != copied.payload
                     || expected.header.compression_algorithm != copied.header.compression_algorithm
                     || expected.header.raw_receipt_parent != copied.header.raw_receipt_parent
+                    || expected.header.raw_receipt_prepared != copied.header.raw_receipt_prepared
                 {
                     return Err(StoreError::InvalidOptions {
                         reason: "relocated checkpoint record differs after sync",
@@ -9274,6 +9387,7 @@ impl LocalObjectStore {
             // A copied PUT is selected by the inventory, never tail replay.
             raw_window_epoch: 0,
             raw_receipt_parent: decoded.header.raw_receipt_parent,
+            raw_receipt_prepared: decoded.header.raw_receipt_prepared,
             kind: RecordKind::Put,
             sequence: from.sequence,
             key: from.key,
@@ -9600,6 +9714,20 @@ impl LocalObjectStore {
         sequence: u64,
         compression_algorithm: u8,
     ) -> Result<ObjectLocation> {
+        self.append_record_with_prepare(kind, key, payload, payload_checksum, sequence, compression_algorithm, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_record_with_prepare(
+        &mut self,
+        kind: RecordKind,
+        key: ObjectKey,
+        payload: &[u8],
+        payload_checksum: IntegrityDigest64,
+        sequence: u64,
+        compression_algorithm: u8,
+        raw_receipt_prepared: bool,
+    ) -> Result<ObjectLocation> {
         match self.append_record_once(
             kind,
             key,
@@ -9607,6 +9735,7 @@ impl LocalObjectStore {
             payload_checksum,
             sequence,
             compression_algorithm,
+            raw_receipt_prepared,
         ) {
             Err(StoreError::NoSpace)
                 if self.block_device_mode
@@ -9636,12 +9765,14 @@ impl LocalObjectStore {
                     payload_checksum,
                     sequence,
                     compression_algorithm,
+                    raw_receipt_prepared,
                 )
             }
             result => result,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn append_record_once(
         &mut self,
         kind: RecordKind,
@@ -9650,6 +9781,7 @@ impl LocalObjectStore {
         payload_checksum: IntegrityDigest64,
         sequence: u64,
         compression_algorithm: u8,
+        raw_receipt_prepared: bool,
     ) -> Result<ObjectLocation> {
         self.ensure_writable("append object record")?;
         self.repair_raw_selectors()?;
@@ -9657,6 +9789,7 @@ impl LocalObjectStore {
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: self.raw_span.map_or(0, raw_span::Active::epoch),
+            raw_receipt_prepared,
             raw_receipt_parent: self.raw_receipt_selection
                 .filter(|_| kind == RecordKind::Put && key == crate::pool::canonical_root_receipt_key())
                 .map(|selection| selection.receipt().map_or(0, |birth| birth.sequence)),
@@ -9980,6 +10113,7 @@ impl LocalObjectStore {
                     old_location.payload_checksum,
                     old_location.sequence,
                     *compression_algorithm,
+                    false,
                 )?;
                 compacted_history
                     .entry(*key)
@@ -9995,6 +10129,7 @@ impl LocalObjectStore {
                 checksum64(&sequence_high_water_payload),
                 0,
                 0,
+                false,
             )?;
             compacted_history
                 .entry(high_water_key)
@@ -10003,7 +10138,7 @@ impl LocalObjectStore {
             compacted_index.insert(high_water_key, high_water_location);
             for key in &tombstone_keys {
                 let tombstone_location =
-                    self.append_record_once(RecordKind::Delete, *key, &[], checksum64(&[]), 0, 0)?;
+                    self.append_record_once(RecordKind::Delete, *key, &[], checksum64(&[]), 0, 0, false)?;
                 tombstone_locations.insert(*key, tombstone_location);
             }
             for (key, old_location) in &desired_live_locations {
@@ -11040,6 +11175,7 @@ pub(crate) struct RecordHeader {
     pub(crate) raw_window_epoch: u64,
     // Raw canonical receipts link to the previous independently selected birth.
     pub(crate) raw_receipt_parent: Option<u64>,
+    pub(crate) raw_receipt_prepared: bool,
     pub(crate) kind: RecordKind,
     pub(crate) sequence: u64,
     pub(crate) key: ObjectKey,
@@ -11431,7 +11567,7 @@ pub(crate) fn encode_header(dst: &mut [u8; RECORD_HEADER_LEN], record: RecordHea
         u16::try_from(RECORD_HEADER_LEN).expect("RECORD_HEADER_LEN fits in u16"),
     );
     dst[14] = record.compression_algorithm;
-    dst[15] = u8::from(record.raw_receipt_parent.is_some());
+    dst[15] = u8::from(record.raw_receipt_parent.is_some()) + u8::from(record.raw_receipt_prepared);
     write_u64(&mut dst[16..24], record.sequence);
     write_u64(&mut dst[24..32], record.payload_len);
     write_u64(&mut dst[32..40], record.payload_checksum.get());
@@ -11493,7 +11629,7 @@ pub(crate) fn decode_header(
     }
     let compression_algorithm = src[14];
     let raw_window_epoch = read_u64(&src[88..96]);
-    if src[15] > 1 || (version != RECORD_FORMAT_VERSION && (src[15] != 0 || raw_window_epoch != 0)) {
+    if src[15] > 2 || (version != RECORD_FORMAT_VERSION && (src[15] != 0 || raw_window_epoch != 0)) {
         return Err(StoreError::CorruptHeader {
             segment_id,
             offset,
@@ -11508,7 +11644,8 @@ pub(crate) fn decode_header(
     key.copy_from_slice(&src[56..88]);
     let key = ObjectKey::from_bytes32(key);
     let word = read_u64(&src[48..56]);
-    let raw_receipt_parent = (src[15] == 1).then_some(word);
+    let raw_receipt_parent = (src[15] != 0).then_some(word);
+    let raw_receipt_prepared = src[15] == 2;
     let valid_marker = if let Some(parent) = raw_receipt_parent {
         segment_id == 0 && kind == RecordKind::Put && compression_algorithm == 0
             && key == crate::pool::canonical_root_receipt_key() && parent < sequence
@@ -11534,6 +11671,7 @@ pub(crate) fn decode_header(
         format_version: version,
         raw_window_epoch,
         raw_receipt_parent,
+        raw_receipt_prepared,
         kind,
         sequence,
         key,
@@ -11834,6 +11972,7 @@ fn footer_marker(record: RecordHeader) -> u64 {
         ^ record.payload_len.rotate_left(31)
         ^ record.payload_checksum.get().rotate_left(47)
         ^ record.raw_receipt_parent.map_or(0, |parent| !parent).rotate_left(59)
+        ^ if record.raw_receipt_prepared { 0x8061_3d14_899a_5db2 } else { 0 }
 }
 
 fn commit_marker(
@@ -13222,6 +13361,7 @@ mod block_device_open_tests {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: 0,
             raw_receipt_parent: None,
+            raw_receipt_prepared: false,
             kind,
             sequence: 0,
             key,
@@ -14204,6 +14344,7 @@ mod block_device_open_tests {
         let record = RecordHeader {
             raw_window_epoch: owner.raw_span.unwrap().epoch() - 1,
             raw_receipt_parent: None,
+            raw_receipt_prepared: false,
             format_version: RECORD_FORMAT_VERSION,
             kind: RecordKind::Put,
             sequence: required,
@@ -14716,6 +14857,7 @@ mod block_device_open_tests {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: 0,
             raw_receipt_parent: None,
+            raw_receipt_prepared: false,
             kind: RecordKind::Put,
             sequence: store.next_sequence + 100,
             key: stale_key,
