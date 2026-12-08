@@ -191,6 +191,12 @@ log SHA-256 respectively:
 `3221b1c7ed1781c05372c7046b9d6d2863d745d169f58d034741725ea5a20cad`,
 `539620e7b63652e06691474033e3c392667978dc24ecccbf58fd7b9e14f7902b`.
 
+**Taken — session six, standalone ublk startup custody after owner loss.**
+Cut the installed attach process before it publishes a recoverable disk.
+Allow a same-boot retry without treating a missing record, numeric slot,
+or ACTIVE label as authority. Preserve exact recovery for a serving disk,
+exclude competing Pool owners, and verify previously synced data on Linux.
+
 Standalone named ublk can reopen after export fails with the original
 Linux slot already gone. The installed `adaef719b` returned `EIO` when
 the first Pool export label write failed, then tried to recover the vanished
