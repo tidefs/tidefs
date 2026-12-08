@@ -18,7 +18,8 @@ import time
 
 if sys.argv[1] == 'actor':
     fd = os.open(sys.argv[2], os.O_RDONLY | (os.O_DIRECT if sys.argv[3] == 'direct' else 0))
-    with mmap.mmap(-1, 1 << 20) as buffer:
+    size = 64 << 10 if 'slice' in sys.argv[4:] else 1 << 20
+    with mmap.mmap(-1, size) as buffer:
         print('open', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         try:
@@ -39,10 +40,12 @@ scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
 assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'mirror', 'mirror-serial-control', 'mirror-service-loss',
                     'receipt-read', 'receipt-control', 'receipt-corrupt',
-                    'manifest-read', 'manifest-control', 'singleton-service-loss')
+                    'manifest-read', 'manifest-control', 'singleton-service-loss',
+                    'receipt-overwrite', 'receipt-overwrite-control')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
+overwrite = scenario.startswith('receipt-overwrite')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -327,7 +330,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     position = stalled_receipt_offset(a.member, inode, manifest_test)
                     selected_receipt.write_text(str(position))
                 a.start()
-                first_options = ['eio'] if scenario == 'receipt-corrupt' else []
+                first_options = ['eio'] if scenario == 'receipt-corrupt' else (['slice'] if overwrite else [])
                 first = sp.Popen([sys.executable, __file__, 'actor', a.mount / 'first', 'direct',
                                   *first_options], stdin=sp.PIPE, stdout=sp.PIPE)
                 second = sp.Popen([sys.executable, __file__, 'actor', a.mount / 'second', 'buffered'],
@@ -352,6 +355,18 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     exact, _ = second.communicate(timeout=8)
                     assert second.returncode == 0 and exact == payload[::-1]
                 assert first.poll() is None
+                if overwrite:
+                    # Direct reader has no cache page to hold across the
+                    # write. Do not release the deferred chunk until the
+                    # overlapping ordinary write has acknowledged.
+                    replacement = payload[-(64 << 10):]
+                    source = row / 'replacement'
+                    source.write_bytes(replacement)
+                    writer = sp.Popen(['dd', f'if={source}', f'of={a.mount / "first"}',
+                                       'bs=64K', 'conv=notrunc,fsync', 'status=none'])
+                    writers.append(writer)
+                    assert writer.wait(timeout=8) == 0
+                    assert first.poll() is None
                 if scenario == 'receipt-corrupt':
                     # No production media: the worker is held before this
                     # exact pread on the fixture's temporary regular file.
@@ -366,8 +381,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         os.close(fd)
                 release.write(b'g')
                 exact, _ = first.communicate(timeout=20)
-                assert first.returncode == 0 and exact == (
-                    b'EIO' if scenario == 'receipt-corrupt' else payload)
+                first_expected = payload
+                if overwrite:
+                    first_expected = (payload[:64 << 10] if scenario.endswith('-control') else replacement)
+                if scenario == 'receipt-corrupt':
+                    first_expected = b'EIO'
+                assert first.returncode == 0 and exact == first_expected, (len(exact), len(first_expected))
                 exact, _ = second.communicate(timeout=20)
                 assert second.returncode == 0 and exact == payload[::-1]
                 if scenario == 'receipt-corrupt':
@@ -375,6 +394,10 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 else:
                     a.export()
                 b.export()
+                if overwrite:
+                    a.start('--read-only')
+                    assert (a.mount / 'first').read_bytes() == replacement + payload[64 << 10:]
+                    a.export()
                 print(f'{scenario}: exact same-mount responses passed')
                 raise SystemExit(0)
             arm.touch()
