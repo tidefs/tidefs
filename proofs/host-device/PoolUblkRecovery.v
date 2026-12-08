@@ -314,3 +314,11 @@ Print Assumptions normal_stop_refuses_any_active_sibling.
 Print Assumptions original_completion_does_not_remove_sibling.
 Print Assumptions any_admitted_carrier_prevents_clean_label.
 Print Assumptions any_failed_carrier_prevents_clean_label.
+
+Definition admit_sibling serving closing := serving && negb closing.
+
+Theorem sibling_requires_serving_original serving closing :
+  admit_sibling serving closing = true -> serving = true /\ closing = false.
+Proof. destruct serving, closing; simpl; intuition discriminate. Qed.
+
+Print Assumptions sibling_requires_serving_original.
