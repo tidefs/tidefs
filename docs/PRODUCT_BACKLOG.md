@@ -762,6 +762,10 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
+**Taken — adaptive storage, one redundant label selection:** derive the
+selected copy offsets and assembly entries together for import and label
+administration. Keep the final opened-member checks and raw Store scans.
+
 **Writable mounted export assembles the current roster once.** The label
 export path still selects the current roster, verifies the owning Pool,
 and checks the opened labels before writing. Read-only mounted export
