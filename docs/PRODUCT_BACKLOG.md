@@ -308,12 +308,26 @@ targets, plus a third after clean export and reopen. Extract plus sync was
 candidate versus 84.89 s on the baseline. This did not earn a production change.
 The candidate still scans the complete namespace and rewrites the manifest.
 
-**Taken — session eight, refresh the 32,768-file acceptance profile.** The
-previous owner profile predates mounted reclaim improvements (`8530f6c` and
-`424387e`). Profile a pinned master build that includes them and repeat the
-explicit fsync and immediate owner-cut gate. Use the remaining costs to decide
-where to reduce durable metadata work; the current paging only bounds object
-size, not total work per commit. Keep the full unpack behind the ten-minute gate.
+**Refreshed 32,768-file acceptance profile.** The installed default CLI
+from master `6889fcc`, which includes `8530f6c` and `424387e`, acknowledged
+32,768 file and 1,807 directory fsyncs before immediate owner kill. A fresh
+mount checked all 34,582 paths, 239,782,833 file bytes and eight symlink targets
+on two passes and again after clean export and reopen. Extract took 522.79 s
+with profiling on; explicit syncs took another 38.89 s. This instrumented run
+is not a timing pair or a full-archive result. Keep the ten-minute full-unpack
+gate. Owner CPU sampling captured 138.77 s without lost samples. Inclusive
+costs overlap: Pool batch preparation 17.52%, protected-content calculation
+15.23%, foreground queue drain 10.34%, and filesystem publication preparation
+9.61%. Installed CLI SHA-256
+`be410b5c5d34168d71274af9b6aa0d0afb4498a4ea7c4a62af2181a3a4a56ae9`.
+
+**Taken — session eight, foreground no-op reclaim work.** Ordinary handoff
+excludes filesystem-metadata entries, but the foreground debt trigger counts
+them. Check whether ordinary handoff attempts with no eligible entries are
+forcing whole-root protection walks in the archive workload. Change only the
+upper-layer scheduling if the measured work can be avoided. Preserve durable
+queue writes, strict protection before deletion, pressure response, and the
+separate metadata-retirement consumer.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
