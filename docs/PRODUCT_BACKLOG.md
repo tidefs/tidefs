@@ -264,10 +264,19 @@ immediate owner kill and again after clean export and reopen. The timing
 probe does not change the default product. Reducing checks or wait time
 for the next close would not fix serial extraction: one tar process cannot
 submit its next close while the current close waits. Keep the existing
-failure boundary. Separate the cost of the same barriers on sparse and
-preallocated backing files before choosing a storage-level change; attribute
-the remaining callback time separately rather than assuming this batch
-accounts for the entire gap.
+failure boundary. Attribute the remaining callback time separately rather than assuming this
+batch accounts for the entire gap.
+
+**Backing-file allocation did not explain the gap.** The same unmodified
+`77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
+files. Each member was either sparse or reserved with `fallocate` and
+verified by allocated block count before Pool creation. Application and
+member durability settings did not change. In sparse, preallocated,
+preallocated, sparse order, extract through all fsyncs took 68.37, 66.66,
+68.90, and 67.27 s. The advantage reversed; do not require host
+preallocation as a performance fix. All four runs recovered the complete
+17,314-path oracle after immediate owner kill, including 88,510,127 file
+bytes and five symlink targets on both passes and again after clean reopen.
 
 The raw write batch already includes its final zero scan header. A
 successful coalesced write of that exact header no longer writes it a second
