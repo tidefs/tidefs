@@ -4666,6 +4666,15 @@ source read a separate Pool copy at the committed root. This is not an
 installed reader, a cross-kernel peer cut, or physical RNIC coverage. The
 inline fixture is not a fallback for the canonical volume.
 
+**Taken — session nine:** finish the 32 KiB inline-volume cutover. Move
+the remaining pool-log and delegated ublk tests to real seeded canonical
+volumes, then remove the inline log projection, its root selector, and
+the superseded inline read and peer-source adapters in the same change.
+Keep `cluster voter --control-only`, the canonical clustered guest and
+ublk paths, and ordinary local block attachments. Keep shared verified
+frame, grant, and drain primitives used by current modes. Validate the
+retained failure assertions on the carrier that now owns them.
+
 **Taken — session nine (within #2719):** bind one aligned canonical block's
 RDMA frame references to the exact live read grant and applied Pool root.
 Only the selected block's references go to the sink over holder RPC; cold
