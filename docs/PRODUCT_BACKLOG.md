@@ -1486,6 +1486,13 @@ singleton write path do not qualify it to land. The design separates physical
 placement, read verification and ordered durability; it does not claim their
 implementation or take over adjacent allocator/reclaim work.
 
+**Taken — snajpagent, local provider custody at Pool takeover:** make a
+held exact import-record lock outlive its owner for delegated member I/O.
+Exercise ordinary FUSE owner loss, refusal while provider custody remains,
+and exact reopen after release. This is the import seam only; it does not
+change standalone ublk startup recovery, its carrier record, or raw range
+allocation.
+
 Route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.
 No per-mount executor or local executor fallback for admitted work. The
