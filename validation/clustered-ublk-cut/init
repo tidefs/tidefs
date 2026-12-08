@@ -108,6 +108,7 @@ create|reopen|reopen-minority|source)
             --reader-certificate /cert/r1.der /cert/r2.der
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    if [ "$peer_cache_slots" != unset ]; then set -- "$@" --peer-cache-slots "$peer_cache_slots"; fi
     voter() { exec tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
         --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
         --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
@@ -372,10 +373,22 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             }
             echo "CUT-HOST-RAM $outcome"
         fi
+        if [ "$peer_cache_slots" != unset ]; then
+            outcome=bypassed
+            [ "$peer_cache_slots" = 0 ] || outcome=allowed
+            grep -Fxq "cluster block attach-reader: cache cluster admission $outcome" /holder.log || {
+                cat /holder.log
+                fail 'wrong cluster cache admission'
+            }
+            echo "CUT-CLUSTER-RAM $outcome"
+        fi
         case "$host_ram" in
             fuse-first|fuse-second) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
+        if [ "$peer_cache_slots" != unset ]; then
+            read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0
+        fi
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
             fuse-first) check_host_fuse reserved;;
@@ -456,7 +469,11 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after recovery'
         fi
         [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
-        consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
+        if [ "$peer_cache_slots" != unset ]; then
+            consumer direct-refuse "$read_path" "$count" || { cat /holder.log; fail 'direct minority read did not refuse'; }
+        else
+            consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
+        fi
         cat /holder.log
         ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
         echo "CUT-MINORITY-REFUSED $count"

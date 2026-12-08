@@ -358,12 +358,13 @@ int main(int argc, char **argv) {
     int sweep = !strcmp(argv[1], "read-sweep");
     int direct_one = !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
+    int direct_refuse = !strcmp(argv[1], "direct-refuse");
     int successor_probe = !strcmp(argv[1], "successor-read-probe");
     int minority_write = !strcmp(argv[1], "minority-write");
     int minority_read = !strcmp(argv[1], "minority-reader");
     int reader_leader = !strcmp(argv[1], "reader-leader-cut");
     if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read &&
-        !direct_one && !direct_sweep && !successor_probe && !reader_leader &&
+        !direct_one && !direct_sweep && !direct_refuse && !successor_probe && !reader_leader &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
@@ -373,6 +374,14 @@ int main(int argc, char **argv) {
     if (successor_probe) return successor_read_probe(path, count);
     if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
     if (reader_leader) return count < 2 ? 2 : reader_leader_cut(path, count);
+    if (direct_refuse) {
+        int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+        if (fd < 0) fail("open direct Linux reader", FIRST);
+        refuse_direct_read(fd, FIRST + count - 1);
+        if (close(fd)) fail("close direct Linux reader", FIRST);
+        printf("CUT-COLD-REFUSED\nCUT-REFUSED-BLOCK %lu\n", count);
+        return 0;
+    }
     if (direct_one || direct_sweep) {
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         if (fd < 0) fail("open direct Linux reader", FIRST);
