@@ -307,6 +307,12 @@ Placement and durability publication are still serialized. Larger worker
 batches, overwrites of committed data and other ineligible shapes keep the
 existing path. This is not a throughput or power-loss result.
 
+**Taken — session six, standalone ublk status during a held member barrier.**
+Use the mounted carrier's retryable refusal for a busy live Pool Runtime;
+keep poisoned locks fatal. Check text and JSON, successful retry after the
+same flush, export and exact reopen. Do not change admin mutation or export
+admission.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
