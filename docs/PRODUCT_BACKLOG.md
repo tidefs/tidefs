@@ -4835,12 +4835,25 @@ replacement payload deliberately damaged after stopping the guest. The raw
 framing was left intact. Each cold recovery could make another durable write.
 Receipt-copy divergence and sustained block reuse were not exercised.
 
-**Taken — session six, unequal raw member sizes.** Keep fresh single-copy
-placement on the eligible member with the most usable append credit even
-when members have different sizes. On `b8744374e`, adding 32 MiB to one
-64 MiB member lowered admitted FUSE data from 115 to 82 MiB. Keep strict
-receipts, publication reserve, existing placements and multi-copy policy.
-Verify early refusal, clean export and exact cold reopen on both pairs.
+**Unequal raw member sizes.** `61d7bd262` uses actual eligible append
+credit for fresh single-copy placement, regardless of original member
+size. The shared receipt and publication reserve, retained placements,
+and multi-copy policy are unchanged. The checked
+[`RawPayloadBalance` model](../proofs/local-root/RawPayloadBalance.v)
+shows that charging the more open of two tails leaves at least as much
+minimum credit for the next shared receipt. Fourteen focused store tests
+passed, including strict receipt and payload recovery on unequal members.
+
+The exact default Nix install from `bf1ffb3a0bf15fe9a14fbd8ba559e7c37f55d6e5`
+(CLI SHA-256 `d3792f0934e87b8a8af4f943ad56d5a2893f739f74900cc5124b0efedc753e45`)
+accepted and synced 143 MiB on a 64+96 MiB raw member pair with Linux
+`7.0.0-44-generic` ordinary FUSE, up from 82 MiB on `b8744374e`.
+The 64+64 MiB control stayed at 115 MiB. Both landed runs refused the
+next write with `ENOSPC`, removed the refused file and synced its parent,
+passed live integrity, exported cleanly and reopened byte-exact in a
+fresh guest. The mixed FUSE/ublk checkpoint cut also passed. Unequal-pair
+log SHA-256: `9019ff93a9ca969c2260a6eff8394372ae098e221e43197679b43dfb76ed65af`.
+This does not qualify whole-transaction admission or physical space reuse.
 
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
 append limit. Reserve the per-member space needed to finish filesystem
