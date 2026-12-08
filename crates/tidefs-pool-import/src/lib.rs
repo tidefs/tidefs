@@ -138,6 +138,11 @@ pub enum ImportError {
         /// Pool UUID.
         pool_uuid: [u8; 16],
     },
+    /// The exact import record is still held by a member I/O provider.
+    MemberIoInFlight {
+        /// Pool UUID.
+        pool_uuid: [u8; 16],
+    },
     /// A dead local owner left a carrier that has not released Pool custody.
     CarrierRecoveryRequired {
         /// Pool UUID.
@@ -224,6 +229,10 @@ impl std::fmt::Display for ImportError {
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
             }
+            Self::MemberIoInFlight { pool_uuid } => write!(
+                f,
+                "pool {pool_uuid:02x?} still has delegated member I/O in flight; retry after it drains"
+            ),
             Self::CarrierRecoveryRequired { pool_uuid } => write!(
                 f,
                 "pool {pool_uuid:02x?} retains same-boot carrier custody; recover the named block attachment before importing or modifying the Pool"
@@ -727,7 +736,7 @@ fn lock_import_record(
 ) -> Result<(), ImportError> {
     match flock(record, operation) {
         Ok(()) => Ok(()),
-        Err(rustix::io::Errno::WOULDBLOCK) => Err(ImportError::AlreadyImported { pool_uuid }),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(ImportError::MemberIoInFlight { pool_uuid }),
         Err(error) => Err(import_lock_error(path, "lock exact import record", error)),
     }
 }
@@ -5074,7 +5083,7 @@ mod tests {
         let record = lock_dir.join(hex_uuid(&id));
         let provider = owner.retain_member_io().unwrap();
         let bytes = fs::read(&member).unwrap();
-        assert!(matches!(owner.export(), Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == id));
+        assert!(matches!(owner.export(), Err(ImportError::MemberIoInFlight { pool_uuid }) if pool_uuid == id));
         assert!(record.exists());
         assert_eq!(fs::read(&member).unwrap(), bytes);
         assert!(matches!(flock(&File::open(&record).unwrap(), FlockOperation::NonBlockingLockExclusive),

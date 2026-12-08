@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-provider-custody-') as scratch:
                                  env=env, stdout=out, stderr=sp.STDOUT)
             if refused:
                 assert owner.wait(timeout=12) != 0 and not os.path.ismount(mountpoint), log.read_text()
-                assert 'is already imported' in log.read_text(), log.read_text()
+                assert 'still has delegated member I/O in flight' in log.read_text(), log.read_text()
             else:
                 until = time.monotonic() + 15
                 while time.monotonic() < until and owner.poll() is None:
