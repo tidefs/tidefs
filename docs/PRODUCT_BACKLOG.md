@@ -558,6 +558,13 @@ speedup. The limit covers admitted activity, not idle threads, total process
 threads, or multiple owners on a host. Node-wide cluster accounting remains
 open.
 
+**Taken — singleton mounted reclaim baseline (snajpagent):** compare
+foreground durable writes during steady recycling on a file-backed local
+FUSE Pool and matched OpenZFS. This is the prerequisite for a physical
+trim worker. The existing logical discard and compatibility helpers do
+not establish physical release. This comparison does not change checkpoint
+layout or publication, other owners' measurements, or any device ioctl.
+
 `perf.parity-workers` and `pool mount --node-parity-workers` bound the
 local parity lane. On the mounted 3+2 fixture, the lane grew from two to
 three workers, retired them after a live limit reduction, stayed inline
