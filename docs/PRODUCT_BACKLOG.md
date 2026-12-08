@@ -4653,6 +4653,14 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
+**Taken — session six, clean labels after mixed-carrier shutdown.** The
+FUSE owner joins its attached ublk carriers before closing the filesystem.
+Separate honest error reporting from the label decision: if a required
+carrier drain fails, don't label the Pool cleanly exported. Keep the
+successful close and existing busy-refusal behavior. Inject a real member
+barrier failure during an attached volume's final flush, inspect the label,
+and verify the acknowledged bytes after fresh recovery.
+
 The [Pool writeback and reuse design](design/pool-writeback-and-reuse.md) orders changes to the common path. A narrower writeback win cannot qualify stable physical space or shared admission.
 
 Ordinary named `tidefsctl block attach` (Linux ublk) still needs OpenZFS
