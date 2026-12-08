@@ -87,3 +87,20 @@ Section Publication.
     ~ publication_hit old next old_birth None.
   Proof. intros [_ H]. discriminate H. Qed.
 End Publication.
+
+(* The application validates the exact plaintext frame's fields against the
+   new reference. The Pool's batch seal verifies the same encoded bytes and
+   assigns the receipt generation before reporting its current birth. *)
+Section SealedPublication.
+  Context {Reference Birth Bytes : Type}.
+  Variable plain_frame_for : Bytes -> Reference -> Prop.
+  Variable sealed_exactly : Bytes -> Birth -> Prop.
+
+  Definition sealed_direct_check (reference : Reference) (birth : Birth) :=
+    exists bytes, plain_frame_for bytes reference /\ sealed_exactly bytes birth.
+
+  Theorem sealed_direct_check_has_same_current_bytes r observed birth :
+    sealed_direct_check r observed -> publication_hit r r observed (Some birth) ->
+    exists bytes, plain_frame_for bytes r /\ sealed_exactly bytes birth.
+  Proof. intros checked H. exact (publication_hit_reuses_full_direct_check sealed_direct_check r r observed birth checked H). Qed.
+End SealedPublication.

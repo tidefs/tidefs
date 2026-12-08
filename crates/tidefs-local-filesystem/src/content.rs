@@ -4266,6 +4266,71 @@ mod tests {
     }
 
     #[test]
+    fn sealed_raw_patch_proves_only_the_current_plain_chunk() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut pool = Pool::create(
+            PoolConfig {
+                name: "sealed-chunk".into(),
+                root_path: root.path().join("pool"),
+                devices: vec![DeviceConfig {
+                    media_class: Default::default(),
+                    path: member.clone(),
+                    backing: DeviceBacking::RegularFileDev,
+                    class: DeviceClass::Data,
+                    kind: DeviceKind::Block { path: member },
+                    encryption: None,
+                    compression: None,
+                }],
+            }, PoolProperties::default(), &StoreOptions::default(),
+        ).unwrap();
+        let payload = b"exact new chunk";
+        let record = test_record(5, 7, payload.len() as u64);
+        let plain = encode_content_chunk(&record, 0, payload, &ContentCompressionPolicy::off()).unwrap();
+        let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
+        let publish = |pool: &mut Pool, record: &InodeRecord, bytes: Vec<u8>, advertised_len| {
+            let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
+            let checksum = checksum64(&bytes);
+            publish_sparse_patch_batch(
+                &mut DedupIndex::new(), &mut pool.pool_store_mut(), record, BTreeMap::new(),
+                vec![(key, bytes)], vec![(0, advertised_len, checksum)],
+                #[cfg(feature = "quorum-write")]
+                None,
+            ).unwrap()
+        };
+        let mut result = publish(&mut pool, &record, plain.clone(), payload.len() as u32);
+        assert_eq!(result.checked_batch_chunks.len(), 1);
+        let reference = result.checked_batch_chunks[0].1.clone();
+        let mut evidence = PublicationChunkEvidence::default();
+        let reader = MountedContentReadAuthority::new(&pool);
+        evidence.record_checked_batch(&mut result);
+        assert_eq!(evidence.sealed.len(), 1);
+        evidence.verify(&reader, record.inode_id, &reference, false).unwrap();
+        assert!(evidence.sealed.is_empty());
+        assert_eq!(evidence.verified.len(), 1);
+
+        let mut wrong_len = reference.clone();
+        wrong_len.len += 1;
+        let mut checked_again = publish(&mut pool, &record, plain.clone(), payload.len() as u32);
+        evidence.record_checked_batch(&mut checked_again);
+        assert!(evidence.verify(&MountedContentReadAuthority::new(&pool), record.inode_id, &wrong_len, false).is_err());
+
+        let mut checked_again = publish(&mut pool, &record, plain.clone(), payload.len() as u32);
+        let next = pool.put_with_receipt(DeviceIoClass::Data, key, &plain).unwrap().1;
+        evidence.record_checked_batch(&mut checked_again);
+        assert!(matches!(evidence.verify(&MountedContentReadAuthority::new(&pool), record.inode_id, &reference, false),
+            Err(FileSystemError::ReceiptAuthorityStale { observed_generation, .. }) if observed_generation == next.generation));
+
+        let next_record = test_record(5, 8, payload.len() as u64);
+        let encoded_for_other_version = publish(&mut pool, &next_record, plain, payload.len() as u32);
+        assert!(encoded_for_other_version.checked_batch_chunks.is_empty());
+        let redirected_record = test_record(5, 9, payload.len() as u64);
+        let redirect = crate::encoding::encode_dedup_redirect(ObjectKey::from_name(b"canonical"));
+        assert!(publish(&mut pool, &redirected_record, redirect, payload.len() as u32).checked_batch_chunks.is_empty());
+    }
+
+    #[test]
     fn pool_backed_mutation_read_rejects_superseded_chunk_receipt() {
         let mut pool = temp_pool("mutation-stale-receipt");
         let payload = b"receipt-bound mutation source";
