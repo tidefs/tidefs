@@ -181,6 +181,47 @@ committed cap. Neither limit changes affinity, shard geometry, placement,
 or receipt publication. The node option limits this owner, not the sum
 across several Pools, and is not a cluster-wide reservation.
 
+## Shared node worker budget
+
+`--active-worker-limit` limits one mounted owner. A node limit must use
+one host-local policy and one slot set across participating owners. Do not
+key that set by Pool UUID, lease epoch, or cluster node credential: those
+identify storage authority, not a separate CPU budget. An owner that moves
+to another host uses that host's policy. Proxy FUSE clients do not run the
+owner's worker lanes.
+
+For the first implementation, use fixed numbered slots backed by exclusive
+nonblocking locks on stable host-local files. No worker service, CPU affinity,
+or peer protocol is needed. The administrator owns the canonical directory
+and policy; individual mounts cannot choose another limit. Start with a
+fixed limit for the lifetime of the participating owners. Do not replace
+slot files, change the mount namespace that resolves them, or reload the
+policy under live owners. To change it, drain and stop the participating
+owners before replacing the policy. Only owners using the same slot set
+are covered; mixed binaries and isolated runtime directories are not.
+
+Keep the existing per-Pool reservation. Each eligible batch must also acquire
+its whole node reservation before dispatch. If any slot is unavailable, drop
+all partial reservations and run the existing inline path. Keep reservations
+until the worker results join, not until the caller starts publication. Slot
+locks must not survive owner exit or be inherited by a helper. An unavailable
+configured budget must not fall through to unbounded workers. None of these
+checks grants a Pool lease, replaces import exclusion, or authorizes a
+publish or recovery transition.
+
+Extend the [two-owner Linux fixture](../../validation/local-read-progress/README.md#two-owners-on-one-node):
+with one shared two-slot limit, hold the first owner's read on a named
+worker and verify the second owner reads exact bytes inline before the
+first is released. Check that the second owner can use extra workers after
+an ordinary join and after a separate run that kills the first owner while
+it holds the slots. Also test zero slots, a malformed policy, and a missing
+slot file without granting extra workers. Measure admission overhead and
+foreground throughput and p95 on the mounted path; a low-level lock test
+cannot qualify a worker default. Repeat at the clustered CLI owner boundary
+once that carrier can mount and its storage fencing is independently
+verified. Do not count idle workers, inline callbacks, or queued bytes as
+part of this active-worker limit.
+
 ## How to measure and qualify it
 
 - Use a disposable Pool and the exact installed build, kernel, members and

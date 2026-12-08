@@ -615,19 +615,22 @@ held. After killing the held owner, both Pools reopened with their exact
 committed bytes. This tests local FUSE, not a clustered mount or a
 node-wide limit.
 
-A shared node limit needs one host policy across participating owners,
-not separate `--node-*-workers` values supplied to each mount. Reserve
-node slots before dispatch and release them only after work joins or the
-owner exits. Refusal must keep the nonblocking inline path and must not
-change Pool leases, import exclusion, or publication order. Verify this
-through two configured owners competing for the same slots and test the
-clustered carrier separately.
+The [shared node budget design](design/local-fuse-concurrency.md#shared-node-worker-budget)
+keeps one host policy across participating owners. First test contention,
+inline fallback and slot recovery through the two-owner local FUSE
+fixture. Qualify the clustered CLI owner separately.
 
-**Taken — clustered FUSE owner startup witness (snajpagent):** exercise
-`pool mount --cluster` through the CLI against an authenticated lease
-service and a disposable member. This is a prerequisite for measuring
-worker admission across clustered owner processes; it does not change
-leases, storage fencing, or worker policy.
+The cluster-enabled CLI built on Linux `6.8.0-147-generic`, and
+`authenticated_remote_mount_reopens_committed_pool_on_successor_owner`
+passed. That test opens its owner directly. On the same guest, real
+`pool mount --cluster` received a lease for a freshly created clustered
+member, refused the member during import, and released the lease without
+mounting. The CLI preflight still uses a lower scanner that reads only the
+short label and groups candidates under standalone validation before
+attaching the lease. Do not remove that refusal to qualify a worker cap:
+[lease expiry does not fence already-issued writes](design/locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
+Fix clustered import and qualify storage fencing separately before claiming
+clustered owner coverage.
 
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
