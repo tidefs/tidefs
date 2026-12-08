@@ -22,6 +22,7 @@ mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod block_witness;
+mod filesystem_rename;
 mod read;
 mod write_receipt;
 mod writer_read;
@@ -127,7 +128,7 @@ impl Client {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        if !domain.has_volume()
+        if !(domain.has_volume() || domain.filesystem)
             || !domain.valid_mode()
             || peers.iter().enumerate().any(|(i, p)| {
                 p.leaf.is_empty()
@@ -139,6 +140,11 @@ impl Client {
         {
             return Err(denied());
         }
+        let data_alpn = if domain.filesystem {
+            filesystem_rename::ALPN
+        } else {
+            ALPN
+        };
         Ok(Self {
             domain,
             peers,
@@ -166,7 +172,7 @@ impl Client {
             )?,
             pair_tls: tls::client(pairing::ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             read_tls: tls::client(READ_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
-            tls: tls::client(ALPN, roots, chain, key)?,
+            tls: tls::client(data_alpn, roots, chain, key)?,
             round: AtomicU64::new(1),
             calls: Semaphore::new(12),
             recall_calls: Semaphore::new(2),
@@ -347,30 +353,30 @@ impl Server {
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         index(id)?;
-        if !domain.has_volume() || !domain.valid_mode() {
+        if !(domain.has_volume() || domain.filesystem) || !domain.valid_mode() {
             return Err(denied());
         }
+        let protocols: &[&[u8]] = if domain.filesystem {
+            &[filesystem_rename::ALPN, ACQUIRE_ALPN]
+        } else {
+            &[
+                ALPN,
+                READ_ALPN,
+                pairing::ALPN,
+                ACQUIRE_ALPN,
+                WRITER_READ_ALPN,
+                WRITE_RECEIPT_ALPN,
+                CLOSE_ALPN,
+                tidefs_delegation_rpc::ALPN,
+            ]
+        };
         Ok(Self {
             domain,
             id,
             inc,
             enrollment: vec![],
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
-            tls: tls::server(
-                &[
-                    ALPN,
-                    READ_ALPN,
-                    pairing::ALPN,
-                    ACQUIRE_ALPN,
-                    WRITER_READ_ALPN,
-                    WRITE_RECEIPT_ALPN,
-                    CLOSE_ALPN,
-                    tidefs_delegation_rpc::ALPN,
-                ],
-                roots,
-                chain,
-                key,
-            )?,
+            tls: tls::server(protocols, roots, chain, key)?,
         })
     }
     async fn receive(&self, tcp: TcpStream, tls: &TlsAcceptor, v: &Voter) -> io::Result<()> {
@@ -383,6 +389,13 @@ impl Server {
             .and_then(|c| c.first())
             .ok_or_else(denied)?
             .clone();
+        if self.domain.filesystem {
+            return match protocol {
+                filesystem_rename::ALPN => self.rename(&mut s, &leaf, v).await,
+                ACQUIRE_ALPN => self.acquire(&mut s, &leaf, v).await,
+                _ => Err(denied()),
+            };
+        }
         if protocol == pairing::ALPN {
             let local = self
                 .enrollment

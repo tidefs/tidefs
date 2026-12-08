@@ -495,7 +495,9 @@ impl PoolView<'_> {
         logical_root(self.reader, id, &names, &inodes)
     }
 
-    pub(super) fn verify_rename_result(&self, id: DatasetId, from: &[u8], to: &[u8], mode: RenameMode, after: [u8; 32]) -> Result<(), Error> {
+    pub(super) fn rename_root(
+        &self, id: DatasetId, from: &[u8], to: &[u8], mode: RenameMode,
+    ) -> Result<Option<[u8; 32]>, Error> {
         valid_name(from)?;
         valid_name(to)?;
         let s = fs(&self.catalog, id)?;
@@ -503,11 +505,10 @@ impl PoolView<'_> {
         let mut names = s.names.clone();
         let mut inodes = s.inodes.clone();
         let RenameEffect::Publish(displaced) = stage_rename(&mut names, from, to, source, mode)? else {
-            return Err(Error::FilesystemBindingMismatch);
+            return Ok(None);
         };
         prune_last_link(&names, &mut inodes, displaced);
-        if logical_root(self.reader, id, &names, &inodes)? != after { return Err(Error::FilesystemBindingMismatch); }
-        Ok(())
+        logical_root(self.reader, id, &names, &inodes).map(Some)
     }
 
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {

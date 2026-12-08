@@ -213,7 +213,7 @@ pub struct Args {
     #[arg(long, value_names = ["SLOT1", "SLOT2", "SLOT3"], num_args = 3, required = true)]
     peer_certificate: Vec<PathBuf>,
     /// Address for the authenticated holder service, distinct from the voter roster.
-    #[arg(long, requires_all = ["volume", "holder_service_certificate", "holder_service_key", "holder_service_incarnation", "writer_id", "writer_certificate", "writer_incarnation"])]
+    #[arg(long, conflicts_with = "control_only", requires_all = ["holder_service_certificate", "holder_service_key", "holder_service_incarnation", "writer_id", "writer_certificate", "writer_incarnation"])]
     holder_service_address: Option<SocketAddr>,
     /// Dedicated holder service leaf (DER), not a consensus peer certificate.
     #[arg(long, requires = "holder_service_address")]
@@ -383,12 +383,29 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         .enable_all()
         .build()?;
     rt.block_on(async {
+        if domain.filesystem {
+            // Enrolled journals already exist. Do not bind a filesystem
+            // peer or holder socket before exact-pair recovery succeeds.
+            let v = Voter::open_filesystem(
+                &args.state_dir,
+                domain,
+                args.slot,
+                net.clone(),
+                args.filesystem_member.as_ref().unwrap(),
+                args.filesystem_member_id.unwrap(),
+                args.bootstrap_filesystem,
+            )
+            .await?;
+            let listener = TcpListener::bind(addr).await?;
+            let holders = bind_holders(holders).await?;
+            if args.bootstrap_filesystem {
+                v.bootstrap().await?;
+            }
+            return serve_voter(&args, net, listener, holders, v, None).await;
+        }
         // Catch a conflicting listener before touching the durable journal.
         let listener = TcpListener::bind(addr).await?;
-        let holders = match holders {
-            Some((addr, server)) => Some((TcpListener::bind(addr).await?, server)),
-            None => None,
-        };
+        let holders = bind_holders(holders).await?;
         if let Some(volume) = args.volume.as_deref() {
             let owner = import(&args.devices, false)?;
             let result = async {
@@ -412,6 +429,15 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         }
         serve(&args, domain, net, listener, holders, None).await
     })
+}
+
+async fn bind_holders(
+    holders: Option<(SocketAddr, Server)>,
+) -> io::Result<Option<(TcpListener, Server)>> {
+    match holders {
+        Some((addr, server)) => Ok(Some((TcpListener::bind(addr).await?, server))),
+        None => Ok(None),
+    }
 }
 
 fn holder_server(
@@ -561,27 +587,12 @@ async fn serve(
     holders: Option<(TcpListener, Server)>,
     volume: Option<(tidefs_pool_runtime::PoolRuntime, String)>,
 ) -> io::Result<()> {
-    let addr = listener.local_addr()?;
     let source = args
         .frame_source_config
         .as_deref()
         .map(|p| frame_source::Prepared::bind(p, &domain))
         .transpose()?;
-    let signals = if source.is_some() {
-        use tokio::signal::unix::{signal, SignalKind};
-        Some((
-            signal(SignalKind::interrupt())?,
-            signal(SignalKind::terminate())?,
-        ))
-    } else {
-        None
-    };
-    let v = if let (Some(path), Some(identity)) = (&args.filesystem_member, args.filesystem_member_id) {
-        Voter::open_filesystem(
-            &args.state_dir, domain, args.slot, net.clone(), path, identity,
-            args.bootstrap_filesystem,
-        ).await?
-    } else if let Some((pool, path)) = volume {
+    let v = if let Some((pool, path)) = volume {
         Voter::open_canonical(
             &args.state_dir,
             domain,
@@ -597,9 +608,30 @@ async fn serve(
     } else {
         Voter::reopen(&args.state_dir, domain, args.slot, net.clone()).await?
     };
-    if args.bootstrap_filesystem || (args.create && args.slot == 1) {
+    if args.create && args.slot == 1 {
         v.bootstrap().await?;
     }
+    serve_voter(args, net, listener, holders, v, source).await
+}
+
+async fn serve_voter(
+    args: &Args,
+    net: VoterNet,
+    listener: TcpListener,
+    holders: Option<(TcpListener, Server)>,
+    v: Voter,
+    source: Option<frame_source::Prepared>,
+) -> io::Result<()> {
+    let addr = listener.local_addr()?;
+    let signals = if source.is_some() {
+        use tokio::signal::unix::{signal, SignalKind};
+        Some((
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::terminate())?,
+        ))
+    } else {
+        None
+    };
     eprintln!("cluster voter {}: listening on {addr}", args.slot);
     let source = source.map(|prepared| prepared.spawn(v.clone()));
     let services = async {

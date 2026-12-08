@@ -255,7 +255,7 @@ impl Voter {
     /// Only a committed and applied entry yields a decision. A transport/IO
     /// error or timeout is an unknown outcome, never an authorization.
     pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {
-        if self.domain.filesystem || !cmd.belongs_to(self.domain.pool, self.domain.dataset) {
+        if !cmd.belongs_to(self.domain.pool, self.domain.dataset) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let r = self
@@ -288,6 +288,32 @@ impl Voter {
             digest: *blake3::hash(&request.payload).as_bytes(),
             outcome,
         })
+    }
+    pub(crate) async fn rename(
+        &self,
+        request: filesystem_apply::RenameRequest<'_>,
+    ) -> io::Result<tidefs_delegation_rpc::authority::WriteOutcome> {
+        use filesystem_apply::RenameAdmission;
+        // Applies to historical receipts too. A former leader must not
+        // choose an outcome from its stale projection.
+        self.data_barrier().await?;
+        let payload = match self.applied.admit_rename(request)? {
+            RenameAdmission::Prior(outcome) => return Ok(outcome),
+            RenameAdmission::Propose(payload) => payload,
+        };
+        let reply = self
+            .core
+            .client_write(Record {
+                domain: self.domain.clone(),
+                payload,
+            })
+            .await
+            .map_err(io::Error::other)?;
+        if let Decision::Write(outcome) = reply.data {
+            Ok(outcome)
+        } else {
+            Err(io::Error::other("missing rename outcome"))
+        }
     }
     pub(crate) fn write_receipt(
         &self,

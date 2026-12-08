@@ -17,7 +17,7 @@ const REPLY: u16 = 0x0306;
 const REQUEST: usize = 41;
 const DOMAIN_REQUEST: usize = REQUEST + 32;
 fn request_len(domain: &Domain) -> usize {
-    if domain.canonical_volume() {
+    if domain.canonical_volume() || domain.filesystem {
         DOMAIN_REQUEST
     } else {
         REQUEST
@@ -313,7 +313,7 @@ impl Client {
                 b.extend(num.to_le_bytes());
             }
             b.push(opcode);
-            if self.domain.canonical_volume() {
+            if request_len(&self.domain) == DOMAIN_REQUEST {
                 b.extend(self.domain.wire_root());
             }
             let head = header(

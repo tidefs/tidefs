@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess as sp
 import time
 
@@ -58,7 +59,7 @@ def main():
     root = seeded[1][0]
     require(all(seed == root for seed, _ in seeded.values()), 'not an identical seed')
 
-    def command(slot, *, which=None, bootstrap=False, control=False):
+    def command(slot, *, which=None, bootstrap=False, control=False, holders=False):
         which = slot if which is None else which
         member, _ = lab.member(slot)
         cmd = ['cluster', 'voter', '--pool-id', POOL, '--dataset-id', FS,
@@ -70,6 +71,13 @@ def main():
         if control:
             return [*cmd, '--control-only']
         cmd.extend(['--filesystem-member', member, '--filesystem-member-id', f'{slot:02x}' * 16])
+        if holders:
+            cmd.extend(['--holder-service-address', f'127.0.0.1:{17660 + slot}',
+                        '--holder-service-incarnation', '1',
+                        '--holder-service-certificate', certificate(f's{slot}.der'),
+                        '--holder-service-key', certificate(f's{slot}.key'),
+                        '--writer-id', 'aa' * 16, '--writer-incarnation', '1',
+                        '--writer-certificate', certificate('w1.der')])
         return [*cmd, '--bootstrap-filesystem'] if bootstrap else cmd
 
     def refusal(slot, text, **kwargs):
@@ -82,7 +90,10 @@ def main():
     def boundary(i):
         return json.loads((journal(i) / 'image').read_bytes()[40:])
 
-    refusal(1, 'No such file', which=5)
+    with socket.socket() as blocked:
+        blocked.bind(('127.0.0.1', 17661))
+        blocked.listen()
+        refusal(1, 'No such file', which=5, holders=True)
     refusal(1, 'FilesystemBindingMismatch', which=4)
     refusal(1, 'invalid pool log or voter identity', control=True)
     refusal(2, 'pristine enrolled slot 1', bootstrap=True)
@@ -94,7 +105,7 @@ def main():
     def start(attempt, slot, **kwargs):
         log = args.work / f'{attempt}-{slot}.log'
         with log.open('wb') as out:
-            proc = sp.Popen([args.cli, *command(slot, **kwargs)], stdout=out, stderr=out)
+            proc = sp.Popen([args.cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out)
         running[slot] = (proc, log)
 
     def reported(slot, text):
@@ -112,7 +123,7 @@ def main():
         running.clear()
 
     def ready(earlier, slots=SLOTS):
-        return all(reported(i, 'listening on') for i in slots) and any(
+        return all(reported(i, 'holder service on') for i in slots) and any(
             reported(i, 'confirmed a fresh majority') for i in slots) and all(
             (record := boundary(i))['committed'] is not None
             and record['committed']['leader_id'] > earlier for i in slots)

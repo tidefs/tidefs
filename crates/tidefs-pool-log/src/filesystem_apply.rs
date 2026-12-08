@@ -73,9 +73,68 @@ impl<'a> Rename<'a> {
     }
 }
 
+pub(crate) struct RenameRequest<'a> {
+    pub scope: Scope,
+    pub leaf: &'a [u8],
+    pub grant: Nz,
+    pub operation: Nz,
+    pub before: [u8; 32],
+    pub from: &'a [u8],
+    pub to: &'a [u8],
+}
+
+impl RenameRequest<'_> {
+    fn key(&self) -> Key {
+        Key {
+            holder: self.scope.holder,
+            incarnation: self.scope.incarnation,
+            grant: self.grant,
+            operation: self.operation,
+            leaf: *blake3::hash(self.leaf).as_bytes(),
+        }
+    }
+
+    fn record(&self, after: [u8; 32]) -> Vec<u8> {
+        let mut b = MAGIC.to_vec();
+        b.extend(self.scope.pool);
+        b.extend(self.scope.dataset);
+        b.extend(self.scope.holder);
+        for n in [self.scope.incarnation, self.grant, self.operation] {
+            b.extend(n.get().to_le_bytes());
+        }
+        b.extend(self.key().leaf);
+        b.extend(self.before);
+        b.extend(after);
+        b.extend((self.from.len() as u16).to_le_bytes());
+        b.extend((self.to.len() as u16).to_le_bytes());
+        b.extend(self.from);
+        b.extend(self.to);
+        b
+    }
+}
+
+fn request_digest(domain: &Domain, record: &[u8]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("TideFS filesystem rename request");
+    h.update(&domain.root);
+    h.update(&record[..144]);
+    h.update(&record[176..]);
+    *h.finalize().as_bytes()
+}
+
+struct ResultRow {
+    record: [u8; 32],
+    request: [u8; 32],
+    outcome: WriteOutcome,
+}
+
+pub(crate) enum RenameAdmission {
+    Prior(WriteOutcome),
+    Propose(Vec<u8>),
+}
+
 pub(super) struct Projection {
     pub cursor: FilesystemApplyCursor,
-    results: BTreeMap<Key, ([u8; 32], WriteOutcome)>,
+    results: BTreeMap<Key, ResultRow>,
 }
 
 impl Projection {
@@ -84,6 +143,53 @@ impl Projection {
             cursor: FilesystemApplyCursor::from_seed(seed),
             results: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn admit(
+        &self,
+        domain: &Domain,
+        authority: &Reservations,
+        member: &FilesystemVoterMember,
+        req: RenameRequest<'_>,
+    ) -> io::Result<RenameAdmission> {
+        use io::ErrorKind::{
+            AlreadyExists, InvalidInput, NotFound, PermissionDenied, Unsupported, WouldBlock,
+        };
+        if !domain.filesystem
+            || (req.scope.pool, req.scope.dataset) != (domain.pool, domain.dataset)
+            || valid_name(req.from).is_err()
+            || valid_name(req.to).is_err()
+            || req.before == [0; 32]
+        {
+            return Err(InvalidInput.into());
+        }
+        if let Some(saved) = self.results.get(&req.key()) {
+            if saved.request != request_digest(domain, &req.record([0; 32])) {
+                return Err(AlreadyExists.into());
+            }
+            return Ok(RenameAdmission::Prior(saved.outcome));
+        }
+        if !authority
+            .open_leaf(req.scope, req.grant, Access::Write)
+            .is_some_and(|cert| cert.as_ref() == req.leaf)
+        {
+            return Err(PermissionDenied.into());
+        }
+        if req.before != self.cursor.root() || member.cursor() != self.cursor {
+            return Err(WouldBlock.into());
+        }
+        let after = member
+            .plan_committed_rename(req.from, req.to, RenameMode::Replace)
+            .map_err(|e| match e {
+                tidefs_local_member::Error::NameNotFound => NotFound.into(),
+                other => io::Error::other(other),
+            })?
+            .ok_or(Unsupported)?;
+        let record = req.record(after);
+        if Rename::decode(domain, &record).is_none() {
+            return Err(InvalidInput.into());
+        }
+        Ok(RenameAdmission::Propose(record))
     }
 
     pub(super) fn apply(
@@ -105,9 +211,9 @@ impl Projection {
             count: 0,
             status: WriteStatus::Closed,
         };
-        if let Some((old, receipt)) = self.results.get(&r.key) {
-            if old == &digest {
-                return Ok(Decision::Write(*receipt));
+        if let Some(old) = self.results.get(&r.key) {
+            if old.record == digest {
+                return Ok(Decision::Write(old.outcome));
             }
             outcome.status = WriteStatus::Conflict;
             return Ok(Decision::Write(outcome));
@@ -149,7 +255,14 @@ impl Projection {
                 outcome.status = WriteStatus::Written;
             }
         }
-        self.results.insert(r.key, (digest, outcome));
+        self.results.insert(
+            r.key,
+            ResultRow {
+                record: digest,
+                request: request_digest(domain, raw),
+                outcome,
+            },
+        );
         Ok(Decision::Write(outcome))
     }
 }

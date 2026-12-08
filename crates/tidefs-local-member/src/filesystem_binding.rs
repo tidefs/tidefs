@@ -387,7 +387,9 @@ impl FilesystemVoterMember {
         let next = self.selected.advance(stamp)?;
         let reader = self.reader()?;
         let view = self.selected.checked_view(reader)?;
-        view.verify_rename_result(self.selected.binding.dataset, from, to, mode, stamp.after)?;
+        if view.rename_root(self.selected.binding.dataset, from, to, mode)? != Some(stamp.after) {
+            return Err(Error::FilesystemBindingMismatch);
+        }
         let mut owner = self.take_owner()?;
         let result = (|| {
             let stamp = owner.publish_committed_rename(self.selected, stamp, from, to, mode)?;
@@ -424,6 +426,21 @@ impl FilesystemVoterMember {
             }
         };
         Ok(reader)
+    }
+
+    /// Compute the logical successor without staging or publishing any frame.
+    pub fn plan_committed_rename(
+        &self,
+        from: &[u8],
+        to: &[u8],
+        mode: RenameMode,
+    ) -> Result<Option<[u8; 32]>, Error> {
+        self.selected.checked_view(self.reader()?)?.rename_root(
+            self.selected.binding.dataset,
+            from,
+            to,
+            mode,
+        )
     }
 
     pub fn read(&self, name: &[u8]) -> Result<Vec<u8>, Error> {

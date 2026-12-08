@@ -181,6 +181,18 @@ impl Machine {
     pub(super) fn filesystem_cursor(&self) -> tidefs_local_member::FilesystemApplyCursor {
         self.0.lock().unwrap().filesystem.as_ref().unwrap().cursor
     }
+    pub(super) fn admit_rename(
+        &self,
+        request: filesystem_apply::RenameRequest<'_>,
+    ) -> std::io::Result<filesystem_apply::RenameAdmission> {
+        let s = self.0.lock().unwrap();
+        let (fs, member) = s
+            .filesystem
+            .as_ref()
+            .zip(s.filesystem_member.as_ref())
+            .ok_or(std::io::ErrorKind::Unsupported)?;
+        fs.admit(&s.domain, &s.table, member, request)
+    }
     pub(super) fn witness(
         &self,
         q: tidefs_delegation_rpc::InlineRange,

@@ -1302,3 +1302,6 @@ mod worker_io;
 
 #[path = "socket_quorum/canonical.rs"]
 mod canonical;
+
+#[path = "socket_quorum/filesystem.rs"]
+mod filesystem;

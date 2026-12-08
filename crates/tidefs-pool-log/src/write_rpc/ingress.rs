@@ -48,7 +48,7 @@ impl Server {
         v: Voter,
         limits: SplitLimits,
     ) -> io::Result<()> {
-        if !v.matches(self.id, &self.domain) || data.local_addr()? == recall.local_addr()? {
+        if self.domain.filesystem || !v.matches(self.id, &self.domain) || data.local_addr()? == recall.local_addr()? {
             return Err(denied());
         }
         let accept = |alpn: &[&[u8]]| {
