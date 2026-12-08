@@ -5,6 +5,29 @@ add a storage mode or say that TideFS can sustain load today. The
 [product contract](../../README.md#product-contract) and the
 [product backlog](../PRODUCT_BACKLOG.md) define the outcomes and their order.
 
+## Ordinary volume checkpoint prepare
+
+A healthy direct singleton can append new immutable Data objects, their
+ordinary receipts, the canonical Pool root, and its still-unselected
+receipt as one positioned prefix. Pool places the dependency bytes under
+ordinary Data credit and reserves space for the root separately. The bound
+uses framed bytes, including ordinary receipts. A larger batch, pending
+selector repair, span seal, generation extension, configured watermark or
+other carrier takes the unchanged serial path before writing.
+
+The canonical root's recorded frontier is its own first physical birth:
+exactly two records per newly written dependency precede it. Existing exact
+objects contribute no births. The member closes the stop header, syncs and
+reads the contiguous installed prefix from the member; Pool verifies every
+requested object and placement receipt, then selects the exact root receipt
+and its parent. Both selector barriers and the final Runtime acknowledgement
+barrier are unchanged. Any error after staging begins fences the owner; it
+neither appends rollback records nor guesses a new selected root.
+
+`SingletonPreparePrefix.v` checks ordered birth coverage and the admission
+conditions for selection. It does not prove atomic writes, platform flush
+semantics or that a frame checksum alone authenticates Pool authority.
+
 ## Decision
 
 Use one commit and recovery authority per imported Pool. Keep filesystem and
