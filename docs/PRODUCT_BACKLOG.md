@@ -4874,12 +4874,20 @@ Planning the filesystem's prepared metadata and canonical root together
 still yielded zero second-pass bytes in both profiles on a private build
 of `0cc5327`. That change ran after payload admission; it could not help
 when the mounted writer could not admit the first payload. Keep it off
-`master`. For the joint test, publish a source ref for the existing-member
-workspace candidate. The integration needs a minimum framed write demand
-and a result that distinguishes verified selection, clean refusal, and
-uncertainty. A verified result must leave the next checkpoint's workspace
-outside the writable window. The mounted owner will reprice the request
-under the selected root, preserve other claims and use ordinary admission.
+`master`. The joint-test source is commit `ef5fe4b5f`, available on the authorized
+session-three VM (`tidefs-dev-6c44`) as ref `session3/refill-workspace-evidence`
+in `/srv/tidefs-session3/repo`, or as `refill-workspace-evidence.bundle` in
+`/srv/tidefs-session3/orphan-long-cut.qnr2Bh/live-data-geometry.MNln1O/mounted-seal.tMM791/full-copy-funded.fYUf9v`.
+The commit is evidence, not the merge candidate. The same source passed
+both mount profiles on the existing wire format: 257,425,408 bytes on
+pass one (256 KiB below control), 258,473,984 on pass two, and every prior
+file length restored, with exact writable recovery and read-only reopen.
+CLI SHA-256: `e20011b3f41032c75a314583e319781fd2b68f353325b85796f6b6d4893f69ac`.
+For integration start with the allocator changes, not its mounted triggers.
+The integration needs a minimum framed write demand and must distinguish
+verified selection, clean refusal, and uncertainty. Session five owns the
+fresh claim under the selected root and the actual publication bound;
+session three owns workspace geometry, row accounting and selector cuts.
 
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
