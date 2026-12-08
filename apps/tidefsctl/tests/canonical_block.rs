@@ -1624,6 +1624,122 @@ fn auxiliary_unlink_is_credited_only_after_directory_sync() {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn auxiliary_follow_stops_after_unconfirmed_retirement() {
+    use std::{
+        os::{
+            fd::AsRawFd,
+            unix::fs::{DirBuilderExt, OpenOptionsExt},
+        },
+        process::Stdio,
+    };
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    for conflicting_name in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let member = t.path().join("member");
+        let packs = t.path().join("packs");
+        fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+        let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
+        pool.create_volume(VOL, 4 * 4096).unwrap();
+        let floor = pool.write_volume(VOL, 0, &[0x21; 4096]).unwrap().generation.get();
+        drop(pool);
+
+        let log = t.path().join("attach.log");
+        let mut cmd = export_command(&member, VOL, floor, None);
+        cmd.arg("--pack-copy-dir")
+            .arg(&packs)
+            .args(["--pack-bytes", "12288", "--pack-follow"])
+            .stderr(Stdio::from(File::create(&log).unwrap()));
+        let (server, dev, _) = wait_for_device(Server(cmd.spawn().unwrap()), true);
+        let direct = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+            .unwrap();
+        let wait_new = |excluded: Option<&Path>| {
+            let end = Instant::now() + Duration::from_secs(8);
+            loop {
+                if let Some(path) = fs::read_dir(&packs)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| Some(path.as_path()) != excluded)
+                {
+                    break path;
+                }
+                assert!(Instant::now() < end, "no new auxiliary pack");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut got = Page([0; 4096]);
+        let first = wait_new(None);
+        wait_for_pack_read(&first, || {
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, [0x21; 4096]);
+        });
+        let displaced = t.path().join("displaced-pack");
+        fs::rename(&first, &displaced).unwrap();
+        let displaced_bytes = fs::read(&displaced).unwrap();
+        if conflicting_name {
+            fs::write(&first, b"unrelated replacement").unwrap();
+        }
+        let second = Page([0x36; 4096]);
+        direct.write_all_at(&second.0, 0).unwrap();
+        direct.sync_all().unwrap();
+        let successor = wait_new(Some(&first));
+        wait_for_pack_read(&successor, || {
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, second.0);
+        });
+        let latest = Page([0x47; 4096]);
+        direct.write_all_at(&latest.0, 0).unwrap();
+        direct.sync_all().unwrap();
+        // Allow several idle-poll periods. An unconfirmed retirement must
+        // not let the next capture supersede this still-installed copy.
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, latest.0);
+            assert!(
+                successor.exists(),
+                "follow kept replacing packs after loss of custody"
+            );
+            assert_eq!(
+                fs::read_dir(&packs).unwrap().count(),
+                1 + usize::from(conflicting_name),
+                "follow kept writing packs after loss of custody"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(direct);
+        drop(dev);
+        stop_export(server);
+        let report = fs::read_to_string(log).unwrap();
+        assert!(
+            report.contains("auxiliary pack retirement could not be confirmed"),
+            "{report}"
+        );
+        assert!(report.contains(" retired=1 "), "{report}");
+        assert_eq!(
+            fs::read_dir(&packs).unwrap().count(),
+            usize::from(conflicting_name)
+        );
+        assert_eq!(fs::read(&displaced).unwrap(), displaced_bytes);
+        if conflicting_name {
+            assert_eq!(fs::read(&first).unwrap(), b"unrelated replacement");
+        }
+        let member = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+        let reopened = member.recover_pool(floor + 2).unwrap();
+        assert_eq!(reopened.read_volume(VOL, 0, 4096).unwrap(), latest.0);
+    }
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
 fn auxiliary_follow_detach_retires_only_its_own_packs() {
     use std::{
         collections::BTreeSet,

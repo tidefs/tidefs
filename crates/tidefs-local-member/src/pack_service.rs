@@ -156,8 +156,17 @@ impl CopyService {
             // produce another candidate while the retire queue is making progress.
             let retired = self.store.retire_one()?;
             if retired != crate::PackRetirement::Idle {
-                let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                p.record_retirement(retired);
+                let unconfirmed = matches!(
+                    retired,
+                    crate::PackRetirement::Missing | crate::PackRetirement::Refused
+                );
+                self.progress
+                    .lock()
+                    .map_err(|_| Error::WriterFenced)?
+                    .record_retirement(retired);
+                if unconfirmed {
+                    return Err(Error::UnconfirmedPackRetirement);
+                }
                 r.items_consumed = 1;
                 r.bytes_consumed = BLOCK;
                 r.has_more = true;
