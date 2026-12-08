@@ -210,7 +210,9 @@ shrunk the file to 4096 bytes, and attempted a four-byte write at offset
 4096 retained bytes stayed unchanged. The same test on the earlier default
 package from `5b35d902` accepted the write, synced the file and directory,
 and recovered the exact modified 4096 bytes after owner `SIGKILL`. Session
-two owns payload admission; session four will rerun this test on the fix.
+two owns payload admission; session four will rerun the
+[installed FUSE truncate check](../validation/fuse-truncate-recovery/README.md)
+on the fix.
 
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
