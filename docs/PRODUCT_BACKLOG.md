@@ -421,12 +421,13 @@ with exact bytes. Live capacity, predecessor validation and publication
 stay under the owner. Larger requests and standalone or clustered exports
 keep the guarded path.
 
-**Taken — independent preparation for two mounted block volumes (snajpagent):**
-allow two named ublk attachments on a FUSE-owned Pool to prepare small dirty
-leaves concurrently. Hold both hashes and sync a FUSE file, then release the
-later volume first and check that it publishes without losing the earlier
-volume or the FUSE update. Keep one selecting Pool publisher. Standalone
-sibling attachment and volume intents are separately owned.
+**Independent preparation for two mounted block volumes:** two named ublk
+attachments on one FUSE-owned Pool can each prepare one small dirty leaf.
+With both hashes paused in the [mixed-carrier test](../validation/mounted-volume-preparation/README.md),
+FUSE `fsync` completed; on `6739ae0b7` it waited. The later-ready volume
+published while the earlier hash was still paused. Both volumes and the
+FUSE file reopened byte-for-byte. A third preparation uses the guarded path,
+and the single Pool publisher, standalone attachments and intents are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
