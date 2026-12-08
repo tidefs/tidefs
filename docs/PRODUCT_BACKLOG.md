@@ -7974,10 +7974,32 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered filesystem blocker reporting:**
-Report the exact current reservation to a blocked, enrolled mount caller
-only after a fresh majority. Prove the observation cannot queue, evict,
-or grant; exercise lost-holder refusal and truthful unavailability.
+An enrolled replacement mount now reports the old holder ID, incarnation,
+grant serial, mode and recall flag at a fresh applied index. The query accepts
+only the caller's exact recorded `Busy` write attempt and requires a leader
+read barrier on the filesystem's authority. It does not queue, recall,
+release, or grant. A missing diagnostic is reported as unknown, not as an
+empty reservation table or evidence that the old holder is fenced.
+
+The offline Nix install from `e25e165476406101f3143af47740330eb039b399` passed
+[the abandoned-reply and exact-retry gates](../validation/clustered-filesystem/README.md#enrolled-voters)
+on Linux `7.0.0-44-generic`. After a lost rename reply, unmount could not
+return the grant; after all three voters restarted, the replacement
+reported the prior writer at applied index 5. All members stayed unchanged
+and only the attempted acquisition advanced the committed index. The old
+package refused but did not name the holder. In the retry arm, directory
+`fsync` resolved the result without a second edit, the minority refused
+I/O, and committed handback let the replacement read the renamed file.
+The Rocq projection checks and focused Rust authority, queued-writer RPC
+and CLI checks passed. This is restart and refusal evidence, not proof
+that an external fence can retire a dead holder.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `639699ead9df8f9338401853910dbe67c205b61157b7f468129923ae48f25930` |
+| Abandoned-reply gate | `c2ce67e3007d5807fec76d0f28af5cdb25aff788140ed5a83a3dac2a8fb24690` |
+| Exact-retry gate | `af09fa8b6e61887da3233bb49101ce938cd8516b9a1f1a002b9269939dec4c07` |
+| Old-package control | `d5cc2d1427274048b52c4b92f970b406502a156670b7e47de5737631f7de075a` |
 
 A raw clustered filesystem voter now scans the append suffix under the
 held device claim after verifying the journal binding and applied cursor,
