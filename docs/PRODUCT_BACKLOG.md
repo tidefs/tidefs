@@ -5559,10 +5559,12 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Cluster custody, operator services and recovery
 
-**Taken — release integration agent:** qualify authenticated cluster Pool
-provisioning as the first prerequisite for the installed FUSE owner gate.
-Never allow a new writer on the strength of the lease alone. Do not change
-clustered block or RDMA routes.
+**Taken — release integration agent:** qualify the first quorum-backed
+canonical FUSE mutation and readback. Use the same logical filesystem
+transaction and canonical member as the local carrier. Scope the first
+history to one writable attachment, one supported durable mutation, and
+refusal while a replacement lacks fence evidence. Do not change clustered
+block or RDMA routes.
 
 The locked Nix package from `e340fff1a0f6add12d2eb4e605fbdd781e36f1a2`
 installed into a fresh profile. On Linux `7.0.0-44-generic`, the installed
@@ -5575,16 +5577,26 @@ credential or pinned server identity; the lease-enabled server requires
 attestation on its `Control` endpoint. This fails earlier than the
 historical mount refusal above.
 
-Fix provisioning without weakening attestation. Before enabling create
-against that listener, distinguish caller authentication from permission
-to provision the exact target member. Then rerun the real owner mount and
-qualify the storage fence; a reachable authority or renewed lease is not
-proof that the previous owner cannot still publish.
+A separate test used the same installed CLI to create an explicit
+canonical Pool and filesystem, then invoked `pool mount` with
+`--canonical-member`, `--canonical-edit` and the cluster owner arguments.
+The command reported `canonical mount cannot attach a cluster` before
+contacting the authority. No FUSE mount appeared and the member was
+byte-identical. This result is independent of the provisioning failure.
+
+Fixing the prototype create handshake would not qualify M5. It would
+still leave the canonical carrier without a quorum filesystem operation
+or a mount-attachment fence. Start with the canonical quorum path, not
+by relaxing the prototype transport or routing a canonical mount into
+lease-only ownership. Keep provisioning separate from permission to write
+the exact member. Follow the [exclusive cache-domain profile](../openspec/changes/design-verified-tidefs/cluster-protocol.md#membership-ownership-and-cache-domains): a replacement needs a
+committed return after drain or an external fence, not lease expiration.
 
 - Installed CLI SHA-256: `c572b2a3fa884183076981b96e642b6c8d841831ab0de11f08fe9823ed378a70`.
 - Installed storage node SHA-256: `08420aac293f10d1b3964eb12bb43571ff3265c40503636a4a74ba702b49d932`.
 - Refusal and whole-member integrity log SHA-256: `38f5ff54dadd238d083cd4b21d43734b9e324e3d0ec07598a1a7c0bf5a9a540d`.
 - Storage-node log SHA-256: `d8a2e079f8695cefeb97be791976872183ea404dd14966fb95cb5d392b94aa24`.
+- Canonical mount refusal and whole-member integrity log SHA-256: `c521b27d73bcd1e8c051c4851694d8be5682f7a143387b46953d6b286838d8cf`.
 
 Clustered POSIX advisory locking is open: remote FUSE mounts keep separate
 advisory lock tables. Before claiming cross-client `fcntl` or `flock`, either
