@@ -4300,6 +4300,14 @@ order; the [guest check](../validation/power-cut/README.md#fuse-owned-pool-refus
 exercises the Linux lifetime and reopen. Mixed check log SHA-256:
 `0c2b9e4d8f78db71a7ea8086e618b6e263e51b4b4b7441be0fa46f13e90e69b1`.
 
+**Taken — session six, FUSE-owned ublk after owner loss:** check that a
+local named volume without same-disk recovery authority does not leave
+Linux requests waiting for a successor it cannot identify. Kill the mixed
+owner while the descriptor is open, require a prompt error on the old disk,
+and recover acknowledged file and volume data on the same boot through
+normal mount and fresh attachment. Keep standalone same-disk recovery and
+clustered delegated ownership unchanged.
+
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
 with an opener held, and the export command timed out. The default Nix CLI
