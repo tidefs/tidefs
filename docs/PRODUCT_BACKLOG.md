@@ -767,6 +767,13 @@ performance remain separate work.
 
 ### Shared Pool read cost
 
+**Taken — Pool cache delivery, mounted read-cache accounting:** ordinary
+primary and attached FUSE mounts each have a separate whole-file read cache.
+Bound their combined retained payload under the live Pool owner while
+keeping each dataset's own ceiling, generation fence and direct-read bypass.
+Exercise pressure and unmount/reopen through real FUSE. This does not add
+block residency or change Pool receipt verification.
+
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
 that share a Pool, against a matched OpenZFS zvol. Separate immutable map
