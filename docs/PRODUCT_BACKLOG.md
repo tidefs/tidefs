@@ -1329,6 +1329,14 @@ measurement log SHA-256 `fded389d6e9fc995fbccb1d434bb4873281c57423ca4bca3e2f4951
 The package predates the measurement runner. This is a targeted diagnosis,
 not a matched OpenZFS result, a representative benchmark, or physical-power evidence.
 
+### M3: separate native publication verification from media barriers
+
+**Taken — release integration agent:** use the indexed native VM-cut
+fixture to measure time spent in the prospective and observed retained
+graph checks, media barriers, and other work. Start with a diagnostic
+kernel module; do not ship instrumentation or relax validation. Scope:
+clean native append-only writer, not ordinary Pool or clustered ublk.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
