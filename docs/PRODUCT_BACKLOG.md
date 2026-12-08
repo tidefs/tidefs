@@ -1702,6 +1702,14 @@ This covers explicit no-replay read-only import, not replay into a
 read-only mount. The pinned shutdown, log inspection, repair, and native
 K7 checks remain open.
 
+The [durable data model](../proofs/xfstests/README.md#durable-bytes-after-hard-link-and-punch-edits-generic056-generic057-and-generic059)
+adds `generic/056`, `057`, and `059`. On strict and writeback FUSE at
+`acb808a`, the first file's acknowledged bytes and EOF survived adding a
+hard link, syncing a second file, and killing the owner. Both profiles
+also preserved the exact two punched ranges, EOF, and updated mutation
+times after file fsync and owner loss. The pinned device-mapper fault
+and native K7 checks remain open.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)

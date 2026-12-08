@@ -52,7 +52,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **48 rows to observation models** and leaves **1,842 unmapped**.
+The TSV maps **51 rows to observation models** and leaves **1,839 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1290,3 +1290,25 @@ reads complete marked guest records, keys by the entire operation name, and
 derives the counters and JSON from the same reduced rows. The comparison
 covers all ordered pairs of verdicts and misleading unmarked diagnostics.
 This serial protocol assumes a cooperating guest and is not authentication.
+
+## Durable bytes after hard-link and punch edits: generic/056, generic/057, and generic/059
+
+`DataRecovery.v` separates the acknowledged payload from an added alias
+and a second file’s fsync receipt. It proves that neither changes the first
+file’s acknowledged bytes or EOF. The extracted checker accepts only the
+complete 4 KiB image in `056` and the complete 12 KiB image, with its
+4 KiB appended pattern, in `057`. For `059` it checks the exact 16 KiB
+image: `[8000,12096)` and `[15000,15100)` read as zero and every other
+byte is unchanged. The model describes visible bytes, not allocation or
+journal sectors. The companion checks inode identity and timestamps at
+the mounted boundary, not in the byte-image proof.
+
+Strict and writeback FUSE at `acb808a` recovered both original file
+images and both aliases with the original inode and link count of two
+after syncing the other file and killing the owner. For `057` the
+companion uses file and directory fsync for the initial image, rather
+than relying on global sync on an older FUSE kernel. For `059` both
+profiles recovered the precise punched image after file-only fsync of
+the punches, with unchanged EOF and both mutation times newer than
+before the punches. This does not qualify the pinned `dm-flakey` write
+drop, a whole-machine power cut, or native K7.

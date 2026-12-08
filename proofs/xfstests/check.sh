@@ -36,6 +36,7 @@ cp "$src/AliasReplay.v" "$src/check_alias_replay.ml" "$work/"
 cp "$src/CrashRanges.v" "$src/check_crash_ranges.ml" "$work/"
 cp "$src/SyncRecovery.v" "$src/check_sync_recovery.ml" "$work/"
 cp "$src/MetadataRecovery.v" "$src/check_metadata_recovery.ml" "$work/"
+cp "$src/DataRecovery.v" "$src/check_data_recovery.ml" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -64,7 +65,8 @@ rocq c -q AliasReplay.v
 rocq c -q CrashRanges.v
 rocq c -q SyncRecovery.v
 rocq c -q MetadataRecovery.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q DataRecovery.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 ocamlopt -o check-mmap-image mmap_image.mli mmap_image.ml check_mmap_image.ml
@@ -81,6 +83,8 @@ ocamlopt -o check-sync-recovery sync_recovery.mli sync_recovery.ml check_sync_re
 ./check-sync-recovery
 ocamlopt -o check-metadata-recovery metadata_recovery.mli metadata_recovery.ml check_metadata_recovery.ml
 ./check-metadata-recovery </dev/null
+ocamlopt -o check-data-recovery data_recovery.mli data_recovery.ml check_data_recovery.ml
+python3 -B "$src/test_data_recovery.py" ./check-data-recovery
 cp "$src/compare_extraction.ml" .
 ocamlc -I +compiler-libs -o compare-extraction ocamlcommon.cma compare_extraction.ml
 sh "$src/test_extraction_comparison.sh" ./compare-extraction

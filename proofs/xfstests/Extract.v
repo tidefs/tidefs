@@ -60,3 +60,5 @@ Extraction "sync_recovery.ml" SyncRecovery.optional_extent SyncRecovery.required
 Require MetadataRecovery.
 Extraction "metadata_recovery.ml" MetadataRecovery.accept_hundred MetadataRecovery.accept_acls
   MetadataRecovery.accept_listing MetadataRecovery.accept_empty_cleanup.
+Require DataRecovery.
+Extraction "data_recovery.ml" DataRecovery.expected DataRecovery.image_at.

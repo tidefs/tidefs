@@ -61,6 +61,9 @@ MODELS = {
     "generic/053": "MetadataRecovery.v",
     "generic/054": "MetadataRecovery.v",
     "generic/055": "MetadataRecovery.v",
+    "generic/056": "DataRecovery.v",
+    "generic/057": "DataRecovery.v",
+    "generic/059": "DataRecovery.v",
     "generic/486": "Xattr.v",
 }
 
