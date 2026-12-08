@@ -1087,7 +1087,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-18 current model mappings cover selected observations; the remaining rows
+21 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
@@ -1102,6 +1102,13 @@ rows stay open.
 with `012`. Their logical maps match the pinned expectations in the model.
 Ordinary FUSE on `c6debc5` skipped the three added rows at the FIEMAP probe
 (`EOPNOTSUPP`); no native K7 result is claimed.
+
+The [rename model](../proofs/xfstests/README.md#rename-results-and-identity-generic023025)
+reproduces the pinned output for `generic/023`–`025` and checks refusal
+preservation and inode movement. All three rows passed on strict FUSE
+at `c6debc5`. A separate mount of the same build matched 60 successful and
+90 refused operations against the extracted model, including identities
+and contents. Native K7 and interrupted rename recovery remain unverified.
 
 **Taken — session five, mounted fill admission:** `generic/015` models
 prefix preservation at ENOSPC and capacity recovery separately. The pinned

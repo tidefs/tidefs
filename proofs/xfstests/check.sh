@@ -26,6 +26,7 @@ fi
 cp "$src/fallocate_receipt.ml" "$src/zerorange_identity.c" "$src/zerorange_identity.h" "$src/test_zerorange_identity.c" "$work/"
 cp "$src/FsStress.v" "$src/check_fsstress.ml" "$src/Collapse.v" "$src/check_collapse.ml" "$src/DirStress.v" "$src/check_dirstress.ml" "$src/DbRecords.v" "$src/check_dbrecords.ml" "$src/ExtentMap.v" "$src/check_extentmap.ml" "$src/ZeroRange.v" "$src/check_zerorange.ml" "$src/Nametest.v" "$src/NametestSchedule.v" "$src/check_nametest.ml" "$src/Permname.v" "$src/check_permname.ml" "$src/Symlinks.v" "$src/check_symlinks.ml" "$src/Atime.v" "$src/check_atime.ml" "$src/Links.v" "$src/Tmpfile.v" "$src/CopyChain.v" "$src/observe_copies.ml" "$src/RowRun.v" "$src/Extract.v" "$src/check_summary.ml" "$src/observe_links.ml" "$src/tmpfile_plan.ml" "$work/"
 cp "$src/FillSpace.v" "$src/SparseTruncate.v" "$src/observe_truncate.ml" "$work/"
+cp "$src/Rename.v" "$src/observe_rename.ml" "$src/rename_syscall.c" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -44,7 +45,8 @@ rocq c -q RowRun.v
 rocq c -q CopyChain.v
 rocq c -q SparseTruncate.v
 rocq c -q FillSpace.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q Rename.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 cp "$src/compare_extraction.ml" .
@@ -115,4 +117,18 @@ if [ -n "$root" ]; then
 else
   mkdir truncate-control
   ./observe-truncate truncate-control
+fi
+
+if [ "$(uname -s)" = Linux ]; then
+  ocamlopt -ccopt '-std=c11 -Wall -Wextra -Werror' -c rename_syscall.c
+  ocamlopt -I +unix -o observe-rename unix.cmxa rename_syscall.o rename_oracle.mli rename_oracle.ml observe_rename.ml
+  if [ -n "$linux_mount" ]; then
+    mkdir "$linux_mount/rename-control"
+    ./observe-rename "$linux_mount/rename-control"
+    rmdir "$linux_mount/rename-control"
+  else
+    mkdir rename-control
+    ./observe-rename rename-control
+    rmdir rename-control
+  fi
 fi

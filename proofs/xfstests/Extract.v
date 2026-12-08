@@ -35,3 +35,5 @@ Extraction "fsstress_oracle.ml" FsStress.row FsStress.accepts.
 Require Import SparseTruncate.
 Extraction "sparse_truncate.ml" SparseTruncate.empty SparseTruncate.eof
   SparseTruncate.step SparseTruncate.match_byte.
+Require Rename.
+Extraction "rename_oracle.ml" Rename.schedule Rename.step.

@@ -1,9 +1,9 @@
 # xfstests observation models
 
 This directory models selected observations for the thirteen default upstream
-rows (`generic/001`–`013`) and optional rows `generic/014`–`016`, `021`, and
-`022`. No mapping covers all filesystem behavior in its row. `RowRun.v` checks which single upstream
-attempt a guest can credit.
+rows (`generic/001`–`013`) and optional rows `generic/014`–`016` and
+`021`–`025`. No mapping covers all filesystem behavior in its row.
+`RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
 
@@ -45,13 +45,44 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **18 rows to observation models** and leaves **1,872 unmapped**.
+The TSV maps **21 rows to observation models** and leaves **1,869 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
 is shared, then connect each row's observed success, refusal and recovery
 conditions to the relevant properties. Keep mounted evidence separate for
 each carrier and do not infer it from static admission.
+
+## Rename results and identity: generic/023–025
+
+The three rows exercise ordinary replacement, `RENAME_NOREPLACE`, and
+`RENAME_EXCHANGE`. Each uses every ordered pair of absent name, regular
+file, dangling symlink, empty directory, and nonempty directory. It does
+this in one directory and across two directories, for 50 cases per flag.
+The rows print the resulting types on success, or the error on refusal.
+The helper reports `EEXIST` as `ENOTEMPTY` for ordinary rename.
+
+`Rename.v` proves that a refused operation leaves both bindings unchanged;
+a successful non-exchange move removes the source name and preserves its
+identity at the destination; and a successful exchange swaps both identities
+and is reversible by a second exchange on the same pair. The extracted
+schedule and outcomes reproduce the three pinned output files. This is a
+live two-name contract: it assumes distinct names, no aliasing or competing
+actor, and existing unrelated parents for cross-directory operations. It
+does not model directory ancestry, link counts, racing lookup or persistence.
+
+The Linux companion calls `renameat2` once per case. It compares the result
+and both names' device/inode pairs, regular-file bytes, symlink targets and
+nonempty directories' child identities and bytes. Unlike the upstream row,
+it checks both names after refusals. Its fixtures are private and it stops
+on the first disagreement, leaving that case intact. Run the normal Linux
+proof gate for a host control, or use `check.sh --observe EMPTY_PRIVATE_DIRECTORY`
+on the selected mounted carrier.
+
+On the writable strict FUSE build at `c6debc5`, all three pinned rows
+passed without skips. A separate fresh mounted Pool matched all 150
+companion cases (60 successes and 90 unchanged refusals) and exported
+cleanly. These runs do not establish native K7 conformance or crash recovery.
 
 ## Sparse write and truncate (`generic/014`)
 

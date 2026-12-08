@@ -32,6 +32,9 @@ MODELS = {
     "generic/016": "Collapse.v",
     "generic/021": "Collapse.v",
     "generic/022": "Collapse.v",
+    "generic/023": "Rename.v",
+    "generic/024": "Rename.v",
+    "generic/025": "Rename.v",
 }
 
 
