@@ -443,6 +443,10 @@ impl FilesystemVoterMember {
         )
     }
 
+    pub fn verify_selected(&self) -> Result<(), Error> {
+        self.selected.checked_view(self.reader()?).map(|_| ())
+    }
+
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
         self.selected
             .checked_view(self.reader()?)?

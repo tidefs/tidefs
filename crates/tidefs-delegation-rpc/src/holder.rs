@@ -325,6 +325,10 @@ impl Use<'_> {
     pub fn principal(&self) -> (Scope, &CertificateDer<'static>) {
         self.holder.principal()
     }
+    pub fn serial(&self) -> NonZeroU64 {
+        self.serial
+    }
+
     /// Deliver authenticated filesystem metadata or bytes only on the exact
     /// still-open writer. The callback must not reenter or perform network I/O.
     pub fn publish_writer_observation<T>(&self, publish: impl FnOnce() -> T) -> Result<T, GateError> {

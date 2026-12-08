@@ -24,6 +24,9 @@ use std::time::Duration;
 use clap::Subcommand;
 #[path = "cluster_quorum.rs"]
 pub(super) mod quorum;
+#[cfg(target_os = "linux")]
+#[path = "cluster_filesystem_mount.rs"]
+mod filesystem_mount;
 
 use tidefs_cluster::{
     ClusterPlacementPolicy, ClusterPoolConfig, ClusterPoolMessage, ClusterPoolOrchestrator,
@@ -60,6 +63,10 @@ pub enum ClusterCommand {
 
     /// Bind or verify one offline canonical filesystem and its exact voter journal
     FilesystemEnroll(quorum::FilesystemEnrollmentArgs),
+
+    /// Mount the quorum-backed canonical filesystem (lookup, read and rename).
+    #[cfg(target_os = "linux")]
+    FilesystemMount(filesystem_mount::Args),
 
     /// Provision host-local node credentials and shareable peer identities
     Identity {
@@ -219,6 +226,13 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::FilesystemEnroll(args) => {
             if let Err(e) = quorum::filesystem_enrollment(args) {
                 eprintln!("cluster filesystem-enroll: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ClusterCommand::FilesystemMount(args) => {
+            if let Err(e) = filesystem_mount::run(args) {
+                eprintln!("cluster filesystem mount: {e}");
                 process::exit(1);
             }
         }

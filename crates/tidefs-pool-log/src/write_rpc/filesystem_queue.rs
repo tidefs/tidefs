@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use tidefs_delegation_rpc::{authority::WriteStatus, GrantOffer, Holder, Use};
+use tidefs_local_member::NamedFile;
+
+struct Pending {
+    seq: Nz,
+    before: [u8; 32],
+    from: Vec<u8>,
+    to: Vec<u8>,
+}
+
+/// One pinned attachment. An ambiguous write preserves its exact operands;
+/// read, new write, and clean return all fail until that request is resolved.
+pub struct FilesystemQueue<'a> {
+    client: &'a Client,
+    holder: &'a Holder,
+    pin: Use<'a>,
+    offer: GrantOffer,
+    root: [u8; 32],
+    seq: Option<Nz>,
+    voter: u64,
+    pending: Option<Pending>,
+}
+
+impl Client {
+    pub fn attach_filesystem_queue<'a>(
+        &'a self,
+        holder: &'a Holder,
+        offer: GrantOffer,
+        first: u64,
+    ) -> io::Result<FilesystemQueue<'a>> {
+        self.holder_scope(holder)?;
+        index(first)?;
+        if !self.domain.filesystem {
+            return Err(denied());
+        }
+        let pin = holder.attach_writer(offer).map_err(|_| denied())?;
+        Ok(FilesystemQueue {
+            client: self,
+            holder,
+            pin,
+            offer,
+            root: offer.view.root_digest,
+            seq: Some(Nz::MIN),
+            voter: first,
+            pending: None,
+        })
+    }
+}
+
+impl FilesystemQueue<'_> {
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn open(&self) -> io::Result<()> {
+        if self.pending.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.pin
+            .publish_writer_observation(|| ())
+            .map_err(|_| denied())
+    }
+    pub async fn observe<T>(
+        &mut self,
+        req: FilesystemObservation<'_>,
+        publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
+    ) -> io::Result<T> {
+        self.open()?;
+        let mut publish = Some(publish);
+        let mut err = denied();
+        for id in voter_slots(self.voter)? {
+            let got = self
+                .client
+                .observe_filesystem_pinned(id, &self.pin, self.root, req, |data| {
+                    publish.take().unwrap()(data)
+                })
+                .await;
+            match got {
+                Ok(v) => {
+                    self.voter = id;
+                    return Ok(v);
+                }
+                Err(e) if publish.is_some() => err = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(err)
+    }
+
+    pub async fn rename(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        if let Some(p) = &self.pending {
+            if p.from != from || p.to != to {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        } else {
+            self.open()?;
+            let seq = self.seq.ok_or_else(denied)?;
+            self.pending = Some(Pending {
+                seq,
+                before: self.root,
+                from: from.to_vec(),
+                to: to.to_vec(),
+            });
+        }
+        let p = self.pending.as_ref().unwrap();
+        let mut err = denied();
+        for id in voter_slots(self.voter)? {
+            match self
+                .client
+                .rename_filesystem(
+                    id,
+                    self.holder,
+                    self.offer.serial,
+                    p.seq,
+                    p.before,
+                    &p.from,
+                    &p.to,
+                )
+                .await
+            {
+                Ok(reply)
+                    if reply.status == WriteStatus::Written
+                        && reply.root != p.before
+                        && reply.root != [0; 32] =>
+                {
+                    self.root = reply.root;
+                    self.seq = p.seq.checked_add(1);
+                    self.pending = None;
+                    self.voter = id;
+                    return self.open();
+                }
+                // An authenticated negative reply is not a new local root.
+                Ok(_) => return Err(denied()),
+                Err(e) => err = e,
+            }
+        }
+        Err(err)
+    }
+
+    /// Use only after the actual kernel consumer has stopped. Unknown writes
+    /// intentionally leave the lifetime pin and committed reservation in place.
+    pub async fn finish_unmounted(self) -> io::Result<()> {
+        if self.pending.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let Self {
+            client,
+            holder,
+            pin,
+            offer,
+            voter,
+            ..
+        } = self;
+        pin.retire_and_complete().map_err(|_| denied())?;
+        let mut err = denied();
+        for id in voter_slots(voter)? {
+            match client.prepare_return(id, holder, offer.serial).await {
+                Ok(Some(permit)) => {
+                    for target in voter_slots(id)? {
+                        match client.finish_return(target, &permit).await {
+                            Ok(_) => return Ok(()),
+                            Err(e) => err = e,
+                        }
+                    }
+                    return Err(err);
+                }
+                Ok(None) => return Err(io::ErrorKind::WouldBlock.into()),
+                Err(e) => err = e,
+            }
+        }
+        Err(err)
+    }
+}

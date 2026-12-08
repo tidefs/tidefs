@@ -3486,6 +3486,7 @@ dependencies = [
  "tidefs-lock-service",
  "tidefs-permission",
  "tidefs-pool-import",
+ "tidefs-pool-log",
  "tidefs-posix-acl",
  "tidefs-posix-filesystem-adapter-workers-io",
  "tidefs-posix-filesystem-adapter-workers-locks",

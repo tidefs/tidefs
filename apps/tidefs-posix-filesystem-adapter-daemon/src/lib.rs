@@ -100,6 +100,10 @@ pub mod mmap_coherency;
 pub const DAEMON_CACHE_AUTHORITY_MODEL_VERSION: &str = "v0.420";
 
 mod canonical_mount;
+#[cfg(all(target_os = "linux", feature = "cluster"))]
+mod canonical_cluster_mount;
+#[cfg(all(target_os = "linux", feature = "cluster"))]
+pub use canonical_cluster_mount::run_quorum_mount;
 pub mod mount_options;
 pub use canonical_mount::CanonicalMount;
 pub mod read_cache;

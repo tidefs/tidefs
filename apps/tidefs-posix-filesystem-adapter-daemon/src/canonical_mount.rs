@@ -60,6 +60,8 @@ impl CanonicalMount {
 pub(super) fn run(_: CanonicalMount) -> Result<(), String> {
     Err("canonical FUSE attachment requires Linux".into())
 }
+#[cfg(all(target_os = "linux", feature = "cluster"))]
+pub(crate) use linux::file_attr;
 #[cfg(target_os = "linux")]
 pub(super) use linux::mount as run;
 
@@ -213,30 +215,30 @@ mod linux {
                     .map_err(errno)?;
                 PosixAttrs::canonical_file(owner, writable, size, links)
             };
-            Ok(Self::file_attr(node, a))
+            Ok(file_attr(node, a))
         }
-        fn file_attr(node: u64, a: PosixAttrs) -> FileAttr {
-            FileAttr {
-                ino: node,
-                size: a.size,
-                blocks: a.blocks_512,
-                atime: UNIX_EPOCH,
-                mtime: UNIX_EPOCH,
-                ctime: UNIX_EPOCH,
-                crtime: UNIX_EPOCH,
-                kind: if a.is_dir() {
-                    FileType::Directory
-                } else {
-                    FileType::RegularFile
-                },
-                perm: a.mode_perms() as u16,
-                nlink: a.nlink,
-                uid: a.uid,
-                gid: a.gid,
-                rdev: a.rdev,
-                blksize: a.blksize,
-                flags: 0,
-            }
+    }
+    pub(crate) fn file_attr(node: u64, a: PosixAttrs) -> FileAttr {
+        FileAttr {
+            ino: node,
+            size: a.size,
+            blocks: a.blocks_512,
+            atime: UNIX_EPOCH,
+            mtime: UNIX_EPOCH,
+            ctime: UNIX_EPOCH,
+            crtime: UNIX_EPOCH,
+            kind: if a.is_dir() {
+                FileType::Directory
+            } else {
+                FileType::RegularFile
+            },
+            perm: a.mode_perms() as u16,
+            nlink: a.nlink,
+            uid: a.uid,
+            gid: a.gid,
+            rdev: a.rdev,
+            blksize: a.blksize,
+            flags: 0,
         }
     }
     impl Filesystem for Adapter {
@@ -263,7 +265,7 @@ mod linux {
                         file.links,
                     );
                     self.remember(ino);
-                    r.entry(&Duration::ZERO, &Self::file_attr(ino, attrs), ino)
+                    r.entry(&Duration::ZERO, &file_attr(ino, attrs), ino)
                 }
                 Err(e) => r.error(errno(e)),
             }
@@ -323,7 +325,7 @@ mod linux {
                     Ok(v) => v,
                     Err(e) => return r.error(e),
                 };
-            let a = Self::file_attr(
+            let a = file_attr(
                 node,
                 PosixAttrs::canonical_file((self.uid, self.gid), self.writable, 0, 1),
             );

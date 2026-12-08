@@ -13,6 +13,7 @@ authors.workspace = true
 description = "POSIX filesystem adapter operator entrypoint and FUSE validation harness for TideFS"
 
 [dependencies]
+tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
 tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 rustix = { version = "1", features = ["mount", "process"] }
@@ -63,6 +64,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 default = []
 block-volume = ["dep:tidefs-block-volume-adapter-daemon"]
 cluster = [
+    "dep:tidefs-pool-log",
     "dep:bincode",
     "dep:tidefs-auth",
     "dep:tidefs-cluster",

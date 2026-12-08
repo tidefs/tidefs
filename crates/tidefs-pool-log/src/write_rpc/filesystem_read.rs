@@ -16,6 +16,7 @@ const RESULT: usize = 49;
 
 #[derive(Clone, Copy)]
 pub enum FilesystemObservation<'a> {
+    Barrier,
     Lookup(&'a [u8]),
     Inode { inode: Nz, offset: u64, size: u32 },
 }
@@ -23,6 +24,7 @@ pub enum FilesystemObservation<'a> {
 impl<'a> FilesystemObservation<'a> {
     fn decode(op: u8, bytes: &'a [u8]) -> io::Result<Self> {
         match op {
+            0 if bytes.is_empty() => Ok(Self::Barrier),
             1 if valid_name(bytes).is_ok() => Ok(Self::Lookup(bytes)),
             2 if bytes.len() == 20 => {
                 let size = u32::from_le_bytes(bytes[16..].try_into().unwrap());
@@ -40,6 +42,7 @@ impl<'a> FilesystemObservation<'a> {
     }
     fn encode(self, prefix: &mut Vec<u8>) -> io::Result<()> {
         match self {
+            Self::Barrier => prefix.push(0),
             Self::Lookup(name) if valid_name(name).is_ok() => {
                 prefix.push(1);
                 prefix.extend(name);
@@ -63,6 +66,7 @@ impl<'a> FilesystemObservation<'a> {
             return false;
         }
         match self {
+            Self::Barrier => false,
             Self::Lookup(_) => len == 0,
             Self::Inode {
                 inode,
@@ -101,7 +105,7 @@ impl Server {
         stream.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
-        if !(PREFIX + 1..=PREFIX + 255).contains(&len)
+        if !(PREFIX..=PREFIX + 255).contains(&len)
             || h != header(
                 scope.pool,
                 scope.holder,
@@ -129,6 +133,7 @@ impl Server {
                 leaf.as_ref(),
                 b[40..72].try_into().unwrap(),
                 |member| match request {
+                    FilesystemObservation::Barrier => member.verify_selected().map(|()| None),
                     FilesystemObservation::Lookup(name) => {
                         member.lookup(name).map(|p| p.map(|a| (a, Vec::new())))
                     }
@@ -178,10 +183,32 @@ impl Client {
         request: FilesystemObservation<'_>,
         publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
     ) -> io::Result<T> {
-        if !self.domain.filesystem {
+        self.holder_scope(holder)?;
+        let pin = ReadPin(Some(
+            holder.begin(grant, Access::Write).map_err(|_| denied())?,
+        ));
+        self.observe_filesystem_pinned(id, pin.0.as_ref().unwrap(), root, request, publish)
+            .await
+    }
+
+    pub(super) async fn observe_filesystem_pinned<T>(
+        &self,
+        id: u64,
+        pin: &tidefs_delegation_rpc::Use<'_>,
+        root: [u8; 32],
+        request: FilesystemObservation<'_>,
+        publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
+    ) -> io::Result<T> {
+        let (scope, leaf) = pin.principal();
+        if !self.domain.filesystem
+            || (scope.pool, scope.dataset, leaf)
+                != (self.domain.pool, self.domain.dataset, &self.leaf)
+        {
             return Err(denied());
         }
-        let scope = self.holder_scope(holder)?;
+        pin.publish_writer_observation(|| ())
+            .map_err(|_| denied())?;
+        let grant = pin.serial();
         let peer = &self.peers[index(id)?];
         let (_credit, round) = self.admission()?;
         let mut b = scope.dataset.to_vec();
@@ -199,9 +226,6 @@ impl Client {
             CALL,
             b.len(),
         );
-        let pin = ReadPin(Some(
-            holder.begin(grant, Access::Write).map_err(|_| denied())?,
-        ));
         let observed = timeout(LIMIT, async {
             let mut s = Self::connect(peer, &self.read_tls, ALPN).await?;
             send(&mut s, &h, &b).await?;
@@ -245,10 +269,7 @@ impl Client {
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
         .and_then(|v| v);
         observed.and_then(|v| {
-            pin.0
-                .as_ref()
-                .unwrap()
-                .publish_writer_observation(|| publish(v))
+            pin.publish_writer_observation(|| publish(v))
                 .map_err(|_| denied())
         })
     }
