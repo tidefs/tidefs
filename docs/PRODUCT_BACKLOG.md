@@ -1278,6 +1278,15 @@ unaffected-range and reservation claims passed `check-flush.py` with Coq
 limited to the clean single-member append-only profile. This is not a
 physical cut, native clustered I/O, or representative performance evidence.
 
+### M3: durable indexed native block write cost
+
+**Taken — release integration agent:** diagnose the native blk-mq indexed
+writer on the installed package. Measure the same aligned synchronous
+overwrite with different retained map populations, then verify every byte
+and hole through ublk after a cut. This does not claim ordinary or clustered
+ublk optimization or any OpenZFS parity result. Keep the existing root and
+media checks while measuring their cost.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
