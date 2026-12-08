@@ -386,30 +386,16 @@ flush and keeps the accepted dirty overlay without selecting a new root.
 The 4,096-file Linux archive slice matched on both builds after the kill and
 clean reopen; extraction I/O counts were identical. This is not a tar speedup.
 
-**Taken — session two:** repair buffered-file space admission across shrink
-and the next in-range write. Preserve the retained prefix, account for the
-last partial chunk once, and verify file and directory sync followed by
-owner loss on the mounted carrier.
-
-A buffered write wholly beyond a new, smaller EOF followed by an in-range
-write still fails with “pending file claim omits its retained tail.” The
-existing truncate test reproduced it on the unchanged parent as well as the
-layout candidate. It belongs to the shared Pool payload-admission path:
-project dirty coverage at the requested EOF before pricing the retained tail.
-Do not mask the refusal or mark the truncate test green.
-
-The default package from `0c780270` reproduced this through ordinary Linux
-FUSE. After syncing a 16 KiB file, one open descriptor wrote at offset 8192,
-shrunk the file to 4096 bytes, and attempted a four-byte write at offset
-1024. The last `pwrite` returned `EIO` while the owner was still live, and the
-4096 retained bytes stayed unchanged. The same test on the earlier default
-package from `5b35d902` accepted the write, synced the file and directory,
-and recovered the exact modified 4096 bytes after owner `SIGKILL`. The
-[installed FUSE truncate check](../validation/fuse-truncate-recovery/README.md)
-still returned `EIO` on the in-range write at `tidefs/tidefs@8568c8f2`,
-with the owner alive and the retained 4096 bytes unchanged. Session two
-owns payload admission; session four will verify the fix on an installed
-package.
+Buffered truncate now prices the surviving portion of the last chunk before
+it discards the dirty suffix. A write wholly beyond the new EOF no longer
+pays for the retained prefix. This preserves the pre-mutation space check.
+On the previous release build the mounted four-byte write at offset 1024
+returned `EIO` after a 16 KiB file shrank to 4096 bytes. With the fix, the
+same descriptor accepted the write; file and directory sync succeeded.
+After killing the owner before descriptor close, a fresh read-only mount
+returned the exact modified 4096 bytes and exported cleanly. The
+[Linux FUSE regression](../validation/fuse-truncate-recovery/README.md)
+checks owner loss, not a whole-guest cut or physical power failure.
 
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;

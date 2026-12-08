@@ -45,6 +45,25 @@ Lemma content_bound_with_retained_tail other tail actual_other actual_tail dirty
   (dirty = false -> retained = false -> actual_tail = 0) ->
   actual_other + actual_tail <= file_tail_charge other tail dirty retained.
 Proof. unfold file_tail_charge. destruct dirty, retained; simpl; intros; intuition lia. Qed.
+(* Truncate prices the projected buffer before it drops the suffix. A
+   half-open dirty segment covers the surviving chunk iff it still overlaps
+   after clipping the segment itself to EOF. Empty intersections pay nothing. *)
+Definition overlaps (a b lo hi : nat) := Nat.max a lo <? Nat.min b hi.
+Lemma surviving_chunk_overlap start stop lo hi eof :
+  overlaps start (Nat.min stop eof) lo hi =
+  overlaps start stop lo (Nat.min hi eof).
+Proof. unfold overlaps. now rewrite <- Nat.min_assoc, (Nat.min_comm eof hi), Nat.min_assoc. Qed.
+Lemma discarded_suffix_leaves_tail_reserved other tail start stop lo hi eof :
+  eof <= lo ->
+  overlaps start (Nat.min stop eof) lo hi = false /\
+  file_tail_charge other tail false true = other + tail.
+Proof.
+  intro H. split; [|reflexivity]. unfold overlaps. apply Nat.ltb_ge.
+  eapply Nat.le_trans; [apply Nat.le_min_l|].
+  eapply Nat.le_trans; [apply Nat.le_min_r|].
+  eapply Nat.le_trans; [exact H|apply Nat.le_max_r].
+Qed.
+
 (* Spending one owner's reservation moves its cost into allocator occupancy;
    a sibling's admitted spend still fits, including either barrier ordering. *)
 Lemma spend_leaves_other_credit free siblings own spent :

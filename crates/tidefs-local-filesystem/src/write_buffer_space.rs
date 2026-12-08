@@ -69,16 +69,19 @@ impl PoolDatasetOwner {
         }
         let index = shorter / grain;
         let start = index * grain;
+        // Price the bytes that survive the requested EOF. Truncate asks
+        // before dropping its dirty suffix, which cannot cover this tail.
+        let len = grain.min(size - start);
         if self
             .filesystem
             .write_buffers
             .get(&id)
-            .is_some_and(|b| b.overlaps_range(start, grain))
-            || write.is_some_and(|(lo, hi)| lo < start.saturating_add(grain) && start < hi)
+            .is_some_and(|b| b.overlaps_range(start, len))
+            || write.is_some_and(|(lo, hi)| lo < start + len && start < hi)
         {
             return None;
         }
-        Some((index, grain.min(size - start)))
+        Some((index, len))
     }
 
     fn retained_tail_cost(&self, layout: &ContentLayout, tail: Option<(u64, u64)>) -> Result<u64> {
