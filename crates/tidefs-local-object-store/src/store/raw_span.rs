@@ -473,36 +473,134 @@ pub(super) fn largest_gap(gaps: &[Range<u64>]) -> Option<Range<u64>> {
         .cloned()
 }
 
-/// Place the entire pack in one predecessor-free gap. For a fixed gap the
-/// surviving space on either side is maximized at one of its two ends.
-/// A pack outside the largest successor gap leaves that gap intact.
-pub(super) fn checkpoint_pack_start(
+/// The widest aligned window that intersects at most the allowed copy
+/// bytes. The reserved pack and exact held addresses split the search.
+fn relocation_window(
+    limit: u64,
+    pack: &Range<u64>,
+    ordered: &[(Range<u64>, bool)],
+    budget: u64,
+) -> Option<(Range<u64>, u64)> {
+    let mut left = 0;
+    let mut start = DATA_START;
+    let mut copied = 0;
+    let mut best: Option<(Range<u64>, u64)> = None;
+    let barrier = [(pack.clone(), false)];
+    let at = ordered.partition_point(|(range, _)| range.start < pack.start);
+    debug_assert!(at == 0 || ordered[at - 1].0.end <= pack.start);
+    debug_assert!(at == ordered.len() || pack.end <= ordered[at].0.start);
+    for (right, (range, movable)) in ordered[..at]
+        .iter()
+        .chain(&barrier)
+        .chain(&ordered[at..])
+        .enumerate()
+    {
+        let end = range.start / ALIGN * ALIGN;
+        if valid_window(start, end, limit)
+            && best.as_ref().is_none_or(|(window, bytes)| {
+                (end - start, std::cmp::Reverse(copied))
+                    > (window.end - window.start, std::cmp::Reverse(*bytes))
+            })
+        {
+            best = Some((start..end, copied));
+        }
+        if !movable {
+            left = right + 1;
+            start = range.end.checked_next_multiple_of(ALIGN)?;
+            copied = 0;
+            continue;
+        }
+        copied += range.end - range.start;
+        while copied > budget {
+            let (removed, _) = &ordered[left - usize::from(left > at)];
+            start = removed.end.checked_next_multiple_of(ALIGN)?;
+            copied -= removed.end - removed.start;
+            left += 1;
+        }
+    }
+    best
+}
+
+pub(super) struct RelocationPlan {
+    pub window: Range<u64>,
+    pub copies_start: u64,
+    pub descriptor: u64,
+}
+
+/// Try at most four predecessor-free gaps and two packing directions per
+/// budget. The plan copies a whole target's occupants or copies nothing.
+pub(super) fn plan_relocation(
     limit: u64,
     staging: &[Range<u64>],
-    mut fixed: Vec<Range<u64>>,
-    bytes: u64,
-) -> Option<(u64, u64)> {
-    let largest = largest_gap(&free_gaps(limit, fixed.clone()))?;
-    fixed.push(largest.clone());
-    let runner_up = largest_gap(&free_gaps(limit, fixed)).map_or(0, |gap| gap.end - gap.start);
-    staging
+    mut retained: Vec<(Range<u64>, bool)>,
+    metadata: u64,
+    previous: u64,
+    direct: u64,
+    empty: bool,
+) -> Option<RelocationPlan> {
+    let movable = retained
         .iter()
-        .filter_map(|gap| {
-            let high = gap.end.checked_sub(bytes).filter(|&high| high >= gap.start)?;
-            Some([gap.start, high])
-        })
-        .flatten()
-        .map(|start| {
-            let end = start + bytes;
-            let remaining = if end <= largest.start || largest.end <= start {
-                largest.end - largest.start
-            } else {
-                debug_assert!(largest.start <= start && end <= largest.end);
-                runner_up.max(start - largest.start).max(largest.end - end)
-            };
-            (start, remaining)
-        })
-        .max_by_key(|&(start, remaining)| (remaining, std::cmp::Reverse(start)))
+        .filter(|(_, movable)| *movable)
+        .try_fold(0_u64, |sum, (r, _)| sum.checked_add(r.end - r.start))?
+        .checked_next_multiple_of(ALIGN)?;
+    // Once the last writes are gone, finish a bounded repack even when the
+    // immediate gain is smaller than the copy cost. In this case the window
+    // must strictly grow, and an entire surviving movable set costs at most
+    // TARGET. Do not waive that cost for a substantially retained member.
+    if !empty && movable <= TARGET && direct >= previous {
+        // Publish the retirement first. A later pass may repack survivors
+        // without spending today's staging on records about to be retired.
+        return None;
+    }
+    let finish_empty_repack = empty && movable <= TARGET;
+    let mut budgets = [
+        0,
+        256 * 1024,
+        1024 * 1024,
+        2 * 1024 * 1024,
+        4 * 1024 * 1024,
+        TARGET,
+        movable.min(TARGET),
+    ];
+    budgets.sort_unstable();
+    retained.sort_unstable_by_key(|(range, _)| range.start);
+    retained.push((limit..limit, false));
+    let mut staging = staging.to_vec();
+    staging.sort_unstable_by_key(|range| std::cmp::Reverse(range.end - range.start));
+    let mut best = None;
+    let mut score = direct.max(previous);
+    for stage in staging.iter().take(4) {
+        for budget in budgets {
+            let pack_len = metadata.checked_add(budget)?;
+            if stage.end - stage.start < pack_len {
+                break;
+            }
+            for start in [stage.start, stage.end - pack_len] {
+                let pack = start..start + pack_len;
+                let Some((target, bytes)) = relocation_window(limit, &pack, &retained, budget)
+                else {
+                    continue;
+                };
+                let window = target.end - target.start;
+                // Prefer voluntary retention over copying unless the extra
+                // writable space earns the I/O; don't trade one for one.
+                let net = if finish_empty_repack {
+                    window
+                } else {
+                    window.saturating_sub(2 * bytes)
+                };
+                if net > score {
+                    score = net;
+                    best = Some(RelocationPlan {
+                        window: target,
+                        copies_start: start,
+                        descriptor: start + budget,
+                    });
+                }
+            }
+        }
+    }
+    best
 }
 
 pub(super) struct Checkpoint {
@@ -599,33 +697,42 @@ mod checkpoint_activation_tests {
     use super::*;
 
     #[test]
-    fn checkpoint_pack_placement_matches_every_aligned_placement() {
+    fn relocation_window_matches_all_aligned_ranges_in_a_fragmented_member() {
         let at = |sector| DATA_START + sector * ALIGN;
         let limit = at(12);
-        for predecessor in 0_u16..1 << 8 {
-            let held: Vec<_> = (0..8)
-                .filter(|&sector| predecessor & (1 << sector) != 0)
-                .map(|sector| at(sector + 2)..at(sector + 3))
+        let pack = at(5)..at(7);
+        for keep in 0..1_u32 << 7 {
+            let records: Vec<_> = (0..7)
+                .map(|i| {
+                    let sector = [0, 1, 3, 4, 7, 9, 10][i];
+                    let start = at(sector) + 32;
+                    let end = at(sector + 1) - 64;
+                    (start..end, keep & (1 << i) == 0)
+                })
+                .chain([(limit..limit, false)])
                 .collect();
-            // Some records stay at their exact addresses; the others
-            // belong only to the predecessor after selection.
-            let fixed: Vec<_> = held.iter().step_by(2).cloned().collect();
-            let staging = free_gaps(limit, held);
-            for sectors in 1..=4 {
-                let size = sectors * ALIGN;
-                let expected = (0..=12 - sectors)
-                    .map(at)
-                    .filter(|&start| {
-                        staging.iter().any(|g| g.start <= start && start + size <= g.end)
-                    })
-                    .map(|start| {
-                        let mut retained = fixed.clone();
-                        retained.push(start..start + size);
-                        largest_gap(&free_gaps(limit, retained)).map_or(0, |g| g.end - g.start)
-                    })
-                    .max();
+            for budget in [0, ALIGN, 2 * ALIGN, 5 * ALIGN] {
+                let mut expected = None;
+                for start in 0..12 {
+                    for end in start + 1..=12 {
+                        let (start, end) = (at(start), at(end));
+                        if start < pack.end && pack.start < end {
+                            continue;
+                        }
+                        let copies = records
+                            .iter()
+                            .filter(|(r, _)| start < r.end && r.start < end)
+                            .try_fold(0_u64, |sum, (r, movable)| {
+                                movable.then(|| sum + r.end - r.start)
+                            });
+                        if let Some(copies) = copies.filter(|&bytes| bytes <= budget) {
+                            expected = expected.max(Some((end - start, std::cmp::Reverse(copies))));
+                        }
+                    }
+                }
                 assert_eq!(
-                    checkpoint_pack_start(limit, &staging, fixed.clone(), size).map(|(_, size)| size),
+                    relocation_window(limit, &pack, &records, budget)
+                        .map(|(r, bytes)| (r.end - r.start, std::cmp::Reverse(bytes))),
                     expected,
                 );
             }
@@ -647,8 +754,11 @@ mod checkpoint_activation_tests {
         let cursor = DATA_START + 58 * ALIGN;
         let original = [0x73; RECORD_HEADER_LEN_U64 as usize];
         file.write_all_at(&original, DATA_START).unwrap();
-        let staging = largest_gap(&old.checkpoint_staging_gaps(cursor, limit, Vec::new()).unwrap())
-            .unwrap();
+        let staging = largest_gap(
+            &old.checkpoint_staging_gaps(cursor, limit, Vec::new())
+                .unwrap(),
+        )
+        .unwrap();
         let payload = vec![0x31; ALIGN as usize];
         let descriptor = Active::checkpoint_metadata_start(&staging, payload.len() as u64).unwrap();
         let transition = old

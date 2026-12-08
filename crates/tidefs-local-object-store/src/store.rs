@@ -9142,46 +9142,30 @@ impl LocalObjectStore {
         )?;
         let direct = transition.as_ref().map_or(0, |t| t.next.end - t.next.start);
         let mut copies = Vec::new();
-        if online && (empty || direct < minimum) {
-            // Once the dead data has been retired, an empty append window
-            // can still be split by a few small surviving records. Move only
-            // an affordable pack into predecessor-free space and preserve
-            // every held address. Never copy a large live set on an idle retry.
-            let mut fixed = Vec::new();
-            let mut movable_bytes = Some(0_u64);
-            for (key, records) in &projected {
-                let pinned = self
-                    .snapshot_extent_pin_set
-                    .is_pinned(&ReclaimObjectKey(*key.as_bytes()));
-                for record in records {
+        if online {
+            let retained = projected.iter().flat_map(|(key, records)| {
+                let pinned = self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes()));
+                let exact = &exact;
+                records.iter().map(move |record| {
                     let len = Self::checked_record_total_len_u64(record.payload_len);
-                    if pinned || exact.contains(record) {
-                        fixed.push(record.record_offset..record.record_offset + len);
-                    } else {
-                        movable_bytes = movable_bytes.and_then(|total| total.checked_add(len));
-                    }
-                }
-            }
-            let pack = movable_bytes
-                .filter(|&bytes| !empty || bytes <= raw_span::TARGET)
-                .and_then(|bytes| bytes.checked_next_multiple_of(raw_span::ALIGN))
-                .and_then(|records| {
-                    let bytes = records.checked_add(
-                        raw_span::Active::checkpoint_metadata_bytes(payload_len)?,
-                    )?;
-                    let (start, remaining) =
-                        raw_span::checkpoint_pack_start(limit, &staging, fixed, bytes)?;
-                    (remaining > direct && remaining >= minimum && (!empty || remaining > minimum))
-                        .then_some((start, start + records))
-                });
-            if let Some((mut start, descriptor)) = pack {
+                    (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
+                })
+            }).collect();
+            let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
+                raw_span::plan_relocation(limit, &staging, retained, bytes, minimum, direct, empty)
+            });
+            if let Some(pack) = pack {
+                let mut start = pack.copies_start;
+                let window = pack.window;
+                let descriptor = pack.descriptor;
                 for (key, records) in &mut projected {
                     if self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes())) {
                         continue;
                     }
                     for record in records {
                         let original = *record;
-                        if exact.contains(&original) {
+                        let end = original.record_offset + Self::checked_record_total_len_u64(original.payload_len);
+                        if exact.contains(&original) || original.record_offset >= window.end || end <= window.start {
                             continue;
                         }
                         record.record_offset = start;
@@ -9192,6 +9176,11 @@ impl LocalObjectStore {
                         }
                         copies.push((original, *record));
                     }
+                }
+                if start > descriptor {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "relocated checkpoint records exceed their staging reservation",
+                    });
                 }
                 let Some(payload) = raw_inventory::encode(
                     &projected_index,
@@ -14309,18 +14298,16 @@ mod block_device_open_tests {
             store.put(guard, &[i as u8; 321]).unwrap();
             store.delete_and_retire_raw_current(dead).unwrap();
         }
-        // The last retirement reduces the current append tail below the
-        // direct checkpoint's window. That first checkpoint can select
-        // without copying the guards, leaving a fragmented empty window.
+        // A nonempty tail first publishes retirement without relocating
+        // survivors. The empty successor can then combine the small guards.
         let tail = ObjectKey::from_name(b"retired tail after the last guard");
         store.put(tail, &dead_bytes).unwrap();
         store.delete_and_retire_raw_current(tail).unwrap();
         store.sync_strict_pool_authority().unwrap();
         assert!(store.checkpoint_raw_online().unwrap() > 0);
         let selected = store.raw_span.unwrap();
-        let before = selected.end - selected.start;
         assert!(selected.has_empty_checkpoint(store.current_offset));
-        assert!(before < 32 * MIB as u64, "first window was {before} bytes");
+        assert!(selected.end - selected.start < 32 * MIB as u64);
         assert!(store.checkpoint_raw_online().unwrap() > 0);
         let after = store.raw_span.unwrap();
         assert!(after.has_empty_checkpoint(store.current_offset));

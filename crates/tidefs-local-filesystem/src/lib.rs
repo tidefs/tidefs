@@ -2390,6 +2390,29 @@ impl SharedPoolOwnerGuard<'_> {
             parked.lock().unwrap().take();
         })
     }
+
+    /// Run one checkpoint handoff at a clean file durability boundary.
+    /// A mounted writer can consume the whole tail without ever leaving
+    /// the idle worker a turn on an unchanged root.
+    fn serve_raw_file_checkpoint(&mut self) {
+        if !self.owner.store.pool().has_raw_online_checkpoint_work()
+            || !self.owner.store.pool().has_single_raw_checkpoint_inventory()
+        {
+            return;
+        }
+        // Each slice authenticates at most one manifest or visits at most
+        // 256 entries. Stop at the first possible durable handoff.
+        for _ in 0..8 {
+            let Ok(turn) = self.idle_reclaim_slice(16, 256, Duration::MAX) else {
+                // The completed file sync is still valid. Idle reclaim has
+                // fenced the owner if a later durable handoff is uncertain.
+                return;
+            };
+            if !turn.preparing {
+                return;
+            }
+        }
+    }
 }
 
 /// Single in-process owner shared by every carrier attached to one imported
@@ -2543,14 +2566,20 @@ impl SharedPoolDatasetOwner {
     // child read. The selected engine and content store are dataset scoped.
     // Alternate roots, admin, reclaim, attach/detach and child writes use
     // ordinary mutable access and invalidate the slot before they can act.
-    fn root_file_change<T>(&self, f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>) -> Result<T> {
-        let mut owner = self.lock_selected();
+    fn root_file_change<T>(
+        &self,
+        synchronized_file: bool,
+        f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
+    ) -> Result<T> {
+        let mut owner = self.borrow();
         if self.attached || self.dataset != ROOT_DATASET_ID {
             self.parked_file_read.lock().unwrap().take();
         }
-        let result = f(&mut owner);
+        let result = f(&mut owner.owner);
         if result.is_err() {
             self.parked_file_read.lock().unwrap().take();
+        } else if synchronized_file {
+            owner.serve_raw_file_checkpoint();
         }
         result
     }
@@ -2563,7 +2592,7 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
-        self.root_file_change(|owner| {
+        self.root_file_change(false, |owner| {
             owner.write_file_by_inode(inode, offset, bytes)?;
             if !bytes.is_empty() {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
@@ -2573,7 +2602,7 @@ impl SharedPoolDatasetOwner {
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
-        self.root_file_change(|owner| {
+        self.root_file_change(true, |owner| {
             if datasync {
                 owner.fdatasync_inode(inode, true)
             } else {
@@ -2583,7 +2612,7 @@ impl SharedPoolDatasetOwner {
     }
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
-        self.root_file_change(|owner| owner.flush_write_buffer(inode))
+        self.root_file_change(false, |owner| owner.flush_write_buffer(inode))
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
