@@ -433,6 +433,21 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Ready close groups exist on the ordinary mount.** An 840-file, 4 KiB
+close-wave fixture separates previously accepted writes from their closes.
+In all eight 32-client waves the ordinary daemon received 32 consecutive
+`FLUSH` callbacks. A transport-only probe collected these into two ready
+groups per wave (1+31 or 2+30), with a 32-request cap, no gather timer and
+no crossing an intervening operation. Each one-client wave remained a
+singleton. The probe still ran individual closes with the same placement
+and reply path. Both exact passes after explicit file/directory fsync and
+owner kill matched all 844 paths and 3,440,640 file bytes. This establishes
+batch opportunity, not reduced barriers, preserved grouped error ownership,
+or a speedup for serial extraction. The next step is to seal and verify
+placements for eligible closes at the existing Pool boundary, then keep
+per-close completion and commit ordering. Ready-group log SHA-256:
+`bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
+
 **Retire Pool payload claims with verified write buffers.** Grouped writeback
 kept reservations after retiring its overlays, withholding usable capacity
 from the next write. The same finalization step now releases each verified
