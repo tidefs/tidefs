@@ -537,6 +537,13 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two:** check the ordinary `erasure=3+1` Pool across whole-guest
+loss with four present devices. Sync a sparse mounted file and a named volume
+in both orders. Recover every byte on a new kernel, make another durable
+write to both carriers and verify it after a second import. Existing erasure
+capacity tests stopped the owner, not the kernel. This is separate from
+missing-member repair and the matched performance runs.
+
 A healthy two-member Pool now accepts a new file write after a guest stops
 inside `fsync`. On `286a4461`, a sparse file reused a data version left
 by the interrupted write. The volume synced, but file sync returned `EIO`:
