@@ -224,6 +224,25 @@ same slice on comparable OpenZFS storage. OpenZFS was not cut at that
 boundary. Keep the 600-second full-unpack gate; these times do not justify
 a full retry or establish archive-scale parity.
 
+On the pinned `c5e9e2d` default mount, the 4,096-, 16,384- and
+32,768-file Linux slices extracted in 14.26, 68.25 and 193.03 s. The
+storage member's sync calls occupied 6.70, 25.12 and 54.52 s during tar;
+median sync latency stayed near 1.3–1.4 ms. Owner CPU grew from 5.98 to
+36.65 to 124.92 s, and owner read calls from 156,173 to 1,311,025 to
+4,711,969. The largest slice reached the file and directory fsync boundary
+in 222.91 s and recovered all 34,582 paths and 239,782,833 bytes on both
+post-kill passes and the clean reopen. A separate 16,384-file CPU sample
+placed about 15% under committed-root reclaim protection and 6% under the
+clean-page candidate scan. These shares are inclusive, and not a prediction
+of speedup. Leave reclaim ordering with session three.
+
+**Taken — session eight, clean-page eviction:** avoid scanning past dirty
+page-cache entries on each insertion and scanning the full recency order on
+hits. Keep the same oldest eligible page and retain the independent dirty
+index, pinned/writeback flags, failures, and budget accounting. Measure the
+capacity path under a long dirty prefix and on the default mounted archive
+slice. This does not claim Pool reclaim, cache authority, or codec work.
+
 An earlier candidate verified the same bytes but timed out in the final
 clean export while the owner joined the FUSE receive thread. Retaining the
 mount in a separate private mount namespace can reproduce a receive wait
