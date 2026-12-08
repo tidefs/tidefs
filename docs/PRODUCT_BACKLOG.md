@@ -390,6 +390,16 @@ snapshot roots continue to protect their objects from reclaim. The
 [model](../proofs/local-root/ImmutableExtentMapRetention.v) checks reference
 identity and reachability in the abstract, not the Rust or media path.
 
+**Release blocker — filesystem root format.** `bb557734` adds a version
+8 filesystem root and retains v6/v7 compatibility, contrary to the [README
+rule for pre-release on-disk changes](../README.md#on-disk-changes-before-the-first-release).
+Keep extent-map reuse, but cut over all active writers and readers to one
+layout at the existing version. Include recovery, snapshots, changed-record
+receive and any other root consumers. Reject stale layouts rather than
+adding a migration for disposable development data. Session four will
+independently verify the cutover through the installed carrier. The
+observations below are historical evidence, not upgrade instructions.
+
 The first commit that uses bound maps writes a version 8 filesystem root.
 The current reader still reads v6 and v7. A v7 binary explicitly refused
 an upgraded Pool in mounted testing; use a reader that understands v8. The
@@ -569,7 +579,7 @@ wait. Do not retry the full archive on this evidence.
 **Installed mirrored remount diagnostic (session four).** On the same
 5,198-path selftests slice and two 1 GiB loop members, the installed default
 `tidefs/tidefs@21d0b772` reopened in 6.47 s without tracing and returned the
-exact 4,835 files and 25,128,021 bytes. The matched comparison above put
+exact 4,835 files and 25,128,021 bytes. The matched comparison put
 median reopen at 5.98 s versus 0.32 s for OpenZFS. With syscall tracing,
 the mount thread issued 927,126 member `pread64` calls after CLI import and
 before writable FUSE readiness, versus 399,487 for read-only readiness. Each
