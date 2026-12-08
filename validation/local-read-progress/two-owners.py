@@ -90,6 +90,11 @@ class Pool:
                    TIDEFS_TEST_STALL_RELEASE=str(self.release), TIDEFS_TEST_STALL_READ='1',
                    TIDEFS_TEST_STALL_WORKER='tidefs-read-')
         assert mounted(self.child)
+        self.open_reader()
+
+    def open_reader(self):
+        self.arm.unlink(missing_ok=True)
+        self.ready.unlink(missing_ok=True)
         kind = 'read' if self.payload == PAYLOAD else 'read-replaced'
         self.reader = sp.Popen([sys.executable, Path(__file__).with_name('run.py'), 'actor',
                                 kind, self.child / 'payload'], env=self.env,
@@ -117,10 +122,15 @@ class Pool:
                 names.append(name)
         assert sorted(names) == ['tidefs-read-0', 'tidefs-read-1'], names
 
-    def finish_read(self):
-        os.write(self.gate, b'g')
+    def finish_read(self, worker=True):
+        if worker:
+            os.write(self.gate, b'g')
         assert self.reader.wait(timeout=6) == 0, (self.name, self.reader.stderr.read())
         assert self.reader.stdout.read() == b'verified\n'
+        if not worker:
+            assert not self.ready.exists(), self.name
+            assert not any(path.read_text().startswith('tidefs-read-')
+                           for path in Path(f'/proc/{self.owner.pid}/task').glob('*/comm'))
 
     def recover(self, kill):
         if kill:
@@ -152,7 +162,25 @@ class Pool:
         self.unmount()
 
 
-def main(cli, scratch):
+def setup_policy(policy):
+    runtime = Path('/run/tidefs')
+    # Only the caller's private tmpfs may receive the test configuration.
+    if (os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
+            or sp.check_output(['findmnt', '-rn', '-M', runtime, '-o', 'FSTYPE'],
+                               text=True, timeout=5).strip() != 'tmpfs'):
+        raise ValueError('mount a fresh private tmpfs at /run/tidefs before running this test')
+    directory = runtime / 'worker-slots'
+    directory.mkdir(mode=0o755)
+    (directory / 'limit').write_text({'zero': '0', 'invalid': 'oops'}.get(policy, '2') + '\n')
+    if policy in ('join', 'kill', 'missing'):
+        (directory / 'slot-0').touch(exist_ok=False)
+    if policy in ('join', 'kill'):
+        (directory / 'slot-1').touch(exist_ok=False)
+
+
+def main(cli, scratch, policy):
+    if policy:
+        setup_policy(policy)
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
     env.pop('LD_PRELOAD', None)
     with tempfile.TemporaryDirectory(prefix='two-worker-owners-', dir=scratch) as root:
@@ -169,28 +197,49 @@ def main(cli, scratch):
                     cleanup.callback(pool.close)
                     pool.prepare()
                 a.start_read()
-                a.wait_worker()
-                b.start_read()
-                b.wait_worker()
-                # Both batches hold their respective two-slot reservation.
-                assert a.reader.poll() is None
-                print('two blocked batches hold two worker slots each', flush=True)
-                b.finish_read()
-                assert a.reader.poll() is None
-                a.recover(kill=True)
+                if policy in ('zero', 'invalid', 'missing'):
+                    a.finish_read(worker=False)
+                    b.start_read()
+                    b.finish_read(worker=False)
+                    a.recover(kill=False)
+                else:
+                    a.wait_worker()
+                    b.start_read()
+                    if policy:
+                        b.finish_read(worker=False)
+                        assert a.reader.poll() is None
+                        if policy == 'join':
+                            a.finish_read()
+                        else:
+                            a.recover(kill=True)
+                        # B did not spawn workers in its first read; it must
+                        # acquire both returned slots on its second one.
+                        b.open_reader()
+                        b.start_read()
+                        b.wait_worker()
+                        b.finish_read()
+                        if policy == 'join':
+                            a.recover(kill=False)
+                    else:
+                        b.wait_worker()
+                        assert a.reader.poll() is None
+                        b.finish_read()
+                        assert a.reader.poll() is None
+                        a.recover(kill=True)
                 b.recover(kill=False)
             except BaseException:
                 for log in sorted(row.glob('*/*.log')):
                     print(log.relative_to(row), log.read_text(), flush=True)
                 raise
-    print('two owners reserved two slots each at once; one completed before the other was cut; both reopened with exact data')
+    print(f'{policy or "owner-local"}: both owners reopened with exact committed data')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--node-policy', choices=('join', 'kill', 'zero', 'invalid', 'missing'))
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('run as root in a disposable Linux FUSE guest')
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.node_policy)
