@@ -2246,8 +2246,21 @@ verified all 128 sectors including holes, wrote to another sector, and
 handed the recovered member back to native read-only admission. The seven
 existing replayable cuts, tight native append budget, and append-only
 smokes passed. The local-root proof check and strict canonical-frame
-Clippy passed on the same archive. The matched OpenZFS gate still needs a
-run on this writer; this does not accept M3 or M7.
+Clippy passed on the same archive.
+
+The matched OpenZFS cut fixture (`591b78a12`, archived
+`b7d14a8cc`, same development CLI and module from the recovery run)
+verified every sector after all six cuts. For the same 48 aligned
+`O_DIRECT|O_DSYNC` writes and final `fdatasync`, the median was
+2.319 versus 5.855 MiB/s, with p95 2.276 versus 0.710 ms. The timed
+interval issued 2,872 versus 1,216–1,240 backing sectors and 123 versus
+51 flushes. Throughput/p95 spread was 6.58%/13.57% for native and
+7.91%/10.46% for zvol. These cuts are not a clean-checkpoint comparison;
+a lower-filesystem sync does not fold the outstanding native window.
+The performance gate remains unmet. Attribute the remaining backing
+traffic before changing sync/error semantics, and measure a separate
+end-to-end clean checkpoint that actually folds the last window.
+
 
 ### M5: integrate clustered vhost-user-blk on master
 
