@@ -2942,12 +2942,47 @@ runner and is not cumulative M1–M7 evidence.
 
 ### M5: clustered guest block and host ublk handoff
 
-**Taken — release integration agent:** qualify the installed master
-package through the independent-kernel clustered guest block → host ublk
-→ fresh guest history. Run lost-reply recovery, voter-kill failover and
-minority fencing on the same package as the local recovery checks. Scope
-is the canonical block carrier handoff; remote read/RDMA and peer memory
-policy are separate slices.
+The locked Nix package at `3deb3c5895418bd8cd444bdca9d01c9ef92d3c72`
+installed into a fresh profile and passed the selected M2–M4 recovery and
+handback histories listed above on Linux 7.0.0. The very same installed CLI
+then passed these two M5 histories on three independent Linux 7.0.0 voter
+kernels, each with its own journal and copy of the canonical member:
+
+- **Lost reply and handback:** `cluster-nodes.py --receipt-cut --host-ublk`
+  withheld the complete 245-byte reply to the second guest write. The
+  guest completed write and flush after a receipt lookup; the relay saw
+  two write submissions total. After the grant returned, all three voter
+  VMs were killed and reopened on their original media. A disjoint Linux
+  host with no member disks read both pages and the hole through ublk,
+  wrote and synced a third page, and returned its grant at index 10. A
+  fresh ARM64 guest verified all three pages and the unchanged hole before
+  returning at index 13. The history passed twice with fresh media.
+- **Leader loss and minority:** the guest flushed on each side of the
+  elected voter's VM kill and verified both pages and the hole after driver
+  rebind. A new guest verified those bytes. When only one voter remained
+  reachable, a direct write returned `EIO`. The healed majority still
+  retained that faulted grant and refused to attach another writer.
+
+The local-root, guest queue, block transport and cluster delegation
+checks passed on the same source. The minority run establishes refusal
+and retained custody, not recovery of that faulted grant or readback of
+its failed range. The lost-reply and leader-kill tests were separate,
+not an ambiguous write interrupted by killing the leader. This is not
+clustered POSIX or native carrier qualification, matched performance,
+physical power, or board acceptance.
+
+| Tested artifact or output | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `b48f8674188abc7a940f569a3de4901f693638c2da1ed58f38437d37dddc8e57` |
+| Nix build output JSON | `1815e20bb8df2fdcbaf57c97c195d09f61cecc59c47c224fa9483f023e28d7b6` |
+| M2–M4 main VM log | `9e6aee2b7df91a7e01dfcfc4099d6b1070091435f95001aea82a3504e86ac9b3` |
+| M2–M4 follow-up log | `40fdbab9418b72044b94b4de18f8709d6da070eea9210f048d49205e4e0f649b` |
+| M5 handback log | `0124753ee327df9704758b1454b5bf548b3adfee575fbc6a4d93e3a868ff8012` |
+| M5 minority log | `030148134275d8dbde88e73ecff3c769241b026469af01c3326a4c9fe422efea` |
+| Shared M5 input checksums | `54df2cbe9bda0403f61204e4a83910c14ee908434daf1c8515add4df9f031e34` |
+| M5 proof log | `0d1332e41165248fcc21d99ccba04a5102ed820ba0cef055e484cf6f9ca77dfc` |
+
+**Earlier installed round trip.**
 
 `validation/guest-block/cluster-nodes.py --receipt-cut --host-ublk` passed
 twice on the installed Nix package from
