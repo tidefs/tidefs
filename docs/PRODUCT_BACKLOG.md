@@ -1491,9 +1491,22 @@ workload. Trace summary SHA-256:
 `c9dcc9f97275f7ae023fc768a4ee7f1c4dc60ebee5b408e3e31273c7103db16c`.
 No runtime change.
 
-**Taken — adaptive storage, owned raw read tail:** check whether a
-positioned raw read can return its verified payload without allocating
-and copying it a second time. No format, authority, or checksum change.
+**Removing a raw payload copy did not give a repeatable read gain.** A
+release candidate from `tidefs/tidefs@f3b659759` returned the payload in the
+original raw read buffer after the same checks. Two batches of four paired
+singleton FUSE runs used the 64 MiB fixture above. All 32 passes matched
+length, EOF, and SHA-256. Focused Store checks refused damaged headers,
+payloads, footers, and both trailer digests before returning exact bytes
+after restoration.
+
+| Batch | First pass, base / candidate | Repeat pass, base / candidate |
+| --- | ---: | ---: |
+| 1 | 65.81 / 67.65 MiB/s | 56.44 / 71.62 MiB/s |
+| 2 | 36.20 / 35.65 MiB/s | 36.71 / 31.32 MiB/s |
+
+These are medians. Repeat-pass owner CPU time and p95 also changed direction
+between batches. Keep the existing path. This trial neither changes the
+format or integrity checks nor establishes an OpenZFS comparison.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
