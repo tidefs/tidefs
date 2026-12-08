@@ -3500,6 +3500,9 @@ fn read_volume_spans(
     let end = within + output.len();
     let block = volume_ranges::BLOCK;
     let mut last = None;
+    // Keep at most one more small allocation while a patch splits an earlier
+    // allocation. Large legacy objects retain the original one-slot behavior.
+    let mut previous = None;
     for &span in spans {
         let origin = usize::from(span.start) * block;
         let start = within.max(origin);
@@ -3511,7 +3514,13 @@ fn read_volume_spans(
             .as_ref()
             .is_none_or(|(reference, _)| *reference != span.reference)
         {
-            last = Some((span.reference, load_volume_span(pool, span)?));
+            let verified = match previous.take() {
+                Some((reference, bytes)) if reference == span.reference => (reference, bytes),
+                _ => (span.reference, load_volume_span(pool, span)?),
+            };
+            previous = last.replace(verified).filter(|(_, bytes)| {
+                bytes.len() <= volume_ranges::PAYLOAD_BLOCKS * block
+            });
         }
         let (_, payload) = last.as_ref().expect("overlapping span has a payload");
         if payload.len() != usize::from(span.object_blocks) * block {
