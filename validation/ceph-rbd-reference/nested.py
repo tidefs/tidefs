@@ -176,6 +176,7 @@ class Lab:
         self.poll = stack.enter_context(selectors.DefaultSelector())
         self.vm, self.wire, self.console, self.lines, self.pending = {}, {}, {}, {}, {}
         self.bytes, self.drops = Counter(), Counter()
+        self.stopping = set()
 
     def spawn(self, slot):
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -211,6 +212,8 @@ class Lab:
         self.poll.register(switch, selectors.EVENT_READ, (slot, 'wire'))
 
     def send(self, slot, action):
+        if action == 'STOP':
+            self.stopping.add(slot)
         print(f'HOST {slot}: {action}', flush=True)
         self.vm[slot].stdin.write((action + '\n').encode())
         self.vm[slot].stdin.flush()
@@ -230,6 +233,12 @@ class Lab:
                             continue
                         try:
                             wire.send(frame)
+                        except ConnectionRefusedError:
+                            # Serial EOF can lag closure of the QEMU socket.
+                            # The console still has to report a clean exit.
+                            require(target in self.stopping or
+                                    f'REFERENCE-DONE {target}' in self.lines[target],
+                                    f'guest {target} disconnected before shutdown')
                         except OSError as e:
                             if e.errno not in (errno.EAGAIN, errno.ENOBUFS):
                                 raise
