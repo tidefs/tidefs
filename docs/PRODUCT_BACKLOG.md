@@ -1718,6 +1718,26 @@ change during publication. The fixture reserves its own body range and
 interprets its own mapping; it is not an implemented allocator, filesystem
 mapping, or executor.
 
+The existing raw checkpoint mover now retains the digest it computed for each
+positioned install. After the same member barrier it checks the destination
+against that digest without rereading the source. It still verifies the
+header, payload and footer; a valid frame with changed codec identity was
+refused. The release build `a1a058500` passed that test, both independent
+install tests and all 16 raw checkpoint tests. No selector, format, or
+barrier changes.
+
+Three alternating Linux FUSE runs per build each synced 128 MiB of
+1 MiB overwrites on fresh 96 MiB members, selected a checkpoint, then
+recovered the last synced file, guard and snapshot after owner kill.
+Throughput before (`8b7755939`) was 2.88/1.85/1.65 MiB/s and after was
+2.73/2.07/1.85 MiB/s; p95 was 586/834/917 ms before and 668/851/774 ms
+after. The spread does not establish a speedup. The matched OpenZFS run
+stopped at snapshot reopen in the private mount namespace, so neither its
+first timing nor the TideFS before/after pair qualifies the OpenZFS gate.
+Paired log SHA-256:
+`ba20f875e48a0efa89c6157bfadb55c0df17ed267457e40071e16086c3aa8a22`.
+This changes checkpoint relocation, not ordinary foreground placement.
+
 **Local import waits for delegated member custody.** On disposable Linux
 FUSE, release `631354e63` refused both writable and read-only mounts after
 owner kill while a separate open description held the exact import record.
