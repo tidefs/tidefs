@@ -1372,6 +1372,11 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
+**Taken — adaptive storage, mounted sequential read baseline:** compare
+ordinary read-only FUSE with OpenZFS on equal single-member images on the
+same guest. Measure first and repeat exact reads separately. No caching,
+executor, or read-path change.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.
