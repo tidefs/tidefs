@@ -5760,6 +5760,20 @@ on copy three. More available bytes in one run cannot pay a claim on the
 other. This candidate is not on `master`; do not turn the separate claims
 into one scalar or reduce the recovery reserve to pass the copy gate.
 
+The multi-run prototype confirmed a separate failure: 1,630,820 bytes
+were free in aggregate, but none could hold the next 131,340-byte frame.
+The control run still had 565,783 bytes. Both FUSE profiles left two
+files short on copy two. Counting only whole frames and allowing the
+control run to share a gap with a disjoint payload run restored every
+previously populated file through copy three. Both profiles then left
+37 files short on copy four. No attempted payload or control append
+reported `NoSpace` in that run; the refusal occurred before physical
+append. Counting byte-exact unaligned gaps did not fix it either. Keep
+these prototypes off `master`. Measure the exact admission claim and
+what remains reusable across generations; increasing the number of
+runs, ranking by total bytes, or lowering the control floor is not a
+sustainable allocation policy.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
