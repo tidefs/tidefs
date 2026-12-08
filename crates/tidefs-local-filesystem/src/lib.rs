@@ -7039,6 +7039,7 @@ impl PoolDatasetOwner {
             let keyspace = self.object_keyspace();
             let queue_key = keyspace.scope(filesystem_reclaim_queue_object_key());
             let mut candidates = Vec::new();
+            let mut extent_candidates = BTreeSet::new();
             if singleton {
                 if let Some(protected) = &authority {
                     let mut entries = self.filesystem.reclaim_queue.lock().unwrap().dequeue_batch(
@@ -7062,19 +7063,8 @@ impl PoolDatasetOwner {
                         match entry.family {
                             ReclaimQueueFamily::FilesystemMetadata => candidates.push(key),
                             ReclaimQueueFamily::Extent => {
-                                // A redirect also owns a logical reference;
-                                // it must run the ordered dedup handoff.
-                                match self
-                                    .store
-                                    .pool()
-                                    .get_with_current_receipt(DeviceIoClass::Data, key)
-                                {
-                                    Ok(Some((bytes, _))) if encoding::is_dedup_redirect(&bytes) => {
-                                        continue
-                                    }
-                                    Err(_) => continue,
-                                    _ => candidates.push(key),
-                                }
+                                candidates.push(key);
+                                extent_candidates.insert(key);
                             }
                             _ => continue,
                         }
@@ -7085,7 +7075,14 @@ impl PoolDatasetOwner {
             match self
                 .store
                 .pool_mut()
-                .checkpoint_one_raw_member_online_with_retirement(Some(queue_key), &candidates)
+                .checkpoint_one_raw_member_online_with_retirement(
+                    Some(queue_key),
+                    &candidates,
+                    |key, bytes| {
+                        // A redirect still needs the ordered dedup handoff.
+                        !extent_candidates.contains(&key) || !encoding::is_dedup_redirect(bytes)
+                    },
+                )
             {
                 Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 => {
                     let drained = retired.len();

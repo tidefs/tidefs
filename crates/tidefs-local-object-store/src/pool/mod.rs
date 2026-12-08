@@ -13708,7 +13708,7 @@ impl Pool {
     }
 
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
-        self.checkpoint_one_raw_member_online_with_retirement(None, &[])
+        self.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| true)
             .map(|report| report.0)
     }
 
@@ -13716,13 +13716,15 @@ impl Pool {
     /// borrow as selection. `latest` is a receipted auxiliary object whose
     /// consumer never uses older versions. `unreachable_immutable` must contain only
     /// immutable keys excluded by every currently selectable root and all
-    /// other semantic owners. Removing them must require no side effects
-    /// beyond retiring the exact payload and receipt.
+    /// other semantic owners. `permits_payload` must refuse removal when it
+    /// would require side effects beyond retiring the exact payload and receipt.
+    /// It sees the verified payload, only for geometrically feasible omissions.
     /// A returned key was absent from the successfully selected inventory.
     pub fn checkpoint_one_raw_member_online_with_retirement(
         &mut self,
         latest: Option<ObjectKey>,
         unreachable_immutable: &[ObjectKey],
+        mut permits_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
         if !self.has_raw_online_checkpoint_work() {
             return Ok((0, Vec::new()));
@@ -13758,7 +13760,11 @@ impl Pool {
                     let receipt = placement_receipt_object_key(key);
                     let store = self.devices[0].store();
                     if (store.location_of(key).is_none() && store.location_of(receipt).is_none())
-                        || self.plan_raw_pool_checkpoint_projection(key)?.is_some()
+                        || self
+                            .check_raw_pool_checkpoint_projection(key, |bytes| {
+                                permits_payload(key, bytes)
+                            })?
+                            .is_some()
                     {
                         verified.push((key, receipt));
                     }
@@ -13794,6 +13800,14 @@ impl Pool {
         &self,
         root: ObjectKey,
     ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
+        self.check_raw_pool_checkpoint_projection(root, |_| true)
+    }
+
+    fn check_raw_pool_checkpoint_projection(
+        &self,
+        root: ObjectKey,
+        permits_payload: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
         if self
             .pending_deletions
             .values()
@@ -13816,7 +13830,8 @@ impl Pool {
         match self.devices[0].get(root) {
             Ok(Some(bytes))
                 if bytes.len() as u64 == receipt.payload_len
-                    && digest32(&bytes) == receipt.payload_digest => {}
+                    && digest32(&bytes) == receipt.payload_digest
+                    && permits_payload(&bytes) => {}
             Ok(_) | Err(StoreError::ChecksumMismatch { .. }) => return Ok(None),
             Err(error) => return Err(error),
         }
@@ -26942,7 +26957,9 @@ mod tests {
         assert!(pool.plan_raw_pool_checkpoint_projection(candidate).is_err());
         let frontier = pool.raw_primary_store().raw_member_next_record();
         let before = std::fs::read(&config.devices[0].path).unwrap();
-        assert_eq!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[candidate]).unwrap(), (0, Vec::new()));
+        assert_eq!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[candidate], |_, _| {
+            panic!("impossible geometry must not read or classify the candidate")
+        }).unwrap(), (0, Vec::new()));
         assert_eq!(std::fs::read(&config.devices[0].path).unwrap(), before);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier);
         assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
@@ -26978,7 +26995,7 @@ mod tests {
         file.write_all_at(&[original[0] ^ 0x80], offset).unwrap();
         file.sync_all().unwrap();
         let before = std::fs::read(&config.devices[0].path).unwrap();
-        assert!(pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates).is_err());
+        assert!(pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates, |_, _| true).is_err());
         assert_eq!(std::fs::read(&config.devices[0].path).unwrap(), before);
         assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
 
@@ -26987,7 +27004,7 @@ mod tests {
         drop(file);
         drop(pool);
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
-        let (bytes, mut removed) = pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates).unwrap();
+        let (bytes, mut removed) = pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates, |_, _| true).unwrap();
         assert!(bytes > 0);
         removed.sort_unstable();
         candidates.sort_unstable();
@@ -26996,6 +27013,45 @@ mod tests {
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
         for key in candidates {
+            assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn raw_checkpoint_retains_payload_with_caller_owned_side_effects() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let mut candidates = Vec::new();
+        for i in 0..12u8 {
+            let key = ObjectKey::from_name([i]);
+            // Make the last candidate the one with external obligations:
+            // keeping it does not split the gap opened by the others.
+            pool.put(IoClass::Data, key, &vec![i; 3 << 20]).unwrap();
+            candidates.push(key);
+        }
+        pool.put(IoClass::Data, Pool::canonical_root_key(), b"selected").unwrap();
+        let auxiliary = ObjectKey::from_name(b"retired seed");
+        pool.put(IoClass::Data, auxiliary, b"seed").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.delete_unreachable_data(auxiliary).unwrap());
+        let held = candidates[11];
+        let mut observed = false;
+        let (bytes, removed) = pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates, |key, payload| {
+            if key != held {
+                return true;
+            }
+            observed = payload.len() == 3 << 20 && payload.iter().all(|byte| *byte == 11);
+            false
+        }).unwrap();
+        assert!(observed && bytes != 0 && !removed.is_empty());
+        assert!(!removed.contains(&held));
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, held).unwrap().unwrap().0, vec![11; 3 << 20]);
+        for key in removed {
             assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
         }
     }

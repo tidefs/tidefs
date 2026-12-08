@@ -33,4 +33,27 @@ Section Projection.
   Proof.
     unfold permits. rewrite !Forall_forall. firstorder.
   Qed.
+  Variable no_side_effects : K -> Prop.
+
+  (* The caller may decline a tentative omission after seeing the exact
+     checked payload. Missing pairs are admitted only by the Pool's absence
+     check, and do not have a payload to classify. *)
+  Definition admitted now keys :=
+    permits now keys /\ Forall no_side_effects keys.
+
+  Theorem refused_payload_cannot_be_omitted now selected key :
+    admitted now selected -> ~ no_side_effects key -> ~ In key selected.
+  Proof.
+    intros [_ H] refused member. apply refused.
+    now apply Forall_forall with (x := key) in H.
+  Qed.
+
+  Theorem authenticated_payload_subset_is_admissible now selected retry :
+    admitted now selected ->
+    (forall key, In key retry -> In key selected) -> admitted now retry.
+  Proof.
+    intros [P H] subset. split.
+    - eapply subset_retry_retains_obligations; eassumption.
+    - rewrite Forall_forall in *. firstorder.
+  Qed.
 End Projection.
