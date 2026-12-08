@@ -2006,6 +2006,28 @@ in the selected inventory. Neither experiment was shipped. The next guest run
 batches verified immutable file payloads as well as metadata; a snapshot, live
 guard, and the final synced file must still survive a cold guest restart.
 
+`b8f05546e` batches unreachable transaction metadata and immutable file
+payloads with their verified receipts in one singleton raw checkpoint. The
+filesystem walks the current and retained snapshot/clone roots before
+handing off candidates. The Pool checks receipts and held record lifetimes;
+the owner acknowledges the queue only after the selector is durable. Dedup
+redirects still use the ordered refcount handoff. The regression in
+`6849d4981` verifies an obsolete manifest is absent after reopening with
+its old durable queue while live and snapshot manifests remain readable.
+
+The VM build at `63a56347` (CLI SHA-256
+`de2a9bf9b4932a96f86a58f46143be9ce5b157feccd15ae941e2d6d41bcdbd54`)
+synced all 512 MiB through ordinary FUSE on a fixed 64 MiB image, without
+export or remount. The selector reached epoch 57 and reused earlier
+addresses. SIGKILL of the whole QEMU guest after the final acknowledgement
+was followed by a separate boot, byte-exact last-file and live-guard reads,
+and byte-exact snapshot extraction. Both short FUSE regressions and three
+named ublk recovery tests also passed after integration through `fe97afa7`.
+Rocq checked the pair-selection and queue-retry model, which assumes a complete
+protected set, exact Pool evidence and durable selector I/O. It does not
+prove the Rust path or physical-drive power loss. Steady-state reuse, the
+1% free-space recovery check, and matched OpenZFS performance remain open.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
