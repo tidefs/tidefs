@@ -333,18 +333,17 @@ fn mounted_pool_capacity_tracks_volume_and_preserves_mutation_fence() {
         .read_blocks(2, 1, 4096)
         .expect("the mutation fence must not hide committed reads");
     assert_eq!(read.payload.expect("read payload"), vec![0x6d; 4096]);
-    assert!(matches!(
-        backend.write_blocks(3, &[0x7e; 4096], 4096),
-        Err(BackendError::Other(message)) if message.contains("reopen")
-    ));
-    assert!(matches!(
-        backend.write_zeroes(2, 1, 4096),
-        Err(BackendError::Other(message)) if message.contains("reopen")
-    ));
-    assert!(matches!(
-        backend.flush(),
-        Err(BackendError::Other(message)) if message.contains("reopen")
-    ));
+    for error in [
+        backend.write_blocks(3, &[0x7e; 4096], 4096).unwrap_err(),
+        backend.write_zeroes(2, 1, 4096).unwrap_err(),
+        backend.flush().unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            BackendError::Io(error)
+                if error.raw_os_error().is_none() && error.to_string().contains("reopen")
+        ));
+    }
 }
 
 #[test]
