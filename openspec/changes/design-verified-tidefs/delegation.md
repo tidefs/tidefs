@@ -475,45 +475,22 @@ hosts, interoperability between RNICs, device reset, error flush, or fencing
 after a process dies. There is no automatic RDMA transport selection in the
 TCP inline-volume read path.
 
-### Filling the inline cache from another reader
+### Canonical cold fills, recall and cache reuse
 
-`Endpoint::open_inline` binds one allocated frame in the 32 KiB volume to an
-endpoint's live read grant. The sender and receiver each obtain the ordered
-pair from a voter and check their own local map. The receiver can fetch just
-the map: a zero-length `Client::prepare_read`, published into an empty slice,
-verifies all allocated references but requests no frame bytes. A hole has no
-frame to transfer. A cached frame alone is not evidence of its position in a
-new root.
+The installed [clustered ublk runner](../../../validation/clustered-ublk-cut/README.md)
+checks cold RXE and warm reads across separate Linux kernels. Its
+`--fragment-control-cut` case checks that a successful first fragment cannot
+publish a partial block when the second lookup fails. Its `--rxe-cut` case
+keeps the writer fenced with peer work still outstanding. The standalone
+receiver crash check below covers the receiver side of the drain.
 
-`send_cached` rebuilds the canonical frame from the sender's verified cached
-payload and checks the full reference before using the authenticated queue.
-On a matching full receive, the receiver decrypts and verifies the frame.
-While holding the cache lock, it checks the read grant and performs both the
-application copy and cache insertion. If recall wins, it does neither. A
-receive completion cannot replace the logical map. Installing a new checked
-map can make an unchanged immutable frame usable again without a payload RPC.
-
-To run the process test in the disposable Linux RXE guest described above:
-
-```sh
-export TIDEFS_TEST_LOCAL_RC_GID=$(cat /sys/class/infiniband/rxe0/ports/1/gids/0)
-cargo test --locked -p tidefs-pool-log --features native-peer-tests \
-  --test socket_quorum -- --ignored --exact \
-  process_trio::peer_cache::discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it
-```
-
-On three fresh guest boots, a writer committed a 4 KiB block. A source
-process fetched its frames; a separate receiver fetched only the map. The
-first RXE transfer supplied the expected bytes and a subsequent cache hit.
-On the second, the source completed its send before the receiver was
-recalled. The receive left the destination untouched, and a fresh reader grant
-still missed that frame. After a later write changed another frame, peer setup
-refused the stale map. Refreshing only the map made the original frame a hit.
-
-This test uses three voter processes and two reader processes in **one Linux
-guest**, with one software RXE device. It does not measure bandwidth, qualify
-an RNIC or a second machine, or connect this path to an ordinary mounted read.
-The caller still selects the peer, socket and fabric addresses.
+The `process_trio::reader_queue` socket quorum test uses real canonical
+members and fresh witnesses after each acquisition. Recall cannot publish
+staged fragments. Within a root, a verified warm block needs no frame
+transfer. After a later write changes another block and commits a new root,
+both fragments of the unchanged block must be verified against new frame
+references before it can be read under that root. The test supplies known
+payloads at the cache boundary; the installed runner exercises RDMA itself.
 
 ### On-demand frame selection
 

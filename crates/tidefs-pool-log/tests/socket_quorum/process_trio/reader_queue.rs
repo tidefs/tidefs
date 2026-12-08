@@ -154,4 +154,69 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
         .publish(&mut dst)
         .unwrap();
     assert_eq!(dst, data);
+
+    // Warm both fragments before changing a different block. Old bytes alone
+    // cannot satisfy a read under a new committed root.
+    cache.set_frame_limit(4).unwrap();
+    cache
+        .prepare_witnessed_block(&r, fresh, refs, fetch)
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    cache
+        .prepare_witnessed_block::<CacheReadError>(&r, fresh, refs, |_, _| {
+            panic!("both old-root fragments should be warm")
+        })
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    assert_eq!(dst, data);
+    let (_, p) = retry(async |i| rc.prepare_return(i, &r, fresh.serial).await).await;
+    retry(async |i| rc.finish_return(i, p.as_ref().unwrap()).await).await;
+    let (_, TryGrant::Granted(next)) =
+        retry(async |i| wc.try_acquire(i, &w, Access::Write, inc(2)).await).await
+    else {
+        panic!("writer did not acquire after the reader returned")
+    };
+    let mut write = domain
+        .prepare_write(
+            &w,
+            next.serial,
+            Nz::MIN,
+            next.view.root_digest,
+            4096,
+            &[0xa9; 4096],
+        )
+        .unwrap();
+    let (_, ack) = retry(async |i| wc.write(i, write.request()).await).await;
+    let result = write.resolve(&ack).unwrap();
+    assert_eq!(result.status, WriteStatus::Written);
+    assert_ne!(result.root, fresh.view.root_digest);
+    let (_, p) = retry(async |i| wc.prepare_return(i, &w, next.serial).await).await;
+    retry(async |i| wc.finish_return(i, p.as_ref().unwrap()).await).await;
+    let (id, TryGrant::Granted(changed)) =
+        retry(async |i| rc.try_acquire(i, &r, Access::Read, inc(3)).await).await
+    else {
+        panic!("reader did not acquire after the writer returned")
+    };
+    assert_eq!(changed.view.root_digest, result.root);
+    let changed_refs = rc
+        .canonical_block_witness(id, &r, changed, block)
+        .await
+        .unwrap();
+    let mut calls = Vec::new();
+    dst.fill(0x55);
+    let staged = cache
+        .prepare_witnessed_block(&r, changed, changed_refs, |f, part| {
+            calls.push(f);
+            fetch(f, part)
+        })
+        .unwrap();
+    assert_eq!(calls, changed_refs, "the old root supplied a cache hit");
+    assert_eq!(dst, [0x55; 4096]);
+    staged.publish(&mut dst).unwrap();
+    assert_eq!(
+        dst, data,
+        "changing a different block must preserve this block"
+    );
 }

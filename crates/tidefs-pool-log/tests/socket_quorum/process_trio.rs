@@ -120,10 +120,6 @@ struct Trio {
     domain: Domain,
 }
 impl Trio {
-    #[cfg(all(target_os = "linux", feature = "native-peer-tests"))]
-    fn start(dir: &Path, epoch: u64, ca: &CertificateDer<'static>, creds: &[Cred; 11]) -> Self {
-        Self::start_fixture(dir, epoch, ca, creds, false, None)
-    }
     fn start_fixture(
         dir: &Path,
         epoch: u64,
