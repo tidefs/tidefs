@@ -821,6 +821,13 @@ performance remain separate work.
 
 ### Shared Pool read cost
 
+**Taken — Pool cache delivery, volume read prefix:** measure and remove
+repeated immutable map-prefix reads inside one ordinary named ublk request
+that crosses a leaf boundary. Keep a fresh, complete verification of the
+selected path on every request, including holes; do not retain metadata or
+payload between requests. This does not change write publication, raw
+receipt decoding, retirement, or canonical pack routing.
+
 Ordinary FUSE mounts of one live Pool share a 32 MiB retained read-payload
 ceiling, with 16 MiB per dataset. `tidefsctl pool status` reports the total
 and nonempty dataset charges. This only bounds the existing whole-file
