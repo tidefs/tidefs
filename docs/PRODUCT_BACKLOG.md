@@ -6849,6 +6849,21 @@ but drops the link that connects it to the selected chain. This covers
 named retirement evidence, not receipt selection, checkpoint prepare, or
 file-side relocation geometry.
 
+On upstream `3c5829cc8`, two fresh Linux guests with a 16 MiB member
+returned `ENOSPC` after 776 synced ublk writes and 97 synced FUSE writes.
+Eight same-range retries with the original file, source, and clone handles
+still open did not free space. In both runs, killing the guest with those
+handles open and booting a fresh guest recovered the live volume, clone,
+original snapshot, and file exactly. Only the plain span rollover was
+selected; no compacted inventory or new allocation was observed.
+
+A traced repeat on the same source reached the exact current root in 53
+checkpoint plans. Every successor window was smaller than the remaining
+append window; the last was 61,440 bytes versus 473,996 bytes. Giving the
+planner another turn does not remove this limit. First bring ordinary named
+retirement into the existing checked Pool projection; the older held-witness
+failure after selecting an inventory is a separate regression.
+
 Unmerged `b4a1eacaf` preserves exact held witnesses in the inventory without
 restoring the missing links or treating staged receipts as selected. On one
 16 MiB Linux guest member it completed 12,288 synced 4 KiB ublk overwrites
