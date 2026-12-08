@@ -98,7 +98,9 @@ impl LogStore {
     /// `dir` must not exist; its parent must be durable and privately owned.
     /// Never create in place of a forgotten or failed voter.
     pub fn create_node(dir: &Path, domain: Domain, node: u64) -> io::Result<Self> {
-        if domain.filesystem { return Err(invalid()); }
+        if domain.filesystem || !domain.valid_mode() {
+            return Err(invalid());
+        }
         Self::create(dir, domain, node, None)
     }
     pub(super) fn create_filesystem(
@@ -154,6 +156,7 @@ impl LogStore {
         let boundary = Boundary::read(dir)?;
         if !(1..=3).contains(&node)
             || boundary.node != node
+            || !domain.valid_mode()
             || &boundary.domain != domain
             || domain.filesystem != filesystem
             || boundary.filesystem_journal.is_some() != filesystem
@@ -365,6 +368,39 @@ impl RaftLogStorage<Types> for LogStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn peer_cache_budget_preserves_legacy_bytes_and_binds_the_journal() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("voter");
+        // The serialized shape before the budget was introduced.
+        let legacy = serde_json::json!({
+            "pool": ([1; 16]), "dataset": ([2; 16]), "root": ([3; 32]), "volume_bytes": 65536,
+        });
+        let uncapped: Domain = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(uncapped.peer_cache_slots, None);
+        assert_eq!(serde_json::to_value(&uncapped).unwrap(), legacy);
+        let fs = Domain { filesystem: true, volume_bytes: 0, ..uncapped.clone() };
+        assert!(fs.valid_mode());
+        assert!(serde_json::to_value(&fs).unwrap().get("peer_cache_slots").is_none());
+        for domain in [&fs, &uncapped] {
+            let mut expected = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
+            expected.update(&domain.root);
+            expected.update(&domain.volume_bytes.to_le_bytes());
+            if domain.filesystem { expected.update(b"filesystem"); }
+            assert_eq!(domain.wire_root(), *expected.finalize().as_bytes());
+        }
+        let zero = Domain { peer_cache_slots: Some(0), ..uncapped.clone() };
+        let one = Domain { peer_cache_slots: Some(1), ..uncapped.clone() };
+        assert_ne!(zero.wire_root(), uncapped.wire_root());
+        assert_ne!(one.wire_root(), zero.wire_root());
+        assert!(!Domain { peer_cache_slots: Some(1), ..fs }.valid_mode());
+        assert!(!Domain { peer_cache_slots: Some(1), ..Domain::empty_volume(uncapped.pool, uncapped.dataset) }.valid_mode());
+        assert!(!Domain { peer_cache_slots: Some(129), ..uncapped.clone() }.valid_mode());
+        drop(LogStore::create_node(&dir, one.clone(), 1).unwrap());
+        assert!(LogStore::reopen_node(&dir, &zero, 1).is_err());
+        assert!(LogStore::reopen_node(&dir, &uncapped, 1).is_err());
+        assert!(LogStore::reopen_node(&dir, &one, 1).is_ok());
+    }
     use super::*;
     use openraft::{storage::RaftLogStorageExt, CommittedLeaderId, EntryPayload, Membership};
     use std::collections::BTreeSet;
