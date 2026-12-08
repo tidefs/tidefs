@@ -2870,10 +2870,17 @@ direct read with EIO and an unchanged buffer in minority. These two smoke
 runs used one sink at a time; they do not qualify contention, installed
 packages, physical RNICs, or performance. The prototype remains unmerged.
 
-**Taken — Pool cache delivery, ordered reader RAM contention:** exercise
-one slot across independent direct Linux readers, an elected voter cut,
-and exact committed return. Extend the experimental runner only; no
-changes to source pairing, provider retry, or filesystem authority.
+The ordered reader RAM contention runner (`2ed8ff197`) passed twice on the
+same prototype binary with fresh Linux ublk/RXE guests. Both readers had a
+host reservation, but only the first retained data. Before and after the
+elected voter was killed, its exact repeated 4 KiB read used no RXE payload;
+the other reader fetched over RXE. Both kept their existing attachments and
+contacted voters. After the first reader drained and committed its return,
+a newcomer acquired the slot and hit on its repeated read. The bypassed
+reader was still live and did not upgrade. All three readers and frame
+sources returned their grants. This validates the fixed-slot handoff in
+this fixture, not latency isolation, a package release, or parity. No
+runtime changes landed.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
