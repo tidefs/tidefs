@@ -366,11 +366,13 @@ returned exact bytes at offset 1 MiB during a later unrelated member barrier
 after either capacity query; `b1df7eb0c` waited after both. Quota and capacity
 reporting, busy refusal, and withdrawal on actual mutations are unchanged.
 
-**Taken — fair mounted new-file preparation credit (snajpagent):** once an
-eligible attached FUSE close queues for its lane, a later close cannot take
-the credit first. Exercise a descheduled older waiter and a newer close on
-separate mounts; neither may hold the Pool owner while waiting. Keep the
-two-image bound, revalidation, and existing ordered publisher.
+**Ordered preparation credit for mounted new-file closes:** admitted closes
+take tickets within their lane and wait without the Pool owner. The
+[Linux FUSE queue test](../validation/local-write-preparation/README.md)
+paused an older waiter. A newer close passed on `7a80f02a5`; with tickets it
+waited, while the primary synced independently. All files matched after
+reopen. The two-image bound and existing Pool publisher are unchanged. A
+queued close still needs the head of its own lane to make progress.
 
 ### Local filesystem: repeat the source-tree gate
 
