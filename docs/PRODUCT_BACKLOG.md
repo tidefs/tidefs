@@ -288,6 +288,32 @@ placed about 15% under committed-root reclaim protection and 6% under the
 clean-page candidate scan. These shares are inclusive, and not a prediction
 of speedup. Leave reclaim ordering with session three.
 
+The signed `2b12068` default build passed the 16,384-file slice after
+explicit file/directory fsync and immediate owner loss. Both fresh-mount
+passes and the clean reopen matched 17,314 paths, five symlink targets, and
+88,510,127 file bytes. Extract plus sync took 138.70 s; the guest had elevated
+I/O pressure and the revision also contains singleton retirement, so this is
+not a matched timing comparison.
+
+The 32,768-file slice on that same build failed before the sync boundary:
+tar first reported `EIO` writing `arch/m68k/ifpsp060/src/ftest.S`, and safe
+export refused a 4,636,844-byte payload above the 4,194,080-byte object limit.
+The size is exactly the mounted reclaim-queue encoding of 110,400 entries.
+The failed member contains earlier framed queues with 91,956 entries,
+73,812 of them superseded filesystem metadata obligations. No deliberate
+owner cut, fresh-mount acceptance, or speed conclusion applies to this row.
+
+**Taken — session eight, mounted filesystem reclaim queue persistence:**
+remove the single-object ceiling and repeated rewriting of the entire
+mounted queue as its debt grows. Keep exact typed obligations, receipt and
+integrity checks, recovery of the previous authority on interrupted
+publication, and the existing ordering of queue versus compatible root
+publication and retirement. Qualify against the actual 32,768-file failure
+and an interrupted publication. Session three retains physical reclamation,
+protected-set policy and append-window selection; admission and named-volume
+queue policy are unchanged. Do not solve this by raising the object cap or
+forgetting obligations.
+
 The clean-page cursor kept the existing recency order and skipped a prefix
 already known to be ineligible, with no extra per-page storage. On matched
 16,384-file profiles, cache insertion fell from 6.65% to 0.29% of sampled
