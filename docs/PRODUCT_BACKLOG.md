@@ -1383,6 +1383,16 @@ exercise a synced unwritten file while another file grows through ordinary
 FUSE. Keep the promised range writable and recover both acknowledged files
 on reopen. This is separate from unconditional fill, reclaim and statfs work.
 
+On `4fb60c51`, the mounted regression `sibling_file_cannot_spend_a_synced_reservation`
+reopened a synced 16 MiB reservation on a 96 MiB member, synced 86 MiB to
+another file, then got `ENOSPC` on the first write into the reserved range.
+Protecting only the unspent logical bytes was insufficient: on a candidate,
+the sibling stopped at 72 MiB, but only 2 MiB of the reservation could be
+written and synced. One 1 MiB conversion consumed 1,125,252 bytes of Pool
+append credit; its content, transaction manifest, extent maps, reclaim queue
+and publication receipts all used the same member. The fix must account for
+publication costs as well as payload before acknowledging competing growth.
+
 **Recovery of selected file reservations.** Mounted recovery restores the
 filesystem's unwritten byte count from the selected Pool root before replay
 can publish another root. On a single 96 MiB member, a process exit after
