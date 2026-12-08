@@ -2681,6 +2681,40 @@ fn assert_mounted_raw_overwrite_recycling(member_mib: usize, guard_mib: u64, pag
     pool.export();
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_integrity_accepts_a_verified_root_without_content_objects() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "empty-integrity");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    fs::create_dir(pool.mount.join("directory")).unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let check = || {
+        let mut command = ctl();
+        command.args(["pool", "integrity-check", &pool.name, "--devices"]).arg(&pool.member);
+        command
+    };
+    let before = blake3::hash(&fs::read(&pool.member).unwrap());
+    let report = json(&mut check());
+    assert_eq!(report["pass"], true);
+    assert_eq!(report["state_source"], "offline-explicit-devices");
+    assert_eq!(report["filesystem"]["directory_count"], 2);
+    assert_eq!(report["verifier"]["checked_content_objects"], 0);
+    assert_eq!(report["verifier"]["checked_transaction_manifests"], 1);
+    assert_eq!(report["verifier"]["selected_root"]["has_root_authentication"], true);
+
+    let refused = check().env(KEY, "43".repeat(32)).arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["pass"], false);
+    assert_eq!(blake3::hash(&fs::read(&pool.member).unwrap()), before);
+}
+
 #[cfg(feature = "block-volume")]
 #[path = "local_operator_lifecycle/shared_space.rs"]
 mod shared_space;
