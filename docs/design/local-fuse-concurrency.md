@@ -341,6 +341,23 @@ On a small host, reserve only as much as the useful concurrency warrants.
 On a wide host, make the reservation local to the backing queue rather
 than introducing one host-wide lock on every I/O.
 
+### Linux backend drain probe
+
+Three diagnostic runs on Linux `7.0.0-44-generic` used one `io_uring`
+with two read-only loop images. A suspended device-mapper target held the
+first direct 4 KiB read. The second queue returned exact bytes and a control
+no-op completed, both before and after the stand-in requester was killed.
+The probe kept the ring and both buffers. It observed the held read's
+completion only after resuming the target, discarded that result, and
+reused the same buffer for a different range and tag. All three reads of
+that second range returned exact bytes.
+
+This checks that the backend can deliver independent completions in this
+setup. The images share guest storage; they are not independent physical
+failure domains. The probe did not cancel the held request, exercise a
+mounted Pool owner, enforce lane credits, or measure performance. Retain the
+mounted test for buffer custody, same-mount progress, and Pool isolation.
+
 ## How to measure and qualify it
 
 - Use a disposable Pool and the exact installed build, kernel, members and

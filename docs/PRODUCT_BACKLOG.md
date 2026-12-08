@@ -1381,10 +1381,11 @@ until terminal release. The [lane budget model](design/local-fuse-concurrency.md
 checks fixed slot and byte reservations for two Pools and control. One Pool
 can collect its completed read even when the lane is full and another Pool
 is stalled. This is a model of accounting, not an I/O progress result.
-Start carrier work with exact immutable member reads; verify same-mount
-progress, cross-Pool bounds, and owner loss. The
-executor and carrier tests have not landed. This does not claim the Linux
-7.0 selftests/OpenZFS comparison.
+A [Linux backend probe](design/local-fuse-concurrency.md#linux-backend-drain-probe)
+observed exact reads on one queue while another queue was suspended. After
+the requester exited, the probe waited for the held read's completion
+before reusing its buffer. The mounted executor and its Pool-owner tests
+have not landed. This is not a Linux 7.0 selftests/OpenZFS comparison.
 
 The local owner now runs independent encoding and checksums for complete
 new buffered files of at least 512 KiB (and at least four chunks) on a
