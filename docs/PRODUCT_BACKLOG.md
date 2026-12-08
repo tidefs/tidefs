@@ -2882,6 +2882,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery, installed peer RAM noisy neighbor:** on
+the experimental fixed-slot reader, measure exact direct reads while a
+second reader is idle or continuously fetching. No transport, authority,
+or product-default changes; measure latency separately from residency.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
