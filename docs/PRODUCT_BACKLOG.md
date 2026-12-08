@@ -1081,6 +1081,14 @@ larger/indexed maps must not be inferred. Verify the exact pinned package
 and the remaining native and interoperable lifecycle paths before advancing
 the acceptance ledger.
 
+### M5: integrate clustered vhost-user-blk on master
+
+**Taken — release integration agent:** recover the clustered guest block
+carrier from `ab2099d16` using the current canonical quorum queue and
+operator-managed grants. Verify normal guest write/flush, reset and fenced
+handoff on real Linux guests before landing. This does not claim ublk fault
+matrix work, native carriers, virtiofs or clustered performance tuning.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
