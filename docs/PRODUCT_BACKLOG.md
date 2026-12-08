@@ -658,6 +658,11 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
+**Taken — adaptive storage, mounted import label identity:** bind the
+assembled Pool and member roster to the descriptors used for ordinary
+filesystem mount label admission. Validate the matching and refusal cases;
+do not reuse a scan or change mounted export or named ublk custody.
+
 **Repeated physical framing and receipt inventory.** A second 32,768-file
 QA-only run from `0b42150e` reached the last fsync in 189.88 s, then reopened
 in 35.15 s after owner kill and 34.64 s after clean export. All three
