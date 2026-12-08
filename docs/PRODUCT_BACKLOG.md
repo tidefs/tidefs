@@ -4455,6 +4455,18 @@ if they made the request admissible. Session five is narrowing its part to
 a typed pre-ingestion capacity refusal and an exact post-reserve demand.
 The raw geometry claim still owns changes to actual placement and selection.
 
+At `92d5e451` both FUSE profiles still wrote zero bytes on pass two of the
+companion. A disposable build that lowered the per-window reserve and added
+an aggregate cap left two previously full files short; do not ship either
+constant as a fix. For session three, the geometry boundary to check is
+whether a selected active window can pay the immediate framed write and
+publication costs while a separate, verified workspace can fund the next
+checkpoint. Workspace must remain outside the active extent and all
+still-selectable records. The [funding model](../proofs/local-root/FundedRefill.v)
+checks those implications and rechecks the full pending claim after selection.
+It does not establish that the current allocator can provide such a workspace.
+Session five retains the mounted admission path and the full-copy gate.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
