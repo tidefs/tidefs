@@ -91,6 +91,8 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
+    p.add_argument('--replayable', action='store_true',
+                   help='use a replayable member in the native VM-cut arm (requires --compare-zvol)')
     p.add_argument('--checkpoint-after-ack', action='store_true',
                    help='measure a clean checkpoint instead of cutting QEMU (requires --compare-zvol)')
     p.add_argument('--spl', type=lambda s: Path(s).resolve())
@@ -103,6 +105,8 @@ def main():
     opts = p.parse_args()
     if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
+    if opts.replayable and (not opts.compare_zvol or opts.checkpoint_after_ack):
+        p.error('--replayable currently supports only the --compare-zvol cut arm')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
         p.error('--checkpoint-after-ack requires --compare-zvol')
     fault = 'native-flush-error' in (opts.profile or ())
@@ -193,7 +197,8 @@ def boot(opts, dst, disk, profile):
             '-cpu', 'host' if opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
-            '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}',
+            '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
+            + (' tidefs_m3b_replayable=1' if opts.replayable else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
     if profile.endswith('-cut'):
@@ -236,6 +241,8 @@ def boot(opts, dst, disk, profile):
                         r'M3B:checkpoint-lower sectors_read=\d+ sectors_written=\d+ flushes=\d+'):
             if sum(re.fullmatch(pattern, line) is not None for line in lines) != 1:
                 raise SystemExit(f'checkpoint did not complete exactly once; see {console}')
+    if opts.replayable and profile == 'compare-native-cut':
+        markers.append('M3B:native-replayable-volume')
     if profile == 'compare-zvol-cut':
         markers = ['M3B:zvol-write-flush-acked', 'M3B-host: SIGKILL QEMU after block flush']
     if profile == 'compare-zvol-recovery':

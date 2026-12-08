@@ -21,7 +21,11 @@ if [ ! -c /dev/ublk-control ]; then
 fi
 echo "M3B:ublk-driver=$driver"
 mode=flat
-for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
+replayable=
+for arg in $($bb cat /proc/cmdline); do case "$arg" in
+    tidefs_m3b=*) mode=${arg#*=};;
+    tidefs_m3b_replayable=1) replayable=--replayable;;
+esac; done
 lower=/dev/vda
 if [ "$mode" = native-flush-error ]; then
     $bb insmod /dm-flakey.ko
@@ -181,7 +185,12 @@ if [ "${mode##*-}" = recovery ]; then
     exit 0
 fi
 umask 077
-tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v"
+set --
+if [ -n "$replayable" ]; then
+    [ "$mode" = compare-native-cut ]
+    set -- "$replayable"
+fi
+tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
 if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
@@ -213,6 +222,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     $bb ln "$v" /work/alias.member
     if tidefsctl pool status "$pool" --canonical-member "$member" --devices /work/alias.member; then exit 29; fi
     echo M3B:native-writer-excludes-alternate-name
+    if [ -n "$replayable" ]; then echo M3B:native-replayable-volume; fi
     if [ "$mode" = native-indexed-corrupt ]; then
         # Destroy an unchanged data frame after admission. The corruption
         # fixture deliberately ignores the cooperative flock; never do this

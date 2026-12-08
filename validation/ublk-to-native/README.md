@@ -42,6 +42,13 @@ consumer issues 48 aligned `O_DIRECT|O_DSYNC` overwrites followed by
 `fdatasync`. The zvol uses `sync=standard`, a 4 KiB volblocksize, and no
 compression or deduplication. No clean export occurs before the cut.
 
+Add `--replayable` to compare the bounded replayable native writer with
+OpenZFS. This option is for VM-cut trials only: the native volume can hold
+an acknowledged intent window after the final `fdatasync`, so a sync of
+the backing ext4 mount is not a matched root checkpoint. The cold boot
+must replay and verify the whole volume through ublk on the original
+member. The timed requests and OpenZFS arm are unchanged.
+
 To account for deferred work, add `--checkpoint-after-ack` and use a
 new artifact directory. These are separate trials with the same timed
 batch. After the final `fdatasync`, the zvol arm runs `zpool sync` to
