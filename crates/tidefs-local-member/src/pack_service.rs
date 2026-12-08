@@ -33,6 +33,7 @@ pub struct PackProgress {
     pub retired_packs: u64,
     pub retired_bytes: u64,
     pub refused_retirements: u64,
+    pub detach_retirement_error: Option<String>,
     pub stale_passes: u64,
     pub installed: bool,
     pub error: Option<String>,
@@ -41,10 +42,42 @@ pub struct PackWorker {
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
     thread: Option<JoinHandle<()>>,
+    follow_custody: Option<(Weak<Mutex<AttachedVolume>>, Arc<PackDirectory>)>,
     pid: u32,
 }
 impl PackWorker {
     pub fn finish(mut self) -> Result<PackProgress, Error> {
+        self.join()?;
+        self.progress()
+    }
+    /// Call only after a successful carrier drain. One-shot copies are output,
+    /// not attachment-owned cache files. Their names remain after detach.
+    pub fn finish_detached(mut self) -> Result<PackProgress, Error> {
+        self.join()?;
+        let mut report = self.progress()?;
+        if let Some((owner, store)) = self.follow_custody.take() {
+            let mut retire = || -> Result<(), Error> {
+                if let Some(owner) = owner.upgrade() {
+                    let copy = owner
+                        .lock()
+                        .map_err(|_| Error::WriterFenced)?
+                        .take_pack_copy(&store);
+                    drop(copy);
+                }
+                // Visit only candidates already queued after joining and
+                // dropping the map. Stop on uncertain unlink or directory sync.
+                for _ in 0..store.pending_retirements()? {
+                    report.record_retirement(store.retire_one()?);
+                }
+                Ok(())
+            };
+            if let Err(error) = retire() {
+                report.detach_retirement_error = Some(error.to_string());
+            }
+        }
+        Ok(report)
+    }
+    fn join(&mut self) -> Result<(), Error> {
         if self.pid != std::process::id() {
             return Err(Error::WriterFenced);
         }
@@ -53,7 +86,7 @@ impl PackWorker {
             h.thread().unpark();
             h.join().map_err(|_| Error::WriterFenced)?;
         }
-        self.progress()
+        Ok(())
     }
     pub fn progress(&self) -> Result<PackProgress, Error> {
         if self.pid != std::process::id() {
@@ -64,6 +97,18 @@ impl PackWorker {
             .lock()
             .map_err(|_| Error::WriterFenced)?
             .clone())
+    }
+}
+impl PackProgress {
+    fn record_retirement(&mut self, retired: crate::PackRetirement) {
+        match retired {
+            crate::PackRetirement::Unlinked { bytes } => {
+                self.retired_packs += 1;
+                self.retired_bytes += bytes;
+            }
+            crate::PackRetirement::Refused => self.refused_retirements += 1,
+            _ => (),
+        }
     }
 }
 impl Drop for PackWorker {
@@ -112,14 +157,7 @@ impl CopyService {
             let retired = self.store.retire_one()?;
             if retired != crate::PackRetirement::Idle {
                 let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                match retired {
-                    crate::PackRetirement::Unlinked { bytes } => {
-                        p.retired_packs += 1;
-                        p.retired_bytes += bytes;
-                    }
-                    crate::PackRetirement::Refused => p.refused_retirements += 1,
-                    _ => (),
-                };
+                p.record_retirement(retired);
                 r.items_consumed = 1;
                 r.bytes_consumed = BLOCK;
                 r.has_more = true;
@@ -269,6 +307,7 @@ impl PackWorker {
             .plan_pack_copy(store.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(PackProgress::default()));
+        let follow_custody = follow.then(|| (Arc::downgrade(owner), store.clone()));
         let svc = CopyService {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
@@ -308,6 +347,7 @@ impl PackWorker {
             stop,
             progress,
             thread: Some(h),
+            follow_custody,
             pid: std::process::id(),
         })
     }

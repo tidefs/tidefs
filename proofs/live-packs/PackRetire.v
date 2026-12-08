@@ -16,6 +16,22 @@ Theorem no_unlink_while_pinned s : step s Unlinked -> handles s=0.
 Proof. intro H;inversion H;reflexivity. Qed.
 Theorem after_unlink_no_reunlink s : step Unlinked s -> s=Synced \/ s=Unlinked.
 Proof. intro H;inversion H;auto. Qed.
+
+(* The carrier has already drained and the copy/mirror worker joined. Only
+   the installed reference belonging to this directory session is released;
+   an independent pin still prevents enqueue. Close does not list the store. *)
+Definition detach follow clean own s :=
+  if follow && clean && own then
+    match s with Live 0 => Queued | Live (S n) => Live n | other => other end
+  else s.
+Theorem detach_does_not_queue_an_independently_pinned_pack follow clean own n :
+  handles (detach follow clean own (Live (S n))) > 0.
+Proof. unfold detach. destruct (follow && clean && own); simpl; lia. Qed.
+Theorem only_owned_follow_pack_on_clean_detach_can_be_queued follow clean own n :
+  detach follow clean own (Live n) = Queued ->
+  follow = true /\ clean = true /\ own = true /\ n = 0.
+Proof. destruct follow, clean, own, n; simpl; intuition discriminate. Qed.
+
 Inductive check := SameInode | SoleLink | ExactSize | HeaderIdentity.
 Definition required := [SameInode;SoleLink;ExactSize;HeaderIdentity].
 Definition allowed (holds:check->bool) := forallb holds required.

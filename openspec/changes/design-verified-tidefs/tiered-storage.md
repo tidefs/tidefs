@@ -159,7 +159,9 @@ Before permitting eviction, decide whether any profile may require remote reads 
 
 `block attach --canonical-member … --pack-copy-dir DIR --pack-bytes N` starts
 one copy job on the attached writer. `--pack-follow` refreshes the map after
-changes and retires superseded objects during the attachment. `N` includes the
+changes and retires superseded objects during the attachment. After a clean
+ublk drain, it joins the worker and retires the remaining unpinned objects
+from this session. A one-shot copy leaves its files in the directory. `N` includes the
 4 KiB header and is a multiple of 4 KiB from 8 KiB through 16 MiB. Use an
 existing private directory on admitted local storage. Without these options the
 writer needs no pack directory or worker. A clean detach reports verified reads,
