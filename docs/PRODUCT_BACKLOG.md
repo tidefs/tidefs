@@ -1742,6 +1742,11 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, local redo read verification:** test reuse
+of a decoded redo descriptor between freshly read, byte-identical copies
+in one local named-volume read. Keep both reads and all receipt, map, and
+payload checks. Do not change checkpoint publication or recovery policy.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
