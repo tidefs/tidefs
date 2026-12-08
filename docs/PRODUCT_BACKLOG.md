@@ -1792,10 +1792,17 @@ before any reader attached. The diagnostic runner is at `67a1bc158` on
 ordered budget as prerequisites for the observed failure. It does not
 qualify performance or establish a safe retry.
 
-**Taken — Pool cache delivery, Ceph block reference:** provision disposable
-authenticated Ceph replicas and verify a Linux RBD direct-read reference for
-the clustered 4 KiB workload. Keep reference qualification separate from
-TideFS transport diagnosis and do not weaken either durability setting.
+The Ceph 19.2.3 block reference passed a carrier check on Linux 7.0. All
+three monitors were in quorum, all PGs were active and clean, and three
+BlueStore OSDs acted for the test object (`size=3`, `min_size=2`). With
+CephX and secure Messenger v2, the kernel RBD consumer flushed three
+known blocks, reopened read-only under a separate credential, and read
+exact bytes in all 192 timed 4 KiB probes. The runnable reference is
+`experiment/ceph-rbd-reference` (`40e728f21`). Its daemons and storage
+were colocated in one VM with 29–39% CPU steal during the timed batches.
+This qualifies the reference workload, not a TideFS comparison or
+separate-host durability. The first attempt timed out mapping RBD; the
+passing run bypassed the udev wait and verified the device in sysfs.
 
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
