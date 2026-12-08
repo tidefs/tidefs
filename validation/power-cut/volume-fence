@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+[ "$$" = 1 ]; bb=/bin/busybox; phase=$1
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
+[ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
+pool=volfence
+volume="$pool/live"
+if [ "$phase" = inject ]; then
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    tidefsctl volume create "$pool/sibling" --size 8388608 --devices /dev/vda
+    export LD_PRELOAD=/checkpoint-cut.so
+fi
+tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
+unset LD_PRELOAD
+tries=0
+until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
+    kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+done
+case "$phase" in
+inject)
+    m2-consumer volume-fence-seed /dev/ublkb0
+    : > /fail-named-final-sync
+    # The standalone owner serializes this unrelated volume publication
+    # on the very same Runtime as the already exported, now clean volume.
+    if tidefsctl volume resize "$pool/sibling" --size 12582912 >/resize.log 2>&1; then
+        echo M2:ublk-owner-fence-unexpected-success; exit 1
+    fi
+    $bb grep -q 'canonical Pool publication outcome is uncertain; reopen' /resize.log
+    m2-consumer volume-fence-refuse /dev/ublkb0
+    echo M2:ublk-owner-fence-refused
+    while :; do $bb sleep 30; done
+    ;;
+recover|verify)
+    m2-consumer "volume-fence-$phase" /dev/ublkb0
+    kill -TERM "$owner"; wait "$owner"
+    [ ! -e /dev/ublkb0 ]
+    if [ "$phase" = recover ]; then
+        echo M2:ublk-owner-fence-recovered
+    else
+        echo M2:ublk-owner-fence-reopened
+    fi
+    ;;
+*) exit 2;;
+esac
