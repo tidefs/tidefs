@@ -341,3 +341,116 @@ fn acknowledged_block_write() {
         thread::park();
     }
 }
+
+#[test]
+#[ignore = "isolated nested VM created by validation/pack-power/run.py --native-budget"]
+fn native_indexed_checkpoint_budget() {
+    const BLOCK: u64 = 4096;
+    const CAPACITY: u64 = 256 * BLOCK;
+    const INITIAL: usize = 60 * BLOCK as usize;
+    const SHARED: u64 = BLOCK;
+    const SPLIT: u64 = 31 * BLOCK;
+    let member = Path::new("/member/native-indexed");
+    let expected = |offset: u64| match offset {
+        SHARED => 0x7b,
+        at if at < INITIAL as u64 => 0x31,
+        _ => 0,
+    };
+    let digest_hex = |stamp: tidefs_local_member::RootStamp| {
+        blake3::Hash::from_bytes(stamp.digest).to_hex().to_string()
+    };
+    if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        let reader = MemberReader::open(member, ID).unwrap();
+        let view = reader.recover_pool(0).unwrap();
+        assert_eq!(digest_hex(view.stamp()), digest);
+        assert_eq!(view.remaining_append_bytes(), 0);
+        let generation = view.stamp().generation.get();
+        for offset in (0..CAPACITY).step_by(BLOCK as usize) {
+            assert_eq!(
+                view.read_volume(VOL, offset, BLOCK as usize).unwrap(),
+                [expected(offset); 4096]
+            );
+        }
+        drop(reader);
+        let device = File::open(member).unwrap();
+        native_load(&device, &digest, false).unwrap();
+        let disk = File::open("/dev/tidefs").unwrap();
+        let mut page = Page([0; 4096]);
+        for offset in (0..CAPACITY).step_by(BLOCK as usize) {
+            disk.read_exact_at(&mut page.0, offset).unwrap();
+            assert_eq!(page.0, [expected(offset); 4096]);
+        }
+        println!("\nCOLD-CHECKED native-budget generation={generation} digest={digest}");
+        return;
+    }
+
+    let seed = |path, size| {
+        let mut pool = LocalPool::create_new(path, ID, size).unwrap();
+        pool.create_volume(VOL, CAPACITY).unwrap();
+        let part = [0x31; 16 * BLOCK as usize];
+        let mut stamp = pool.view().unwrap().stamp();
+        for at in (0..INITIAL).step_by(part.len()) {
+            stamp = pool
+                .write_volume(VOL, at as u64, &part[..(INITIAL - at).min(part.len())])
+                .unwrap();
+        }
+        (stamp, pool.view().unwrap().remaining_append_bytes())
+    };
+    // Derive the target member size from an independently seeded member so
+    // exactly six append frames remain, without patching any media bytes.
+    let large = 8 * 1024 * 1024;
+    let probe = Path::new("/member/probe");
+    let (_, room) = seed(probe, large);
+    fs::remove_file(probe).unwrap();
+    let (base, room) = seed(member, large - room + 6 * BLOCK);
+    assert_eq!(room, 6 * BLOCK);
+
+    let lower = File::open(member).unwrap();
+    native_load(&lower, &digest_hex(base), true).unwrap();
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tidefs")
+        .unwrap();
+    let io = direct(&handle);
+    let fingerprint = || blake3::hash(&fs::read(member).unwrap());
+    let before = fingerprint();
+    // Shape-preserving updates to chunks 31 and 32 span two leaves: two
+    // data, two leaves, a root and two pool leaves cannot fit in six slots.
+    assert_eq!(
+        io.write_at(&Page([0xef; 4096]).0, SPLIT)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    assert_eq!(fingerprint(), before);
+    println!("\nNATIVE-BUDGET-REFUSED-UNCHANGED");
+    // This updates chunks 1 and 2, which share one leaf. It consumes all
+    // six slots and proves the refusal did not fence the current writer.
+    assert_eq!(
+        io.write_at(&Page([0x7b; 4096]).0, SHARED).unwrap(),
+        BLOCK as usize
+    );
+    io.sync_all().unwrap();
+    assert_ne!(fingerprint(), before);
+    let mut page = Page([0; 4096]);
+    io.read_exact_at(&mut page.0, SHARED).unwrap();
+    assert_eq!(page.0, [0x7b; 4096]);
+    let expected = base.generation.get() + 2; // takeover then overwrite
+    let mut desc = [0; 4096];
+    lower
+        .read_exact_at(
+            &mut desc,
+            tidefs_canonical_frame::root_wire::slot_offset(expected),
+        )
+        .unwrap();
+    assert_eq!(
+        u64::from_le_bytes(desc[56..64].try_into().unwrap()),
+        expected
+    );
+    let selected = blake3::Hash::from_bytes(desc[4064..].try_into().unwrap()).to_hex();
+    println!("POWER-CUT native-budget {selected}");
+    loop {
+        thread::park();
+    }
+}

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -19,6 +19,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native):
     )
     if replayable_native:
         points = ("replayable-native",)
+    if native_budget:
+        points = ("native-budget",)
     for point in points:
         disks = [out / f"{point}.{role}" for role in ("member", "tier")]
         for disk in disks:
@@ -43,6 +45,10 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native):
                         text = log.read_text(errors="replace")
                         match = re.search(rf"(?m)^POWER-CUT {point} ([a-f0-9]{{64}})$", text)
                         if match:
+                            if point == "native-budget":
+                                if "\nNATIVE-BUDGET-REFUSED-UNCHANGED\n" not in text:
+                                    raise RuntimeError("no unchanged member after failed reservation")
+                                print("NATIVE-BUDGET-REFUSED-UNCHANGED", flush=True)
                             if point == "replayable-store-error":
                                 if text.count("\nINJECTED-PRIMARY-INTENT-EIO\n") != 1 or "\nLIVE-INTENT-FENCED\n" not in text:
                                     raise RuntimeError("primary store error or live writer fence not observed")
@@ -80,4 +86,5 @@ if __name__ == "__main__":
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
+    profiles.add_argument("--native-budget", action="store_true", help="verify exact native indexed reservation, then cut and cold-reopen")
     run(**vars(p.parse_args()))

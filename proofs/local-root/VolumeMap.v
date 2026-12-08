@@ -88,3 +88,56 @@ Theorem native_index_budget_covers_paths height data left right manifest admin :
   data <= 2 -> left <= height -> right <= height -> manifest <= 1 -> admin <= 2 ->
   data + left + right + manifest + admin <= native_index_budget height.
 Proof. unfold native_index_budget; lia. Qed.
+
+(* One validated, shape-preserving batch rewrites distinct data ordinals and
+   their distinct radix pages. Each input level is the ordered projection
+   of those ordinals onto page bases strictly below the manifest. Equality
+   of adjacent bases is enough: a sorted projection never revisits a page.
+   The manifest, catalog and allocator each cost one frame. *)
+Fixpoint new_runs (prior : option nat) (xs : list nat) : nat :=
+  match xs with
+  | [] => 0
+  | x :: tail =>
+      (if match prior with Some p => p =? x | None => false end then 0 else 1)
+      + new_runs (Some x) tail
+  end.
+
+Lemma runs_drop_shared prior x tail :
+  new_runs prior (x :: x :: tail) = new_runs prior (x :: tail).
+Proof. simpl. now rewrite Nat.eqb_refl. Qed.
+
+Lemma runs_at_most_rows prior xs : new_runs prior xs <= List.length xs.
+Proof.
+  revert prior. induction xs as [|x xs IH]; intros prior; simpl; [lia|].
+  pose proof (IH (Some x)). destruct prior as [p|]; [destruct (p =? x)|]; lia.
+Qed.
+
+Definition checkpoint_rows (chunks : list nat) levels :=
+  List.length chunks + fold_right (fun level n => new_runs None level + n) 3 levels.
+
+Definition admits_checkpoint frontier end_of_arena credits rows :=
+  (rows <=? credits) && (frontier + rows <=? end_of_arena).
+
+Theorem native_checkpoint_grant_exact frontier end_of_arena credits chunks levels :
+  admits_checkpoint frontier end_of_arena credits (checkpoint_rows chunks levels) = true <->
+  checkpoint_rows chunks levels <= credits /\
+  frontier + checkpoint_rows chunks levels <= end_of_arena.
+Proof. unfold admits_checkpoint. now rewrite andb_true_iff, !Nat.leb_le. Qed.
+
+Theorem native_checkpoint_suffix_safe frontier end_of_arena credits chunks levels retained frame :
+  admits_checkpoint frontier end_of_arena credits (checkpoint_rows chunks levels) = true ->
+  retained < frontier -> frame < checkpoint_rows chunks levels ->
+  retained < frontier + frame < end_of_arena.
+Proof. rewrite native_checkpoint_grant_exact. lia. Qed.
+
+Theorem native_checkpoint_two_paths height (chunks : list nat) levels :
+  List.length chunks <= 2 -> List.length levels <= height ->
+  Forall (fun level => List.length level <= 2) levels ->
+  checkpoint_rows chunks levels <= native_index_budget height.
+Proof.
+  unfold checkpoint_rows, native_index_budget. intros Ch H L.
+  assert (fold_right (fun level n => new_runs None level + n) 3 levels <= 2 * List.length levels + 3).
+  { clear H. induction L as [|level tail S T IH]; simpl; [lia|].
+    pose proof (runs_at_most_rows None level). lia. }
+  lia.
+Qed.

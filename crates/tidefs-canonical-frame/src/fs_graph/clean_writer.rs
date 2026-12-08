@@ -15,14 +15,8 @@ use wire::{FrameKey, Kind};
 // aligned 4 KiB request changes at most two 4032-byte logical chunks: starts
 // advance in 64-byte steps within a chunk, so at least 64 bytes remain.
 const NATIVE_MEMBER_LIMIT: u64 = 64 * 1024 * 1024;
-// Up to two data chunks, their two paths below the manifest, and the
-// manifest, catalog and allocator. Shared ancestors consume just one slot.
-const fn edit_frames(index: Option<Node>) -> u64 {
-    5 + match index {
-        None => 0,
-        Some(node) => 2 * node.level as u64,
-    }
-}
+// Flat map worst case: two data chunks and three metadata frames.
+const FLAT_FRAMES: u64 = 5;
 
 /// The port owns exclusive synchronous custody of one fixed-length member
 /// (including its inactive slots) until dropped. It must not be clonable to
@@ -142,8 +136,11 @@ fn prepare_admission(
         .ok_or(OpenError::Clock)?;
     epoch.checked_add(1).ok_or(OpenError::Clock)?;
     let end = member_bytes - LABEL_AREA_BYTES;
+    // Indexed admission leaves room for at least one changed chunk and
+    // its full path; each request must reserve its actual footprint.
+    let minimum = index.map_or(FLAT_FRAMES, |top| 4 + u64::from(top.level));
     let room = member_label::append_suffix_len(before.frontier, end)
-        .is_some_and(|len| len >= edit_frames(index) * BLOCK);
+        .is_some_and(|len| len >= minimum * BLOCK);
     if !room {
         return Err(OpenError::NoSpace);
     }
@@ -381,9 +378,9 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             return Err(GraphError::InvalidGraph.into());
         }
         let end = self.bytes - LABEL_AREA_BYTES;
-        if member_label::append_suffix_len(self.frontier, end)
-            .is_none_or(|n| n < edit_frames(self.index) * BLOCK)
-        {
+        let available =
+            member_label::append_suffix_len(self.frontier, end).ok_or(GraphError::InvalidGraph)?;
+        if self.index.is_none() && available < FLAT_FRAMES * BLOCK {
             return Err(OpenError::NoSpace);
         }
         let g = self
@@ -419,6 +416,20 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 self.fenced = false;
                 return Ok(());
             }
+            let mut ordinals = [0; 2];
+            let mut count = 0;
+            for &(q, _) in patches.iter().flatten() {
+                ordinals[count] = q;
+                count += 1;
+            }
+            let frames = volume_wire::overwrite_frames(index, &ordinals[..count])
+                .ok_or(GraphError::InvalidGraph)?;
+            if available / BLOCK < frames {
+                // The input was authenticated and no frames were placed.
+                self.fenced = false;
+                return Err(OpenError::NoSpace);
+            }
+            batch.end = self.frontier + frames * BLOCK;
             let mut edits = [None; 2];
             for (i, patch) in patches.into_iter().enumerate() {
                 if let Some((ordinal, len)) = patch {
@@ -481,6 +492,9 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             &hash,
         )?;
         let frontier = batch.next + BLOCK;
+        if self.index.is_some() && frontier != batch.end {
+            return Err(GraphError::InvalidGraph.into());
+        }
         let free = leaf_wire::append_suffix(
             frontier,
             end,

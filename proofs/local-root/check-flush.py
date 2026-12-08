@@ -88,6 +88,8 @@ with tempfile.TemporaryDirectory() as work:
               'VolumeMap.contained', 'VolumeMap.disjoint_same_level', 'VolumeMap.unchanged_range',
               'VolumeMap.native_overwrite_exact', 'VolumeMap.native_shared_parent_keeps_both',
               'VolumeMap.native_index_budget_covers_paths',
+              'VolumeMap.runs_drop_shared', 'VolumeMap.native_checkpoint_grant_exact',
+              'VolumeMap.native_checkpoint_suffix_safe', 'VolumeMap.native_checkpoint_two_paths',
               'VolumeMap.reserve_for_publication', 'VolumeMap.carry_disjoint',
               'IntentWindow.publication_receipt_exact', 'IntentWindow.failed_publication_keeps_acknowledged',
               'IntentWindow.publication_prefix_order', 'IntentWindow.reserve_window', 'IntentWindow.write_preserves_live_slots',
