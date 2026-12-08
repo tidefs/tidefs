@@ -1536,6 +1536,10 @@ selected reference's digest to those bytes, not to staged bytes or a previous
 attempt. Provider evidence, framing and carrier tests remain open. No runtime,
 format or receipt checks changed.
 
+**Taken — adaptive storage, authenticated mapping page reuse:** model
+bounded reuse of metadata for adjacent reads in the future extent path.
+Design only; no changes to the existing FUSE cache, raw installer, or format.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
