@@ -563,6 +563,20 @@ record reader accounted for 21% and 22% versus 3% and 4% for open dispatch.
 These inclusive samples overlap; do not sum them or treat them as elapsed
 wait. Do not retry the full archive on this evidence.
 
+**Installed mirrored remount diagnostic (session four).** On the same
+5,198-path selftests slice and two 1 GiB loop members, the installed default
+`tidefs/tidefs@21d0b772` reopened in 6.47 s without tracing and returned the
+exact 4,835 files and 25,128,021 bytes. The matched comparison above put
+median reopen at 5.98 s versus 0.32 s for OpenZFS. With syscall tracing,
+the mount thread issued 927,126 member `pread64` calls after CLI import and
+before writable FUSE readiness, versus 399,487 for read-only readiness. Each
+member's raw selector appeared six times on the writable path and twice on
+the read-only path. This corroborates the repeated member-open work below;
+it does not assign the wall-time cost of a particular check. Traced
+writable readback matched. Traced read-only mounted and passed names and
+metadata checks but timed out during byte verification. Do not compare
+traced times, relax validation, or count this as a performance pass.
+
 **Loaded filesystem remount (session eight).** On a QA-only build
 from `b7b18acc`, the 32,768-file slice reopened in 34.40 s after immediate
 owner kill and 35.15 s after clean export. The same names, modes, file
