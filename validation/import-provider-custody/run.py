@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-provider-custody-') as scratch:
             os.fsync(directory)
         finally:
             os.close(directory)
-        records = [p for p in (runtime / 'import').iterdir() if p.read_bytes().strip() == str(owner.pid).encode()]
+        records = [p for p in (runtime / 'import').iterdir() if p.is_file()]
         assert len(records) == 1, records
         record = records[0]
         # A separate open description and dup use the same kernel custody as

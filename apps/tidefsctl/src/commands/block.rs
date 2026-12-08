@@ -659,9 +659,9 @@ fn handle_attach(
         }
         let active_label = current.state == tidefs_types_pool_label_core::PoolState::Active;
         // A crash can land after the label write but before lock release.
-        let predecessor = tidefs_pool_import::stale_carrier_owner_pid(&lock_dir, &config.pool_uuid)
+        let predecessor = tidefs_pool_import::stale_carrier_owner(&lock_dir, &config.pool_uuid)
             .map_err(|error| format!("inspect Pool import lock for ublk recovery: {error}"))?;
-        if let Some(pid) = predecessor {
+        if let Some(predecessor) = predecessor {
             let record = standalone_owner.read().map_err(|error| {
                 format!(
                     "refuse ublk recovery for {}/{}: recorded disk incarnation: {error}",
@@ -684,7 +684,7 @@ fn handle_attach(
                 }
             };
             // Keep the stale Pool claim until it is atomically replaced.
-            (Some(pid), disk)
+            (Some(predecessor), disk)
         } else {
             super::live_owner::route_or_refuse_active_for_uuid_with_args(
                 "block",

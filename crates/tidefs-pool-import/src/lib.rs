@@ -27,6 +27,8 @@ use tidefs_intent_log::{
 };
 
 mod committed_root;
+mod import_process;
+use import_process::{ImportProcess, Scope};
 pub mod create;
 use committed_root::{recover_committed_root_from_file, CommittedRoot, CommittedRootError};
 #[cfg(test)]
@@ -582,10 +584,10 @@ pub fn pool_import_owned_for_carrier(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     expected_pool: [u8; 16],
-    recover_from: Option<u32>,
+    recover_from: Option<CarrierImportPredecessor>,
 ) -> Result<PoolImportOwner, ImportError> {
     let claim = match recover_from {
-        Some(pid) => ImportClaim::RecoverCarrier(pid),
+        Some(predecessor) => ImportClaim::RecoverCarrier(predecessor),
         None => ImportClaim::NewCarrier,
     };
     pool_import_owned_inner(
@@ -644,26 +646,36 @@ fn pool_import_owned_inner(
     })
 }
 
-#[derive(Clone, Copy)]
 enum ImportClaim {
     Ordinary,
     NewCarrier,
-    RecoverCarrier(u32),
+    RecoverCarrier(CarrierImportPredecessor),
+}
+
+/// Exact boot-local claim observed before resolving the carrier record.
+#[derive(Debug)]
+pub struct CarrierImportPredecessor {
+    pool_uuid: [u8; 16],
+    process: ImportProcess,
 }
 
 /// Observe a dead carrier owner for this exact Pool. Claiming it rechecks the
-/// same owner and recovery requirement under the import-directory lock.
-pub fn stale_carrier_owner_pid(
+/// same process incarnation and recovery requirement under the directory lock.
+pub fn stale_carrier_owner(
     lock_dir: &Path,
     pool_uuid: &[u8; 16],
-) -> Result<Option<u32>, ImportError> {
+) -> Result<Option<CarrierImportPredecessor>, ImportError> {
     let path = lock_dir.join(hex_uuid(pool_uuid));
-    Ok(read_import_record(&path)?
-        .and_then(|record| (record.stale && record.carrier).then_some(record.pid)))
+    Ok(read_import_record(&path)?.and_then(|record| {
+        (record.stale && record.carrier).then_some(CarrierImportPredecessor {
+            pool_uuid: *pool_uuid,
+            process: record.process,
+        })
+    }))
 }
 
 struct ImportRecord {
-    pid: u32,
+    process: ImportProcess,
     carrier: bool,
     stale: bool,
 }
@@ -672,38 +684,19 @@ fn read_import_record(lock_path: &Path) -> Result<Option<ImportRecord>, ImportEr
     let content = match fs::read_to_string(lock_path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(import_lock_error(
-                lock_path,
-                "read import lock owner",
-                error,
-            ))
-        }
+        Err(error) => return Err(import_lock_error(lock_path, "read import lock owner", error)),
     };
     let content = content.trim();
-    let carrier_pid = content.strip_prefix("carrier ");
-    let pid = carrier_pid
-        .unwrap_or(content)
-        .parse::<u32>()
-        .map_err(|error| import_lock_error(lock_path, "parse import lock owner PID", error))?;
-    if !(2..=i32::MAX as u32).contains(&pid) {
-        return Err(import_lock_error(
-            lock_path,
-            "parse import lock owner PID",
-            format!("PID {pid} is outside the Linux process-id range"),
-        ));
-    }
-    let stale = !Path::new(&format!("/proc/{pid}"))
-        .try_exists()
+    let carrier_record = content.strip_prefix("carrier ");
+    let process = ImportProcess::decode(carrier_record.unwrap_or(content))
+        .map_err(|error| import_lock_error(lock_path, "parse import lock owner", error))?;
+    let scope = Scope::current()
+        .map_err(|error| import_lock_error(lock_path, "verify import owner observation scope", error))?;
+    let stale = process.is_stale(&scope)
         .map_err(|error| import_lock_error(lock_path, "check import lock owner", error))?;
-    if stale {
-        // Without a visible procfs, an absent path does not prove death.
-        fs::metadata("/proc/self")
-            .map_err(|error| import_lock_error(lock_path, "verify procfs is visible", error))?;
-    }
     Ok(Some(ImportRecord {
-        pid,
-        carrier: carrier_pid.is_some(),
+        process,
+        carrier: carrier_record.is_some(),
         stale,
     }))
 }
@@ -718,8 +711,8 @@ fn import_lock_error(path: &Path, operation: &str, error: impl std::fmt::Display
     }
 }
 
-/// Serialize short PID-record changes, not mounted I/O or label writes. Lock
-/// the directory inode (never replaced by releasing one Pool's PID record), so
+/// Serialize short import-record changes, not mounted I/O or label writes. Lock
+/// the directory inode (never replaced by releasing one Pool's import record), so
 /// two processes checking a stale record cannot remove a new owner's record.
 fn lock_import_directory(lock_dir: &Path) -> Result<File, ImportError> {
     fs::create_dir_all(lock_dir)
@@ -749,7 +742,7 @@ fn acquire_import_lock(
     let directory = lock_path.parent().expect("import lock path has a parent");
     let _admission = lock_import_directory(directory)?;
     let previous = read_import_record(lock_path)?;
-    match (claim, previous.as_ref()) {
+    match (&claim, previous.as_ref()) {
         (ImportClaim::Ordinary | ImportClaim::NewCarrier, None)
         | (
             ImportClaim::Ordinary,
@@ -762,11 +755,11 @@ fn acquire_import_lock(
         (
             ImportClaim::RecoverCarrier(expected),
             Some(ImportRecord {
-                pid,
+                process,
                 stale: true,
                 carrier: true,
             }),
-        ) if expected == *pid => {}
+        ) if expected.pool_uuid == pool_uuid && expected.process == *process => {}
         (
             _,
             Some(ImportRecord {
@@ -805,8 +798,10 @@ fn acquire_import_lock(
         ImportClaim::Ordinary => "",
         _ => "carrier ",
     };
-    writeln!(record, "{prefix}{}", std::process::id())
-        .map_err(|error| import_lock_error(lock_path, "write import lock owner PID", error))?;
+    let process = ImportProcess::current()
+        .map_err(|error| import_lock_error(lock_path, "identify import owner process", error))?;
+    writeln!(record, "{prefix}{process}")
+        .map_err(|error| import_lock_error(lock_path, "write import lock owner", error))?;
     record
         .persist(lock_path)
         .map_err(|error| import_lock_error(lock_path, "publish import lock", error.error))
@@ -3716,35 +3711,42 @@ mod tests {
         }
     }
 
+    fn process_fixture(pid: u32) -> ImportProcess {
+        let current = ImportProcess::current().unwrap().to_string();
+        let (_, rest) = current.split_once(' ').unwrap();
+        ImportProcess::decode(&format!("{pid} {rest}")).unwrap()
+    }
+
     #[test]
-    fn stale_import_lock_pid_reports_only_a_dead_exact_owner() {
+    fn stale_import_claim_reports_only_a_dead_exact_carrier() {
         let dir = tempfile::tempdir().unwrap();
-        let lock_dir = dir.path().join("locks");
-        fs::create_dir_all(&lock_dir).unwrap();
+        let lock_dir = dir.path();
         let pool_uuid = [0xA7; 16];
         let lock_path = lock_dir.join(hex_uuid(&pool_uuid));
+        let current = ImportProcess::current().unwrap();
+        fs::write(&lock_path, format!("carrier {current}\n")).unwrap();
+        assert!(stale_carrier_owner(lock_dir, &pool_uuid).unwrap().is_none());
 
-        fs::write(&lock_path, format!("{}\n", std::process::id())).unwrap();
-        assert_eq!(
-            stale_carrier_owner_pid(&lock_dir, &pool_uuid).unwrap(),
-            None
-        );
+        let dead = process_fixture(i32::MAX as u32);
+        fs::write(&lock_path, format!("{dead}\n")).unwrap();
+        assert!(stale_carrier_owner(lock_dir, &pool_uuid).unwrap().is_none());
+        fs::write(&lock_path, format!("carrier {dead}\n")).unwrap();
+        let claim = stale_carrier_owner(lock_dir, &pool_uuid).unwrap().unwrap();
+        assert_eq!(claim.pool_uuid, pool_uuid);
+        assert_eq!(claim.process, dead);
 
-        let dead_pid = i32::MAX as u32;
-        assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
-        fs::write(&lock_path, format!("{dead_pid}\n")).unwrap();
-        assert_eq!(
-            stale_carrier_owner_pid(&lock_dir, &pool_uuid).unwrap(),
-            None
-        );
-        fs::write(&lock_path, format!("carrier {dead_pid}\n")).unwrap();
-        assert_eq!(
-            stale_carrier_owner_pid(&lock_dir, &pool_uuid).unwrap(),
-            Some(dead_pid)
-        );
-
-        fs::write(&lock_path, "not-a-pid\n").unwrap();
-        assert!(stale_carrier_owner_pid(&lock_dir, &pool_uuid).is_err());
+        // The numeric PID exists but belongs to a different process start.
+        let current = current.to_string();
+        let mut fields: Vec<_> = current.split_ascii_whitespace().map(str::to_owned).collect();
+        fields[1] = (fields[1].parse::<u64>().unwrap() ^ 1).to_string();
+        fs::write(&lock_path, format!("carrier {}\n", fields.join(" "))).unwrap();
+        assert!(stale_carrier_owner(lock_dir, &pool_uuid).unwrap().is_some());
+        // A start from another namespace, or a PID-only record, proves nothing.
+        fields[3] = (fields[3].parse::<u64>().unwrap() ^ 1).to_string();
+        fs::write(&lock_path, format!("carrier {}\n", fields.join(" "))).unwrap();
+        assert!(stale_carrier_owner(lock_dir, &pool_uuid).is_err());
+        fs::write(&lock_path, format!("carrier {}\n", std::process::id())).unwrap();
+        assert!(stale_carrier_owner(lock_dir, &pool_uuid).is_err());
     }
 
     // -- read-only import tests --
@@ -5301,7 +5303,7 @@ mod tests {
         let dead_pid = i32::MAX as u32;
         assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
         for pid in [std::process::id(), dead_pid] {
-            let record = format!("{pid}\n");
+            let record = format!("{}\n", process_fixture(pid));
             fs::write(&lock, &record).unwrap();
             assert!(matches!(
                 pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
@@ -5339,19 +5341,19 @@ mod tests {
         assert!(!Path::new(&format!("/proc/{predecessor}")).exists());
         assert!(!Path::new(&format!("/proc/{other_pid}")).exists());
         assert!(
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(predecessor)).is_err()
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(CarrierImportPredecessor { pool_uuid: uuid, process: process_fixture(predecessor) })).is_err()
         );
         assert!(!lock.exists());
 
         let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
-        let live_record = format!("carrier {}\n", std::process::id());
+        let live_record = format!("carrier {}\n", ImportProcess::current().unwrap());
         assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
         assert!(matches!(
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(std::process::id())),
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(CarrierImportPredecessor { pool_uuid: uuid, process: ImportProcess::current().unwrap() })),
             Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
         ));
         drop(carrier);
-        let orphan_record = format!("carrier {predecessor}\n");
+        let orphan_record = format!("carrier {}\n", process_fixture(predecessor));
         fs::write(&lock, &orphan_record).unwrap();
         let media = fs::read(&member).unwrap();
 
@@ -5371,7 +5373,14 @@ mod tests {
             pool_destroy(devices, &lock_dir, true),
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
-        for attempted_owner in [None, Some(other_pid)] {
+        let wrong_claim = CarrierImportPredecessor { pool_uuid: uuid, process: process_fixture(other_pid) };
+        let mut fields: Vec<_> = orphan_record.split_ascii_whitespace().map(str::to_owned).collect();
+        fields[2] = (fields[2].parse::<u64>().unwrap() ^ 1).to_string();
+        let wrong_start = CarrierImportPredecessor {
+            pool_uuid: uuid,
+            process: ImportProcess::decode(&fields[1..].join(" ")).unwrap(),
+        };
+        for attempted_owner in [None, Some(wrong_claim), Some(wrong_start)] {
             assert!(matches!(
                 pool_import_owned_for_carrier(devices, &lock_dir, uuid, attempted_owner),
                 Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
@@ -5379,8 +5388,9 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&lock).unwrap(), orphan_record);
         assert_eq!(fs::read(&member).unwrap(), media);
-        let successor =
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(predecessor)).unwrap();
+        let exact_claim = stale_carrier_owner(&lock_dir, &uuid).unwrap().unwrap();
+        let successor = pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(exact_claim))
+            .unwrap();
         assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
         successor.export().unwrap();
         pool_import_owned_for_filesystem_mount(devices, &lock_dir, false)
@@ -5406,7 +5416,7 @@ mod tests {
         let lock_path = lock_dir.join(hex_uuid(&pool_uuid));
         let dead_pid = i32::MAX as u32;
         assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
-        fs::write(&lock_path, format!("{dead_pid}\n")).unwrap();
+        fs::write(&lock_path, format!("{}\n", process_fixture(dead_pid))).unwrap();
         pool_export(devices, &lock_dir, false).unwrap();
         assert!(
             !lock_path.exists(),
