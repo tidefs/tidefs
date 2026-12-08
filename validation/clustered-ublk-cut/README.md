@@ -213,6 +213,14 @@ flush must succeed, with two data submissions total and a separate receipt
 lookup. After all voters restart, both the guard block and the block whose
 reply was lost must match. Add `--rxe-root` to verify those bytes over RDMA.
 
+With `--write-cut` and `--rxe-root`, add `--write-leader-cut` to kill the
+leader kernel when the switch sees the first withheld reply payload. The
+same ublk writer must recover the committed receipt from the two survivors,
+without a third write submission, then flush, read back and return. The
+runner kills the remaining voter kernels and verifies both blocks after
+reopening all three media. This cuts the write's reply, not the persistence
+operation in progress.
+
 ## Qualify one package across the matrix
 
 On the pinned source revision, build `nix build -L .#packages.x86_64-linux.default`.
@@ -233,6 +241,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Lost issuance reply | `--blocks 8 --member-mib 192 --issue-cut` |
 | Lost drained return replies | `--blocks 8 --member-mib 192 --return-cut` |
 | Lost write reply | `--blocks 2 --member-mib 192 --write-cut` |
+| Leader kernel cut before write reply delivery | `--blocks 2 --member-mib 192 --write-cut --write-leader-cut` |
 
 Run the cases serially. Keep each exit status and console, including any
 failure before the scheduled cut. A passing rerun does not explain an

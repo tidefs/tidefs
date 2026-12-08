@@ -2990,15 +2990,18 @@ CLI SHA-256 `70684421996b0d5c563b8695a663943c6e8798b2b0202eab01ce44efe9540cb8`;
 console archive `cf9fff6e4bef8e3916db90271e41689424b4e589082bf65ff3447251a5963ebf`.
 The delegation Rocq checks passed on the same package source. This run does
 not explain the earlier healthy EIO, establish OpenZFS parity, or qualify
-physical RNICs. The write-reply fault does not kill the leader while the
-write is in flight.
+physical RNICs.
 
-**Taken — session nine:** extend the installed canonical ublk write-reply
-test to cut the sending voter kernel before the holder can receive the
-second write's answer. Require the same holder to settle from a surviving
-voter without another data submission, then verify both blocks after
-reopening all voter media. Scope: `validation/clustered-ublk-cut` only;
-the guest-block reply gate and journal-order fault are separate.
+On the same installed binary, `--write-cut --write-leader-cut` killed
+voter 1 at the first response payload of the second write, before the
+switch forwarded it. Surviving voter 2 confirmed a majority. The original
+ublk writer flushed, read both blocks and returned: two write submissions
+total and one receipt lookup. After killing the survivors and reopening
+all three media, a fresh ublk reader verified both blocks over RXE. The
+reply-only control passed as well. This cuts the leader after the write
+committed, not during persistence. The delegation Rocq checks passed;
+console archive SHA-256
+`eff1f2578eb81969c0c3081fd691ab8276cc8e25e85205febc1408ba0981bba8`.
 
 The same installed CLI missed the matched OpenZFS gate. Both paths used
 Linux `7.0.0-44-generic`, fresh 64 MiB volumes on three ext4-backed member

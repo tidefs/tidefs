@@ -362,8 +362,15 @@ class Lab:
                             self.dropped_reader_control[slot, dest] += 1
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
-                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp)) or
-                                    (self.opts.write_cut and self.cut_write_reply(slot, dest, tcp))):
+                                    (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
+                            continue
+                        if tcp and self.opts.write_cut and self.cut_write_reply(slot, dest, tcp):
+                            if self.opts.write_leader_cut and tcp[3]:
+                                # Drop the reply before killing its sender. A TCP
+                                # ACK alone is not evidence that a write committed.
+                                self.take_down(slot, cut=True)
+                                print(f'HOST: voter {slot} kernel cut before second write reply delivery', flush=True)
+                                break  # take_down removed a wire from this iteration.
                             continue
                         try:
                             wire.send(frame)
@@ -414,6 +421,7 @@ def run(opts, tmp):
         for s in votes:
             lab.spawn(s, 'create')
         lab.wait('initial quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 90)
+        original_leader = leader()
         lab.spawn(4, 'write')
         lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holders=(4,))
         require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
@@ -423,15 +431,22 @@ def run(opts, tmp):
                     'the switch did not lose the old writer’s committed return reply')
             print('Dropped writer return payload packets:', dict(lab.dropped_returns), flush=True)
         if opts.write_cut:
-            require(lab.write_cut and lab.write_cut[0] == leader() and lab.dropped_writes and lab.receipt_calls,
+            require(lab.write_cut and lab.write_cut[0] == original_leader and lab.dropped_writes and lab.receipt_calls,
                     'no leader write reply loss and receipt lookup observed')
             require(len(lab.write_flows) == len(lab.write_calls) == 2,
                     'the original holder retried submission instead of settling from the receipt')
+            if opts.write_leader_cut:
+                survivors = set(votes) - {original_leader}
+                require(set(lab.vm) == survivors and any(s in survivors for s, _ in lab.receipt_calls),
+                        'no receipt lookup on a surviving voter after the leader kernel cut')
+                lab.wait('fresh majority of surviving voters',
+                         lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
             print(f'Lost second write reply: {lab.dropped_writes} payload packets; '
                   f'{len(lab.write_calls)} write submissions, {len(lab.receipt_calls)} receipt queries', flush=True)
         first = 1 if opts.rxe_root else leader()
         for s in votes:
-            lab.take_down(s, cut=True)
+            if s in lab.vm:
+                lab.take_down(s, cut=True)
         print('HOST: all three voter kernels cut', flush=True)
         for s in votes:
             lab.lines[s] = []
@@ -693,6 +708,7 @@ def main():
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
+    parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
@@ -716,6 +732,8 @@ def main():
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
     require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
             '--write-cut requires --blocks 2 without a simultaneous return cut')
+    require(not opts.write_leader_cut or (opts.write_cut and opts.rxe_root),
+            '--write-leader-cut requires --write-cut and recovery over RXE')
     require(not opts.reader_control_cut or opts.warm_minority_read,
             '--reader-control-cut requires --warm-minority-read')
     require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
