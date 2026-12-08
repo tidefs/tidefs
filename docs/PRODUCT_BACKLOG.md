@@ -678,6 +678,11 @@ reopen. These process cuts do not cover erasure, clustered rebuild, or
 physical power loss. Log SHA-256:
 `e8ced72b01b763e95b8cf26f9d30330f1f08a536f75869555a981202bba0fbf9`.
 
+**Taken — mounted evacuation stage timing (snajpagent):** measure source
+read and verification, survivor publication, and topology commit on a
+disposable live removal. Keep the unqualified workers off and do not
+change removal or recovery semantics.
+
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
