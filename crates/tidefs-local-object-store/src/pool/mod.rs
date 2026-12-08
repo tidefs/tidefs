@@ -6894,19 +6894,16 @@ impl Pool {
         )
     }
 
-    // A cold import can have selected a retained root whose indexed successor
-    // failed its payload checksum. Capture the same receipt-bound bytes here
-    // so the next checkpoint can safely retry its normal publication.
+    // A cold import can select an older receipted root while a newer,
+    // unselected append is indexed. Preserve the same exact acknowledged
+    // bytes if a later prepare fails before it can select its own receipt.
     fn replicated_rollback_payload(
         &self,
         idx: usize,
         key: ObjectKey,
         checkpoint: Option<&PlacementReceipt>,
     ) -> Result<Option<Vec<u8>>> {
-        let error = match self.devices[idx].get(key) {
-            Err(error @ StoreError::ChecksumMismatch { .. }) => error,
-            result => return result,
-        };
+        let current = self.devices[idx].get(key);
         let Some(receipt) = checkpoint.filter(|receipt| {
             matches!(receipt.policy, PoolRedundancyPolicy::Replicated { .. })
                 && receipt.targets.iter().any(|target| {
@@ -6914,17 +6911,33 @@ impl Pool {
                         && self.resolve_receipt_target(target) == Some(idx)
                 })
         }) else {
-            return Err(error);
+            return current;
         };
-        self.ensure_receipt_replay_authority(receipt)?;
-        self.verify_strict_receipt_target_copies(receipt)?;
         let len = usize::try_from(receipt.payload_len).map_err(|_| StoreError::InvalidOptions {
             reason: "placement receipt payload length exceeds platform usize",
         })?;
-        self.devices[idx]
-            .read_receipted_append_predecessor(key, len, &receipt.payload_digest)?
-            .map(Some)
-            .ok_or(error)
+        match &current {
+            Ok(Some(bytes)) if bytes.len() == len && digest32(bytes) == receipt.payload_digest => {
+                return current;
+            }
+            Ok(Some(_)) | Err(StoreError::ChecksumMismatch { .. }) => {}
+            _ => return current,
+        }
+        self.ensure_receipt_replay_authority(receipt)?;
+        self.verify_strict_receipt_target_copies(receipt)?;
+        if let Some(previous) = self.devices[idx].read_receipted_append_predecessor(
+            key,
+            len,
+            &receipt.payload_digest,
+        )? {
+            return Ok(Some(previous));
+        }
+        match current {
+            Ok(_) => Err(StoreError::InvalidOptions {
+                reason: "strict read could not verify canonical rollback payload",
+            }),
+            Err(error) => Err(error),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -26072,6 +26085,39 @@ mod tests {
         let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
         assert_eq!(bytes.as_deref(), Some(&payload[..]));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn canonical_rollback_restores_selected_payload_not_a_readable_unselected_shadow() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, b"acknowledged").unwrap();
+        pool.sync_all().unwrap();
+        for device in &mut pool.devices {
+            device.put(key, b"unselected but intact").unwrap();
+            device.sync_strict_pool_authority().unwrap();
+        }
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        pool.fail_placement_receipt_verification_once = true;
+        assert_invalid_options_reason_contains(
+            pool.put_with_receipt(IoClass::Data, key, b"later failed prepare"),
+            "test fault: placement receipt verification failed",
+        );
+        for device in &pool.devices {
+            assert_eq!(device.get(key).unwrap().as_deref(), Some(&b"acknowledged"[..]));
+        }
+        drop(pool);
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((b"acknowledged".to_vec(), receipt)));
     }
 
     #[test]
