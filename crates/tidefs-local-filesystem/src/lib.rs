@@ -19826,6 +19826,75 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_idle_reclaim_gets_a_turn_after_a_raw_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let metadata = root.path().join("metadata");
+        std::fs::create_dir(&metadata).unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            &metadata,
+            &[member],
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/guard", 0o644).unwrap();
+        fs.write_file("/guard", 0, &[0x51; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        fs.create_file("/drop", 0o644).unwrap();
+        fs.write_file("/drop", 0, &[0x73; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        fs.unlink("/drop").unwrap();
+        fs.sync_all().unwrap();
+
+        // Fill append space with retired scratch records without creating new
+        // filesystem roots or involving the carrier's idle timer.
+        let scratch = vec![0x39; 2 << 20];
+        let press = |fs: &mut LocalFileSystem, round: u8| {
+            for i in 0..31_u8 {
+                let pool = fs.store.pool_mut();
+                if pool.has_raw_online_checkpoint_work() {
+                    return;
+                }
+                let key = ObjectKey::from_name([round, i]);
+                pool.put(DeviceIoClass::Data, key, &scratch).unwrap();
+                assert!(pool.delete_unreachable_data(key).unwrap());
+            }
+            panic!("member did not reach raw checkpoint pressure");
+        };
+        press(&mut fs, 0);
+        assert!(
+            fs.idle_reclaim_slice(16, 1, Duration::MAX)
+                .unwrap()
+                .checkpoint_bytes
+                > 0
+        );
+
+        press(&mut fs, 1);
+        let pending = fs.reclaim_queue_depth();
+        assert!(pending > 0);
+        assert_eq!(fs.mounted_mutation_quiescence_failure(), None);
+        assert!(fs.store.pool().has_raw_online_checkpoint_work());
+        for _ in 0..64 {
+            let slice = fs.idle_reclaim_slice(16, 1, Duration::MAX).unwrap();
+            assert_eq!(slice.checkpoint_bytes, 0, "checkpoint preempted the handoff");
+            if slice.entries_drained > 0 {
+                break;
+            }
+            assert!(slice.preparing, "reclaim made no progress: {slice:?}");
+        }
+        assert!(fs.reclaim_queue_depth() < pending);
+        assert_eq!(fs.read_file("/guard").unwrap(), vec![0x51; 4096]);
+        assert!(fs.stat("/drop").is_err());
+    }
+
+    #[test]
     fn mounted_idle_reclaim_reuses_protection_only_until_root_changes() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
