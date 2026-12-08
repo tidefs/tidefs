@@ -2518,14 +2518,28 @@ A separate fixed-working-set VM run reached 9,421 unpaced block overwrites
 with the scheduler alone, 11,758 with obsolete filesystem descriptors also
 retired, and 14,855 with superseded raw commit-group anchors also retired.
 Each refusal preserved acknowledged bytes and both pins after owner loss.
-Raw reopen uses the current commit-group anchor, not its append history.
-The remaining growth was mostly replacement receipts, payloads and physical
-reclaim rows from unchanged quota and feature tables.
+`e69fa2e5d` keeps the current raw commit-group anchor and every held version;
+raw reopen does not consult the superseded anchor history. `2e67748fa` keeps
+an unchanged quota table or feature-root pointer only when strict Pool
+receipt lookup verifies the exact bytes. Changed values still publish with a
+new receipt. The raw-member tests covered exact held/current anchors and a
+changed quota table after cold reopen; the mounted orphan test also passed.
+Rocq checked the inventory and exact-equality properties, not the Rust or
+media flushes.
 
-On `master`, named-volume overwrites still do not retire superseded payloads.
-Sustained mixed workloads need bounded retirement and reclaim work before
-this can qualify against the matched OpenZFS baseline. The paced single-member
-run establishes repeated reuse, not sustained write throughput.
+With those two fixes plus the unmerged named retirement series, VM build
+`acfe6aff` (CLI SHA-256
+`70da25066e192bc6d529d580ce7956a22e405dc098cf7bcd4f8fb63f5de021ed`)
+completed 65,536 synced 4 KiB ublk overwrites and 8,192 synced 4 KiB FUSE
+overwrites on one 16 MiB raw member without artificial pauses. Selector
+generation advanced to at least 193; the last sampled append window was
+15,749,120 bytes. SIGKILL of the whole QEMU guest at the last acknowledgement
+was followed by a fresh boot, exact reads of all 32 live and cloned block
+pages and the live and snapshotted file, and clean export. A 16,384-write run
+also passed an owner-only cut. This verifies fixed-working-set reuse on the
+integrated candidate, not physical-drive power loss, changing-metadata
+saturation, or the matched OpenZFS throughput/p95 gate. The named retirement
+series must still be integrated and this workload rerun there.
 
 **Taken — live-packs delivery agent:** connect ordinary named-volume
 overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
