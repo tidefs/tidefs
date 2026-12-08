@@ -5214,10 +5214,13 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
-**Taken — Pool cache delivery, Linux auxiliary pack preparation:** keep
-failed or interrupted pack writes from leaving named partial files. Verify
-the change through the canonical ublk writer. This does not claim pack
-authority, named-volume retirement, or a retained-byte quota.
+Linux auxiliary pack preparation now writes and syncs an anonymous file
+before linking its final name without replacement. In the canonical ublk
+test, a second-frame write error left one named partial pack on the control
+and none on the candidate. The original block device and a separate member
+reopen both returned exact bytes on the candidate. Six normal refreshes
+still retired twelve superseded packs. Complete files left after a link are
+not adopted on restart; this is not a retained-byte quota or a power-cut test.
 
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
