@@ -135,6 +135,8 @@ def stage(opts, pool, dataset, genesis, tmp):
             'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
                        'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
         }
+        if opts.peer_cache_slots is not None:
+            quorum['peer_cache_slots'] = opts.peer_cache_slots
         source_ip = SOURCE_TEST_IP if opts.source_connect_cut else f'192.0.2.{SOURCE_SLOT}'
         if opts.rxe_root:
             def credentials(i):
@@ -169,6 +171,7 @@ def stage(opts, pool, dataset, genesis, tmp):
             }
             (role / 'writer.json').write_text(json.dumps(config))
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
+                                      f'peer_cache_slots={opts.peer_cache_slots if opts.peer_cache_slots is not None else "unset"}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -1033,6 +1036,7 @@ def main():
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
     parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full', 'fuse-first', 'fuse-second'], default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
+    parser.add_argument('--peer-cache-slots', type=int, choices=[1], help='enable one ordered allowance')
     parser.add_argument('--read-timing', action='store_true',
                         help='time paired RAM hits and RXE misses on the same live device')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
@@ -1099,6 +1103,8 @@ def main():
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
             opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
             'mixed host RAM requires the unmodified reader and writer routes')
+    require(opts.peer_cache_slots is None or (opts.read_timing and opts.reader_cache_frames == 2),
+            '--peer-cache-slots requires the retained timing arm')
     require(not opts.read_timing or (opts.warm_minority_read and (
             opts.reader_cache_frames == 0 or
             (opts.reader_cache_frames == 2 and opts.reader_host_ram == 'free'))),

@@ -108,6 +108,7 @@ create|reopen|source)
             --reader-certificate /cert/r1.der /cert/r2.der
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    if [ "$peer_cache_slots" != unset ]; then set -- "$@" --peer-cache-slots "$peer_cache_slots"; fi
     voter() { exec tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
         --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
         --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
@@ -321,6 +322,9 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             fuse-first) check_host_fuse reserved;;
             fuse-second) mount_host_fuse; check_host_fuse bypassed;;
         esac
+        if [ "$peer_cache_slots" != unset ]; then
+            grep -Fxq 'cluster block attach-reader: cache cluster admission allowed' /holder.log || fail 'no ordered RAM allowance'
+        fi
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
         while [ "$action" = time-hot ] || [ "$action" = time-miss ]; do

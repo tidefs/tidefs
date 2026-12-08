@@ -114,17 +114,21 @@ static int time_read(const char *disk, uint64_t block, int hot) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux disk", block);
     cpu_times(before);
+    uint64_t start = monotonic_ns(), read_ns = 0;
     for (size_t i = 0; i < SAMPLES; ++i) {
         direct_read(fd, hot ? block : FIRST);
         ns[i] = direct_read(fd, block);
+        read_ns += ns[i];
     }
+    uint64_t elapsed_ns = monotonic_ns() - start;
     cpu_times(after);
     if (close(fd)) fail("close direct Linux disk", block);
     for (size_t i = 0; i < 8; ++i) ticks += after[i] - before[i];
     qsort(ns, SAMPLES, sizeof(ns[0]), by_time);
-    printf("CUT-TIMING %s %d %.3f %.3f %.3f\n", hot ? "hot" : "miss", SAMPLES,
+    printf("CUT-TIMING %s %d %.3f %.3f %.3f %.3f %.3f\n", hot ? "hot" : "miss", SAMPLES,
            (ns[SAMPLES/2-1] + ns[SAMPLES/2]) / 2e6, ns[(SAMPLES*95+99)/100-1] / 1e6,
-           ticks ? 100.0 * (after[7] - before[7]) / ticks : 0.0);
+           ticks ? 100.0 * (after[7] - before[7]) / ticks : 0.0,
+           SAMPLES * 1e9 / read_ns, SAMPLES * 1e9 / elapsed_ns);
     return 0;
 }
 /* Check the Linux DATA completion itself, not a later flush or socket EOF. */
