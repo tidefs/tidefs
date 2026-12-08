@@ -3311,6 +3311,25 @@ but drops the link that connects it to the selected chain. This covers
 named retirement evidence, not receipt selection, checkpoint prepare, or
 file-side relocation geometry.
 
+Unmerged `b4a1eacaf` preserves exact held witnesses in the inventory without
+restoring the missing links or treating staged receipts as selected. On one
+16 MiB Linux guest member it completed 12,288 synced 4 KiB ublk overwrites
+and 1,536 synced FUSE overwrites, then cold-verified the allocation made at a
+previously empty block offset after write 8,192. The original source, clone,
+and file descriptors stayed open until the host killed the guest. The live
+volume, file, clone, and restored snapshot all matched. Separate fresh media
+cuts before, between, and after the fifth inventory selection also recovered
+all four exact views. These are guest loss tests, not physical power cuts.
+
+In two matched 160-write runs on the later unmerged `dc6627b4b` against its
+upstream parent `891e60869`, both TideFS builds issued 800 member flushes
+and 10,304 sectors per run. Parent throughput was 95.2 and 88.5 ops/s at
+16.42 and 17.98 ms p95; the candidate reached 97.8 and 74.7 ops/s at 14.56
+and 21.54 ms p95. OpenZFS reached 303.2 and 383.4 ops/s at 5.97 and 4.92 ms
+p95 with 160 flushes. All six arms reopened exact. The two rounds do not
+isolate a candidate latency change. Neither TideFS build reached OpenZFS
+parity, and the timed xfstests gate is not qualified for this candidate.
+
 **Taken — live-packs delivery agent:** connect ordinary named-volume
 overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
