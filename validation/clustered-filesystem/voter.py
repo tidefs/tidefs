@@ -34,8 +34,13 @@ def main():
     p.add_argument('work', type=lambda path: Path(path).resolve())
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'abandon'),
-                   help='drop encrypted rename replies; retry exactly or refuse unmount return')
+                   help='drop encrypted mutation replies; retry exactly or refuse unmount return')
+    edit = p.add_mutually_exclusive_group()
+    edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
+    edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     args = p.parse_args()
+    if (args.overwrite or args.resize) and not args.mounted:
+        p.error('--overwrite and --resize require --mounted')
     if args.reply_cut and not args.mounted:
         p.error('--reply-cut requires --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -212,6 +217,7 @@ def main():
 
     mounted = []
     stack = ExitStack()
+    directory = ExitStack()
     try:
         if args.reply_cut:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped))
@@ -221,25 +227,68 @@ def main():
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
-        with (mount / 'source').open('rb', buffering=0) as opened:
+        captured = None
+        if not (args.overwrite or args.resize):
+            require(os.listdir(mount) == ['source'], 'wrong initial directory')
+            captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+            directory.callback(os.close, captured)
+            require(os.listdir(captured) == ['source'], 'wrong initial open capture')
+        expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
+        writable = args.overwrite or args.resize
+        dest = 'source' if writable else 'destination'
+        if args.resize:
+            expected = DATA + bytes(33)
+        with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
-            def rename():
-                os.rename(mount / 'source', mount / 'destination')
+            if args.overwrite:
+                fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
+                          'out-of-range overwrite was admitted')
+                # Identical bytes are a durable successful operation even
+                # though the logical root is unchanged.
+                require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
+                os.fsync(opened.fileno())
+            if args.resize:
+                fd = opened.fileno()
+                path = mount / 'source'
+                fail_with(errno.EFBIG, lambda: os.ftruncate(fd, 4033), 'oversized truncate was admitted')
+                require(os.pwrite(fd, b'GAP', len(DATA) + 17) == 3, 'short extending pwrite')
+                require(os.pread(fd, len(DATA) + 21, 0) == DATA + bytes(17) + b'GAP', 'pwrite gap was not zero')
+                os.truncate(path, len(DATA))
+                require(os.fstat(fd).st_size == len(DATA), 'path truncate did not resize retained inode')
+                with path.open('wb', buffering=0) as truncated:
+                    require(os.fstat(truncated.fileno()).st_ino == ino, 'O_TRUNC changed inode')
+                    require(os.pread(fd, 1, 0) == b'', 'O_TRUNC did not clear the retained inode')
+                    require(truncated.write(DATA) == len(DATA), 'short write after O_TRUNC')
+                require(os.pread(fd, len(DATA), 0) == DATA, 'open inode missed rewritten bytes')
+                os.fsync(fd)
+                base = max(boundary(i)['committed']['index'] for i in SLOTS)
+                wait_for(lambda: all(boundary(i)['committed']['index'] == base for i in SLOTS),
+                         'size preflight did not settle on all voters')
+            def mutate():
+                if args.overwrite:
+                    require(os.pwrite(opened.fileno(), b'QUORUM', 7) == 6, 'short clustered overwrite')
+                elif args.resize:
+                    os.ftruncate(opened.fileno(), len(expected))
+                else:
+                    os.rename(mount / 'source', mount / 'destination')
 
             if args.reply_cut:
                 previous = max(boundary(i)['committed']['index'] for i in SLOTS)
                 cutting.set()
-                fail_with(errno.EIO, rename, 'a dropped rename reply reached FUSE')
+                fail_with(errno.EIO, mutate, 'a dropped mutation reply reached FUSE')
                 cutting.clear()
                 # The holder is still pending. Observe neither local bytes
                 # nor a fresh mutation, even though its network is restored.
                 fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(DATA), 0),
                           'pending holder served an existing FD')
-                fail_with(errno.EIO, lambda: os.rename(mount / 'source', mount / 'other'),
+                fail_with(errno.EIO,
+                          (lambda: os.pwrite(opened.fileno(), b'OTHER!', 7)) if args.overwrite
+                          else (lambda: os.ftruncate(opened.fileno(), len(expected) - 1)) if args.resize
+                          else (lambda: os.rename(mount / 'source', mount / 'other')),
                           'pending holder admitted different operands')
                 wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
-                         'the dropped rename did not commit exactly one log entry')
+                         'the dropped mutation did not commit exactly one log entry')
                 exchanges = []
                 while True:
                     try:
@@ -248,10 +297,11 @@ def main():
                         break
                 require(any(n > 68 for _, n in exchanges), f'no protected reply discarded: {exchanges}')
                 require(all(fingerprint(seeded[i][1][0]) != seeded[i][1][1] for i in SLOTS),
-                        'committed rename was not published by all members')
+                        'committed mutation was not published by all members')
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 if args.reply_cut == 'abandon':
                     opened.close()
+                    directory.close()
                     sp.run(['umount', mount], timeout=10, check=True)
                     require(client.wait(timeout=15) != 0 and 'operation would block' in log.read_text(),
                             f'unresolved mount returned its grant: {log.read_text()}')
@@ -268,17 +318,32 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
-                os.fsync(opened.fileno())
+                os.fsync(captured if captured is not None else opened.fileno())
+                if captured is not None:
+                    require(os.pread(opened.fileno(), len(expected), 0) == expected,
+                            'directory fsync left the rename request pending')
                 require(all(boundary(i)['committed']['index'] == previous + 1
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
-                        'exact retry appended or republished the rename')
-                print(f'lost reply {exchanges}: exact mounted retry did not republish', flush=True)
+                        'exact retry appended or republished the mutation')
+                if args.resize:
+                    fail_with(errno.EIO,
+                              lambda: os.pwritev(opened.fileno(), [b'APP'], 0, os.RWF_APPEND),
+                              'append used the stale kernel EOF after resize recovery')
+                    require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
+                            'refused post-recovery append changed file bytes')
+                via = 'directory fsync' if captured is not None else 'file fsync'
+                print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
             else:
-                rename()
-            require(not (mount / 'source').exists(), 'old clustered name still visible')
-            require((mount / 'destination').stat().st_ino == ino, 'rename changed inode identity')
-            require((mount / 'destination').read_bytes() == DATA, 'new clustered name has wrong data')
-            require(os.pread(opened.fileno(), len(DATA), 0) == DATA, 'pre-existing FD lost renamed inode')
+                mutate()
+            if captured is not None:
+                os.fsync(captured)
+                require(os.listdir(mount) == ['destination'], 'fresh directory missed rename')
+                require(os.listdir(captured) == ['source'], 'open directory changed its capture')
+            if not writable:
+                require(not (mount / 'source').exists(), 'old clustered name still visible')
+            require((mount / dest).stat().st_ino == ino, 'mutation changed inode identity')
+            require((mount / dest).read_bytes() == expected, 'wrong bytes after mutation')
+            require(os.pread(opened.fileno(), len(expected), 0) == expected, 'pre-existing FD lost bytes')
             os.fsync(opened.fileno())
             spare = next(i for i in SLOTS if reported(i, 'confirmed a fresh majority'))
             for i in SLOTS:
@@ -292,6 +357,14 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
+            if writable:
+                fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'NO', 0), 'minority admitted a write')
+            if args.resize:
+                fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), 0), 'minority admitted truncate')
+            if captured is not None:
+                fail_with(errno.EIO, lambda: os.fsync(captured), 'minority acknowledged directory fsync')
+                fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
+                fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
         # Preserve the mounted client across a full process restart; do not
         # acquire a fresh grant until an authenticated return has committed.
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
@@ -299,16 +372,23 @@ def main():
         for i in SLOTS:
             start('mounted-cold', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
-        require((mount / 'destination').read_bytes() == DATA, 'cold mounted content mismatch')
+        require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
+        if captured is not None:
+            os.fsync(captured)
+            require(os.listdir(captured) == ['source'] and os.listdir(mount) == ['destination'],
+                    'directory capture and fresh listing did not resume after cold restart')
+            directory.close()
+            print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
-        require((mount2 / 'destination').read_bytes() == DATA, 'returned grant did not hand off selected namespace')
+        require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
-        print('cluster FUSE rename, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
+        print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
+        directory.close()
         for mount, client, _ in reversed(mounted):
             if mount.is_mount():
                 sp.run(['umount', '-l', mount], timeout=5, check=False)

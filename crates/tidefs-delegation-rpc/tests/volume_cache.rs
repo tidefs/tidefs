@@ -354,10 +354,35 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     );
     assert_eq!(dst, block);
 
-    cache.set_frame_limit(0).unwrap();
+    // Make the head the sole resident fragment. At one slot a cold
+    // publication retains the tail; the next publication can append the head
+    // behind it at two slots. Shrinking then evicts that older tail.
+    let small = VolumeCache::default();
+    for slots in [1, 2] {
+        small.set_frame_limit(slots).unwrap();
+        small
+            .prepare_witnessed_block(&h, o, refs, fill)
+            .unwrap()
+            .publish(&mut dst)
+            .unwrap();
+    }
+    small.set_frame_limit(1).unwrap();
+    let prepared = small
+        .prepare_witnessed_block(&h, o, refs, |r, dst| {
+            assert_eq!(r, refs[1], "the head must already be captured");
+            // Enforce eviction during the missing tail's fetch, before any
+            // caller byte is published. The head no longer lives in cache.
+            small.set_frame_limit(0)?;
+            fill(r, dst)
+        })
+        .unwrap();
+    dst.fill(0x11);
+    prepared.publish(&mut dst).unwrap();
+    assert_eq!(dst, block);
+
     for _ in 0..2 {
         let mut fetched = Vec::new();
-        let exact = cache
+        let exact = small
             .prepare_witnessed_block(&h, o, refs, |r, dst| {
                 fetched.push(r.key.ordinal);
                 fill(r, dst)

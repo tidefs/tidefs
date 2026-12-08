@@ -17,5 +17,9 @@ live inode identity, size, and sparse allocation. With the fixture pinned to
 holes that remain, before and after recovery. The checks include EOF errors
 and the descriptor offset after success or failure. The runner repeats the
 live checks and snapshot scrub after clean export and read-only reopen. It
-leaves logs and the sparse member in private scratch. This tests
-owner-process loss, not hardware power loss or FIEMAP.
+then invokes `snapshot rollback --devices` after clean export. Two fresh
+mounts verify the restored data. The first, read-only mount also checks
+inode identity, restored hole boundaries, the retained snapshot, and that
+a file created after the snapshot is gone. The runner leaves logs and the
+sparse member in private scratch. This tests owner-process loss and a clean
+rollback, not a cut during rollback, hardware power loss, or FIEMAP.

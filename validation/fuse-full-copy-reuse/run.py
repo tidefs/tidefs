@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import argparse
+import errno
 import hashlib
+import mmap
 import os
 import secrets
 import signal
@@ -13,6 +15,7 @@ from pathlib import Path
 
 FILE_BYTES = 4 << 20
 FILE_COUNT = 72
+FIRST_WRITE_BYTES = 128 << 10
 
 
 def contents(phase, name):
@@ -33,7 +36,7 @@ def sync(path):
         os.close(fd)
 
 
-def test(cli, scratch, profile, passes, loop_member):
+def test(cli, scratch, profile, passes, loop_member, first_write):
     case = Path(tempfile.mkdtemp(prefix=f'full-copy-{profile}-', dir=scratch))
     print('fixture:', case, flush=True)
     mount = case / 'mnt'
@@ -90,13 +93,40 @@ def test(cli, scratch, profile, passes, loop_member):
               'full files:', sum(size == FILE_BYTES for size, _ in copied.values()), flush=True)
         return copied
 
-    def exact_image(phase):
-        result = {}
-        for path in dest.iterdir():
+    def verify_image(expected, phase_for):
+        assert {path.name for path in dest.iterdir()} == expected.keys()
+        for name, (size, attrs) in expected.items():
+            path = dest / name
             data = path.read_bytes()
-            assert data == contents(phase, path.name)[:len(data)], ('wrong bytes', path.name)
-            result[path.name] = len(data), hashlib.sha256(data).digest(), metadata(path)
-        return result
+            assert len(data) == size, ('wrong length', name, size, len(data))
+            assert data == contents(phase_for(name), name)[:size], ('wrong bytes', name)
+            assert metadata(path) == attrs, ('wrong metadata', name)
+
+    def first_replacement(first):
+        name = min(name for name, (size, _) in first.items() if size == FILE_BYTES)
+        path = dest / name
+        payload = contents('second', name)[:FIRST_WRITE_BYTES]
+        # Bypass the Linux writeback cache in both FUSE profiles. A successful
+        # pwrite must acknowledge the real write, not just dirty kernel pages.
+        with mmap.mmap(-1, FIRST_WRITE_BYTES) as aligned:
+            aligned[:] = payload
+            fd = os.open(path, os.O_WRONLY | os.O_DIRECT)
+            try:
+                os.ftruncate(fd, 0)
+                try:
+                    written = os.pwrite(fd, aligned, 0)
+                except OSError as error:
+                    if error.errno != errno.ENOSPC:
+                        raise
+                    assert os.fstat(fd).st_size == 0, ('refusal changed EOF', name)
+                    raise AssertionError(('first write after successful truncate returned ENOSPC',
+                                          name, FIRST_WRITE_BYTES)) from error
+                assert written == FIRST_WRITE_BYTES, ('short first write', name, written)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        print('first replacement bytes:', written, name, flush=True)
+        return name
 
     try:
         for phase in ('first', 'second'):
@@ -130,32 +160,42 @@ def test(cli, scratch, profile, passes, loop_member):
         assert 'system.posix_acl_access' in os.listxattr(guard)
         first = copy_tree(sources[0], 1)
         assert any(size == FILE_BYTES for size, _ in first.values())
-        # No sync, sleep, remount or maintenance request between copies.
-        for number in range(2, passes + 1):
-            source = sources[(number - 1) % 2]
-            current = copy_tree(source, number)
-            for file, (_, attrs) in first.items():
-                assert current[file][1] == attrs, ('replacement changed metadata', number, file)
-            assert guard_image() == saved_guard
-            short = [(file, size, current[file][0]) for file, (size, _) in first.items()
-                     if current[file][0] < size]
-            assert not short, ('false exhaustion after successful truncate', number,
-                               len(short), short[:12])
-        phase = source.parent.name
-        expected = exact_image(phase)
-        assert expected.keys() == current.keys()
-        assert all(expected[file][0] == size for file, (size, _) in current.items())
+        if first_write:
+            replaced = first_replacement(first)
+            current = first.copy()
+            current[replaced] = FIRST_WRITE_BYTES, first[replaced][1]
+        else:
+            # No sync, sleep, remount or maintenance request between copies.
+            for number in range(2, passes + 1):
+                source = sources[(number - 1) % 2]
+                current = copy_tree(source, number)
+                for file, (_, attrs) in first.items():
+                    assert current[file][1] == attrs, ('replacement changed metadata', number, file)
+                assert guard_image() == saved_guard
+                short = [(file, size, current[file][0]) for file, (size, _) in first.items()
+                         if current[file][0] < size]
+                assert not short, ('false exhaustion after successful truncate', number,
+                                   len(short), short[:12])
+
+        def phase_for(name):
+            if first_write:
+                return 'second' if name == replaced else 'first'
+            return source.parent.name
+
+        verify_image(current, phase_for)
         for path in dest.iterdir():
             sync(path)
         for path in (dest, guard.parent, root, mount):
             sync(path)
-        assert exact_image(phase) == expected and guard_image() == saved_guard
+        verify_image(current, phase_for)
+        assert guard_image() == saved_guard
         owner.kill()
         assert owner.wait(timeout=12) == -signal.SIGKILL
         owner = None
         sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
         start('cold-writable')
-        assert exact_image(phase) == expected and guard_image() == saved_guard
+        verify_image(current, phase_for)
+        assert guard_image() == saved_guard
 
         # Replace an existing same-size xattr. Do not require the full Pool to
         # allocate a new file to prove the recovered writer is usable.
@@ -173,7 +213,8 @@ def test(cli, scratch, profile, passes, loop_member):
         assert owner.wait(timeout=12) == 0 and not os.path.ismount(mount)
         owner = None
         start('cold-read-only', ['--read-only'])
-        assert exact_image(phase) == expected and guard_image() == new_guard_image
+        verify_image(current, phase_for)
+        assert guard_image() == new_guard_image
         ctl('pool', 'export', pool)
         assert owner.wait(timeout=12) == 0 and not os.path.ismount(mount)
         owner = None
@@ -193,8 +234,11 @@ def test(cli, scratch, profile, passes, loop_member):
             if source.is_dir():
                 for path in source.iterdir():
                     path.unlink()
-    print('FUSE-FULL-COPY-REUSE-RECOVERY-PASS', profile, passes,
-          'loop' if loop_member else 'file', flush=True)
+    carrier = 'loop' if loop_member else 'file'
+    if first_write:
+        print('FUSE-FIRST-TRUNCATE-WRITE-RECOVERY-PASS', profile, carrier, flush=True)
+    else:
+        print('FUSE-FULL-COPY-REUSE-RECOVERY-PASS', profile, passes, carrier, flush=True)
 
 
 if not __debug__:
@@ -203,7 +247,10 @@ parser = argparse.ArgumentParser(description='Check full mounted copy and cold r
 parser.add_argument('cli', type=Path)
 parser.add_argument('scratch', type=Path)
 parser.add_argument('profile', choices=('strict', 'writeback'))
-parser.add_argument('--passes', type=int, default=2)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--passes', type=int, default=2)
+mode.add_argument('--first-write', action='store_true',
+                  help='check the first write after a single truncate instead of a second copy')
 parser.add_argument('--loop-member', action='store_true')
 args = parser.parse_args()
 if args.passes < 2:
@@ -212,4 +259,4 @@ cli = args.cli.resolve(strict=True)
 scratch = args.scratch.resolve(strict=True)
 if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
     parser.error('expected an executable tidefsctl and an existing private scratch directory')
-test(cli, scratch, args.profile, args.passes, args.loop_member)
+test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write)

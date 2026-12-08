@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder Reservations CommittedWrite PoolApply Rename.
 
 (* One canonical root directory, addressed by the already bound filesystem
@@ -100,3 +100,40 @@ Proof.
   rewrite nth_error_app1; [exact M|].
   apply nth_error_Some; rewrite M; discriminate.
 Qed.
+
+(* File writes in this profile replace bytes only inside the old file.
+   The same authority and exact-outcome projection applies to this edit. *)
+Definition overwrite (bytes patch : list nat) offset :=
+  firstn offset bytes ++ patch ++ skipn (offset + length patch) bytes.
+
+Theorem overwrite_preserves_length bytes patch offset :
+  offset + length patch <= length bytes ->
+  length (overwrite bytes patch offset) = length bytes.
+Proof.
+  intro H. unfold overwrite. repeat rewrite length_app.
+  rewrite firstn_length_le by lia. rewrite length_skipn. lia.
+Qed.
+
+Theorem written_receipt_does_not_repeat_byte_edit book who grant newpos digest base next image old :
+  saved image = Some (digest, old) ->
+  decide true book who grant newpos digest base next image = (image, Some old).
+Proof. apply remembered_rename_never_applies_twice. Qed.
+
+Definition resize (bytes : list nat) size :=
+  firstn size (bytes ++ repeat 0 (size - length bytes)).
+
+Theorem resized_length bytes size : length (resize bytes size) = size.
+Proof.
+  unfold resize. rewrite firstn_length_le; [reflexivity|].
+  rewrite length_app, repeat_length. lia.
+Qed.
+
+Theorem resize_shrink_keeps_prefix bytes size :
+  size <= length bytes -> resize bytes size = firstn size bytes.
+Proof. intro H. unfold resize. replace (size - length bytes) with 0 by lia.
+  simpl. now rewrite app_nil_r. Qed.
+
+Theorem resize_grow_adds_only_zeroes bytes size :
+  length bytes <= size -> resize bytes size = bytes ++ repeat 0 (size - length bytes).
+Proof. intro H. unfold resize. apply firstn_all2.
+  rewrite length_app, repeat_length. lia. Qed.

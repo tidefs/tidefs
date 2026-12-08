@@ -254,6 +254,61 @@ checks contention, inline fallback, normal return and return after owner
 loss. Clustered coverage requires its own CLI owner test after the
 [storage fencing prerequisite](locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
 
+## Host executor completion custody
+
+Start with positioned reads of exact immutable member ranges. The Pool
+owner retains the read view, receipt and member custody; the host executor
+does not interpret a path, choose a placement, or send an application
+reply. The owner verifies the returned bytes for the same view. A shared
+worker cap without shared submission and completion does not exercise this
+handoff.
+
+1. Charge descriptor, byte, and completion budgets at the Pool and host
+   lane before submission. One slot covers the request, its pinned or
+   copied bytes, and its result. Store the result
+   in the same slot instead of requiring a second free entry on completion.
+   A data-full lane cannot use the control or recovery reserve. Completion
+   and drain never wait for new ingress credit. Do not copy the whole
+   buffer into the control message.
+2. Identify one use by lane, slot, Pool, owner incarnation and slot use
+   generation. Allocate the last two inside the service, not in the
+   frontend. A completion must match the exact ticket. Retire a slot before
+   its generation wraps. Use a fresh executor incarnation after restart;
+   keep the preceding session memory unavailable for reuse until providers
+   can no longer access it.
+3. If an owner stops, stop admissions for that incarnation and suppress
+   replies for it. Cancellation acceptance is not evidence that the worker
+   or device has stopped touching the buffer. Hold the slot, the member
+   reference and its byte charge until the backend proves terminal release
+   and the result is consumed or discarded. If release is unknown, leave
+   the slot charged. Another Pool's eligible work can use its own reserved
+   capacity; it cannot reclaim the stopped owner's slot.
+4. A terminal result releases only the use it names. It is not a storage
+   acknowledgment. Start with reads so the handoff cannot introduce a late
+   media write. A subsequent write path needs an exact reserved destination,
+   a proven drain before reuse, and the existing publication fence for
+   uncertain effects.
+
+[HostExecutorCompletion.v](../../proofs/local-root/HostExecutorCompletion.v)
+checks the per-slot state machine. It treats terminal provider release and
+the ordered observation of owner stop as inputs. It does not prove a provider
+reports those events correctly, that completion dispatch makes progress, or
+that the aggregate lane budgets are enforced. For carrier acceptance, hold
+one member read before completion, stop its Pool owner, and check a second
+Pool returns exact bytes while the first slot stays charged. After releasing
+the held read, reuse that slot and check that the next request receives only
+its own result. Exercise the same-mount progress case separately.
+
+**Is this good enough?** This design can remove a shared-owner wait, not a
+serial member barrier. On cheap hardware, one shared lane per direction and
+in-slot results avoid a worker or extra queue per request; leave cheap hits
+on the existing direct path. For wide hosts, partition by local CPU and
+backing queue so a stalled member cannot occupy a global completion loop.
+Reject the handoff if an extra copy or cross-process wakeup spends more than
+the owner wait it removes. Compare exact useful completions, p95 and full
+drain at the same guarantees before claiming an advantage over OpenZFS or
+Ceph. This design does not qualify supercomputer-scale scheduling.
+
 ## How to measure and qualify it
 
 - Use a disposable Pool and the exact installed build, kernel, members and

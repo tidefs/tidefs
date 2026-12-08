@@ -56,6 +56,14 @@ resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
 
+Add `--replacement protect` to the Python command to test the clean
+payload policy. The runner fills all 256 entries, drops a reused file's
+clean Linux pages while keeping its descriptor open, then reads one more
+file. The retained byte total distinguishes eviction of an untouched file
+from eviction of the shorter reused file. It also checks the overwrite on
+the original descriptor and after reopen. `--replacement insertion-order`
+checks the old victim on a control binary.
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

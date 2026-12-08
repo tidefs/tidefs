@@ -7,9 +7,9 @@ use std::{
 };
 use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
 use tidefs_dataset_catalog::{DatasetFlags, DatasetId, SyncGuarantee};
-use tidefs_delegation_rpc::authority::WriteStatus;
+use tidefs_delegation_rpc::{authority::WriteStatus, CacheReadError, GateError, VolumeCache};
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
-use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant, READ_ALPN};
+use tidefs_pool_log::write_rpc::{Client, Enrollment, RecallPoll, Server, TryGrant, READ_ALPN};
 use tidefs_pool_runtime::{CommittedVolumeWrite, PoolRuntime};
 
 pub(super) fn owner(dir: &Path, file: &Path) -> PoolRuntime {
@@ -440,7 +440,6 @@ async fn canonical_journey(_native: bool) {
         // the surviving follower, using its own applied Pool under its owner.
         // Metadata authority is still routed through the elected leader.
         use std::{net::Ipv6Addr, time::Instant};
-        use tidefs_delegation_rpc::VolumeCache;
         use tidefs_pool_log::write_rpc::{CanonicalFrameSource, PeerSource};
         use tidefs_rdma_stage::peer::{Identity, IncomingDemand};
         let gid: Ipv6Addr = std::env::var("TIDEFS_TEST_LOCAL_RC_GID")
@@ -564,6 +563,40 @@ async fn canonical_journey(_native: bool) {
             println!("canonical block {block}: cold and warm exact 4096 bytes");
         });
     }
+    // Stage both authenticated fragments. The sibling's clean close must
+    // close this local publication gate even while quorum has no recall.
+    let cache = VolumeCache::default();
+    let sibling = a.attach_reader_queue(&readers[0], ra, &cache).unwrap();
+    let fill = |reference, dst: &mut [u8]| {
+        let offset = if reference == refs[0] { 0 } else { MAX_PAYLOAD };
+        dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
+        Ok::<(), CacheReadError>(())
+    };
+    let staged = cache
+        .prepare_witnessed_block(&readers[0], ra, refs, fill)
+        .unwrap();
+    sibling.finish_quiesced(|| Ok(())).unwrap();
+    assert!(matches!(
+        a.poll_recall(new, &readers[0], ra.serial).await.unwrap(),
+        RecallPoll::NoRecall
+    ));
+    let mut dst = [0x55; 4096];
+    assert!(matches!(
+        staged.publish(&mut dst),
+        Err(CacheReadError::Gate(GateError::Retired))
+    ));
+    assert_eq!(dst, [0x55; 4096]);
+    let mut missing = Vec::new();
+    cache
+        .prepare_witnessed_block(&readers[1], rb, refs, |reference, dst| {
+            missing.push(reference);
+            fill(reference, dst)
+        })
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    assert_eq!(missing, refs, "the refused read must not warm either fragment");
+    assert_eq!(dst, bytes);
     let permit = a
         .prepare_return(new, &readers[0], ra.serial)
         .await

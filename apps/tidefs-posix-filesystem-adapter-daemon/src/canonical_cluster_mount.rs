@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Narrow, uncached canonical quorum attachment. No local member is opened.
 use fuser::{
-    FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
-    Request,
+    FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
+    ReplyEntry, ReplyOpen, ReplyWrite, Request,
 };
 use std::{
     collections::BTreeMap,
@@ -13,8 +13,10 @@ use std::{
     path::Path,
     time::Duration,
 };
-use tidefs_local_member::NamedFile;
-use tidefs_pool_log::write_rpc::{FilesystemObservation as Observe, FilesystemQueue};
+use tidefs_local_member::{DirectoryEntries, NamedFile};
+use tidefs_pool_log::write_rpc::{
+    FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
+};
 use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
@@ -23,19 +25,28 @@ struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
-    handles: BTreeMap<u64, u64>,
+    handles: BTreeMap<u64, (u64, i32)>,
+    directories: BTreeMap<u64, DirectoryEntries>,
     last: u64,
+    atomic_trunc: bool,
+    // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
+    // Once a size change lacks its kernel reply, FSYNC can clear the quorum
+    // uncertainty but cannot publish i_size. Only a new attachment may write.
+    writes_need_remount: bool,
 }
 
 impl Adapter<'_, '_> {
-    fn confirmed(&mut self, req: Observe<'_>) -> Result<Option<(NamedFile, Vec<u8>)>, i32> {
+    fn confirmed(&mut self, req: Observe<'_>) -> Result<FilesystemResult, i32> {
         self.runtime
             .block_on(self.queue.observe(req, |result| result))
             .map_err(|_| libc::EIO)
     }
     fn lookup_file(&mut self, name: &OsStr) -> Result<Option<NamedFile>, i32> {
-        self.confirmed(Observe::Lookup(name.as_bytes()))
-            .map(|v| v.map(|(file, _)| file))
+        match self.confirmed(Observe::Lookup(name.as_bytes()))? {
+            FilesystemResult::File(file, _) => Ok(Some(file)),
+            FilesystemResult::Absent => Ok(None),
+            FilesystemResult::Directory(_) => Err(libc::EIO),
+        }
     }
     fn read_file(
         &mut self,
@@ -47,12 +58,15 @@ impl Adapter<'_, '_> {
             .filter(|n| n.get() != ROOT)
             .ok_or(libc::ENOENT)?;
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
-        self.confirmed(Observe::Inode {
+        match self.confirmed(Observe::Inode {
             inode,
             offset,
             size,
-        })?
-        .ok_or(libc::ENOENT)
+        })? {
+            FilesystemResult::File(file, bytes) => Ok((file, bytes)),
+            FilesystemResult::Absent => Err(libc::ENOENT),
+            FilesystemResult::Directory(_) => Err(libc::EIO),
+        }
     }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
         super::canonical_mount::file_attr(
@@ -60,12 +74,46 @@ impl Adapter<'_, '_> {
             PosixAttrs::canonical_file(self.owner, true, file.size, file.links),
         )
     }
+    fn permit_mutation(&self) -> Result<(), i32> {
+        if self.writes_need_remount {
+            Err(libc::EIO)
+        } else {
+            Ok(())
+        }
+    }
+    fn resize_file(&mut self, node: u64, size: u64) -> Result<(NamedFile, bool), i32> {
+        self.permit_mutation()?;
+        if node == ROOT {
+            return Err(libc::EISDIR);
+        }
+        if size > tidefs_canonical_frame::MAX_PAYLOAD as u64 {
+            return Err(libc::EFBIG);
+        }
+        let (mut file, _) = self.read_file(node, 0, 0)?;
+        let changed = u64::from(file.size) != size;
+        if self
+            .runtime
+            .block_on(self.queue.resize(file.inode, size))
+            .is_err()
+        {
+            self.writes_need_remount |= changed && self.queue.pending();
+            return Err(libc::EIO);
+        }
+        file.size = size as u32;
+        Ok((file, changed))
+    }
     fn barrier(&mut self) -> Result<(), i32> {
         self.confirmed(Observe::Barrier).map(|_| ())
     }
 }
 
 impl Filesystem for Adapter<'_, '_> {
+    fn init(&mut self, _: &Request<'_>, config: &mut fuser::KernelConfig) -> Result<(), i32> {
+        self.atomic_trunc = config
+            .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
+            .is_ok();
+        Ok(())
+    }
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
         if parent != ROOT {
             return reply.error(libc::ENOTDIR);
@@ -92,27 +140,82 @@ impl Filesystem for Adapter<'_, '_> {
             Err(e) => reply.error(e),
         }
     }
+    fn setattr(
+        &mut self,
+        _: &Request<'_>,
+        node: u64,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        atime: Option<fuser::TimeOrNow>,
+        mtime: Option<fuser::TimeOrNow>,
+        ctime: Option<std::time::SystemTime>,
+        fh: Option<u64>,
+        crtime: Option<std::time::SystemTime>,
+        chgtime: Option<std::time::SystemTime>,
+        bkuptime: Option<std::time::SystemTime>,
+        flags: Option<u32>,
+        reply: ReplyAttr,
+    ) {
+        if !self.atomic_trunc
+            || [mode, uid, gid, flags].iter().any(Option::is_some)
+            || [atime, mtime].iter().any(Option::is_some)
+            || [ctime, crtime, chgtime, bkuptime]
+                .iter()
+                .any(Option::is_some)
+        {
+            return reply.error(libc::EOPNOTSUPP);
+        }
+        let Some(size) = size else {
+            return reply.error(libc::EOPNOTSUPP);
+        };
+        if let Some(fh) = fh {
+            if !matches!(self.handles.get(&fh), Some(&(ino, access)) if ino == node && access != libc::O_RDONLY)
+            {
+                return reply.error(libc::EBADF);
+            }
+        }
+        match self.resize_file(node, size) {
+            Ok((file, changed)) => {
+                self.writes_need_remount |=
+                    reply.try_attr(&TTL, &self.file_attr(file)).is_err() && changed;
+            }
+            Err(e) => reply.error(e),
+        }
+    }
     fn open(&mut self, _: &Request<'_>, node: u64, flags: i32, reply: ReplyOpen) {
-        if flags & libc::O_ACCMODE != libc::O_RDONLY
-            || flags & (libc::O_TRUNC | libc::O_APPEND) != 0
+        let mode = flags & libc::O_ACCMODE;
+        if !matches!(mode, libc::O_RDONLY | libc::O_WRONLY | libc::O_RDWR)
+            || flags & libc::O_APPEND != 0
+            || (flags & libc::O_TRUNC != 0 && (!self.atomic_trunc || mode == libc::O_RDONLY))
         {
             return reply.error(libc::EOPNOTSUPP);
         }
         if node == ROOT {
             return reply.error(libc::EISDIR);
         }
-        if self.handles.len() >= 4096 {
+        if self.handles.len() + self.directories.len() >= 4096 {
             return reply.error(libc::EMFILE);
         }
         let Some(fh) = self.last.checked_add(1) else {
             return reply.error(libc::EMFILE);
         };
-        if let Err(e) = self.read_file(node, 0, 0) {
-            return reply.error(e);
-        }
+        let result = if flags & libc::O_TRUNC != 0 {
+            self.resize_file(node, 0).map(|(_, changed)| changed)
+        } else {
+            self.read_file(node, 0, 0).map(|_| false)
+        };
+        let changed = match result {
+            Ok(changed) => changed,
+            Err(e) => return reply.error(e),
+        };
         self.last = fh;
-        self.handles.insert(fh, node);
-        reply.opened(fh, fuser::consts::FOPEN_DIRECT_IO);
+        if reply.try_opened(fh, fuser::consts::FOPEN_DIRECT_IO).is_ok() {
+            self.handles.insert(fh, (node, mode));
+        } else {
+            self.writes_need_remount |= changed;
+        }
     }
     fn read(
         &mut self,
@@ -125,7 +228,8 @@ impl Filesystem for Adapter<'_, '_> {
         _: Option<u64>,
         reply: ReplyData,
     ) {
-        if self.handles.get(&fh) != Some(&node) {
+        if !matches!(self.handles.get(&fh), Some(&(ino, mode)) if ino == node && mode != libc::O_WRONLY)
+        {
             return reply.error(libc::EBADF);
         }
         let Ok(at) = u64::try_from(offset) else {
@@ -134,6 +238,58 @@ impl Filesystem for Adapter<'_, '_> {
         match self.read_file(node, at, size) {
             Ok((_, bytes)) => reply.data(&bytes),
             Err(e) => reply.error(e),
+        }
+    }
+    fn write(
+        &mut self,
+        _: &Request<'_>,
+        node: u64,
+        fh: u64,
+        offset: i64,
+        data: &[u8],
+        write_flags: u32,
+        flags: i32,
+        _: Option<u64>,
+        reply: ReplyWrite,
+    ) {
+        if !matches!(self.handles.get(&fh), Some(&(ino, mode)) if ino == node && mode != libc::O_RDONLY)
+        {
+            return reply.error(libc::EBADF);
+        }
+        if flags & libc::O_APPEND != 0 || write_flags & fuser::consts::FUSE_WRITE_CACHE != 0 {
+            return reply.error(libc::EOPNOTSUPP);
+        }
+        if let Err(e) = self.permit_mutation() {
+            return reply.error(e);
+        }
+        let Ok(at) = u64::try_from(offset) else {
+            return reply.error(libc::EINVAL);
+        };
+        if data.is_empty() {
+            return reply.written(0);
+        }
+        let Some(end) = at
+            .checked_add(data.len() as u64)
+            .filter(|&end| end <= tidefs_canonical_frame::MAX_PAYLOAD as u64)
+        else {
+            return reply.error(libc::EFBIG);
+        };
+        let (file, _) = match self.read_file(node, 0, 0) {
+            Ok(found) => found,
+            Err(e) => return reply.error(e),
+        };
+        let grew = end > u64::from(file.size);
+        match self
+            .runtime
+            .block_on(self.queue.overwrite(file.inode, at, data))
+        {
+            Ok(()) => {
+                self.writes_need_remount |= reply.try_written(data.len() as u32).is_err() && grew
+            }
+            Err(_) => {
+                self.writes_need_remount |= grew && self.queue.pending();
+                reply.error(libc::EIO);
+            }
         }
     }
     fn release(
@@ -146,7 +302,7 @@ impl Filesystem for Adapter<'_, '_> {
         _: bool,
         reply: ReplyEmpty,
     ) {
-        if self.handles.get(&fh) != Some(&node) {
+        if self.handles.get(&fh).map(|p| p.0) != Some(node) {
             return reply.error(libc::EBADF);
         }
         self.handles.remove(&fh);
@@ -167,6 +323,9 @@ impl Filesystem for Adapter<'_, '_> {
         }
         if flags != 0 {
             return reply.error(libc::EOPNOTSUPP);
+        }
+        if let Err(e) = self.permit_mutation() {
+            return reply.error(e);
         }
         if !self.queue.pending() {
             let source = match self.lookup_file(from) {
@@ -191,16 +350,66 @@ impl Filesystem for Adapter<'_, '_> {
             Err(_) => reply.error(libc::EIO),
         }
     }
-    fn fsync(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        if self.handles.get(&fh) != Some(&node) {
-            return reply.error(libc::EBADF);
+    fn opendir(&mut self, _: &Request<'_>, node: u64, flags: i32, reply: ReplyOpen) {
+        if node != ROOT {
+            return reply.error(libc::ENOTDIR);
         }
-        match self.runtime.block_on(self.queue.sync()) {
-            Ok(()) => reply.ok(),
-            Err(_) => reply.error(libc::EIO),
+        if flags & libc::O_ACCMODE != libc::O_RDONLY {
+            return reply.error(libc::EISDIR);
+        }
+        // Each capture is at most one Names frame. Keep a separate small
+        // limit on retained snapshots, not just the shared handle counter.
+        if self.directories.len() >= 64 || self.handles.len() + self.directories.len() >= 4096 {
+            return reply.error(libc::EMFILE);
+        }
+        let Some(fh) = self.last.checked_add(1) else {
+            return reply.error(libc::EMFILE);
+        };
+        match self.confirmed(Observe::Directory) {
+            Ok(FilesystemResult::Directory(rows)) => {
+                self.last = fh;
+                self.directories.insert(fh, rows);
+                reply.opened(fh, 0);
+            }
+            _ => reply.error(libc::EIO),
         }
     }
+    fn readdir(&mut self, _: &Request<'_>, node: u64, fh: u64, offset: i64, reply: ReplyDirectory) {
+        if node != ROOT || !self.directories.contains_key(&fh) {
+            return reply.error(libc::EBADF);
+        }
+        // An open handle preserves ordering and cookies, not authority to
+        // respond from cached names after loss of the selected quorum view.
+        if let Err(e) = self.barrier() {
+            return reply.error(e);
+        }
+        super::canonical_mount::directory_page(&self.directories[&fh], offset, reply);
+    }
+    fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
+        if node != ROOT || self.directories.remove(&fh).is_none() {
+            return reply.error(libc::EBADF);
+        }
+        reply.ok();
+    }
+    fn fsync(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
+        if self.handles.get(&fh).map(|p| p.0) != Some(node) {
+            return reply.error(libc::EBADF);
+        }
+        self.sync_queue(reply);
+    }
+    fn fsyncdir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
+        if node != ROOT || !self.directories.contains_key(&fh) {
+            return reply.error(libc::EBADF);
+        }
+        self.sync_queue(reply);
+    }
     fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
+        self.sync_queue(reply);
+    }
+}
+
+impl Adapter<'_, '_> {
+    fn sync_queue(&mut self, reply: ReplyEmpty) {
         match self.runtime.block_on(self.queue.sync()) {
             Ok(()) => reply.ok(),
             Err(_) => reply.error(libc::EIO),
@@ -231,7 +440,10 @@ pub fn run_quorum_mount(
             rustix::process::getegid().as_raw(),
         ),
         handles: BTreeMap::new(),
+        directories: BTreeMap::new(),
         last: 0,
+        atomic_trunc: false,
+        writes_need_remount: false,
     };
     adapter.barrier().map_err(io::Error::from_raw_os_error)?;
     fuser::mount2(

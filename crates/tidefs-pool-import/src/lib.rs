@@ -350,31 +350,28 @@ impl PoolImportOwner {
     /// supersede the predecessor import paths for label export, but only after
     /// a fresh scan proves that they still identify this owner's exact Pool.
     pub fn export_with_current_device_paths(
-        mut self,
+        self,
         current_device_paths: &[PathBuf],
     ) -> Result<(), ImportError> {
-        let entries = tidefs_pool_scan::scan_labels(current_device_paths).map_err(|error| {
-            ImportError::Assembly {
-                msg: error.to_string(),
-            }
-        })?;
-        let current =
-            tidefs_pool_scan::PoolAssembler::assemble(&entries, None).map_err(|error| {
+        let pool_uuid = self.imported.config.pool_uuid;
+        if self.read_only {
+            // Read-only export has no label write path to check the roster.
+            let entries = tidefs_pool_scan::scan_labels(current_device_paths).map_err(|error| {
                 ImportError::Assembly {
                     msg: error.to_string(),
                 }
             })?;
-        if current.pool_uuid != self.imported.config.pool_uuid {
-            return Err(ImportError::Assembly {
-                msg: format!(
-                    "current mounted devices identify Pool {} but import owner holds Pool {}",
-                    hex_uuid(&current.pool_uuid),
-                    hex_uuid(&self.imported.config.pool_uuid),
-                ),
-            });
+            let current = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+                .map_err(|error| ImportError::Assembly {
+                    msg: error.to_string(),
+                })?;
+            require_pool_identity(&current, pool_uuid)?;
+        } else {
+            // This selects the current roster and checks the actual opened
+            // labels before writing. Do not assemble the paths twice.
+            export_pool_labels(current_device_paths, pool_uuid, false)?;
         }
-        self.device_paths = current_device_paths.to_vec();
-        self.export()
+        release_import_lock(&self.lock_dir, &pool_uuid)
     }
 
     /// Export this owner's pool and release its import exclusion.
@@ -470,7 +467,10 @@ pub fn pool_import(
     encryption_key: Option<tidefs_encryption::StoreKey>,
     min_epoch: Option<u64>,
 ) -> Result<ImportedPool, ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
+    let tidefs_pool_scan::SelectedLabels {
+        entries,
+        offsets: label_offsets,
+    } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
@@ -478,8 +478,6 @@ pub fn pool_import(
         build_committed_root_agreement_report_for_paths(device_paths, &label_offsets, min_epoch)?;
     verify_committed_root_agreement(&committed_root_agreement)?;
 
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let mut import = PoolImport::new(config, lock_dir, encryption_key, min_epoch)
@@ -570,7 +568,10 @@ fn pool_import_owned_inner(
     claim: ImportClaim,
     expected_pool: Option<[u8; 16]>,
 ) -> Result<PoolImportOwner, ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
+    let tidefs_pool_scan::SelectedLabels {
+        entries,
+        offsets: label_offsets,
+    } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
@@ -582,8 +583,6 @@ fn pool_import_owned_inner(
         return Err(ImportError::EncryptedFilesystemMountUnsupported);
     }
 
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     if let Some(expected_pool) = expected_pool {
@@ -804,22 +803,68 @@ fn require_pool_identity(config: &PoolConfig, expected: [u8; 16]) -> Result<(), 
     Ok(())
 }
 
+struct AdmittedAdminLabel {
+    handle: DeviceHandle,
+    bytes: Vec<u8>,
+    label: tidefs_types_pool_label_core::PoolLabelV1,
+}
+
 // Called with exclusion for `pool_uuid`. Re-select the roster under that
 // exclusion, and retain the admitted handles for every label effect.
 fn open_label_admin_devices(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
-) -> Result<Vec<DeviceHandle>, ImportError> {
-    let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+) -> Result<Vec<AdmittedAdminLabel>, ImportError> {
     // Refresh label selection while holding authority for this exact Pool.
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
+    let tidefs_pool_scan::SelectedLabels {
+        entries,
+        offsets: label_offsets,
+    } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
 
     require_pool_identity(&config, pool_uuid)?;
-    open_admitted_members(&config.device_tree, &label_offsets, false)
+    let devices = open_admitted_members(&config.device_tree, &label_offsets, false)?;
+    read_admitted_admin_labels(&config, devices)
+}
+
+fn read_admitted_admin_labels(
+    config: &PoolConfig,
+    devices: Vec<DeviceHandle>,
+) -> Result<Vec<AdmittedAdminLabel>, ImportError> {
+    let leaves = collect_leaves(&config.device_tree);
+    check_opened_roster_len(leaves.len(), devices.len())?;
+    devices
+        .into_iter()
+        .zip(leaves)
+        .map(|(mut handle, leaf)| {
+            let bytes = handle.read_label_bytes()?;
+            let label = tidefs_types_pool_label_core::decode_label(&bytes).map_err(|error| {
+                ImportError::Io {
+                    device_path: Some(handle.device_path.clone()),
+                    msg: format!("decode label: {error}"),
+                }
+            })?;
+            verify_opened_leaf(
+                config,
+                &leaf,
+                &handle.device_path,
+                (label.pool_guid, label.topology_generation, label.device_count),
+                (
+                    label.device_guid,
+                    label.device_index,
+                    label.device_capacity_bytes,
+                    label.device_class,
+                ),
+            )?;
+            Ok(AdmittedAdminLabel {
+                handle,
+                bytes,
+                label,
+            })
+        })
+        .collect()
 }
 
 fn rollback_export_labels(devices: &mut [DeviceHandle], prior_labels: &[(u32, u64, Vec<u8>)]) {
@@ -868,7 +913,7 @@ fn export_pool_labels(
     pool_uuid: [u8; 16],
     force: bool,
 ) -> Result<(), ImportError> {
-    let mut devices = open_label_admin_devices(device_paths, pool_uuid)?;
+    let admitted = open_label_admin_devices(device_paths, pool_uuid)?;
 
     // Derive one Exported successor from each selected label. Include every
     // redundant copy whose encoded authority is byte-identical to the selected
@@ -876,20 +921,17 @@ fn export_pool_labels(
     // and backup families, while an interrupted promotion leaves a different
     // predecessor copy that export must preserve.
     let mut updates = Vec::new();
-    for device_idx in 0..devices.len() {
-        let device = &mut devices[device_idx];
-        let old_buf = device.read_label_bytes()?;
+    let mut devices = Vec::with_capacity(admitted.len());
+    for AdmittedAdminLabel {
+        handle,
+        bytes: old_buf,
+        label: old_label,
+    } in admitted
+    {
+        devices.push(handle);
+        let device = devices.last_mut().expect("just retained the admitted handle");
         let device_index = device.device_index;
         let device_path = device.device_path.clone();
-        let old_label = match tidefs_types_pool_label_core::decode_label(&old_buf) {
-            Ok(label) => label,
-            Err(e) => {
-                return Err(ImportError::Io {
-                    device_path: Some(device_path),
-                    msg: format!("decode label: {e}"),
-                });
-            }
-        };
 
         // Skip if already Exported and not forced.
         if old_label.pool_state == tidefs_types_pool_label_core::PoolState::Exported && !force {
@@ -1003,15 +1045,13 @@ fn destroy_pool_labels(
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
     let mut devices: Vec<PreparedDestroyDevice> = Vec::new();
-    for mut handle in open_label_admin_devices(device_paths, pool_uuid)? {
+    for AdmittedAdminLabel {
+        mut handle,
+        bytes: old_buf,
+        label: old_label,
+    } in open_label_admin_devices(device_paths, pool_uuid)?
+    {
         let copy_offsets = handle.redundant_label_copy_offsets()?;
-        let old_buf = handle.read_label_bytes()?;
-        let old_label =
-            tidefs_types_pool_label_core::decode_label(&old_buf).map_err(|e| ImportError::Io {
-                device_path: Some(handle.device_path.clone()),
-                msg: format!("decode label: {e}"),
-            })?;
-
         let mut new_label = old_label;
         new_label.pool_state = tidefs_types_pool_label_core::PoolState::Destroyed;
 
@@ -2783,28 +2823,53 @@ fn verify_opened_mount_roster(
     report: &LabelAgreementReport,
 ) -> Result<(), ImportError> {
     let leaves = collect_leaves(&config.device_tree);
-    if report.members.len() != leaves.len() {
+    check_opened_roster_len(leaves.len(), report.members.len())?;
+    for (opened, leaf) in report.members.iter().zip(leaves) {
+        verify_opened_leaf(
+            config,
+            &leaf,
+            &opened.device_path,
+            (opened.pool_uuid, opened.topology_generation, opened.device_count),
+            (
+                opened.member_uuid,
+                opened.device_index,
+                opened.device_capacity_bytes,
+                opened.device_class,
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn check_opened_roster_len(expected: usize, actual: usize) -> Result<(), ImportError> {
+    if expected != actual {
         return Err(ImportError::Assembly {
-            msg: "opened member count does not match the assembled mount roster".into(),
+            msg: "opened member count does not match the assembled roster".into(),
         });
     }
-    for (opened, leaf) in report.members.iter().zip(leaves) {
-        if opened.pool_uuid != config.pool_uuid
-            || opened.topology_generation != config.topology_generation
-            || opened.device_count != config.device_count
-            || opened.device_path != leaf.device_path
-            || opened.member_uuid != leaf.device_guid
-            || opened.device_index != leaf.device_index
-            || opened.device_capacity_bytes != leaf.capacity_bytes
-            || opened.device_class != leaf.device_class
-        {
-            return Err(ImportError::Assembly {
-                msg: format!(
-                    "opened member {} does not match the assembled mount roster",
-                    opened.device_path.display(),
-                ),
-            });
-        }
+    Ok(())
+}
+
+fn verify_opened_leaf(
+    config: &PoolConfig,
+    leaf: &LeafDevice,
+    path: &Path,
+    pool: ([u8; 16], u64, u32),
+    member: ([u8; 16], u32, u64, tidefs_types_pool_label_core::DeviceClass),
+) -> Result<(), ImportError> {
+    if pool != (config.pool_uuid, config.topology_generation, config.device_count)
+        || path != leaf.device_path
+        || member
+            != (
+                leaf.device_guid,
+                leaf.device_index,
+                leaf.capacity_bytes,
+                leaf.device_class,
+            )
+    {
+        return Err(ImportError::Assembly {
+            msg: format!("opened member {} does not match the assembled roster", path.display()),
+        });
     }
     Ok(())
 }
@@ -3493,7 +3558,7 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(
                 error,
-                ImportError::Assembly { msg } if msg.contains("does not match the assembled mount roster")
+                ImportError::Assembly { msg } if msg.contains("does not match the assembled roster")
             ));
             assert_eq!(fs::read(&path).unwrap(), before);
             assert!(!import.lock_path.exists());
@@ -4513,7 +4578,7 @@ mod tests {
         let (device_paths, backup_offset, _) =
             create_backup_lifecycle_pool(dir.path(), "backup-family-import");
 
-        let selected = tidefs_pool_scan::select_label_copy_offsets(&device_paths).unwrap();
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(&device_paths).unwrap().offsets;
         assert_eq!(selected.len(), device_paths.len());
         assert!(device_paths
             .iter()
@@ -4585,8 +4650,9 @@ mod tests {
 
         let owner = pool_import_owned(&device_paths, &dir.path().join("locks"), false, None)
             .expect("activate equal-sequence redundant lifecycle family");
-        let active_offsets = tidefs_pool_scan::select_label_copy_offsets(&device_paths)
-            .expect("select completed ACTIVE lifecycle family");
+        let active_offsets = tidefs_pool_scan::scan_labels_with_offsets(&device_paths)
+            .expect("select completed ACTIVE lifecycle family")
+            .offsets;
         for path in &device_paths {
             let active = read_label_bytes_at(path, active_offsets[path]);
             let label = tidefs_types_pool_label_core::decode_label(&active).unwrap();
@@ -4599,8 +4665,9 @@ mod tests {
         owner
             .export()
             .expect("export equal-sequence lifecycle family");
-        let exported_offsets = tidefs_pool_scan::select_label_copy_offsets(&device_paths)
-            .expect("select completed EXPORTED lifecycle family");
+        let exported_offsets = tidefs_pool_scan::scan_labels_with_offsets(&device_paths)
+            .expect("select completed EXPORTED lifecycle family")
+            .offsets;
         for path in &device_paths {
             let exported = read_label_bytes_at(path, exported_offsets[path]);
             let label = tidefs_types_pool_label_core::decode_label(&exported).unwrap();
@@ -4986,7 +5053,7 @@ mod tests {
     }
 
     #[test]
-    fn writable_owner_export_refuses_different_pool_paths() {
+    fn mounted_owner_export_refuses_different_pool_paths() {
         let dir = tempfile::tempdir().unwrap();
         let owned_path = dir.path().join("owned-device");
         let other_path = dir.path().join("other-device");
@@ -5007,29 +5074,31 @@ mod tests {
                 PoolState::Exported,
             );
         }
-        let lock_dir = dir.path().join("locks");
-        let owner = pool_import_owned(&[owned_path.clone()], &lock_dir, false, None).unwrap();
-
-        let error = owner
-            .export_with_current_device_paths(&[other_path.clone()])
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("current mounted devices identify Pool"),
-            "{error}"
-        );
-        assert!(lock_dir.join(hex_uuid(&owned_pool_guid)).exists());
-        let mut other = DeviceHandle::open_ro(&other_path, 0).unwrap();
-        let other_label =
-            tidefs_types_pool_label_core::decode_label(&other.read_label_bytes().unwrap()).unwrap();
-        assert_eq!(other_label.pool_guid, other_pool_guid);
-        assert_eq!(other_label.pool_state, PoolState::Exported);
-
-        assert!(matches!(
-            pool_export(&[owned_path], &lock_dir, false),
-            Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
-        ));
+        let other_before = fs::read(&other_path).unwrap();
+        for read_only in [false, true] {
+            let lock_dir = dir.path().join(if read_only { "locks-ro" } else { "locks-rw" });
+            let owner = pool_import_owned(
+                std::slice::from_ref(&owned_path),
+                &lock_dir,
+                read_only,
+                None,
+            )
+            .unwrap();
+            let owned_before = fs::read(&owned_path).unwrap();
+            let error = owner
+                .export_with_current_device_paths(std::slice::from_ref(&other_path))
+                .unwrap_err();
+            assert!(matches!(error, ImportError::Assembly { msg } if msg == format!(
+                "devices no longer identify Pool {}", hex_uuid(&owned_pool_guid)
+            )));
+            assert_eq!(fs::read(&other_path).unwrap(), other_before);
+            assert_eq!(fs::read(&owned_path).unwrap(), owned_before);
+            assert!(matches!(
+                pool_export(std::slice::from_ref(&owned_path), &lock_dir, false),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
+            ));
+            release_import_lock(&lock_dir, &owned_pool_guid).unwrap();
+        }
     }
 
     #[test]
@@ -5040,8 +5109,9 @@ mod tests {
         let lock_dir = dir.path().join("locks");
         let owner = pool_import_owned(&device_paths, &lock_dir, false, None)
             .expect("activate selected replacement lifecycle family");
-        let selected = tidefs_pool_scan::select_label_copy_offsets(&device_paths)
-            .expect("select active replacement lifecycle family");
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(&device_paths)
+            .expect("select active replacement lifecycle family")
+            .offsets;
 
         // Model a completed mounted topology publication: both redundant
         // families carry the exact selected ACTIVE topology and lifecycle.
@@ -5068,6 +5138,37 @@ mod tests {
                 assert_eq!(lifecycle.kind(), PoolLifecycleKindV1::DeviceReplacement);
                 assert_eq!(lifecycle.payload(), expected_payload);
             }
+        }
+    }
+
+    #[test]
+    fn admin_label_preparation_refuses_mismatched_opened_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        for (pool, member) in [([0xBB; 16], [1; 16]), ([0xAA; 16], [2; 16])] {
+            write_test_label_for_device(
+                &mut File::create(&path).unwrap(),
+                pool,
+                member,
+                "testpool",
+                0,
+                1,
+                PoolState::Active,
+            );
+            let before = fs::read(&path).unwrap();
+            let mut config = make_single_device_config(path.clone());
+            let DeviceType::Leaf { capacity_bytes, .. } = &mut config.device_tree else {
+                unreachable!("singleton fixture");
+            };
+            *capacity_bytes = tidefs_types_pool_label_core::decode_label(&before)
+                .unwrap()
+                .device_capacity_bytes;
+            let handle = DeviceHandle::open_rw(&path, 0).unwrap();
+            assert!(matches!(
+                read_admitted_admin_labels(&config, vec![handle]),
+                Err(ImportError::Assembly { msg }) if msg.contains("does not match the assembled roster")
+            ));
+            assert_eq!(fs::read(&path).unwrap(), before);
         }
     }
 

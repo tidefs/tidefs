@@ -253,26 +253,28 @@ impl WriteBuffer {
             .map(|(&offset, bytes)| (offset, &**bytes))
     }
 
-    pub(crate) fn has_complete_image(&self, len: usize) -> bool {
-        self.segments.len() == 1 && self.total_bytes == len && self.segments.contains_key(&0)
-    }
-
-    pub(crate) fn pin_complete(&mut self, len: usize) -> Option<Arc<Vec<u8>>> {
-        if !self.has_complete_image(len) {
+    pub(crate) fn single_extent_ending_at(&self, size: u64) -> Option<u64> {
+        if self.segments.len() != 1 {
             return None;
         }
-        let segment = self.segments.get_mut(&0)?;
+        let (&start, bytes) = self.segments.first_key_value()?;
+        (start.checked_add(bytes.len() as u64) == Some(size)).then_some(start)
+    }
+
+    pub(crate) fn pin_single_extent(&mut self, size: u64) -> Option<(u64, Arc<Vec<u8>>)> {
+        let start = self.single_extent_ending_at(size)?;
+        let segment = self.segments.get_mut(&start)?;
         if let DirtyBytes::Local(bytes) = segment {
             *segment = DirtyBytes::Pinned(Arc::new(std::mem::take(bytes)));
         }
         match segment {
-            DirtyBytes::Pinned(bytes) => Some(Arc::clone(bytes)),
+            DirtyBytes::Pinned(bytes) => Some((start, Arc::clone(bytes))),
             DirtyBytes::Local(_) => unreachable!(),
         }
     }
 
-    pub(crate) fn still_pins(&self, pin: &Arc<Vec<u8>>) -> bool {
-        self.segments.len() == 1 && matches!(self.segments.get(&0),
+    pub(crate) fn still_pins(&self, start: u64, pin: &Arc<Vec<u8>>) -> bool {
+        self.segments.len() == 1 && matches!(self.segments.get(&start),
             Some(DirtyBytes::Pinned(bytes)) if Arc::ptr_eq(bytes, pin))
     }
 
@@ -497,15 +499,16 @@ mod tests {
     fn a_pinned_complete_image_keeps_its_exact_bytes_through_overwrite_and_truncate() {
         let mut buffer = WriteBuffer::new(WriteBufferConfig::default());
         buffer.ingest(b"old bytes", 0);
-        let old = buffer.pin_complete(9).unwrap();
-        assert!(buffer.still_pins(&old));
+        let (start, old) = buffer.pin_single_extent(9).unwrap();
+        assert_eq!(start, 0);
+        assert!(buffer.still_pins(start, &old));
 
         buffer.ingest(b"new", 0);
-        assert!(!buffer.still_pins(&old));
+        assert!(!buffer.still_pins(start, &old));
         assert_eq!(&old[..], b"old bytes");
-        let new = buffer.pin_complete(9).unwrap();
+        let (_, new) = buffer.pin_single_extent(9).unwrap();
         buffer.truncate(3);
-        assert!(!buffer.still_pins(&new));
+        assert!(!buffer.still_pins(start, &new));
         assert_eq!(&new[..], b"new bytes");
         assert_eq!(buffer.drain(), [(0, b"new".to_vec())]);
     }

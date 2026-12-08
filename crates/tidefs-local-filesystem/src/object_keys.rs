@@ -110,15 +110,6 @@ impl FilesystemObjectKeyspace {
     }
 
     #[must_use]
-    pub(crate) fn transaction_extent_map(
-        self,
-        transaction_id: u64,
-        inode_id: InodeId,
-    ) -> ObjectKey {
-        self.scope(transaction_extent_map_object_key(transaction_id, inode_id))
-    }
-
-    #[must_use]
     pub(crate) fn transaction_snapshot(self, transaction_id: u64, name: &[u8]) -> ObjectKey {
         self.scope(transaction_snapshot_catalog_entry_object_key(
             transaction_id,
@@ -297,11 +288,4 @@ pub fn orphan_index_root_object_key() -> ObjectKey {
 /// Object key for persisted dataset feature flags roots.
 pub fn feature_flags_roots_object_key() -> ObjectKey {
     ObjectKey::from_name("tidefs:dataset:feature-flags-roots:v0")
-}
-/// Object key for the extent map of a specific inode within a transaction.
-pub fn transaction_extent_map_object_key(transaction_id: u64, inode_id: InodeId) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_TRANSACTION_OBJECT_PREFIX}/{transaction_id:016x}/extent-map/{:016x}",
-        inode_id.get()
-    ))
 }

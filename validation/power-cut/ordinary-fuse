@@ -8,7 +8,9 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=00000000000000000000000000000000000000
 pool=cutpool
 mounted() { $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; }
 mount_pool() {
-    tidefsctl pool mount "$pool" /mnt "$@" --devices /dev/vda &
+    set -- "$@" --devices /dev/vda
+    if [ -b /dev/vdb ]; then set -- "$@" /dev/vdb; fi
+    tidefsctl pool mount "$pool" /mnt "$@" &
     owner=$!
     i=0
     until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
@@ -23,6 +25,19 @@ export_pool() {
     if mounted; then exit 1; fi
 }
 case "$1" in
+fuse-pressure-fill)
+    [ -b /dev/vdb ]
+    tidefsctl pool create "$pool" --no-mount --redundancy single --devices /dev/vda /dev/vdb
+    mount_pool
+    m2-consumer fuse-pressure-fill /mnt
+    tidefsctl pool integrity-check "$pool"
+    export_pool
+    echo M2:fuse-pressure-exported;;
+fuse-pressure-reopen)
+    mount_pool --read-only
+    m2-consumer fuse-pressure-read /mnt
+    export_pool
+    echo M2:fuse-pressure-reopened;;
 fuse-seed)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     mount_pool

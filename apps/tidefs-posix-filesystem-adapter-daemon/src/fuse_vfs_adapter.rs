@@ -3104,9 +3104,11 @@ pub struct FuseVfsAdapter {
     /// has a live projected reference for the same inode.
     removed_lookup_attrs: Mutex<BTreeMap<u64, InodeAttr>>,
     block_volume: Mutex<Option<Box<dyn BlockVolumeWriteTarget + Send>>>,
-    /// Non-authoritative LRU read cache with byte-size limit.
+    /// Non-authoritative whole-file read cache with byte-size limit.
     /// Checked before VFS engine reads; filled on miss.
     pub(crate) page_cache: Arc<Mutex<ReadCache>>,
+    // Set with the fixed mount budget before issuing any FUSE requests.
+    retain_payload: bool,
     /// Page-cache from tidefs-cache-core for writeback dirty tracking.
     /// When present, flush/fsync iterate dirty pages via this cache.
     writeback_page_cache: Option<Arc<PageCache>>,
@@ -3234,6 +3236,7 @@ impl FuseVfsAdapter {
             removed_lookup_attrs: Mutex::new(BTreeMap::new()),
             block_volume: Mutex::new(None),
             page_cache: Arc::new(Mutex::new(ReadCache::new(256))),
+            retain_payload: true,
             writeback_page_cache: None,
             write_page_cache: Arc::new(PageCache::new(1024, 4096)),
             write_cache_reconciliation: Arc::new(WriteCacheReconciliationGates::default()),
@@ -3659,11 +3662,11 @@ impl FuseVfsAdapter {
     }
 
     pub(crate) fn with_read_cache_budget(
-        self,
+        mut self,
         owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
     ) -> Self {
         let (governor, dataset) = owner.read_cache_budget();
-        self.page_cache.lock().unwrap().set_budget(governor, dataset);
+        self.retain_payload = self.page_cache.lock().unwrap().set_budget(governor, dataset);
         self
     }
     /// Borrow the session writeback cache stats accumulator.
@@ -5748,18 +5751,14 @@ impl FuseVfsAdapter {
                 return Err(Errno::EINVAL);
             }
         }
-        let read_snapshot =
-            self.data_cache_generation_snapshot(ino, plan.offset, u64::from(plan.size));
-        // ── page-cache read path (issue #3478) ──────────────────────────
-        //
-        // Check the non-authoritative read cache first.  A hit serves
-        // the requested byte range directly without touching the VFS
-        // engine.  A miss falls through to the engine (via the block-
-        // volume adapter if available) and fills the cache after.
-
-        if !fuse_direct_io && !writeback_write_only_cache_fill {
-            let cached = self.page_cache.lock().ok().and_then(|cache| {
-                cache.get_range(ino, plan.offset, plan.size, read_snapshot.generation)
+        // A mount that cannot retain payload needs neither a cache probe nor
+        // metadata for a fill. The authoritative read path is the same.
+        let retain = self.retain_payload && !fuse_direct_io && !writeback_write_only_cache_fill;
+        let read_snapshot = retain
+            .then(|| self.data_cache_generation_snapshot(ino, plan.offset, u64::from(plan.size)));
+        if let Some(snapshot) = read_snapshot {
+            let cached = self.page_cache.lock().ok().and_then(|mut cache| {
+                cache.get_range(ino, plan.offset, plan.size, snapshot.generation)
             });
             if let Some(data) = cached {
                 if !data.is_empty() {
@@ -5871,23 +5870,23 @@ impl FuseVfsAdapter {
         // must not be inserted there as byte-zero data, or subsequent reads
         // can observe shifted content.
 
-        if !fuse_direct_io && !writeback_write_only_cache_fill {
-            if plan.offset == 0 && !engine_data.is_empty() {
-                let whole_file_size = {
-                    let e = self.engine.lock().unwrap();
-                    e.getattr(InodeId::new(ino), None, ctx)
-                        .map(|attr| attr.posix.size)
-                        .ok()
-                };
-                if let Some(file_size) = whole_file_size {
-                    let read_covers_whole_file =
-                        engine_data.len() as u64 == file_size && plan.size as u64 >= file_size;
-                    if read_covers_whole_file
-                        && self.data_cache_snapshot_still_current(ino, 0, file_size, read_snapshot)
-                    {
-                        if let Ok(mut cache) = self.page_cache.lock() {
-                            cache.insert(ino, &engine_data, read_snapshot.generation);
-                        }
+        if let Some(snapshot) =
+            read_snapshot.filter(|_| plan.offset == 0 && !engine_data.is_empty())
+        {
+            let whole_file_size = {
+                let e = self.engine.lock().unwrap();
+                e.getattr(InodeId::new(ino), None, ctx)
+                    .map(|attr| attr.posix.size)
+                    .ok()
+            };
+            if let Some(file_size) = whole_file_size {
+                let read_covers_whole_file =
+                    engine_data.len() as u64 == file_size && plan.size as u64 >= file_size;
+                if read_covers_whole_file
+                    && self.data_cache_snapshot_still_current(ino, 0, file_size, snapshot)
+                {
+                    if let Ok(mut cache) = self.page_cache.lock() {
+                        cache.insert(ino, &engine_data, snapshot.generation);
                     }
                 }
             }
@@ -9952,7 +9951,7 @@ impl Filesystem for FuseVfsAdapter {
             }
         }
         #[cfg(target_os = "linux")]
-        if self.deferred_reads.len() < 4 {
+        if self.deferred_reads.len() < 2 {
             match self.begin_host_read(ino, fh, offset, size, lock_owner) {
                 Ok(Some(read)) => {
                     self.deferred_reads.push(DeferredFuseRead {
@@ -12310,7 +12309,7 @@ mod tests {
         assert_eq!(first, payload);
 
         // Verify the read cache contains the file data
-        let page_cache = fixture.adapter.page_cache.lock().unwrap();
+        let mut page_cache = fixture.adapter.page_cache.lock().unwrap();
         let cached = page_cache.get_range(inode.get(), 0, size, 0);
         assert_eq!(
             cached,
@@ -12325,6 +12324,61 @@ mod tests {
             .dispatch_read(&ctx, inode.get(), adapter_fh, 0, size, None)
             .expect("second read");
         assert_eq!(second, payload, "second read matches first cached result");
+    }
+
+    #[test]
+    fn zero_payload_allowance_reads_without_cache_generation() {
+        use tidefs_cache_core::GovernorConfig;
+        let mut fixture = adapter_fixture();
+        let budget = Governor::new(GovernorConfig {
+            total_budget_bytes: 4096,
+            data_cache_fraction: 0.0,
+            meta_cache_fraction: 0.0,
+            dirty_bytes_fraction: 0.0,
+            inode_state_fraction: 0.0,
+            cluster_queues_fraction: 0.0,
+            misc_fraction: 1.0,
+            auto_tune: false,
+        })
+        .unwrap();
+        fixture.adapter.retain_payload = fixture
+            .adapter
+            .page_cache
+            .lock()
+            .unwrap()
+            .set_budget(budget.clone(), [1; 16].into());
+        assert!(!fixture.adapter.retain_payload);
+        let ctx = root_ctx();
+        let (inode, fh, engine_fh) = create_adapter_file_handle(
+            &fixture.adapter,
+            &ctx,
+            b"uncached",
+            libc::O_RDWR as u32,
+        );
+        let payload = b"authoritative bytes";
+        fixture
+            .adapter
+            .engine
+            .lock()
+            .unwrap()
+            .write(&engine_fh, 0, payload, &ctx)
+            .unwrap();
+
+        // A disabled-cache read must not even consult the generation state.
+        let generations = &fixture.adapter.data_cache_invalidations;
+        let poisoned = std::panic::catch_unwind(|| {
+            let _guard = generations.lock().unwrap();
+            std::panic::resume_unwind(Box::new("unused generation state"));
+        });
+        assert!(poisoned.is_err());
+        for (off, size, bytes) in [(0, payload.len() as u32, &payload[..]), (4, 6, &payload[4..10])] {
+            assert_eq!(
+                fixture.adapter.dispatch_read(&ctx, inode.get(), fh, off, size, None).unwrap(),
+                bytes
+            );
+        }
+        assert_eq!(fixture.adapter.page_cache.lock().unwrap().used_bytes(), 0);
+        assert_eq!(budget.total_used(), 0);
     }
 
     #[test]
@@ -20807,7 +20861,7 @@ mod tests {
             .dispatch_read(&ctx, inode.get(), _adapter_fh, 0, 512, None);
         assert!(data1.is_ok(), "buffered read should succeed");
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, 512, 0).is_some(),
                 "cache should contain data after first read"
@@ -20994,7 +21048,7 @@ mod tests {
             .expect("read to fill cache");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, size, 0).is_some(),
                 "cache should contain data before release"
@@ -21007,7 +21061,7 @@ mod tests {
             .expect("release handle");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, size, 0).is_none(),
                 "cache should be invalidated after release without keep_cache"
@@ -21058,7 +21112,7 @@ mod tests {
             .expect("read to fill cache");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, 14, 0).is_some(),
                 "cache should contain data before release"
@@ -21071,7 +21125,7 @@ mod tests {
             .expect("release with keep_cache");
 
         {
-            let cache = fixture.adapter.page_cache.lock().unwrap();
+            let mut cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
                 cache.get_range(inode.get(), 0, 14, 0).is_some(),
                 "cache should be preserved after release with keep_cache"

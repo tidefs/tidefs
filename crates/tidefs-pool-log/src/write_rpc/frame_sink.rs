@@ -238,8 +238,9 @@ impl<'a> FrameSink<'a> {
     /// waiting in the CQ. Neither timeout nor a provider error is a receipt.
     pub fn drain_until(&mut self, end: Instant) -> io::Result<()> {
         if let Some(d) = self.pending.as_mut() {
-            d.wait_until(end)?;
+            let receipt = d.wait_until(end)?;
             self.pending = None;
+            eprintln!("cluster frame sink: receive discarded: {receipt:?}");
         }
         Ok(())
     }

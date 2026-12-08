@@ -3557,11 +3557,12 @@ impl Device {
         key: ObjectKey,
         len: usize,
         digest: &[u8; 32],
+        ordinary_receipt: Option<ObjectKey>,
     ) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Single(device) => device
                 .store
-                .read_receipted_append_predecessor(key, len, digest),
+                .read_receipted_append_predecessor(key, len, digest, ordinary_receipt),
             _ => Ok(None),
         }
     }
@@ -4656,6 +4657,18 @@ impl Device {
         identity: BlockStoreIdentity,
     ) -> Result<Self> {
         SingleDevice::open_block_writable_existing(path, options, identity).map(Device::Single)
+    }
+
+    pub(crate) fn open_single_block_preflight_existing_file(
+        file: std::fs::File,
+        path: PathBuf,
+        options: StoreOptions,
+        identity: BlockStoreIdentity,
+    ) -> Result<Self> {
+        let store = LocalObjectStore::open_block_device_preflight_existing_file(
+            file, path, options, identity,
+        )?;
+        Ok(Device::Single(SingleDevice::from_block_store(store)))
     }
 
     pub(crate) fn open_single_block_writable_existing_file(

@@ -192,9 +192,11 @@ source still retains its grant. No writer device may serve during that wait.
 
 With `--rxe-root`, add `--leader-cut` to kill the elected voter while the
 RXE source and ublk reader stay alive. After a surviving voter confirms a
-fresh majority, the same reader must fetch a previously unread block over
-RXE and verify all written blocks. Both read grants must then return on the
-surviving quorum. This tests reads after a new election, not a read issued
+fresh majority, the same open Linux `O_DIRECT` descriptor must fetch a
+previously unread block over RXE and reread it without further RXE payload.
+The descriptor also verifies an end-of-volume hole, which the canonical
+reader may fetch as authenticated zero fragments. The reader then verifies
+all written blocks. Both read grants must return on the surviving quorum. This tests reads after a new election, not a read issued
 while no leader is available.
 
 With `--rxe-root`, add `--failed-drain` to hold a real block descriptor
@@ -209,6 +211,17 @@ reply to an authenticated cold demand after an exact warmup over RXE. The
 Linux read must return `EIO` without changing the buffer or receiving any
 new RXE traffic. The sink removes the device and returns its grant, then a
 queued writer waits for the source to return before verifying and writing data.
+
+Use `--fragment-recall --blocks 2` with RXE to queue a writer after the
+first fragment of a cold direct read. The switch holds the next pair
+lookup until the sink observes recall. The reader must return `EIO`
+without changing the buffer or requesting a second frame. The writer
+can attach only after an external opener closes and both grants return.
+
+Use `--sink-ready-cut --blocks 2` instead to lose the sink's READY after it
+posts a receive. The source must not SEND. The runner requires `EIO`, an
+unchanged direct-read buffer, no new RXE packets, and a matching flush before
+the sink returns its grant. It then verifies the same writer handoff.
 
 With `--rxe-root`, use `--minority-read --blocks 2` to stop both non-source
 voters while a reader holds an open `O_DIRECT` descriptor. In minority, two
@@ -262,14 +275,23 @@ write and full range check as in orderly handoff. No production binary hooks
 or voter failures are used to cut the reply. This does not test loss of an
 acknowledged write.
 
-Add `--successor-read-probe-cut` to withhold the first voter confirmation
-round on the distinct successor writer's first read, after the unused
-writer grant has returned. That single ublk read must return the exact old
-block through the elected voter, without switching holder routes or using
-RDMA. The successor then checks the whole old range, writes and flushes one
-new block, checks the expanded range, and returns its grant. This injects
-a missed confirmation; it does not explain an unexpected EIO on a healthy
-link.
+Add `--successor-read-probe-cut` to withhold one voter confirmation on a
+selected direct read after the unused writer grant returns. With eight
+blocks the successor reads three guards, then probes block 2055 on the
+same Linux descriptor. The read must return the exact old block through
+the elected voter without switching holder routes or using RDMA. The
+successor then verifies the whole old range, writes and flushes one new
+block, checks the expanded range, and returns its grant. This injects a
+missed confirmation; it does not explain an unexpected EIO on a healthy link.
+
+In the comparison on Linux 7.0.0-44-generic, the installed `8170da11`
+CLI completed block 2055 with one holder RPC despite both first follower
+response streams being dropped. A private build from the same revision
+with only the second quorum check removed returned `EIO` at block 2055.
+The elected voter logged insufficient quorum for that read; the two
+other voters rejected the holder's subsequent requests as followers.
+The comparison isolates this failure mode without attributing the earlier
+untraced error to it.
 
 Use `--return-cut --blocks 8 --member-mib 192` to lose the first return
 reply from each voter after the original writer drains. The switch leaves

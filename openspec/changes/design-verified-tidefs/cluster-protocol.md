@@ -811,10 +811,10 @@ flush, reset, multi-block atomicity or a storage power-loss boundary.
 ### Delegated reader at the Linux block queue
 
 The Linux adapter owns the ublk queue, device lifetime and consumer shutdown.
-`run_delegated_read_device` pins an installed read grant for that lifetime and
-accepts a callback for missing frames. `run_peer_read_device` connects the
-same device to the cluster reader. Neither entry point owns a second copy of
-the grant table, cache map or block-assembly rules.
+`serve_canonical_peer_reader` pins the installed grant for that lifetime.
+It stages blocks against the committed canonical witness and uses only the
+configured RDMA peer for missing payload. The remaining inline peer fixture
+uses `run_peer_read_device`. Neither path owns a second grant table.
 
 | Layer | Responsibility on a peer-backed read |
 | --- | --- |
@@ -844,17 +844,19 @@ when there is no caller buffer. A later block read checks its own grant
 before publishing bytes. A receive with an explicit destination still has
 to match its full payload length, including when that destination is empty.
 
-A successful fetch does not reserve a cache slot. If a sibling evicts that
-frame before the original read captures its slice, an open reader returns
-`EIO` for this request without copying any bytes, retrying in the queue, or
-stopping the device. A later request on the same descriptor starts at the
-grant gate. If recall has already closed that gate, the missing frame is
-not reported as an ordinary cache miss. A peer transfer error still propagates even if another reader
-has filled the cache. An interrupted voter lookup before dialing the peer
-is a different case, described below.
-`cluster::shared_reader::eviction_after_fetch_refuses_one_read_not_the_device`
-checks the eviction between two Linux devices on a one-frame cache. It uses
-verified voter fills to schedule the race, not a simultaneous RDMA receive.
+Canonical reads capture a cache hit before receiving a missing fragment.
+The private block does not depend on continued cache residency. Evicting
+an already captured fragment affects later requests, not this block's bytes.
+Publication still requires the live grant and the complete verified block.
+`witnessed_block_is_atomic_across_mismatch_and_recall` evicts a captured
+head during the tail fetch; both fragments must refill on the next read
+when the retention limit is zero. The installed `--reader-cache-frames`
+checks exercise eviction and refill through Linux ublk with software RDMA.
+
+The remaining inline fixture resolves a fetch from the cache rather than
+private staging. There a sibling can evict a fetched frame before capture,
+refusing that request without stopping the device. Neither path treats a
+peer transfer error as a successful concurrent fill.
 
 If a voter confirms that no pair exists, no source connection or receive is
 started for that frame. The queue checks the verified cache for the same
@@ -888,12 +890,13 @@ this with two fresh Linux devices, a retained application copy and a queued
 writer, all in one guest. This differs from two holders with independent
 grants sharing immutable cache bytes.
 
-`cluster::shared_reader::sibling_close_refuses_fully_fetched_read` pauses a
-4 KiB direct read after the first frame slice has been captured and the last
-frame has been fetched and verified. Its sibling closes the shared grant before
-the read resumes. Linux returns `EIO` and leaves the caller's buffer unchanged.
-No writer is queued; the authority still reports no recall. The test fetches
-frames from a voter over TLS in one guest, not over RDMA.
+The canonical quorum test stages both fragments for a real committed block
+under an authenticated witness, then closes the sibling queue without an
+authority recall. Publication leaves the caller's bytes and both cache entries
+untouched. This test injects verified fixture bytes at the staging boundary;
+it does not exercise a peer transport. The installed `--fragment-recall`
+test separately checks unchanged `EIO` through direct Linux I/O when quorum
+recall interrupts a cold RDMA read between its two fragments.
 
 See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 

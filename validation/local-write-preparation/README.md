@@ -23,6 +23,17 @@ Both check exact bytes after reopen. The injected wait is absent from the
 normal build. This is not a test of concurrent Pool publication, power-loss
 recovery, or throughput.
 
+Add `--child-sync fsync` or `--child-sync fdatasync` to the `plain`, `serial`,
+or `overlap` case to test explicit sync on the open child file. The child
+reports the sync reply separately, and the fixture does not let it close
+until that reply is checked. In `overlap`, the root must sync before the
+held child sync can reply, and both files must still match after reopen.
+
+Add `--sparse` to `serial`, `overlap` or `plain` to write the child file at
+offset 160 KiB rather than zero. After reopening, the fixture checks the
+zero prefix, the exact nonzero data and the leading hole via `SEEK_HOLE` and
+`SEEK_DATA`.
+
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
 second encoder holds the owner; on the candidate `pool status` still reports
@@ -30,3 +41,10 @@ current counters while both are paused. An extra attached close must wait
 without holding the owner. Release the primary encoder first: its close and
 fsync must finish and expose its exact bytes while the other close is still
 paused. Release the remaining encoder, then verify every file after reopen.
+
+Use the instrumenter's `--queue-cut` option with `fifo-baseline` and
+`fifo-ordered` to pause an older attached close after it drops the Pool
+owner. Release the active encoder, then start a newer eligible close on a
+third child. The baseline lets it pass; the ordered build keeps the credit
+for the older waiter. The primary can still sync its own file before the
+waiter resumes. Verify every file after reopen.

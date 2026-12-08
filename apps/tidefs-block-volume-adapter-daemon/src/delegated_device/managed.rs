@@ -85,7 +85,7 @@ impl ManagedEndpoint {
             false,
             spec.client.volume_bytes(),
             &stop,
-            |ready| peer_reader::serve_canonical_with_ready(spec, sink, stop.clone(), ready),
+            |ready| peer_reader::serve_canonical_with_ready(spec, sink, stop.clone(), Some(ready)),
         )?;
         stopped.finish_until(Instant::now() + IO_WAIT, || Ok(()))
     }

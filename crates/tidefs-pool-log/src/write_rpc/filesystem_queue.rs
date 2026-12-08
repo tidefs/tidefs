@@ -1,13 +1,61 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
+use crate::filesystem_apply::Edit;
 use tidefs_delegation_rpc::{authority::WriteStatus, GrantOffer, Holder, Use};
-use tidefs_local_member::NamedFile;
 
 struct Pending {
     seq: Nz,
     before: [u8; 32],
-    from: Vec<u8>,
-    to: Vec<u8>,
+    edit: PendingEdit,
+}
+
+enum PendingEdit {
+    Rename(Vec<u8>, Vec<u8>),
+    Resize {
+        inode: Nz,
+        size: u64,
+    },
+    Overwrite {
+        inode: Nz,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+}
+
+impl PendingEdit {
+    fn new(edit: Edit<'_>) -> Self {
+        match edit {
+            Edit::Rename(from, to) => Self::Rename(from.to_vec(), to.to_vec()),
+            Edit::Resize { inode, size } => Self::Resize { inode, size },
+            Edit::Overwrite {
+                inode,
+                offset,
+                bytes,
+            } => Self::Overwrite {
+                inode,
+                offset,
+                bytes: bytes.to_vec(),
+            },
+        }
+    }
+    fn edit(&self) -> Edit<'_> {
+        match self {
+            Self::Rename(from, to) => Edit::Rename(from, to),
+            Self::Resize { inode, size } => Edit::Resize {
+                inode: *inode,
+                size: *size,
+            },
+            Self::Overwrite {
+                inode,
+                offset,
+                bytes,
+            } => Edit::Overwrite {
+                inode: *inode,
+                offset: *offset,
+                bytes,
+            },
+        }
+    }
 }
 
 /// One pinned attachment. An ambiguous write preserves its exact operands;
@@ -65,7 +113,7 @@ impl FilesystemQueue<'_> {
     pub async fn observe<T>(
         &mut self,
         req: FilesystemObservation<'_>,
-        publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
+        publish: impl FnOnce(FilesystemResult) -> T,
     ) -> io::Result<T> {
         self.open()?;
         let mut publish = Some(publish);
@@ -90,8 +138,28 @@ impl FilesystemQueue<'_> {
     }
 
     pub async fn rename(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        self.submit(Edit::Rename(from, to)).await
+    }
+
+    pub async fn overwrite(&mut self, inode: Nz, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        self.submit(Edit::Overwrite {
+            inode,
+            offset,
+            bytes,
+        })
+        .await
+    }
+
+    pub async fn resize(&mut self, inode: Nz, size: u64) -> io::Result<()> {
+        self.submit(Edit::Resize { inode, size }).await
+    }
+
+    async fn submit(&mut self, req: Edit<'_>) -> io::Result<()> {
+        if !req.valid() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         if let Some(p) = &self.pending {
-            if p.from != from || p.to != to {
+            if p.edit.edit() != req {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
         } else {
@@ -100,15 +168,14 @@ impl FilesystemQueue<'_> {
             self.pending = Some(Pending {
                 seq,
                 before: self.root,
-                from: from.to_vec(),
-                to: to.to_vec(),
+                edit: PendingEdit::new(req),
             });
         }
         self.resolve_pending().await
     }
 
     /// Recover only an already selected request. A sync may complete an
-    /// ambiguous earlier rename, but it does not allocate an operation ID.
+    /// ambiguous earlier edit, but it does not allocate an operation ID.
     pub async fn sync(&mut self) -> io::Result<()> {
         if self.pending.is_some() {
             self.resolve_pending().await?;
@@ -122,20 +189,20 @@ impl FilesystemQueue<'_> {
         for id in voter_slots(self.voter)? {
             match self
                 .client
-                .rename_filesystem(
+                .send_filesystem_edit(
                     id,
                     self.holder,
                     self.offer.serial,
                     p.seq,
                     p.before,
-                    &p.from,
-                    &p.to,
+                    p.edit.edit(),
                 )
                 .await
             {
                 Ok(reply)
                     if reply.status == WriteStatus::Written
-                        && reply.root != p.before
+                        && (!matches!(p.edit, PendingEdit::Rename(..))
+                            || reply.root != p.before)
                         && reply.root != [0; 32] =>
                 {
                     self.root = reply.root;

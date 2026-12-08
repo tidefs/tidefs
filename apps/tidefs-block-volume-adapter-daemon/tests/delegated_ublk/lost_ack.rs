@@ -19,7 +19,7 @@ fn direct_writer() {
         Ok("unseen") => false,
         _ => panic!("invalid direct write fixture"),
     };
-    let (_, dev) = open_owned_direct(true);
+    let (_, dev) = open_owned_direct(true, CANONICAL_BYTES);
     let b = Aligned(pattern());
     fs::write("armed", []).unwrap();
     let r = dev.write_at(&b.0, 7 * 4096);

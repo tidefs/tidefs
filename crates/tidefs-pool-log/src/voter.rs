@@ -303,17 +303,17 @@ impl Voter {
         self.applied.filesystem_read(scope, grant, leaf, root, read)
     }
 
-    pub(crate) async fn rename(
+    pub(crate) async fn edit_filesystem(
         &self,
-        request: filesystem_apply::RenameRequest<'_>,
+        request: filesystem_apply::EditRequest<'_>,
     ) -> io::Result<tidefs_delegation_rpc::authority::WriteOutcome> {
-        use filesystem_apply::RenameAdmission;
+        use filesystem_apply::EditAdmission;
         // Applies to historical receipts too. A former leader must not
         // choose an outcome from its stale projection.
         self.data_barrier().await?;
-        let payload = match self.applied.admit_rename(request)? {
-            RenameAdmission::Prior(outcome) => return Ok(outcome),
-            RenameAdmission::Propose(payload) => payload,
+        let payload = match self.applied.admit_filesystem_edit(request)? {
+            EditAdmission::Prior(outcome) => return Ok(outcome),
+            EditAdmission::Propose(payload) => payload,
         };
         let reply = self
             .core
@@ -326,7 +326,7 @@ impl Voter {
         if let Decision::Write(outcome) = reply.data {
             Ok(outcome)
         } else {
-            Err(io::Error::other("missing rename outcome"))
+            Err(io::Error::other("missing filesystem edit outcome"))
         }
     }
     pub(crate) fn write_receipt(

@@ -48,6 +48,35 @@ exact bytes before the held barrier is released. Use `--read-first` to test
 the reverse stall order, or `--replace-child-before-write` to check the exact
 replacement range through the old handle without imposing a timing result.
 
+Add `--sibling-writer` to put the writer on a second attached dataset instead
+of the primary mount. With `--nonzero-offset --require-overlap`, the reader
+must return exact bytes before that sibling's held member barrier is released.
+Combining it with `--replace-child-before-write` instead checks that a rewrite
+in the reader's own dataset withdraws the view and the old handle returns only
+replacement bytes after release.
+
+Run `child --nonzero-offset --append-writer --require-overlap` for a held
+`O_APPEND` writer. The child read must finish during the barrier, and the
+writer's original prefix and appended bytes must match after reopen. Add
+`--sibling-writer` to put the append on a second attached dataset.
+
+Run `child --nonzero-offset --require-overlap --observe-capacity pool-status`
+or use `--observe-capacity statvfs` to query capacity after opening the cold
+reader. Neither observation should force the reader to wait for the later
+unrelated writer.
+
+Run `child --nonzero-offset --second-child --require-overlap` for two exact
+reads on separately attached children during one held primary member
+barrier. In that case the fixture asks for the reads sequentially. Add
+`--replace-child-before-write` to require the
+rewritten first child to wait and see its replacement, while the other child
+still overlaps.
+
+Add `--read-first` instead to hold the first child's member read, then also
+hold the primary writer's member barrier. The second child's exact read must
+complete before either gate is released. Omit `--require-overlap` for the
+baseline: the second child cannot take a pin and waits for the Pool owner.
+
 Run `same --status-during-barrier busy` to check text and JSON `pool status`
 while the member write barrier is held. The live owner must return a
 retryable refusal, not cached or offline capacity. The fixture checks current

@@ -204,6 +204,7 @@ pub fn observe_writer_recall<T>(
                 match observer.block_on(client.poll_recall(id, h, o.serial)) {
                     Ok(RecallPoll::NoRecall) => (),
                     Ok(_) => {
+                        eprintln!("delegated block device: quorum recall observed");
                         signal.store(true, Ordering::Release);
                         break;
                     }
@@ -224,14 +225,17 @@ impl Drop for Stop {
     }
 }
 
+#[cfg(feature = "delegated-peer-reader")]
 mod reader;
-pub use reader::{run_delegated_read_device, ReaderDevice};
+#[cfg(feature = "delegated-peer-reader")]
+pub use reader::ReaderDevice;
 
 #[cfg(feature = "delegated-peer-reader")]
 mod peer_reader;
 #[cfg(feature = "delegated-peer-reader")]
 pub use peer_reader::{
-    run_peer_read_device, serve_peer_read_device, PeerSource, StoppedPeerReader,
+    run_peer_read_device, serve_canonical_peer_reader, serve_peer_read_device, PeerSource,
+    StoppedPeerReader,
 };
 
 mod managed;

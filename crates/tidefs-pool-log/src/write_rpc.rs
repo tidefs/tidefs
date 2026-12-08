@@ -25,7 +25,7 @@ mod block_witness;
 mod filesystem_queue;
 pub use filesystem_queue::FilesystemQueue;
 mod filesystem_read;
-pub use filesystem_read::FilesystemObservation;
+pub use filesystem_read::{FilesystemObservation, FilesystemResult};
 mod filesystem_rename;
 mod read;
 mod write_receipt;

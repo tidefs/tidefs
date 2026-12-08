@@ -63,7 +63,6 @@ impl FilesystemApplyCursor {
             || s.term == 0
             || s.term < self.term
             || s.before != self.root
-            || s.after == self.root
             || s.after == [0; 32]
             || s.entry == [0; 32]
         {
@@ -208,7 +207,6 @@ pub(super) fn verify_root(
                 || old.cursor.count.checked_add(1) != Some(selected.cursor.count)
                 || old.cursor.index >= selected.cursor.index
                 || old.cursor.term > selected.cursor.term
-                || old.cursor.root == selected.cursor.root
         })
     {
         return Err(Error::FilesystemBindingMismatch);
@@ -291,6 +289,13 @@ impl LocalPool {
         published.confirm_exact(selected)?;
         Ok((selected, journal))
     }
+}
+
+/// Byte edits of an existing inode, bounded by the flat canonical frame.
+#[derive(Clone, Copy)]
+pub enum FileEdit<'a> {
+    Write { offset: u64, bytes: &'a [u8] },
+    Resize { size: u64 },
 }
 
 /// Exclusive voter-local mutation port. Ordinary import cannot construct it.
@@ -390,9 +395,19 @@ impl FilesystemVoterMember {
         if view.rename_root(self.selected.binding.dataset, from, to, mode)? != Some(stamp.after) {
             return Err(Error::FilesystemBindingMismatch);
         }
+        self.publish_committed_edit(next, |owner, selected| {
+            owner.publish_committed_rename(selected, stamp, from, to, mode)
+        })
+    }
+
+    fn publish_committed_edit(
+        &mut self,
+        next: Enrollment,
+        publish: impl FnOnce(&mut LocalPool, Enrollment) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
         let mut owner = self.take_owner()?;
         let result = (|| {
-            let stamp = owner.publish_committed_rename(self.selected, stamp, from, to, mode)?;
+            let stamp = publish(&mut owner, self.selected)?;
             let view = next.checked_view(owner.member.reader())?;
             stamp.confirm_exact(view.stamp())?;
             if view.missing_root_copies() != Some(0) {
@@ -411,6 +426,37 @@ impl FilesystemVoterMember {
                 Err(e)
             }
         }
+    }
+
+    pub fn plan_committed_file_edit(
+        &self,
+        inode: std::num::NonZeroU64,
+        edit: FileEdit<'_>,
+    ) -> Result<[u8; 32], Error> {
+        self.selected
+            .checked_view(self.reader()?)?
+            .plan_file_edit(self.selected.binding.dataset, inode, edit)
+            .map(|p| p.0)
+    }
+
+    pub fn apply_committed_file_edit(
+        &mut self,
+        stamp: FilesystemRenameStamp,
+        inode: std::num::NonZeroU64,
+        edit: FileEdit<'_>,
+    ) -> Result<RootStamp, Error> {
+        let next = self.selected.advance(stamp)?;
+        let (after, contents) = self.selected.checked_view(self.reader()?)?.plan_file_edit(
+            self.selected.binding.dataset,
+            inode,
+            edit,
+        )?;
+        if after != stamp.after {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        self.publish_committed_edit(next, |owner, selected| {
+            owner.publish_file_edit(selected, stamp, inode, &contents)
+        })
     }
 
     fn reader(&self) -> Result<&MemberReader, Error> {
@@ -445,6 +491,12 @@ impl FilesystemVoterMember {
 
     pub fn verify_selected(&self) -> Result<(), Error> {
         self.selected.checked_view(self.reader()?).map(|_| ())
+    }
+
+    pub fn entries(&self) -> Result<DirectoryEntries, Error> {
+        self.selected
+            .checked_view(self.reader()?)?
+            .voter_entries(self.selected.binding.dataset)
     }
 
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {

@@ -91,21 +91,33 @@ pub struct LiveOwnerHandle {
 }
 
 impl LiveOwnerHandle {
-    /// Stop and join any block export sharing this Pool owner.
+    /// Drain the carriers once the mounted owner is shutting down.
     pub fn drain_carriers(&self) -> Result<(), String> {
         #[cfg(target_os = "linux")]
-        if let Some(mounts) = &self.export_completion.state.secondary {
-            mounts
-                .lock()
-                .map_err(|_| "secondary filesystem mount lock poisoned")?
-                .unmount_all()?;
-        }
+        let secondary_result = self.export_completion.state.secondary.as_ref().map_or(
+            Ok(()),
+            |mounts| {
+                let mut mounts = mounts
+                    .lock()
+                    .map_err(|_| "secondary filesystem mount lock poisoned".to_string())?;
+                let unmount_result = mounts.unmount_all();
+                combine_completion_results(mounts.close_result(), unmount_result)
+            },
+        );
+        #[cfg(not(target_os = "linux"))]
+        let secondary_result = Ok(());
+
+        // The block carrier shares this owner's filesystem runtime. Return
+        // custody before the primary closes it, even if a FUSE unmount failed.
         #[cfg(feature = "block-volume")]
-        {
+        let block_result = {
             stop_active_block_exports(&self.block_export);
-            wait_for_block_export_stop(&self.block_export)?;
-        }
-        Ok(())
+            wait_for_block_export_stop(&self.block_export)
+        };
+        #[cfg(not(feature = "block-volume"))]
+        let block_result = Ok(());
+
+        combine_completion_results(secondary_result, block_result)
     }
 
     /// Mark the standalone block carrier as stopped before Pool export.
@@ -201,6 +213,7 @@ impl PoolExportCompletion {
                 primary: primary.clone(),
                 primary_mount: mount,
                 mounts: Vec::new(),
+                first_close_error: None,
             }));
         }
         #[cfg(not(target_os = "linux"))]
@@ -249,9 +262,17 @@ impl PoolExportCompletion {
                     })
                     .transpose()?;
                 if let Some(secondary) = &mut secondary {
-                    secondary.unmount_all()?;
+                    let unmount_result = secondary.unmount_all();
+                    if unmount_result.is_err() {
+                        return combine_completion_results(secondary.close_result(), unmount_result);
+                    }
                 }
-                unmount.unmount()?;
+                if let Err(error) = unmount.unmount() {
+                    return combine_completion_results(
+                        secondary.as_ref().map_or(Ok(()), |mounts| mounts.close_result()),
+                        Err(error),
+                    );
+                }
                 shutdown.store(true, Ordering::Release);
             }
             return Ok(());
@@ -551,6 +572,9 @@ struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
     primary_mount: FuseExportUnmount,
     mounts: Vec<SecondaryFilesystemMount>,
+    // Once detached, the carrier can't retry its final close. Keep the error
+    // in the Pool owner's custody until shutdown, even if a later mount succeeds.
+    first_close_error: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
@@ -617,8 +641,8 @@ impl SecondaryFilesystemMounts {
 
                 Ok(Some(mount)) => self.mounts.push(mount),
                 Err(error) => {
-                    let cleanup = self
-                        .unmount_all()
+                    let unmount_result = self.unmount_all();
+                    let cleanup = combine_completion_results(self.close_result(), unmount_result)
                         .err()
                         .map(|error| {
                             format!("; additionally failed to close attached filesystems: {error}")
@@ -634,17 +658,26 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
+    /// Return only refusals to unmount, which can be retried. Once unmounted,
+    /// join and close the carrier even when a sibling's close already failed.
     fn unmount_all(&mut self) -> Result<(), String> {
         while let Some(mount) = self.mounts.last() {
             if !mount.session.guard.is_finished() {
                 mount.unmount.unmount()?;
             }
-            self.mounts
-                .pop()
-                .expect("secondary mount just checked")
-                .close(&self.primary)?;
+            let mount = self.mounts.pop().expect("secondary mount just checked");
+            let dataset = mount.dataset.clone();
+            if let Err(error) = mount.close(&self.primary) {
+                self.first_close_error.get_or_insert_with(|| {
+                    format!("close secondary filesystem '{dataset}': {error}")
+                });
+            }
         }
         Ok(())
+    }
+
+    fn close_result(&self) -> Result<(), String> {
+        self.first_close_error.clone().map_or(Ok(()), Err)
     }
 }
 
@@ -935,13 +968,13 @@ fn cleanup_endpoint_result(socket_path: &Path, manifest_path: &Path) -> Result<(
 }
 
 fn combine_completion_results(
-    operation: Result<(), String>,
-    endpoint: Result<(), String>,
+    first: Result<(), String>,
+    second: Result<(), String>,
 ) -> Result<(), String> {
-    match (operation, endpoint) {
+    match (first, second) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(endpoint_error)) => Err(format!("{error}; additionally {endpoint_error}")),
+        (Err(error), Err(other)) => Err(format!("{error}; additionally {other}")),
     }
 }
 

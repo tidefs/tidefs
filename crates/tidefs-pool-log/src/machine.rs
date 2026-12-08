@@ -122,7 +122,7 @@ impl Machine {
                 };
                 if let Some((fs, record)) =
                     filesystem.as_mut().zip(rec.as_ref()).filter(|(_, record)| {
-                        filesystem_apply::Rename::decode(domain, &record.payload).is_some()
+                        filesystem_apply::RecordEdit::decode(domain, &record.payload).is_some()
                     })
                 {
                     table.apply_committed(pos, root, None).map_err(|e| {
@@ -210,10 +210,10 @@ impl Machine {
         read(member).map_err(std::io::Error::other)
     }
 
-    pub(super) fn admit_rename(
+    pub(super) fn admit_filesystem_edit(
         &self,
-        request: filesystem_apply::RenameRequest<'_>,
-    ) -> std::io::Result<filesystem_apply::RenameAdmission> {
+        request: filesystem_apply::EditRequest<'_>,
+    ) -> std::io::Result<filesystem_apply::EditAdmission> {
         let s = self.0.lock().unwrap();
         let (fs, member) = s
             .filesystem

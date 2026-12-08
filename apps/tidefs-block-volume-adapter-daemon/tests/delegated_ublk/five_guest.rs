@@ -19,7 +19,7 @@ fn direct() {
         std::env::var("TIDEFS_TEST_CUT_CONSUMER").as_deref(),
         Ok("1")
     );
-    let (n, dev) = open_owned_direct(false);
+    let (n, dev) = open_owned_direct(false, tidefs_pool_log::VOLUME_BYTES);
     let expected = fs::read("expected").unwrap();
     fs::write("opened", []).unwrap();
     await_file(Path::new("read"));

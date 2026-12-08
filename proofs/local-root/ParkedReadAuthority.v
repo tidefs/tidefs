@@ -100,6 +100,7 @@ Record child_read_state := ChildReadState {
 
 Inductive child_read_step : child_read_state -> child_read_state -> Prop :=
 | root_write_step s : child_read_step s s
+| observe_capacity s : child_read_step s s
 | admit_step current published :
     admit_child_read published current false = true ->
     child_read_step (ChildReadState current published false)
@@ -121,3 +122,49 @@ Theorem no_rotation_in_a_held_step before after :
   child_read_step before after -> raw_held before = true ->
   raw_generation (current_stamp before) = raw_generation (current_stamp after).
 Proof. destruct 1; simpl; congruence. Qed.
+
+(* A trusted typed file mutation affects only the selected logical dataset.
+   A global/uncertain mutation revokes regardless of dataset. Either way a
+   physical handoff still follows the separate raw-generation rules. *)
+Definition scoped_read_after_change (reader writer : nat) (scoped : bool)
+    (view : option child_read_stamp) : option child_read_stamp :=
+  if scoped && negb (Nat.eqb reader writer) then view else None.
+
+Theorem sibling_write_keeps_exact_view reader writer view : reader <> writer ->
+  scoped_read_after_change reader writer true view = view.
+Proof. intro H. apply Nat.eqb_neq in H. unfold scoped_read_after_change. now rewrite H. Qed.
+
+Theorem selected_dataset_write_withdraws_view dataset view :
+  scoped_read_after_change dataset dataset true view = None.
+Proof. unfold scoped_read_after_change. now rewrite Nat.eqb_refl. Qed.
+
+Theorem unscoped_change_withdraws_view reader writer view :
+  scoped_read_after_change reader writer false view = None.
+Proof. reflexivity. Qed.
+
+Definition withdraw_dataset (views : nat -> option child_read_stamp) (writer : nat) :=
+  fun reader => scoped_read_after_change reader writer true (views reader).
+
+Theorem withdrawing_one_view_keeps_other_admission views writer sibling current :
+  sibling <> writer -> views sibling = Some current ->
+  withdraw_dataset views writer writer = None /\
+  admit_child_read (withdraw_dataset views writer sibling) current false = true.
+Proof.
+  intros Different Current. unfold withdraw_dataset. split.
+  - apply selected_dataset_write_withdraws_view.
+  - rewrite sibling_write_keeps_exact_view by exact Different.
+    rewrite Current. apply unrelated_root_barrier_allows_selection.
+Qed.
+
+(* A scoped append selects the current EOF and adds its bytes in one step,
+   rather than using the caller's offset or an earlier EOF observation. *)
+From Stdlib Require Import List.
+
+Definition append_at_eof {A : Type} (file bytes : list A) := (file ++ bytes)%list.
+
+Theorem two_serial_appends_keep_both_payloads {A : Type} (file first second : list A) :
+  skipn (length file) (append_at_eof (append_at_eof file first) second) = (first ++ second)%list.
+Proof.
+  unfold append_at_eof. rewrite <- app_assoc.
+  induction file; cbn; auto.
+Qed.

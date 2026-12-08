@@ -35,7 +35,7 @@ pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
     AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,
-    DirectoryEntries, FileHandle, FileRegion, FilesystemApplyCursor, FilesystemBinding,
+    DirectoryEntries, FileHandle, FileRegion, FileEdit, FilesystemApplyCursor, FilesystemBinding,
     FilesystemRenameStamp, FilesystemVoterMember, LocalPool, NamedFile, NodeJobAction,
     NodeJobControl, NodeReclaimState, NodeReclaimStatus, PoolInventory, PoolView,
     ReadOnlyNamespace, ReadOnlyVolume, ReclaimWorker, RenameMode, RetiredKind, Retirement,

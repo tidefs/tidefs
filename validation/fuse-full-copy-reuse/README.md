@@ -30,3 +30,12 @@ The default checks a singleton raw file-backed member through FUSE. Add
 loop device instead. That option also requires permission to configure loop
 devices, plus `losetup` and `udevadm`. Neither run checks whole-guest power
 loss or performance.
+
+To isolate the first replacement, run the same command with `--first-write`
+instead of `--passes`. After the first fill, the runner opens one full 4 MiB
+file, truncates it and immediately issues one aligned 128 KiB direct write on
+the same descriptor. `ENOSPC` or a short write fails the gate. There is no
+sleep, sync, second truncate or maintenance action before the write. A
+successful run checks the exact new prefix, the metadata and the untouched
+files through the same recovery procedure. Its separate success marker,
+`FUSE-FIRST-TRUNCATE-WRITE-RECOVERY-PASS`, is not a full-copy result.

@@ -50,6 +50,26 @@ fn cleanup(root: &Path) {
 }
 
 #[test]
+fn preparation_credit_survives_a_slow_waiter_and_ticket_wrap() {
+    let lane = NewFilePreparationLane {
+        tickets: Mutex::new(PreparationTickets { serving: u64::MAX, next: u64::MAX }),
+        ..Default::default()
+    };
+    assert_eq!(lane.reserve(), (u64::MAX, true));
+    let (older, ready) = lane.reserve();
+    assert!(!ready);
+    drop(NewFilePreparationPermit(&lane));
+    let (later, ready) = lane.reserve();
+    assert!(!ready);
+    lane.wait(older); // The earlier notification need not have been observed.
+    drop(NewFilePreparationPermit(&lane));
+    lane.wait(later);
+    drop(NewFilePreparationPermit(&lane));
+    assert_eq!(lane.reserve(), (2, true));
+    drop(NewFilePreparationPermit(&lane));
+}
+
+#[test]
 #[cfg(not(feature = "policy-observation"))]
 fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let root = tempfile::tempdir().unwrap();
@@ -64,19 +84,22 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     .unwrap();
     fs.create_file("/file", 0o600).unwrap();
     let inode = fs.stat("/file").unwrap().inode_id;
-    let mut bytes = vec![0x31; 384 << 10];
-    fs.write_file_by_inode(inode, 0, &bytes).unwrap();
+    let start = 160 << 10;
+    let mut bytes = vec![0; 384 << 10];
+    bytes[start..].fill(0x31);
+    fs.write_file_by_inode(inode, start as u64, &bytes[start..]).unwrap();
     let image = fs.pin_new_file(inode).unwrap();
-    let _prepared = PreparedNewFile::encode(&image.record, &image.bytes, &image.policy).unwrap();
+    assert_eq!(image.start, start as u64);
+    let _prepared = PreparedNewFile::encode(&image.record, image.start, &image.bytes, &image.policy).unwrap();
     assert!(fs.new_file_image_is_current(inode, &image));
 
     let replacement = [0x42; 4096];
-    fs.write_file_by_inode(inode, 4096, &replacement).unwrap();
+    fs.write_file_by_inode(inode, start as u64 + 4096, &replacement).unwrap();
     assert!(!fs.new_file_image_is_current(inode, &image));
     assert_eq!(&image.bytes[4096..8192], &[0x31; 4096]);
     fs.flush_write_buffer(inode).unwrap();
     fs.sync_inode(inode).unwrap();
-    bytes[4096..8192].copy_from_slice(&replacement);
+    bytes[start + 4096..start + 8192].copy_from_slice(&replacement);
     assert_eq!(fs.read_file("/file").unwrap(), bytes);
 }
 
@@ -12783,16 +12806,14 @@ fn immutable_extent_map_survives_reopen_retains_snapshot_and_replaces_changed_ma
                     .get_with_current_receipt(DeviceIoClass::Metadata, entry.object_key)
                     .unwrap()
                     .unwrap();
-                let (binding, _) = crate::transaction_extent_map::decode(&payload).unwrap();
-                if let Some((owner, birth)) = binding {
-                    if owner == inode {
-                        assert_eq!(
-                            root.summary().root_authentication_policy_epoch,
-                            Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH)
-                        );
-                        assert!(birth <= root.transaction_id);
-                        return (birth, entry.object_key, payload);
-                    }
+                let ((owner, birth), _) = crate::transaction_extent_map::decode(&payload).unwrap();
+                if owner == inode {
+                    assert_eq!(
+                        root.summary().root_authentication_policy_epoch,
+                        Some(ROOT_AUTHENTICATION_POLICY_EPOCH)
+                    );
+                    assert!(birth <= root.transaction_id);
+                    return (birth, entry.object_key, payload);
                 }
             }
         }
@@ -12867,8 +12888,10 @@ fn immutable_extent_map_survives_reopen_retains_snapshot_and_replaces_changed_ma
     fs.fsync_directory("/").unwrap();
     assert!(fs.filesystem.state.extent_maps.lock().unwrap().is_empty());
     assert_eq!(
-        fs.selected_current_root_summary().unwrap().root_authentication_policy_epoch,
-        Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH),
+        fs.selected_current_root_summary()
+            .unwrap()
+            .root_authentication_policy_epoch,
+        Some(ROOT_AUTHENTICATION_POLICY_EPOCH),
     );
     drop(fs);
     cleanup(&path);

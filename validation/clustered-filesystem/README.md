@@ -51,13 +51,54 @@ For an enrolled filesystem, invoke `cluster voter` with
 Use `--bootstrap-filesystem` on pristine slot 1 only. Resume all other
 starts without that option. With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
-lookup, reads and rename to a vacant name. It does not open a local member.
+lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
 Pass `--mounted` to `voter.py` to run actual FUSE rename with an open file
-descriptor, minority refusal, cold readback and committed grant return. Add
+descriptor, minority refusal, cold readback and committed grant return.
+A directory kept open across rename retains its captured name order and
+cookies; a fresh open sees the new name. Both opens require quorum on every
+page, including after a voter restart. Add
 `--reply-cut retry` to withhold the encrypted rename reply, then use `fsync`
 on a retained descriptor to retry the exact pending request. It must not
-append or republish the already committed rename. `--reply-cut abandon`
+append or republish the already committed rename. For rename, this sync
+uses the retained directory descriptor and must fail if only one voter
+remains. `--reply-cut abandon`
 unmounts without resolving it; the replacement holder must still be refused.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
+
+Add `--overwrite` to replace bytes in an existing file without extending it.
+The workload checks an identical-byte write, an out-of-range write refusal,
+and unchanged file identity. It can also drop the encrypted write reply
+with `--reply-cut retry` or `--reply-cut abandon`. Use `--resize` to test extending `pwrite` with zero fill, `truncate`, atomic
+`O_TRUNC`, and `ftruncate` across reply loss and voter restart. After a lost
+size-changing reply, `fsync` resolves the selected edit but the attachment
+refuses further mutation because Linux still has the old inode size; a clean
+remount obtains the committed size. The flat file profile caps size at 4,032
+bytes. Append and file creation remain outside this mounted profile.
+
+## Separate Linux VM recovery
+
+Run `machine.py` in private mount and network namespaces on a Linux test
+host with `/dev/fuse`, KVM, static BusyBox, QEMU, GNU cpio and gzip, OpenSSL,
+e2fsprogs, and a C compiler with static libc. The kernel needs built-in
+virtio PCI, block and network, ext4, devtmpfs, and FUSE. No guest has a
+network connection outside the test switch. Supply a fresh output directory
+for each run:
+
+```sh
+python3 validation/clustered-filesystem/machine.py \
+    /path/to/installed/bin/tidefsctl /path/to/vmlinuz /path/to/busybox /path/to/output
+```
+
+The default kills the leader VM after `rename` and `fsync` succeed. Add
+`--overwrite` for `pwrite` or `--resize` for an extending `ftruncate`.
+Add `--reply-cut` to withhold
+the authenticated reply and kill that voter
+before FUSE sees it. The original consumer must see `EIO` and recover with
+`fsync` through the surviving pair: on the directory for rename, or the open
+file for overwrite and resize. Both runs verify
+readback after restarting all voters on their original disks, committed grant
+return, and replacement writer readback. The offline check uses copies of
+the disks to verify each member/journal pair contains exactly one committed
+mutation. This is a VM cut on a shared physical host, not a physical power cut.

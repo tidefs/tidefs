@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static _Thread_local int root_fd = -1;
@@ -190,6 +191,24 @@ int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(43);
+    const char *fault = "/fail-mixed-drain-sync";
+    if (access(fault, F_OK) != 0 && syscall(SYS_gettid) != getpid()) {
+        /* The main thread closes FUSE; only a carrier worker can consume
+         * the shutdown fault. The shell checks the actual final-flush error. */
+        fault = "/fail-mixed-shutdown-sync";
+    }
+    if (access(fault, F_OK) != 0) fault = "/fail-secondary-close-sync";
+    if (access(fault, F_OK) == 0) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
+            S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
+            unlink(fault) == 0) {
+            mark(!strcmp(fault, "/fail-secondary-close-sync") ?
+                 "secondary-close-member-sync-injected" : "mixed-drain-member-sync-injected", 0, 0);
+            errno = EIO;
+            return -1;
+        }
+    }
     if (fd == final_fd && final_synced == 2) {
         final_fd = -1;
         mark("ublk-final-pool-sync-injected", final_offset, final_generation);
@@ -197,6 +216,24 @@ int fsync(int fd)
         return -1;
     }
     return real(fd);
+}
+
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    static const char sentinel[] = "TideFS span base receipt a654";
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(43);
+    ssize_t n = real(fd, buf, count, offset);
+    if (n >= 64 * 1024 && access("/count-span-raw", F_OK) == 0 &&
+        memmem(buf, (size_t)n, sentinel, sizeof sentinel)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
+            S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev) {
+            int out = open("/observed-span-raw", O_WRONLY | O_APPEND | O_CREAT, 0600);
+            if (out < 0 || write(out, "1\n", 2) != 2 || close(out)) _exit(53);
+        }
+    }
+    return n;
 }
 
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
