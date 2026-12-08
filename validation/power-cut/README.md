@@ -175,6 +175,12 @@ without `TRY_STOP_DEV`, use `--standalone-export unsupported` instead: normal
 export must refuse without disrupting I/O, and a controlled shutdown after
 all users close must still release the disk.
 
+Add `--standalone-export retired` on a safe-stop kernel to fail the first
+export label write after Linux deletes the old disk and control slot. Require
+export to fail, then attach by name in the same boot. The new disk sequence
+must differ; the new disk must return the last synced page and its unchanged
+guard, and the next export must succeed.
+
 ## Pending host requests across owner loss
 
 ```sh

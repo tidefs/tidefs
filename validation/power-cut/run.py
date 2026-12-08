@@ -372,7 +372,7 @@ def main():
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
     p.add_argument('--standalone-export', choices=('busy', 'unsupported', 'retired'),
-                   help='also check refused standalone export on a kernel with or without TRY_STOP_DEV')
+                   help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
     erasure = p.add_mutually_exclusive_group()

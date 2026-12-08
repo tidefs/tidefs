@@ -269,8 +269,12 @@ serializes standalone attach for that Pool and reopens the canonical volume.
 The boot-local Pool import record marks the attachment's custody before
 Linux can start the disk. If the owner dies, an ordinary FUSE import or
 offline Pool change cannot take that claim. Named recovery atomically
-replaces only the observed dead carrier claim. It pins the disk whose kernel identity
-matches the record, then verifies that `GET_DEV_INFO2` reports an orphaned,
+replaces only the observed dead carrier claim. If Linux reports that the
+recorded slot no longer exists, the successor allocates a fresh disk after
+reopening the verified Pool root; it does not operate on the old slot number.
+A missing device node alone is not evidence that the slot is gone. If the
+slot still exists, the successor pins the disk whose identity matches the
+record, then verifies that `GET_DEV_INFO2` reports an orphaned,
 quiesced carrier with recovery/reissue flags, valid queue geometry, and the
 canonical volume capacity. Other orphaned disks do not participate in this
 decision. The successor issues `START_USER_RECOVERY`, reopens the existing
@@ -284,8 +288,8 @@ say `ACTIVE`, the normal Pool import must acquire an unclaimed lock and the
 Pool Runtime must recover a verified root before the new disk can serve. No
 FUSE mount is needed. If owner loss leaves a carrier claim but no verifiable
 disk record, same-boot import refuses. Reboot ends boot-local custody; do not
-remove its records to force a handoff. A fresh attach cannot replace a live
-or stale import record.
+remove its records to force a handoff. An ordinary fresh import cannot
+replace a live or stale carrier claim.
 
 The logical block size may have a documented default, but capacity is required
 and exact; neither may be synthesized by the adapter. A pool may own mounted
