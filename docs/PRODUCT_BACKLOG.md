@@ -678,6 +678,11 @@ reopen. These process cuts do not cover erasure, clustered rebuild, or
 physical power loss. Log SHA-256:
 `e8ced72b01b763e95b8cf26f9d30330f1f08a536f75869555a981202bba0fbf9`.
 
+**Taken — mounted evacuation publication costs (snajpagent):** split the
+measured survivor publication interval into payload, receipt and rollback
+work on the single-copy live removal carrier. Do not change publication,
+recovery, or worker dispatch.
+
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
