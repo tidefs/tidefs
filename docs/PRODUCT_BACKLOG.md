@@ -3536,6 +3536,16 @@ candidate passed the separate 256 MiB installed owner-cut test and seven
 focused checks, including refusal to reclaim after a held root's payload
 birth changes. These are not physical-power or performance-parity results.
 
+The exact landed `e4159a164` CLI (SHA-256
+`ae4880fb2228aa40a6be8b1b3b2b5559c1ef86b29a7679fb0667784d959729dc`)
+repeated the 512 MiB comparison in three fresh alternating rounds. Every
+arm recovered all three byte sets and exported cleanly. TideFS reached
+3.658, 3.644 and 3.657 MiB/s at p95 351.990, 353.154 and 349.576 ms.
+OpenZFS reached 526.885, 476.344 and 491.333 MiB/s at p95 4.708, 5.202
+and 4.891 ms. The change removed much of the foreground reclaim stall;
+median throughput is still about 134 times lower and p95 about 72 times
+higher than OpenZFS on this fixture. Both acceptance gates stay open.
+
 **Taken — session three, retained chunks in singleton file publication:**
 Partial `fsync` on a large inode re-verifies payloads for all its chunks,
 including those unaffected by the write. Keep strict validation of changed
