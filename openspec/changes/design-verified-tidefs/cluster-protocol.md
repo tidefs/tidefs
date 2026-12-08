@@ -844,17 +844,19 @@ when there is no caller buffer. A later block read checks its own grant
 before publishing bytes. A receive with an explicit destination still has
 to match its full payload length, including when that destination is empty.
 
-A successful fetch does not reserve a cache slot. If a sibling evicts that
-frame before the original read captures its slice, an open reader returns
-`EIO` for this request without copying any bytes, retrying in the queue, or
-stopping the device. A later request on the same descriptor starts at the
-grant gate. If recall has already closed that gate, the missing frame is
-not reported as an ordinary cache miss. A peer transfer error still propagates even if another reader
-has filled the cache. An interrupted voter lookup before dialing the peer
-is a different case, described below.
-`cluster::shared_reader::eviction_after_fetch_refuses_one_read_not_the_device`
-checks the eviction between two Linux devices on a one-frame cache. It uses
-verified voter fills to schedule the race, not a simultaneous RDMA receive.
+Canonical reads capture a cache hit before receiving a missing fragment.
+The private block does not depend on continued cache residency. Evicting
+an already captured fragment affects later requests, not this block's bytes.
+Publication still requires the live grant and the complete verified block.
+`witnessed_block_is_atomic_across_mismatch_and_recall` evicts a captured
+head during the tail fetch; both fragments must refill on the next read
+when the retention limit is zero. The installed `--reader-cache-frames`
+checks exercise eviction and refill through Linux ublk with software RDMA.
+
+The remaining inline fixture resolves a fetch from the cache rather than
+private staging. There a sibling can evict a fetched frame before capture,
+refusing that request without stopping the device. Neither path treats a
+peer transfer error as a successful concurrent fill.
 
 If a voter confirms that no pair exists, no source connection or receive is
 started for that frame. The queue checks the verified cache for the same
