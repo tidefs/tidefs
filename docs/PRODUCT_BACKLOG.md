@@ -352,11 +352,19 @@ overlapped. A rewrite in the reader's own dataset withdrew its view and
 the old handle returned only replacement bytes. Global mutation and reclaim
 withdrawal, raw leases, and member eligibility are unchanged.
 
-**Taken — independent preparation during file sync (snajpagent):** apply the
-bounded new-file preparation path to explicit ordinary FUSE `fsync` and
-`fdatasync`, not just close. Hold the encoder while an unrelated mount syncs;
-check that the held sync cannot acknowledge early and that both files reopen
-exactly. Keep existing placement, fsync cuts, and overwrite/intent authority.
+**Explicit file sync:** the existing FUSE adapter uses detached preparation
+through its pre-sync flush, before the final durability barrier. The
+[mounted regression](../validation/local-write-preparation/README.md) held
+the child encoder during both `fsync` and `fdatasync`. The root synced before
+the child was released, neither child sync replied early, and both files
+matched after reopen. No engine change was needed.
+
+**Taken — retain cold-read admission across capacity observation (snajpagent):**
+ordinary FUSE `statvfs` and live `pool status` refresh accounting but do not
+change the namespace or retire raw records. Verify that making either
+observation after opening a cold reader does not force that reader to wait
+behind a later unrelated member barrier. Keep quota and capacity reporting,
+busy refusal and invalidation on actual mutations unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
