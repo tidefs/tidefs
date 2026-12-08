@@ -343,31 +343,28 @@ impl PoolImportOwner {
     /// supersede the predecessor import paths for label export, but only after
     /// a fresh scan proves that they still identify this owner's exact Pool.
     pub fn export_with_current_device_paths(
-        mut self,
+        self,
         current_device_paths: &[PathBuf],
     ) -> Result<(), ImportError> {
-        let entries = tidefs_pool_scan::scan_labels(current_device_paths).map_err(|error| {
-            ImportError::Assembly {
-                msg: error.to_string(),
-            }
-        })?;
-        let current =
-            tidefs_pool_scan::PoolAssembler::assemble(&entries, None).map_err(|error| {
+        let pool_uuid = self.imported.config.pool_uuid;
+        if self.read_only {
+            // Read-only export has no label write path to check the roster.
+            let entries = tidefs_pool_scan::scan_labels(current_device_paths).map_err(|error| {
                 ImportError::Assembly {
                     msg: error.to_string(),
                 }
             })?;
-        if current.pool_uuid != self.imported.config.pool_uuid {
-            return Err(ImportError::Assembly {
-                msg: format!(
-                    "current mounted devices identify Pool {} but import owner holds Pool {}",
-                    hex_uuid(&current.pool_uuid),
-                    hex_uuid(&self.imported.config.pool_uuid),
-                ),
-            });
+            let current = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+                .map_err(|error| ImportError::Assembly {
+                    msg: error.to_string(),
+                })?;
+            require_pool_identity(&current, pool_uuid)?;
+        } else {
+            // This selects the current roster and checks the actual opened
+            // labels before writing. Do not assemble the paths twice.
+            export_pool_labels(current_device_paths, pool_uuid, false)?;
         }
-        self.device_paths = current_device_paths.to_vec();
-        self.export()
+        release_import_lock(&self.lock_dir, &pool_uuid)
     }
 
     /// Export this owner's pool and release its import exclusion.
@@ -5028,7 +5025,7 @@ mod tests {
     }
 
     #[test]
-    fn writable_owner_export_refuses_different_pool_paths() {
+    fn mounted_owner_export_refuses_different_pool_paths() {
         let dir = tempfile::tempdir().unwrap();
         let owned_path = dir.path().join("owned-device");
         let other_path = dir.path().join("other-device");
@@ -5049,29 +5046,31 @@ mod tests {
                 PoolState::Exported,
             );
         }
-        let lock_dir = dir.path().join("locks");
-        let owner = pool_import_owned(&[owned_path.clone()], &lock_dir, false, None).unwrap();
-
-        let error = owner
-            .export_with_current_device_paths(&[other_path.clone()])
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("current mounted devices identify Pool"),
-            "{error}"
-        );
-        assert!(lock_dir.join(hex_uuid(&owned_pool_guid)).exists());
-        let mut other = DeviceHandle::open_ro(&other_path, 0).unwrap();
-        let other_label =
-            tidefs_types_pool_label_core::decode_label(&other.read_label_bytes().unwrap()).unwrap();
-        assert_eq!(other_label.pool_guid, other_pool_guid);
-        assert_eq!(other_label.pool_state, PoolState::Exported);
-
-        assert!(matches!(
-            pool_export(&[owned_path], &lock_dir, false),
-            Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
-        ));
+        let other_before = fs::read(&other_path).unwrap();
+        for read_only in [false, true] {
+            let lock_dir = dir.path().join(if read_only { "locks-ro" } else { "locks-rw" });
+            let owner = pool_import_owned(
+                std::slice::from_ref(&owned_path),
+                &lock_dir,
+                read_only,
+                None,
+            )
+            .unwrap();
+            let owned_before = fs::read(&owned_path).unwrap();
+            let error = owner
+                .export_with_current_device_paths(std::slice::from_ref(&other_path))
+                .unwrap_err();
+            assert!(matches!(error, ImportError::Assembly { msg } if msg == format!(
+                "devices no longer identify Pool {}", hex_uuid(&owned_pool_guid)
+            )));
+            assert_eq!(fs::read(&other_path).unwrap(), other_before);
+            assert_eq!(fs::read(&owned_path).unwrap(), owned_before);
+            assert!(matches!(
+                pool_export(std::slice::from_ref(&owned_path), &lock_dir, false),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
+            ));
+            release_import_lock(&lock_dir, &owned_pool_guid).unwrap();
+        }
     }
 
     #[test]

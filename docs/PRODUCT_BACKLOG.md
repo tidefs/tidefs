@@ -762,10 +762,14 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
-**Taken — adaptive storage, duplicate mounted export assembly:** remove
-only the redundant preliminary assembly before writable mounted label
-export. Keep the final selected roster and opened-handle checks; retain
-the read-only ownership check and existing recovery behavior.
+**Writable mounted export assembles the current roster once.** The label
+export path still selects the current roster, verifies the owning Pool,
+and checks the opened labels before writing. Read-only mounted export
+still checks the current Pool before releasing its claim. Both modes
+refused another Pool's paths without modifying either image or releasing
+the claim. Linux loop-backed FUSE passed exact adjacent-member readback,
+clean export and read-only reopen. No export latency improvement was
+measured.
 
 **Opened label identity for export and destroy.** Export and destroy now
 compare each opened member's selected label with the assembled roster
