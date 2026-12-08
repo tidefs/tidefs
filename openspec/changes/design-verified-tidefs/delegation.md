@@ -488,18 +488,13 @@ payloads at the cache boundary; the installed runner exercises RDMA itself.
 
 ### On-demand frame selection
 
-`DemandPeer::fetch` names a frame by its ordinal in the receiver's verified
-inline map. Under the existing pinned TLS session it sends a 16-byte request:
-`TDFQ`, version 1, three zero bytes, then a little-endian `u64` ordinal in
-`0..INLINE_CHUNKS`. The source checks the sink leaf and bounded selector, looks
-up the ordinal under its own grant and map, and verifies the cached payload.
-The demand transcript binds the selector to both grants and the frame's
-identity. It cannot be substituted for scheduled queue setup. During preparation,
-`prepare_send_with` can call a loader once when the map names a frame but
-its payload is absent. A hole, corrupt payload, wrong view or closed grant is
-not a cache miss. Loader success alone is not data: the source re-encodes the verified cache
-entry under the grant before it sends its reply. The peer TLS connection
-carries only setup; a send still requires the receive-ready transcript.
+`DemandEndpoint` sends a frame ordinal from a quorum-checked block witness
+on the pinned TLS stream. The 16-byte request is `TDFQ`, version 1, three
+zero bytes, and a little-endian `u64` ordinal. The transcript binds the
+ordinal to both grants and the frame identity. The source verifies the
+staged frame against its own witness before replying; a loader reporting
+success does not establish that it supplied the expected bytes. TLS carries
+setup only. SEND still requires the receive-ready transcript.
 
 The optional pool-log `delegated-frame-source` feature serves a request without
 an owner-supplied payload callback. `IncomingDemand::accept` checks the
@@ -557,12 +552,13 @@ without publishing a prefix. A later request rechecks the grant and cache;
 a cold retry needs fresh discovery. This rule does not cover authentication
 or decoding errors, errors on the peer connection, or an outstanding receive.
 
-### RXE across two Linux kernels
+### RXE across Linux kernels
 
-The [two-guest check](two-guest-rxe.md) places the receiver on a second guest
-with its own storage, userspace keys and RXE device. It exercises a remote
-cache fill and a writer waiting for that receiver's return. The three voters
-remain on the source guest; this is not a three-host consensus test.
+The [installed clustered block checks](two-guest-rxe.md) exercise remote
+cache fill, direct reads and quorum return on separate Linux kernels. The
+[five-guest cases](five-guest-rxe.md) also hold a real receive across recall
+and verify that a late arrival cannot publish and a lost source cannot be
+returned by the sink.
 
 ### Receiver death during recall
 

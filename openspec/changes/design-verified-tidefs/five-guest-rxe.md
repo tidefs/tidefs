@@ -52,9 +52,8 @@ set to a fresh private directory. Give each guest only its own bundle, use
 that guest's bundle. Give guests 1–3 separate writable copies of the provisioned
 `seed` file as `./member` in their working directories. They run
 `process_trio::four_guest::rxe::voter`, not the inline quorum fixture voter.
-Install
-RXE on guests 4 and 5 and provision their reciprocal GIDs as in the
-[two-guest procedure](two-guest-rxe.md). Run
+Install RXE on guests 4 and 5 and provision their reciprocal GIDs as in the
+[RXE interface setup](two-guest-rxe.md). Run
 `process_trio::four_guest::rxe::transfer::flight::source` and
 `process_trio::four_guest::rxe::transfer::flight::sink` on guests 4 and 5, with
 bidirectional serial consoles and the quorum fixture's boot and exit markers.

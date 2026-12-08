@@ -267,14 +267,16 @@ fn frame_admission_precedes_provider_open() {
     ] {
         assert!(Setup::new(never, h, &pair, Role::Sink, configured, &map, ordinal).is_err());
     }
-    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    let reference = map.chunk(0).unwrap().unwrap().reference();
+    let mut stale = a;
+    stale.view.root_digest = [0; 32];
     assert!(Setup::with_frame(
         never,
         &source,
         &pair,
         Role::Source,
         [gids[1], gids[0]],
-        |grant| FrameUse::begin_inline(&source, grant, &cache, 0)
+        |_| FrameUse::begin_witnessed(&source, stale, reference)
     )
     .is_err());
     let recall = |o: tidefs_delegation_rpc::GrantOffer| Recall {
@@ -286,7 +288,7 @@ fn frame_admission_precedes_provider_open() {
     };
     assert!(
         source.recall(&recall(a)).unwrap().is_some(),
-        "absent map stranded a source pin"
+        "rejected witness stranded a source pin"
     );
     // Recall races setup after the frame is admitted. No provider work has
     // been posted, so a failed allocation must release this use without a CQE.
@@ -328,7 +330,7 @@ fn full_endpoint_budget_does_not_mask_frame_refusals() {
     let recovered = f.reader.recover_pool(0).unwrap();
     let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (rows, [(source, _, a), (sink, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
+    let (rows, [(source, _, a), (_, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
     let pair = rows.read_pair(a, b).unwrap();
     let mut ports: Vec<_> = (0..16)
         .map(|_| crate::native::Native::try_for_peer().unwrap().unwrap())
@@ -344,14 +346,6 @@ fn full_endpoint_budget_does_not_mask_frame_refusals() {
         io::ErrorKind::PermissionDenied
     );
     assert_eq!(open(&source, 1).err().unwrap().kind(), io::ErrorKind::Other);
-    let cache = tidefs_delegation_rpc::VolumeCache::default();
-    assert_eq!(
-        Endpoint::open_inline(&sink, &pair, Role::Sink, gids, &cache, 0)
-            .err()
-            .unwrap()
-            .kind(),
-        io::ErrorKind::Other
-    );
     // Free exactly one slot. The same valid request can now allocate, and its
     // idle endpoint alone holds the pin until drop (no work was posted).
     drop(ports.pop().unwrap());

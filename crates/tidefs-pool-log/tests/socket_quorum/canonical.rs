@@ -503,6 +503,61 @@ async fn canonical_journey(_native: bool) {
             sink.drain().unwrap();
             let listen = std::net::TcpListener::bind(addr).unwrap();
             listen.set_nonblocking(true).unwrap();
+            let accept = || {
+                let end = Instant::now() + Duration::from_secs(8);
+                loop {
+                    match listen.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
+                            std::thread::sleep(Duration::from_millis(1)),
+                        Err(e) => panic!("expected authenticated demand: {e}"),
+                    }
+                }
+            };
+            let (_, pair) = bg.block_on(b.locate_read_pair(new, Lookup {
+                own: rb, other: ra.scope, side: Role::Sink,
+            })).unwrap();
+            for write_invalid_frame in [false, true] {
+                std::thread::scope(|t| {
+                    let source = t.spawn(|| {
+                        let demand = IncomingDemand::accept(&src_id, accept(), &creds[5].cert).unwrap();
+                        assert_eq!(demand.ordinal(), refs[0].key.ordinal);
+                        let ep = DemandEndpoint {
+                            holder: &readers[0], pair: &pair, identity: &src_id, gids,
+                        };
+                        let mut called = false;
+                        let result = demand.prepare_witnessed_send(&ep, refs[0], |frame| {
+                            called = true;
+                            if write_invalid_frame {
+                                encode_into(refs[0].key, &[0; MAX_PAYLOAD], frame).unwrap();
+                            }
+                            Ok(())
+                        });
+                        assert!(called);
+                        assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidData));
+                    });
+                    let mut out = [0x55; MAX_PAYLOAD];
+                    let (_, drain) = DemandEndpoint {
+                        holder: &readers[1], pair: &pair, identity: &dst_id, gids,
+                    }.try_receive_witnessed(
+                        || std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)),
+                        "localhost".try_into().unwrap(), refs[0], &mut out,
+                    ).expect_err("loader did not prove the expected payload").into_parts();
+                    assert!(drain.is_none(), "invalid source bytes allowed a receive post");
+                    assert_eq!(out, [0x55; MAX_PAYLOAD]);
+                    source.join().unwrap();
+                });
+                let mut missing = vec![];
+                let prepared = cache.prepare_witnessed_block::<CacheReadError>(
+                    &readers[1], rb, refs, |reference, _| {
+                        missing.push(reference);
+                        Err(CacheReadError::NotCached)
+                    },
+                );
+                assert!(matches!(prepared, Err(CacheReadError::NotCached)));
+                assert_eq!(missing, [refs[0]]);
+            }
+            println!("canonical RXE: successful loaders with missing or wrong bytes posted neither SEND nor receive");
             let transfer = |sink: &mut tidefs_pool_log::write_rpc::FrameSink<'_>, block, refs: &[tidefs_canonical_frame::FrameRef; 2], interrupt_tail, expected| {
                 std::thread::scope(|t| {
                     let worker = t.spawn(|| {
@@ -511,16 +566,7 @@ async fn canonical_journey(_native: bool) {
                             voter: &replica, identity: &src_id, gids,
                         };
                         for (n, want) in refs.iter().enumerate() {
-                            let end = Instant::now() + Duration::from_secs(8);
-                            let socket = loop {
-                                match listen.accept() {
-                                    Ok((s, _)) => break s,
-                                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
-                                        std::thread::sleep(Duration::from_millis(1)),
-                                    Err(e) => panic!("fragment {n} not requested: {e}"),
-                                }
-                            };
-                            let demand = IncomingDemand::accept(&src_id, socket, &creds[5].cert).unwrap();
+                            let demand = IncomingDemand::accept(&src_id, accept(), &creds[5].cert).unwrap();
                             assert_eq!(demand.ordinal(), want.key.ordinal);
                             if n == 1 && interrupt_tail {
                                 drop(demand);
@@ -588,16 +634,7 @@ async fn canonical_journey(_native: bool) {
             let seq = Nz::new(2).unwrap();
             let ticket = std::thread::scope(|t| {
                 let worker = t.spawn(|| {
-                    let end = Instant::now() + Duration::from_secs(8);
-                    let socket = loop {
-                        match listen.accept() {
-                            Ok((s, _)) => break s,
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
-                                std::thread::sleep(Duration::from_millis(1)),
-                            Err(e) => panic!("recalled demand missing: {e}"),
-                        }
-                    };
-                    let demand = IncomingDemand::accept(&src_id, socket, &creds[5].cert).unwrap();
+                    let demand = IncomingDemand::accept(&src_id, accept(), &creds[5].cert).unwrap();
                     assert_eq!(demand.ordinal(), refs[0].key.ordinal);
                     let QueueResult::Waiting(ticket) = rt.block_on(client.queue_writer(new, &h, seq)).unwrap() else {
                         panic!("writer bypassed both readers")

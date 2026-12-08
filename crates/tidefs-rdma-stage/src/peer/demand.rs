@@ -30,39 +30,6 @@ fn binding(ctx: [u8; 32], req: [u8; 16]) -> [u8; 32] {
     d.update(&ctx);
     d.finish().as_ref().try_into().unwrap()
 }
-/// A caller-provisioned participant in one quorum-discovered ordered pair.
-/// Each call consumes a fresh stream and QP. The server chooses neither a
-/// grant nor a key from wire fields. No implicit reconnect after a post.
-#[cfg(feature = "verbs")]
-pub struct DemandPeer<'a, 'p> {
-    pub holder: &'a Holder,
-    pub pair: &'p ReadPair,
-    pub identity: &'p Identity,
-    pub gids: [[u8; 16]; 2],
-    pub cache: &'a tidefs_delegation_rpc::VolumeCache,
-}
-#[cfg(feature = "verbs")]
-impl<'a> DemandPeer<'a, '_> {
-    fn endpoint(&self) -> DemandEndpoint<'a, '_> {
-        DemandEndpoint {
-            holder: self.holder,
-            pair: self.pair,
-            identity: self.identity,
-            gids: self.gids,
-        }
-    }
-    /// Prepare one encrypted SEND for a peer that has already posted its
-    /// receive. No application memory or reusable routing information is exposed.
-    pub fn prepare_send_with(
-        &self,
-        socket: TcpStream,
-        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
-    ) -> io::Result<(u64, PreparedSend<'a>)> {
-        self.endpoint().check(Role::Source)?;
-        IncomingDemand::accept(self.identity, socket, &self.pair.sink().1)?
-            .prepare_send_with(self, load)
-    }
-}
 /// A bounded selector and route header from one leaf-pinned TLS connection.
 /// Has not acquired a grant, allocated a QP, loaded a payload or replied.
 /// Keeping it across a pair lookup preserves the same TLS exporter.
@@ -101,28 +68,6 @@ impl IncomingDemand {
     pub fn ordinal(&self) -> u64 {
         self.ordinal
     }
-    /// Recheck the accepted stream against this pair. Only a verified cache
-    /// miss calls `load`; the callback cannot supply bytes or mark a frame ready.
-    pub fn prepare_send_with<'a>(
-        self,
-        participant: &DemandPeer<'a, '_>,
-        load: impl FnOnce(FrameRef) -> io::Result<()>,
-    ) -> io::Result<(u64, PreparedSend<'a>)> {
-        let ord = self.ordinal;
-        let send = self.prepare(
-            &participant.endpoint(),
-            |serial| FrameUse::begin_inline(participant.holder, serial, participant.cache, ord),
-            |f, bytes| match f.encode_cached(bytes) {
-                Ok(()) => Ok(()),
-                Err(CacheReadError::NotCached) => {
-                    load(f.expected())?;
-                    f.encode_cached(bytes).map_err(|e| fail(Error::Read(e)))
-                }
-                Err(e) => Err(fail(Error::Read(e))),
-            },
-        )?;
-        Ok((ord, send))
-    }
     /// The caller obtained `reference` independently of this stream. `load`
     /// can stage source bytes only; it cannot change the expected reference.
     pub fn prepare_witnessed_send<'a>(
@@ -134,32 +79,18 @@ impl IncomingDemand {
         if self.ordinal != reference.key.ordinal {
             return Err(invalid());
         }
-        let (offer, _) = participant.pair.source();
-        self.prepare(
-            participant,
-            |_| FrameUse::begin_witnessed(participant.holder, *offer, reference),
-            |_, bytes| load(bytes),
-        )
-    }
-    fn prepare<'a>(
-        self,
-        participant: &DemandEndpoint<'a, '_>,
-        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
-        load: impl FnOnce(&FrameUse<'a>, &mut [u8; FRAME_BYTES]) -> io::Result<()>,
-    ) -> io::Result<PreparedSend<'a>> {
         participant.check(Role::Source)?;
         if self.local != participant.pair.source().1 || self.remote != participant.pair.sink().1 {
             return Err(denied());
         }
         let mut ep = participant
-            .open(Role::Source, begin)?
+            .open(Role::Source, reference)?
             .ok_or(io::ErrorKind::WouldBlock)?;
         ep.ctx = binding(ep.ctx, self.req);
         peer(self.call, 1, ep.ctx, ep.gid, ep.idle.route())?;
         let mut bytes = [0; FRAME_BYTES];
-        let f = ep.pin.0.as_ref().unwrap();
-        load(f, &mut bytes)?;
-        if verify(&f.expected(), &bytes).is_err() {
+        load(&mut bytes)?;
+        if verify(&reference, &bytes).is_err() {
             return Err(invalid());
         }
         ep.prepare_on(self.link, self.call, &bytes)
@@ -191,15 +122,19 @@ impl<'a> DemandEndpoint<'a, '_> {
     fn open(
         &self,
         role: Role,
-        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
+        reference: FrameRef,
     ) -> io::Result<Option<Setup<'a, crate::native::Native>>> {
+        let (offer, _) = match role {
+            Role::Source => self.pair.source(),
+            Role::Sink => self.pair.sink(),
+        };
         Setup::with_frame(
             crate::native::Native::try_for_peer,
             self.holder,
             self.pair,
             role,
             self.gids,
-            begin,
+            |_| FrameUse::begin_witnessed(self.holder, *offer, reference),
         )
     }
     /// Copy verified payload to private staging. `Ok(false)` means no
@@ -229,24 +164,11 @@ impl<'a> DemandEndpoint<'a, '_> {
         name: ServerName<'static>,
         reference: FrameRef,
     ) -> Result<Option<PeerFlight<'a>>, ReceiveError<'a>> {
-        let (offer, _) = self.pair.sink();
-        Ok(self.start(dial, name, reference.key.ordinal, |_| {
-            FrameUse::begin_witnessed(self.holder, *offer, reference)
-        })?.map(|(flight, _)| flight))
-    }
-    fn start(
-        &self,
-        dial: impl FnOnce() -> io::Result<TcpStream>,
-        name: ServerName<'static>,
-        ordinal: u64,
-        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
-    ) -> Result<Option<(PeerFlight<'a>, usize)>, ReceiveError<'a>> {
         self.check(Role::Sink)?;
-        let req = selector(ordinal)?;
-        let Some(mut ep) = self.open(Role::Sink, begin)? else {
+        let req = selector(reference.key.ordinal)?;
+        let Some(mut ep) = self.open(Role::Sink, reference)? else {
             return Ok(None);
         };
-        let len = ep.pin.0.as_ref().unwrap().expected().payload_len as usize;
         ep.ctx = binding(ep.ctx, req);
         let socket = match dial() {
             Ok(s) => s,
@@ -257,45 +179,10 @@ impl<'a> DemandEndpoint<'a, '_> {
         let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
         s.write(&req)?;
         s.allow_demand_control();
-        Ok(Some((ep.sink_on(s)?, len)))
+        Ok(Some(ep.sink_on(s)?))
     }
 }
 
-#[cfg(feature = "verbs")]
-impl<'a> DemandPeer<'a, '_> {
-    /// Fill one allocated frame in the sink's verified cache. Never receives an
-    /// application block or imports a map from the source. Ambiguity retains the pin.
-    pub fn fetch(
-        &self,
-        socket: TcpStream,
-        name: ServerName<'static>,
-        ordinal: u64,
-    ) -> Result<(), ReceiveError<'a>> {
-        let (rx, _) = self.start_fetch(socket, name, ordinal)?;
-        rx.finish_into(None, Instant::now() + Duration::from_secs(3))
-    }
-    /// Return the posted receive and expected payload length. The caller must
-    /// poll this same flight. Dropping it pending does not retire the holder pin.
-    pub fn start_fetch(
-        &self,
-        socket: TcpStream,
-        name: ServerName<'static>,
-        ordinal: u64,
-    ) -> Result<(PeerFlight<'a>, usize), ReceiveError<'a>> {
-        self.try_start_fetch(|| Ok(socket), name, ordinal)?
-            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock).into())
-    }
-    fn try_start_fetch(
-        &self,
-        dial: impl FnOnce() -> io::Result<TcpStream>,
-        name: ServerName<'static>,
-        ordinal: u64,
-    ) -> Result<Option<(PeerFlight<'a>, usize)>, ReceiveError<'a>> {
-        self.endpoint().start(dial, name, ordinal, |serial| {
-            FrameUse::begin_inline(self.holder, serial, self.cache, ordinal)
-        })
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -61,10 +61,6 @@ fn reader_scope_for(d: &Domain) -> Scope {
         ..scope_for(d)
     }
 }
-#[cfg(feature = "native-peer-tests")]
-fn second_scope() -> Scope {
-    second_scope_for(&domain())
-}
 fn second_scope_for(d: &Domain) -> Scope {
     Scope {
         holder: [45; 16],
@@ -1056,10 +1052,6 @@ mod reader_process;
 #[cfg(all(target_os = "linux", feature = "native-peer-tests"))]
 #[path = "process_trio/peer_cache.rs"]
 mod peer_cache;
-
-#[cfg(feature = "native-peer-tests")]
-#[path = "process_trio/two_guest.rs"]
-mod two_guest;
 
 #[path = "process_trio/reader_queue.rs"]
 mod reader_queue;

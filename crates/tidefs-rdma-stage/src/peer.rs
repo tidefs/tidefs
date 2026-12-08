@@ -423,7 +423,7 @@ impl<'a, P: Idle> Setup<'a, P> {
 
 /// Both GIDs are trusted configuration, not discovered from the socket. The
 /// local choice must match the provider port; the peer cannot redirect it.
-/// Both constructors bind the local read grant and map-selected frame before
+/// Binds the local read grant and map-selected frame before
 /// reserving a provider slot. Setup pins the frame but does not authorize a
 /// later post: the lane checks the grant again at submission.
 #[cfg(feature = "verbs")]
@@ -447,48 +447,6 @@ impl<'a> Endpoint<'a> {
             map,
             ordinal,
         )?))
-    }
-    /// The receiver needs only a verified map; the sender must also have the
-    /// canonical payload in its cache when it calls `send_cached`.
-    pub fn open_inline(
-        h: &'a Holder,
-        pair: &ReadPair,
-        role: Role,
-        gids: [[u8; 16]; 2],
-        cache: &'a tidefs_delegation_rpc::VolumeCache,
-        ordinal: u64,
-    ) -> io::Result<Self> {
-        Self::try_open_inline(h, pair, role, gids, cache, ordinal)?
-            .ok_or_else(|| io::ErrorKind::WouldBlock.into())
-    }
-    fn try_open_inline(
-        h: &'a Holder,
-        pair: &ReadPair,
-        role: Role,
-        gids: [[u8; 16]; 2],
-        cache: &'a tidefs_delegation_rpc::VolumeCache,
-        ordinal: u64,
-    ) -> io::Result<Option<Self>> {
-        Ok(Setup::with_frame(
-            crate::native::Native::try_for_peer,
-            h,
-            pair,
-            role,
-            gids,
-            |serial| FrameUse::begin_inline(h, serial, cache, ordinal),
-        )?
-        .map(Self))
-    }
-    pub fn send_cached(self, id: &Identity, socket: TcpStream) -> io::Result<PeerFlight<'a>> {
-        let mut frame = [0; FRAME_BYTES];
-        self.0
-            .pin
-            .0
-            .as_ref()
-            .unwrap()
-            .encode_cached(&mut frame)
-            .map_err(|e| fail(Error::Read(e)))?;
-        self.send(id, socket, &frame)
     }
     pub fn receive(
         self,
@@ -514,4 +472,4 @@ mod tests;
 #[cfg(any(test, feature = "verbs"))]
 mod demand;
 #[cfg(feature = "verbs")]
-pub use demand::{DemandEndpoint, DemandPeer, IncomingDemand};
+pub use demand::{DemandEndpoint, IncomingDemand};

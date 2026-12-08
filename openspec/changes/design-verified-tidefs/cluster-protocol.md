@@ -820,7 +820,7 @@ grant table.
 | --- | --- |
 | Pool log (`Client`, `FrameSink`, `FrameSource`) | Check the reader offer, look up the current pair at a voter, and use that pair for one transfer. The source checks the pair after authenticating the demand; the sink checks before dialing. `ReaderQueue` passes the fill callback only the missing reference. After a nonfatal attempt it asks the cache to capture the frame. |
 | Delegation and cache (`Holder`, `VolumeCache`) | Pin the local grant, verify the map and immutable frame identities, assemble the block privately, and check the gate before publication. |
-| RDMA stage (`DemandPeer`, `ReceiveDrain`) | Check the peer and fabric route, submit the operation, attribute completions, and retain an observer for an unresolved posted receive. A local completion does not prove remote publication or grant return. |
+| RDMA stage (`DemandEndpoint`, `ReceiveDrain`) | Check the peer and fabric route, submit the operation, attribute completions, and retain an observer for an unresolved posted receive. A local completion does not prove remote publication or grant return. |
 | Linux block adapter | Translate the read result to bytes or a device error. On teardown, require receive drain and consumer quiescence. It does not choose voters, interpret TLS replies, or retry a verbs post. |
 
 Before device creation, the sink requests the complete map under its grant
@@ -898,7 +898,7 @@ it does not exercise a peer transport. The installed `--fragment-recall`
 test separately checks unchanged `EIO` through direct Linux I/O when quorum
 recall interrupts a cold RDMA read between its two fragments.
 
-See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
+See the [canonical ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 
 ### Delegated writer at the Linux block queue
 
