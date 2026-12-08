@@ -593,6 +593,11 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
+**Taken — encrypted FUSE mount refusal before import (snajpagent):**
+verify the TFR-006 refusal through the real CLI and prevent unsupported
+mount requests from creating import custody or touching member labels.
+Do not enable encryption, move crypto work, or change offline import.
+
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node
 cap of zero vs. three, the build that overlapped receipt reads with decode
