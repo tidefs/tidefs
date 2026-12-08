@@ -3664,6 +3664,25 @@ the timing gain is not uniform, and the OpenZFS performance gate is still
 open. Run log SHA-256
 `8c48d692a9fcc6715497d0a577aa15da043dc94f96078aa0a84a675bb58971e4`.
 
+An independent default install of `tidefs/tidefs@bb48cb6e` passed the
+first-publication and predecessor cuts and refused matching receipt damage
+in the acknowledged case. Both FUSE/ublk mirror sync orders recovered at
+the intended selector boundary; damage to a required peer prepare refused
+without changing either member. These five scenarios used 27 VM boots.
+
+A separate six-arm run alternated named ublk and OpenZFS on one host. Each
+arm issued 160 direct 4 KiB overwrites with `fdatasync` after each write
+on a 64 MiB volume backed by a fresh 1 GiB loop member. Every arm exported
+normally and verified the entire volume after reopen, including the guard
+and unwritten ranges. Median write rate was **40.72 vs 448.91 ops/s**;
+median run p95 was **38.47 vs 4.36 ms**. Even the fastest TideFS arm
+(113.27 ops/s) was below a third of the slowest OpenZFS arm (368.40 ops/s).
+Each timed TideFS arm issued 800 backing flushes vs 162 for OpenZFS;
+clean export added two vs six. The runs exceeded the allowed noise band,
+so they do not establish a stable ratio or pass the performance limit.
+The comparison log SHA-256 is
+`abe5e6e1d6de5042763f1b9da928f664eb3dd9289e52db974176b846c49f3000`.
+
 **Taken — session six, bounded singleton dependency and checkpoint prepare:**
 check whether the immutable dependency prefix, canonical root and its
 unselected receipt can use one bounded raw prepare on the existing append
