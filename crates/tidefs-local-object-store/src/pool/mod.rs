@@ -9294,10 +9294,25 @@ impl Pool {
                 self.properties.redundancy_policy,
                 PoolRedundancyPolicy::Erasure { .. }
             );
+        // The ordinary writable 2+1 view has one owner and a complete raw
+        // roster. Under this shared borrow no slot can advance within a
+        // phase; neither observation lends its witnesses to the other.
+        let writable_erasure = !self.read_only
+            && self.expected_device_count == 3
+            && indices == [0, 1, 2]
+            && self.device_label_indices.as_slice() == [0, 1, 2]
+            && self.device_guids == self.durable_device_guids
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1)
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+            && !self.missing_member_rebuild_active
+            && self.replacement.is_none()
+            && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none()
+            && self.devices.iter().all(Device::has_single_raw_receipt_slot);
         let reuse_target_reads = !self.missing_member_rebuild_only
             && self.allocation_fenced_device_guid.is_none()
             && self.devices.len() == self.expected_device_count as usize
-            && (single_member || read_only_erasure);
+            && (single_member || read_only_erasure || writable_erasure);
         let (receipt, exact_targets) = map_strict_read_object_io(
             self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
             "strict read could not inspect every placement receipt copy",
@@ -18976,7 +18991,7 @@ mod tests {
     }
 
     #[test]
-    fn readonly_ec_observation_does_not_cover_a_missing_target() {
+    fn ec_observations_do_not_cover_a_missing_target() {
         let root = tempfile::tempdir().unwrap();
         let config = PoolConfig {
             name: "raw-erasure-observation".into(),
@@ -19000,6 +19015,10 @@ mod tests {
                 .unwrap(),
             (Some(receipt.clone()), 0b111)
         );
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((bytes.to_vec(), receipt.clone()))
+        );
 
         let receipt_key = placement_receipt_object_key(key);
         assert!(pool.devices[1].delete_pool_internal(receipt_key).unwrap());
@@ -19013,6 +19032,21 @@ mod tests {
             pool.verify_observed_receipt_target_copies(&receipt, exact_targets),
             Err(StoreError::InvalidOptions {
                 reason: "strict read found a missing target receipt copy"
+            })
+        ));
+        assert!(matches!(
+            pool.get_with_current_receipt(IoClass::Data, key),
+            Err(StoreError::InvalidOptions {
+                reason: "strict read found a missing target receipt copy"
+            })
+        ));
+        pool.devices[1]
+            .put_pool_internal(receipt_key, b"invalid receipt")
+            .unwrap();
+        assert!(matches!(
+            pool.get_with_current_receipt(IoClass::Data, key),
+            Err(StoreError::InvalidOptions {
+                reason: "strict read found a corrupt or unverifiable placement receipt"
             })
         ));
 

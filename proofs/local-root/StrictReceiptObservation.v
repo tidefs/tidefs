@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool.
+From Stdlib Require Import Arith Bool List.
 
 (* One observation. Each slot is the result of reading that exact member
    through the normal singleton get, not a proof that some member matched.
@@ -61,4 +61,19 @@ Proof.
   { unfold target_check, accepts. destruct (after 0) as [value|]; [|reflexivity].
     apply Nat.eqb_neq. intro E. apply H. now subst. }
   now rewrite after_refused, andb_false_r.
+Qed.
+
+(* The same proof applies to a whole roster if each shortcut names its own
+   exact sole slot. An observed copy on one member never clears another. *)
+Theorem full_roster_preserves_both_target_checks before after single wanted slots payload :
+  bracketed_read (forallb (reuse_check before single wanted) slots)
+                 (forallb (reuse_check after single wanted) slots) payload =
+  bracketed_read (forallb (target_check before wanted) slots)
+                 (forallb (target_check after wanted) slots) payload.
+Proof.
+  assert (Same : forall reads, forallb (reuse_check reads single wanted) slots =
+                               forallb (target_check reads wanted) slots).
+  { intros reads. induction slots as [|s tail IH]; [reflexivity|].
+    simpl. now rewrite reuse_preserves_each_target_check, IH. }
+  now rewrite (Same before), (Same after).
 Qed.
