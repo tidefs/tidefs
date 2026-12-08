@@ -3795,6 +3795,23 @@ coordinate any work on that candidate packing; keep exact held extents and
 both selector barriers. Do not spend the metadata reserve or count queued
 objects as credit. This result is not the mounted reuse acceptance gate.
 
+After `c346ab6b`, an unmodified `e0d776dc` strict mount still left all 72
+files empty on the second pass. At the earlier first-file refusal, captured
+predecessor-free staging totaled 9,424,896 bytes. An offline whole-record
+packing witness exposed an 8,515,584-byte aligned window by moving 512,975
+bytes into 19 ranges outside it, without taking any held address. A
+multi-range prototype rewrote 252,444,672 bytes, but 13 files were still
+short. A different-source ext4 reference restored the same 54 complete
+files and the partial prefix on both passes; it did not reuse old content.
+
+Neither more checkpoint turns nor resetting the queue cursor solved refill.
+In a disposable retirement-only test, one handoff durably omitted all 66
+entries and a following handoff grew the empty window to 7,913,472 bytes.
+That still left zero data credit. Do not retry those unchanged states as
+if they made the request admissible. Session five is narrowing its part to
+a typed pre-ingestion capacity refusal and an exact post-reserve demand.
+The raw geometry claim still owns changes to actual placement and selection.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
