@@ -62,7 +62,7 @@ impl Voter {
         node: u64,
         network: impl RaftNetworkFactory<Types>,
     ) -> io::Result<Self> {
-        if domain.canonical_volume() || !domain.valid_mode() {
+        if domain.filesystem || domain.canonical_volume() || !domain.valid_mode() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let store = LogStore::create_node(dir, domain.clone(), node)?;
@@ -82,7 +82,7 @@ impl Voter {
         node: u64,
         network: impl RaftNetworkFactory<Types>,
     ) -> io::Result<Self> {
-        if domain.canonical_volume() || !domain.valid_mode() {
+        if domain.filesystem || domain.canonical_volume() || !domain.valid_mode() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let store = LogStore::reopen_node(dir, &domain, node)?;
@@ -107,7 +107,7 @@ impl Voter {
         path: String,
         create: bool,
     ) -> io::Result<Self> {
-        if !(1..=3).contains(&node) {
+        if domain.filesystem || !(1..=3).contains(&node) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let existing = if create {
@@ -128,6 +128,26 @@ impl Voter {
             LogStore::create_node(dir, domain.clone(), node)?
         };
         Self::start(domain, node, network, store, applied, create).await
+    }
+    /// Reopen an enrolled filesystem voter. This initial carrier admits
+    /// only fixed membership and election entries, not filesystem operations.
+    pub async fn open_filesystem(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        network: impl RaftNetworkFactory<Types>,
+        member_path: &Path,
+        member_id: [u8; 16],
+        bootstrap: bool,
+    ) -> io::Result<Self> {
+        let member = tidefs_local_member::MemberIdentity { pool: domain.pool, member: member_id };
+        let (mut store, reader, _) = filesystem_enrollment::open_pair(member_path, member, dir, &domain, node)?;
+        if bootstrap && (node != 1 || !store.pristine()?) {
+            return Err(io::Error::other("filesystem bootstrap requires a pristine enrolled slot 1"));
+        }
+        let mut applied = Machine::filesystem(domain.clone(), reader);
+        replay_canonical(&mut store, &mut applied).await?;
+        Self::start(domain, node, network, store, applied, bootstrap).await
     }
     async fn start(
         domain: Domain,
@@ -236,7 +256,7 @@ impl Voter {
     /// Only a committed and applied entry yields a decision. A transport/IO
     /// error or timeout is an unknown outcome, never an authorization.
     pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {
-        if !cmd.belongs_to(self.domain.pool, self.domain.dataset) {
+        if self.domain.filesystem || !cmd.belongs_to(self.domain.pool, self.domain.dataset) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let r = self

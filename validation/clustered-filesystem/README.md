@@ -37,3 +37,17 @@ directory. Omit `--create` to verify the exact pair; verification does not
 repair or rewrite it. This command does not start consensus or permit a
 mounted writer. A failed enrollment can leave an orphan journal; do not
 replace an existing journal to recover an enrolled member.
+
+## Enrolled voters
+
+Run `voter.py` with the same arguments as `seed.py`, in both a private mount
+and private network namespace. The script starts three installed voter
+processes with separate certificates, members, and journals. It stops them,
+opens all three original pairs, and confirms a fresh majority. This test
+exercises process restart, not a VM or physical power cut.
+
+For an enrolled filesystem, invoke `cluster voter` with
+`--filesystem-member PATH --filesystem-member-id ID` instead of a volume.
+Use `--bootstrap-filesystem` on pristine slot 1 only. Resume all other
+starts without that option. This initial service only commits membership
+and election entries; it does not serve holders or mount filesystems.

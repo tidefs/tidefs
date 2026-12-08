@@ -61,6 +61,7 @@ pub(super) fn seed(dir: &Path, dataset: [u8; 16]) -> (Domain, PathBuf) {
             pool: pool.pool().pool_guid(),
             dataset: *root.dataset_id.as_bytes(),
             root: root.digest,
+            filesystem: false,
             volume_bytes: geometry.capacity_bytes,
         },
         seed,
@@ -221,6 +222,7 @@ async fn canonical_journey(_native: bool) {
     let old = leader(&nodes).await;
     let wrong = Client::new(
         Domain {
+            filesystem: false,
             volume_bytes: d.volume_bytes + 4096,
             ..d.clone()
         },
@@ -401,6 +403,7 @@ async fn canonical_journey(_native: bool) {
     let wrong = reader_client(
         0,
         Domain {
+            filesystem: false,
             volume_bytes: d.volume_bytes + 4096,
             ..d.clone()
         },

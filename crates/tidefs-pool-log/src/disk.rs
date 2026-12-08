@@ -98,6 +98,7 @@ impl LogStore {
     /// `dir` must not exist; its parent must be durable and privately owned.
     /// Never create in place of a forgotten or failed voter.
     pub fn create_node(dir: &Path, domain: Domain, node: u64) -> io::Result<Self> {
+        if domain.filesystem { return Err(invalid()); }
         Self::create(dir, domain, node, None)
     }
     pub(super) fn create_filesystem(
@@ -106,7 +107,7 @@ impl LogStore {
         node: u64,
         identity: [u8; 32],
     ) -> io::Result<Self> {
-        if identity == [0; 32] || domain.volume_bytes != 0 {
+        if identity == [0; 32] || !domain.filesystem || !domain.valid_mode() {
             return Err(invalid());
         }
         Self::create(dir, domain, node, Some(identity))
@@ -154,6 +155,7 @@ impl LogStore {
         if !(1..=3).contains(&node)
             || boundary.node != node
             || &boundary.domain != domain
+            || domain.filesystem != filesystem
             || boundary.filesystem_journal.is_some() != filesystem
             || (filesystem && (domain.volume_bytes != 0 || boundary.filesystem_journal == Some([0; 32])))
         {
@@ -193,6 +195,10 @@ impl LogStore {
         }
         let identity = boundary.filesystem_journal;
         Ok((Self::opened(dir, owner, entries, boundary, log), identity))
+    }
+    pub(super) fn pristine(&self) -> io::Result<bool> {
+        let d = self.0.lock().map_err(|_| invalid())?;
+        Ok(d.boundary.vote.is_none() && d.boundary.committed.is_none() && d.log.is_empty())
     }
     fn opened(dir: &Path, owner: File, entries: File, boundary: Boundary, log: Vec<Span>) -> Self {
         Self(Arc::new(Mutex::new(Disk {
@@ -394,6 +400,7 @@ mod tests {
             pool: [1; 16],
             dataset: [2; 16],
             root: [3; 32],
+            filesystem: false,
             volume_bytes: 0,
         };
         let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();

@@ -17,6 +17,8 @@ struct Applied {
     members: Members,
     table: Reservations,
     volume: Option<volume::Volume>,
+    // Pin the verified member for the lifetime of the state machine, including shutdown.
+    filesystem: Option<tidefs_local_member::MemberReader>,
 }
 impl Applied {
     fn read_grant(
@@ -44,11 +46,17 @@ impl Machine {
         let table = Reservations::from_genesis(domain.pool, domain.dataset);
         Self(Arc::new(Mutex::new(Applied {
             volume,
+            filesystem: None,
             domain,
             last: None,
             members: Members::default(),
             table,
         })))
+    }
+    pub(super) fn filesystem(domain: Domain, reader: tidefs_local_member::MemberReader) -> Self {
+        let state = Self::new(domain, None);
+        state.0.lock().unwrap().filesystem = Some(reader);
+        state
     }
     pub(super) fn witness(
         &self,
@@ -206,7 +214,7 @@ impl RaftStateMachine<Types> for Machine {
                 }
                 EntryPayload::Blank => None,
                 EntryPayload::Normal(r) => {
-                    if r.domain != s.domain {
+                    if r.domain != s.domain || s.filesystem.is_some() {
                         return Err(failure(ErrorVerb::Write, "foreign domain"));
                     }
                     Some(r)

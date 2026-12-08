@@ -70,6 +70,7 @@ fn canonical_seed(dir: &Path) -> (Domain, PathBuf) {
         pool: pool.pool().pool_guid(),
         dataset: *root.dataset_id.as_bytes(),
         root: root.digest,
+        filesystem: false,
         volume_bytes: geometry.capacity_bytes,
     };
     (d, seed)

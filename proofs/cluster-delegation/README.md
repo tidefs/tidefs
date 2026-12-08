@@ -28,6 +28,12 @@ encoding and collision resistance of its digest; it proves neither claim.
 `validation/clustered-filesystem/seed.py` checks the real CLI and Linux FUSE
 path, including corruption and writer-custody refusals.
 
+`FilesystemStart.v` adds voter admission to that pairing rule. A serving
+voter needs the exact verified member and journal, plus complete replay of
+its committed prefix. An explicit bootstrap needs pristine slot 1. These
+properties assume the storage and consensus implementations supply the
+model's observations; see the installed voter test for that boundary.
+
 `FilesystemBinding.v` models voter enrollment in the selected member root.
 Ordinary writable admission refuses a bound member. A voter can reopen only
 with the exact selected enrollment and verified local journal. A cut before

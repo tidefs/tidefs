@@ -26,6 +26,7 @@ impl FilesystemEnrollment {
             pool: member.pool,
             dataset: dataset.0,
             root: seed,
+            filesystem: true,
             volume_bytes: 0,
         };
         let (stamp, _journal) =
@@ -53,17 +54,28 @@ impl FilesystemEnrollment {
             pool: member.pool,
             dataset: dataset.0,
             root: seed,
+            filesystem: true,
             volume_bytes: 0,
         };
-        let (_journal, identity) = LogStore::reopen_filesystem(dir, &domain, slot)?;
-        let reader = MemberReader::open(path, member).map_err(io::Error::other)?;
-        reader
-            .verify_filesystem_binding(FilesystemBinding {
-                dataset,
-                slot,
-                seed,
-                journal: identity,
-            })
-            .map_err(io::Error::other)
+        let (_, _, stamp) = open_pair(path, member, dir, &domain, slot)?;
+        Ok(stamp)
     }
+}
+
+pub(super) fn open_pair(
+    path: &Path,
+    member: MemberIdentity,
+    dir: &Path,
+    domain: &Domain,
+    slot: u64,
+) -> io::Result<(LogStore, MemberReader, RootStamp)> {
+    if member.pool != domain.pool || !domain.filesystem || !domain.valid_mode() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let (journal, identity) = LogStore::reopen_filesystem(dir, domain, slot)?;
+    let reader = MemberReader::open(path, member).map_err(io::Error::other)?;
+    let stamp = reader.verify_filesystem_binding(FilesystemBinding {
+        dataset: DatasetId(domain.dataset), slot, seed: domain.root, journal: identity,
+    }).map_err(io::Error::other)?;
+    Ok((journal, reader, stamp))
 }

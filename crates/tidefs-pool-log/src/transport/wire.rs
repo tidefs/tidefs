@@ -370,6 +370,7 @@ mod tests {
             pool: [1; 16],
             dataset: [2; 16],
             root: [3; 32],
+            filesystem: false,
             volume_bytes: 0,
         };
         let sender = Sender {
@@ -397,6 +398,7 @@ mod tests {
         let (_, ack) = read(&mut &bytes[..], &d, sender, Some(st)).await.unwrap();
         assert_eq!(ack, [0]);
         let different_geometry = Domain {
+            filesystem: false,
             volume_bytes: 64 << 20,
             ..d.clone()
         };

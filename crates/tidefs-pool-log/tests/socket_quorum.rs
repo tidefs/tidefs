@@ -112,6 +112,7 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         pool: [1; 16],
         dataset: [2; 16],
         root: [3; 32],
+        filesystem: false,
         volume_bytes: 0,
     };
     let (roots, c, _) = credentials();
@@ -408,6 +409,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         pool: [7; 16],
         dataset: [8; 16],
         root: [9; 32],
+        filesystem: false,
         volume_bytes: 0,
     };
     let mut n = VoterNet::new(
@@ -1194,6 +1196,7 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         pool: [61; 16],
         dataset: [62; 16],
         root: [63; 32],
+        filesystem: false,
         volume_bytes: 64 << 20,
     };
     let (roots, c, _) = credentials();

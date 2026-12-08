@@ -62,6 +62,7 @@ pub(super) fn report_seed(args: SeedArgs) -> io::Result<()> {
             pool: config.pool_uuid,
             dataset: *root.dataset_id.as_bytes(),
             root: root.digest,
+            filesystem: false,
             volume_bytes: geometry.capacity_bytes,
         };
         check_genesis(&domain)?;
@@ -167,7 +168,7 @@ pub struct Args {
     #[arg(long)]
     root: blake3::Hash,
     /// Run control consensus without checking Pool data (no holder service)
-    #[arg(long, required_unless_present = "volume", conflicts_with = "volume")]
+    #[arg(long, required_unless_present_any = ["volume", "filesystem_member"], conflicts_with_all = ["volume", "filesystem_member"])]
     control_only: bool,
     /// Named Pool volume whose committed root and data must be present on this voter
     #[arg(long, requires = "devices")]
@@ -175,6 +176,15 @@ pub struct Args {
     /// Existing local Pool members containing that volume (never formatted)
     #[arg(long, requires = "volume", num_args = 1..)]
     devices: Vec<PathBuf>,
+    /// Open an enrolled canonical filesystem member instead of a volume.
+    #[arg(long, requires = "filesystem_member_id", conflicts_with_all = ["volume", "create"])]
+    filesystem_member: Option<PathBuf>,
+    /// Member ID of the enrolled filesystem member (32 hexadecimal digits).
+    #[arg(long, value_parser = identity, requires = "filesystem_member")]
+    filesystem_member_id: Option<[u8; 16]>,
+    /// Initialize consensus on pristine enrolled slot 1; never recreate a journal.
+    #[arg(long, requires = "filesystem_member")]
+    bootstrap_filesystem: bool,
     /// Local voter slot (1, 2 or 3)
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3))]
     slot: u64,
@@ -312,6 +322,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         pool: args.pool_id,
         dataset: args.dataset_id,
         root: *args.root.as_bytes(),
+        filesystem: args.filesystem_member.is_some(),
         volume_bytes: 0,
     };
     check_genesis(&domain)?;
@@ -565,7 +576,12 @@ async fn serve(
     } else {
         None
     };
-    let v = if let Some((pool, path)) = volume {
+    let v = if let (Some(path), Some(identity)) = (&args.filesystem_member, args.filesystem_member_id) {
+        Voter::open_filesystem(
+            &args.state_dir, domain, args.slot, net.clone(), path, identity,
+            args.bootstrap_filesystem,
+        ).await?
+    } else if let Some((pool, path)) = volume {
         Voter::open_canonical(
             &args.state_dir,
             domain,
@@ -581,7 +597,7 @@ async fn serve(
     } else {
         Voter::reopen(&args.state_dir, domain, args.slot, net.clone()).await?
     };
-    if args.create && args.slot == 1 {
+    if args.bootstrap_filesystem || (args.create && args.slot == 1) {
         v.bootstrap().await?;
     }
     eprintln!("cluster voter {}: listening on {addr}", args.slot);

@@ -82,6 +82,7 @@ fn read_and_exit() {
         pool: blob().try_into().unwrap(),
         dataset: blob().try_into().unwrap(),
         root: blob().try_into().unwrap(),
+        filesystem: false,
         volume_bytes: u64::from_le_bytes(blob().try_into().unwrap()),
     };
     let mut roots = RootCertStore::empty();

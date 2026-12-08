@@ -152,6 +152,7 @@ impl Domain {
             pool,
             dataset,
             root,
+            filesystem: false,
             volume_bytes: VOLUME_BYTES,
         }
     }

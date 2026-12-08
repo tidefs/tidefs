@@ -26,7 +26,10 @@ pub struct Domain {
     pub dataset: [u8; 16],
     /// Genesis root, never the current volume root.
     pub root: [u8; 32],
-    /// Zero for control-only. A data voter must match its verified seed geometry.
+    /// True only for an enrolled canonical filesystem voter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filesystem: bool,
+    /// Nonzero only for a volume. A volume voter must match its seed geometry.
     pub volume_bytes: u64,
 }
 /// A control record binds its projection independently of voter-local paths.
@@ -41,14 +44,20 @@ impl Domain {
     }
 
     fn valid_mode(&self) -> bool {
-        self.volume_bytes
-            .is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64)
+        if self.filesystem {
+            self.volume_bytes == 0 && self.root != [0; 32]
+        } else {
+            self.volume_bytes.is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64)
+        }
     }
 
     fn wire_root(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
         h.update(&self.root);
         h.update(&self.volume_bytes.to_le_bytes());
+        if self.filesystem {
+            h.update(b"filesystem");
+        }
         *h.finalize().as_bytes()
     }
 
@@ -66,7 +75,8 @@ impl Domain {
             }
             openraft::EntryPayload::Blank => e.log_id.index != 0 && e.log_id.leader_id.term != 0,
             openraft::EntryPayload::Normal(r) => {
-                e.log_id.index != 0
+                !self.filesystem
+                    && e.log_id.index != 0
                     && e.log_id.leader_id.term != 0
                     && r.domain == *self
                     && r.payload.len() <= MAX_PAYLOAD

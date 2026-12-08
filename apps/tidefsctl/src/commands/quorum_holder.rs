@@ -139,6 +139,7 @@ impl Quorum {
             pool,
             dataset,
             root,
+            filesystem: false,
             volume_bytes,
         };
         if volume_bytes == 0

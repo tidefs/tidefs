@@ -180,6 +180,7 @@ async fn recheck_needs_a_new_quorum_on_the_same_voter() {
         pool: [1; 16],
         dataset: [2; 16],
         root: [3; 32],
+        filesystem: false,
         volume_bytes: 0,
     };
     let mut nodes = BTreeMap::new();
@@ -218,6 +219,7 @@ async fn isolated_leader_cannot_grant_and_new_majority_keeps_committed_reader() 
         pool: [1; 16],
         dataset: [2; 16],
         root: [3; 32],
+        filesystem: false,
         volume_bytes: 0,
     };
     let mut nodes = BTreeMap::new();
