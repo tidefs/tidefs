@@ -313,6 +313,8 @@ fn record_version_2_footer_record_replays_as_compatibility_input() {
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION_V2_FOOTER,
             raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
             kind: RecordKind::Put,
             sequence: 1,
             key,
@@ -479,6 +481,8 @@ fn torn_overwrite_tail_repair_preserves_previous_committed_payload() {
     let candidate_record = RecordHeader {
         format_version: RECORD_FORMAT_VERSION,
         raw_window_epoch: 0,
+        raw_receipt_parent: None,
+        raw_receipt_prepared: false,
         kind: RecordKind::Put,
         sequence: 2,
         key,
@@ -547,6 +551,8 @@ fn invalid_final_footer_is_rejected_as_integrity_error() {
     let candidate_record = RecordHeader {
         format_version: RECORD_FORMAT_VERSION_V2_FOOTER,
         raw_window_epoch: 0,
+        raw_receipt_parent: None,
+        raw_receipt_prepared: false,
         kind: RecordKind::Put,
         sequence: 2,
         key: candidate_key,
@@ -956,6 +962,8 @@ fn non_monotonic_sequence_accepted_on_replay() {
         let record_high = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
             kind: RecordKind::Put,
             sequence: 100,
             key: key_b,
@@ -976,6 +984,8 @@ fn non_monotonic_sequence_accepted_on_replay() {
         let record_low = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
             kind: RecordKind::Put,
             sequence: 50,
             key: key_b,
@@ -1175,6 +1185,8 @@ fn v1_no_footer_record_replays() {
     let v1_record = RecordHeader {
         format_version: RECORD_FORMAT_VERSION_V1_NO_FOOTER,
         raw_window_epoch: 0,
+        raw_receipt_parent: None,
+        raw_receipt_prepared: false,
         kind: RecordKind::Put,
         sequence: 1,
         key,
@@ -1216,6 +1228,8 @@ fn unsupported_future_record_version_rejected() {
     let future_record = RecordHeader {
         format_version: 4,
         raw_window_epoch: 0,
+        raw_receipt_parent: None,
+        raw_receipt_prepared: false,
         kind: RecordKind::Put,
         sequence: 1,
         key,

@@ -7,19 +7,38 @@ trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /cl
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|final) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
+set -- /dev/vda /dev/vdb
+redundancy=replicated=2
+if [ -f /mixed-erasure ]; then
+    [ "$($bb cat /sys/block/vdc/serial)" = tidefs-ec-c ]
+    set -- "$@" /dev/vdc
+    redundancy=erasure=2+1
+fi
+if [ "$mode" = refuse ]; then
+    if tidefsctl pool mount "$pool" /mnt --devices "$@" --read-only >/owner.log 2>&1; then
+        echo 'M2:mixed-unexpected-mount'; exit 1
+    fi
+    $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
+    echo 'M2:mixed-damaged-prepare-refused'; exit 0
+fi
 if [ "$mode" = seed ]; then
-    tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
-    tidefsctl volume create "$pool/v" --size 8388608 --devices /dev/vda /dev/vdb
+    tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
+    tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
 fi
 if [ "$mode" = interrupt ]; then
-    if [ "$order" = file-first ]; then : > /cut-on-b; fi
+    if [ -f /mixed-receipt ]; then
+        : > /cut-selector; : > /observe-receipt
+        if [ "$($bb cat /mixed-receipt)" = prepare ]; then : > /cut-before-selection; fi
+    elif [ "$order" = file-first ]; then
+        : > /cut-on-b
+    fi
     export LD_PRELOAD=/checkpoint-cut.so
 fi
-tidefsctl pool mount "$pool" /mnt --devices /dev/vda /dev/vdb >/owner.log 2>&1 & owner=$!
+tidefsctl pool mount "$pool" /mnt --devices "$@" >/owner.log 2>&1 & owner=$!
 unset LD_PRELOAD
 i=0
 until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
