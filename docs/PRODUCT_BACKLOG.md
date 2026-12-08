@@ -1841,11 +1841,18 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, split immutable allocation reads:** measure
-one named ublk read through an overwrite that splits a prior allocation.
-Keep one additional bounded, fully verified allocation within that read
-only. Verify both old slices, the overwrite, and the original corruption
-refusal. No receipt format, extent publication, or cross-request reuse.
+The split-allocation candidate retained one extra verified allocation of
+at most 64 KiB within a single leaf read. For one exact 64 KiB Linux ublk
+request spanning an overwrite, the same old allocation was read once
+instead of twice. Member reads fell from 27 to 24 and requested bytes from
+144,910 to 78,657. Both builds refused damage in the old allocation under
+the overwritten range, read the exact mixed bytes after restoration on the
+same device, and returned the original bytes from the snapshot clone.
+Three alternating pairs of 384 reads had median p95 of 7.04 ms on the
+baseline and 8.55 ms on the candidate, with 23–31% guest CPU steal. Keep
+`experiment/split-immutable-read` (`3c10a7bf6`) unmerged. This establishes
+fewer requested bytes in one layout, not lower tail latency or OpenZFS
+parity. There is no cross-request reuse or receipt format change.
 
 The local replayable ublk candidate reused the decoded primary descriptor
 only when a freshly read backup was byte-identical in the same slot and
