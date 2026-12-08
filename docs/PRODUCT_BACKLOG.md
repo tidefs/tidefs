@@ -760,17 +760,25 @@ raw-window work. All four runs reopened on the survivor with exact bytes
 and passed Pool and snapshot scrub. This measures eligibility, not a
 speedup or crash recovery after reusing a flush.
 
-**Taken — mounted removal of the first member (snajpagent):** identify
-the two failed objects in the single-copy removal fixture and verify cold
-recovery. Keep rollback, flush and detach gates in force.
+Reversing the single-copy fixture exposed a first-member removal bug.
+The retiring primary contains the store's `SpaceBook` manifest and the
+root dataset's 72-byte usage record. Those two exact keys are not
+placement receipts or receipt-backed payloads. The evacuation inventory
+therefore treats them as unaccounted objects and refuses detach.
 
-Reversing the same fixture exposed a separate correctness issue. In five
-runs that tried to retire member 0, the owner reported two failed objects
-and refused to detach it. The refusal occurred with the diagnostic probe
-both on and off. The owner reported that the target remained attached and
-allocation-fenced and that it had not committed a reduced topology.
-Identify the failed objects and verify cold recovery before claiming
-removal support in both directions.
+A diagnostic release build (`tidefs/tidefs@2bda14313`) reproduced the
+refusal with 5 MiB and 20 MiB files. Both live mounts still returned
+exact bytes and passed retained snapshot scrub after the refusal. After
+killing each owner and reopening with both members, read-only import
+refused the pending marker and writable recovery found the same two
+unaccounted keys. The marker signature remained in both label areas on
+both members. Neither trial recovered a usable mount.
+
+**Taken — mounted removal of the first member (snajpagent):** qualify
+handling of the primary's exact store-local accounting projection during
+removal. Preserve mounted capacity authority and unknown-key refusal.
+Test live detach, cold recovery, and a bad or unrelated record before
+changing receipt-flush behavior.
 
 Keep the explicit barriers. A candidate may reuse an exact receipt append
 flush only when the store has no pending work for the strict barrier and
