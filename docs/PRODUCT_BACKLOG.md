@@ -316,6 +316,13 @@ reported current topology, physical capacity, and FUSE counters on retry.
 The nonzero-offset child read still completed during the held writer.
 This changes neither stop/export completion nor standalone ublk status.
 
+**Taken — independent ready new-file closes (snajpagent):** reserve bounded
+preparation for the primary and one attached FUSE dataset separately. Hold
+both encoders, then let one ready close publish while the other remains
+unready. Excess eligible work must not hold the Pool owner while waiting for
+preparation credit. Keep current sealing, fsync, and reopen semantics. This
+does not claim executor ownership, overwrite durability, or a new root format.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
