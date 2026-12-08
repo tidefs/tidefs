@@ -1475,6 +1475,102 @@ fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn auxiliary_follow_detach_retires_only_its_own_packs() {
+    use std::{
+        collections::BTreeSet,
+        os::{
+            fd::AsRawFd,
+            unix::fs::{DirBuilderExt, OpenOptionsExt},
+        },
+        process::Stdio,
+    };
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let packs = t.path().join("packs");
+    fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+    let data = [0x49; 4096];
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
+    pool.create_volume(VOL, 4 * 4096).unwrap();
+    let floor = pool.write_volume(VOL, 0, &data).unwrap().generation.get();
+    drop(pool);
+
+    let objects = || {
+        fs::read_dir(&packs)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect::<BTreeSet<_>>()
+    };
+    let mut earlier = BTreeSet::new();
+    let mut retained = Vec::new();
+    for follow in [false, true, true] {
+        let log = t.path().join("attach.log");
+        let mut command = export_command(&member, VOL, floor, None);
+        command
+            .arg("--pack-copy-dir")
+            .arg(&packs)
+            .args(["--pack-bytes", "12288"])
+            .stderr(Stdio::from(File::create(&log).unwrap()));
+        if follow {
+            command.arg("--pack-follow");
+        }
+        let (server, dev, _) = wait_for_device(Server(command.spawn().unwrap()), true);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let pack = loop {
+            let now = objects();
+            if let Some(path) = now.difference(&earlier).next() {
+                break path.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                fs::read_to_string(&log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let direct = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+            .unwrap();
+        let mut got = Page([0; 4096]);
+        wait_for_pack_read(&pack, || {
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, data);
+        });
+        let pack_bytes = fs::read(&pack).unwrap();
+        assert_eq!(pack_bytes.len(), 12288);
+        drop(direct);
+        drop(dev);
+        stop_export(server);
+        if !follow {
+            retained = pack_bytes;
+            earlier.insert(pack);
+        }
+        assert_eq!(objects(), earlier, "follow detach left a new pack");
+        assert_eq!(fs::read(earlier.first().unwrap()).unwrap(), retained);
+        if follow {
+            assert!(fs::read_to_string(log).unwrap().contains(" retired=1 "));
+        }
+    }
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        reader
+            .recover_pool(floor)
+            .unwrap()
+            .read_volume(VOL, 0, data.len())
+            .unwrap(),
+        data
+    );
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
 fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
     use std::{
         io::Read,
