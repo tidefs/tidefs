@@ -8018,6 +8018,11 @@ that an external fence can retire a dead holder.
 | Exact-retry gate | `af09fa8b6e61887da3233bb49101ce938cd8516b9a1f1a002b9269939dec4c07` |
 | Old-package control | `d5cc2d1427274048b52c4b92f970b406502a156670b7e47de5737631f7de075a` |
 
+**Taken — release integration agent, clustered filesystem second crash:**
+Cut a raw-member voter with a committed filesystem mutation not yet published
+on that member, then cut it again during cold replay. Verify exact journal
+and member recovery and fresh mounted handback without injecting a fallback.
+
 A raw clustered filesystem voter now scans the append suffix under the
 held device claim after verifying the journal binding and applied cursor,
 before replay or service. The pending owner reuses that scan only while it
