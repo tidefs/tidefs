@@ -7167,6 +7167,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered rename latency:** Attribute
+installed clustered rename time across holder transport, fresh leader checks,
+and the durable filesystem edit and apply path. No block or voter journal
+format changes. Run the same verified namespace workload and report limits.
+
 Clustered FUSE now classifies both rename names using one fresh, verified
 directory view at the selected root. The commit still checks the exact
 predecessor. Installed tests verified a hard-link alias no-op, refusal of
