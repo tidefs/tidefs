@@ -1043,12 +1043,6 @@ median write plus both syncs at 3.27 vs. 2.51 s and the median of run read
 medians at 17.55 vs. 17.92 ms. Timings varied; the scope is verified
 worker control, not a speedup or a node-wide or cluster-wide budget.
 
-**Taken — demand-sized raw checksum readback (snajpagent):** size the
-ordinary local raw verification lane to the current batch's independent
-record work within the existing Pool and node bounds. Preserve the first
-physical-record error and all persistence and publication boundaries.
-This excludes native pack verification.
-
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
 borrow the lane at a time; a busy lane runs the unchanged checks inline.
@@ -1071,6 +1065,18 @@ fsync went from 1.52 to 1.66 s, and median write plus both syncs went from
 2.65 to 2.55 s. Runs overlapped; this verifies sizing and recovery, not a
 speedup. The unit test preserved the first physical-record error under
 both worker and inline execution.
+
+Raw readback also limits the requested width to the independent record
+groups in the current batch, before applying CPU, Pool, and node caps.
+Batches too small for two verification tasks run inline. On matched Linux
+FUSE builds (`tidefs/tidefs@0b42150ec` and `tidefs/tidefs@871aa9da0`), the
+1 MiB write used two checksum workers instead of four; the 12 MiB write
+still used four. A cap of two limited the 12 MiB write, and a zero cap kept
+the 1 MiB write inline. All 15 runs reopened with exact bytes, including
+two owner kills after acknowledged syncs. Median write plus both syncs was
+862 vs. 689 ms at 1 MiB and 3.27 vs. 1.98 s at 12 MiB across three paired
+runs per size. The unchanged 12 MiB worker count and timing variation
+preclude a speedup claim. Barriers and first-error order are unchanged.
 
 Live `pool scrub` now uses a dedicated two-worker lane for bounded batches
 of plain content on a single raw member. The owner still selects and

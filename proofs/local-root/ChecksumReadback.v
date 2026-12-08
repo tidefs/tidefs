@@ -40,3 +40,25 @@ Section OrderedReadback.
     now constructor; auto.
   Qed.
 End OrderedReadback.
+
+(* Demand is the number of minimum-size record groups in this batch.
+   Admission does not change the first result in physical record order. *)
+From Stdlib Require Import Arith PeanoNat.
+
+Definition readback_width demand cpus pool_cap node_cap :=
+  Nat.min demand (Nat.min cpus (Nat.min pool_cap node_cap)).
+
+Theorem readback_width_fits demand cpus pool_cap node_cap :
+  readback_width demand cpus pool_cap node_cap <= demand /\
+  readback_width demand cpus pool_cap node_cap <= cpus /\
+  readback_width demand cpus pool_cap node_cap <= pool_cap /\
+  readback_width demand cpus pool_cap node_cap <= node_cap.
+Proof.
+  unfold readback_width. repeat split.
+  - apply Nat.le_min_l.
+  - eapply Nat.le_trans; [apply Nat.le_min_r | apply Nat.le_min_l].
+  - eapply Nat.le_trans; [apply Nat.le_min_r |].
+    eapply Nat.le_trans; [apply Nat.le_min_r | apply Nat.le_min_l].
+  - eapply Nat.le_trans; [apply Nat.le_min_r |].
+    eapply Nat.le_trans; [apply Nat.le_min_r | apply Nat.le_min_r].
+Qed.

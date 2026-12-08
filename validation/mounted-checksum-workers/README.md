@@ -19,3 +19,9 @@ reopen. It also checks the candidate after killing the owner after both
 syncs, with a zero limit, and with no configured limit. This tests recovery
 after acknowledged writes, not power loss during a device barrier. Timings
 are diagnostic, not an OpenZFS comparison.
+
+Pass `--demand-sizing` to compare builds before and after demand sizing.
+The 1 MiB write uses four checksum workers on the baseline and two on the
+candidate. The 12 MiB write still uses four without a configured limit.
+The candidate also checks the zero limit and cold reopen after killing the
+owner with a completed 1 MiB or 12 MiB write.

@@ -15,10 +15,8 @@ import tempfile
 import time
 
 
-PAYLOAD = random.Random(2421).randbytes(1 << 20) * 12 + b'last'
-
-
-def trial(cli, scratch, cap, expected, stop):
+def trial(cli, scratch, cap, expected, stop, mib=12):
+    payload = random.Random(2421).randbytes(1 << 20) * mib + b'last'
     env = os.environ | {'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX': '42' * 32}
     env.pop('LD_PRELOAD', None)
     name = 'qacs' + secrets.token_hex(4)
@@ -79,7 +77,7 @@ def trial(cli, scratch, cap, expected, stop):
             path = mountpoint / 'payload'
             with path.open('xb', buffering=0) as f:
                 started = time.monotonic()
-                assert f.write(PAYLOAD) == len(PAYLOAD)
+                assert f.write(payload) == len(payload)
                 syncing = time.monotonic()
                 os.fsync(f.fileno())
                 file_ms = (time.monotonic() - syncing) * 1000
@@ -101,10 +99,10 @@ def trial(cli, scratch, cap, expected, stop):
             assert not mounted()
             owner = start('--read-only')
             wait_until_mounted(owner)
-            assert path.read_bytes() == PAYLOAD
+            assert path.read_bytes() == payload
             ctl('export', name)
             assert owner.wait(timeout=20) == 0 and not mounted()
-            row = dict(binary=cli.name, cap=cap, workers=names, stop=stop,
+            row = dict(binary=cli.name, cap=cap, workers=names, stop=stop, mib=mib,
                        fsync_ms=round(file_ms, 3), write_sync_ms=round(pair_ms, 3))
             print(json.dumps(row), flush=True)
             return file_ms, pair_ms
@@ -125,6 +123,8 @@ if __name__ == '__main__':
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--demand-sizing', action='store_true',
+                        help='compare four versus two workers for the 1 MiB batch')
     args = parser.parse_args()
     if os.geteuid() != 0 or len(os.sched_getaffinity(0)) < 4:
         parser.error('run as root on a disposable Linux FUSE guest with at least four CPUs')
@@ -133,6 +133,17 @@ if __name__ == '__main__':
     binaries = {'before': args.baseline.resolve(strict=True),
                 'after': args.candidate.resolve(strict=True)}
     scratch = args.scratch.resolve(strict=True)
+    if args.demand_sizing:
+        for order in [('before', 'after'), ('after', 'before'), ('before', 'after')]:
+            for label in order:
+                trial(binaries[label], scratch, None, 2 if label == 'after' else 4,
+                      'export', mib=1)
+            for label in reversed(order):
+                trial(binaries[label], scratch, None, 4, 'export')
+        trial(binaries['after'], scratch, 0, 0, 'export', mib=1)
+        trial(binaries['after'], scratch, 2, 2, 'kill')
+        trial(binaries['after'], scratch, None, 2, 'kill', mib=1)
+        raise SystemExit(0)
     results = {label: [] for label in binaries}
     for order in [('before', 'after'), ('after', 'before'), ('before', 'after')]:
         for label in order:

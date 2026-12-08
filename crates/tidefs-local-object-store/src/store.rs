@@ -1010,6 +1010,27 @@ fn init_txg_coordinator(root: &Path) -> tidefs_commit_group::CommitGroupCoordina
 // One shared primitive lane per process. Unrelated Rayon users cannot
 // delay its work. A busy lane does not queue a second borrowed readback.
 const MAX_CHECKSUM_READBACK_WORKERS: usize = 4;
+const CHECKSUM_READBACK_MIN_RECORDS_PER_TASK: usize = 8;
+const CHECKSUM_READBACK_MIN_PAYLOAD_BYTES: usize = 512 * 1024;
+
+fn checksum_readback_demand(records: usize, payload_bytes: usize, cpus: usize) -> usize {
+    if payload_bytes < CHECKSUM_READBACK_MIN_PAYLOAD_BYTES {
+        return 0;
+    }
+    // Rayon splits indexed iterators in half and will not split a range
+    // if either half would fall below the configured grain. Reserve only
+    // the width that can do work, before applying the Pool and node caps.
+    let records_per_task = CHECKSUM_READBACK_MIN_RECORDS_PER_TASK;
+    let useful = if records >= 4 * records_per_task {
+        4
+    } else if records >= 2 * records_per_task {
+        2
+    } else {
+        0
+    };
+    useful.min(cpus)
+}
+
 
 struct ChecksumReadbackWorkers {
     // Hold this lock through the join. A second batch runs inline instead
@@ -1053,7 +1074,7 @@ fn verify_readback_records<T: Sync>(
                         // allocating a result per record or joining waves.
                         match records
                             .par_iter()
-                            .with_min_len(8)
+                            .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
                             .find_map_first(|record| verify_record(record).err())
                         {
                             Some(error) => Err(error),
@@ -7276,8 +7297,6 @@ impl LocalObjectStore {
             Ok(())
         };
 
-        const PARALLEL_READBACK_MIN_RECORDS: usize = 4;
-        const PARALLEL_READBACK_MIN_PAYLOAD_BYTES: usize = 512 * 1024;
         let payload_bytes = pending_records.iter().try_fold(0usize, |total, pending| {
             total
                 .checked_add(
@@ -7290,13 +7309,11 @@ impl LocalObjectStore {
                     reason: "prepublication payload verification size overflows usize",
                 })
         })?;
-        let desired = if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
-            && payload_bytes >= PARALLEL_READBACK_MIN_PAYLOAD_BYTES
-        {
-            *CHECKSUM_READBACK_THREADS
-        } else {
-            0
-        };
+        let desired = checksum_readback_demand(
+            pending_records.len(),
+            payload_bytes,
+            *CHECKSUM_READBACK_THREADS,
+        );
         verify_readback_records(
             &pending_records,
             verify_record,
@@ -15230,6 +15247,43 @@ mod block_device_open_tests {
             Some(append_payload.to_vec())
         );
         assert_eq!(reopened.get(stale_key).expect("get stale tail"), None);
+    }
+
+    #[test]
+    fn checksum_readback_width_tracks_splittable_record_groups() {
+        use crate::worker_budget::WorkerBudget;
+
+        let half_mib = 512 * 1024;
+        assert_eq!(checksum_readback_demand(32, half_mib - 1, 4), 0);
+        assert_eq!(checksum_readback_demand(15, half_mib, 4), 0);
+        assert_eq!(checksum_readback_demand(16, half_mib, 4), 2);
+        assert_eq!(checksum_readback_demand(31, half_mib, 4), 2);
+        assert_eq!(checksum_readback_demand(32, half_mib, 4), 4);
+        assert_eq!(checksum_readback_demand(32, half_mib, 3), 3);
+
+        let workers = ChecksumReadbackWorkers { pool: Mutex::new(None) };
+        let budget = WorkerBudget::new(Some(4));
+        let records = [(); 32];
+        let caller = std::thread::current().id();
+        for (len, width) in [(15, 0), (16, 2), (32, 4), (16, 2)] {
+            let verify = |_: &()| {
+                if width == 0 {
+                    assert_eq!(std::thread::current().id(), caller);
+                } else {
+                    assert_eq!(rayon::current_num_threads(), width);
+                    assert!(budget.try_reserve(5 - width).is_none());
+                }
+                Ok(())
+            };
+            verify_readback_records(
+                &records[..len],
+                verify,
+                &workers,
+                &budget,
+                checksum_readback_demand(len, half_mib, 4),
+            ).unwrap();
+            assert!(budget.try_reserve(4).is_some());
+        }
     }
 
     #[test]
