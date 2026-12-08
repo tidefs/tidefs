@@ -6736,6 +6736,7 @@ impl Pool {
                 &mut receipt,
                 durability,
                 None,
+                old_receipt.filter(|_| key == Self::canonical_root_key()),
             ),
         }?;
 
@@ -6828,6 +6829,7 @@ impl Pool {
                 &mut receipt,
                 ReceiptPublicationDurability::PreflightedAbsentBatch,
                 Some(payload_checksum),
+                None,
             ),
         }?;
         Ok((stored, receipt))
@@ -7016,6 +7018,7 @@ impl Pool {
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
+    #[allow(clippy::too_many_arguments)]
     fn put_erasure_with_receipt(
         &mut self,
         key: ObjectKey,
@@ -7024,6 +7027,7 @@ impl Pool {
         receipt: &mut PlacementReceipt,
         durability: ReceiptPublicationDurability,
         precomputed_checksum: Option<IntegrityDigest64>,
+        checkpoint: Option<&PlacementReceipt>,
     ) -> Result<StoredObject> {
         let PoolRedundancyPolicy::Erasure {
             data_shards,
@@ -7050,6 +7054,13 @@ impl Pool {
 
         let mut target_writes = Vec::with_capacity(receipt.targets.len());
         let mut previous_shards = Vec::with_capacity(receipt.targets.len());
+        let recoverable_checkpoint = checkpoint.filter(|previous| {
+            matches!(previous.policy, PoolRedundancyPolicy::Erasure { .. })
+                && self.has_complete_raw_canonical_roster(IoClass::Data, key, indices)
+        });
+        if let Some(previous) = recoverable_checkpoint {
+            self.verify_strict_receipt_target_copies(previous)?;
+        }
         let virgin = self.has_unselected_canonical_genesis(IoClass::Data, key, indices);
         for target_pos in 0..receipt.targets.len() {
             let shard_index = receipt.targets[target_pos].shard_index as usize;
@@ -7068,8 +7079,26 @@ impl Pool {
                 });
             };
             let shard_key = placement_shard_object_key(key, shard_index as u16);
-            let previous = match durability {
-                ReceiptPublicationDurability::Immediate if !virgin => self.devices[idx].get(shard_key)?,
+            let previous = match (durability, recoverable_checkpoint) {
+                (ReceiptPublicationDurability::Immediate, Some(previous)) => {
+                    let target = previous.targets.iter().find(|target| {
+                        target.shard_index as usize == shard_index
+                            && self.resolve_receipt_target(target) == Some(idx)
+                    });
+                    if let Some(target) = target {
+                        Some(self.read_canonical_checkpoint_shard(previous, idx, target)?.ok_or(
+                            StoreError::InvalidOptions {
+                                reason: "strict read could not verify canonical rollback shard",
+                            },
+                        )?)
+                    } else {
+                        // This member did not hold this shard in the old receipt.
+                        self.devices[idx].get(shard_key)?
+                    }
+                }
+                (ReceiptPublicationDurability::Immediate, None) if !virgin => {
+                    self.devices[idx].get(shard_key)?
+                }
                 _ => None,
             };
             previous_shards.push((idx, shard_key, previous));
@@ -7149,6 +7178,7 @@ impl Pool {
         _receipt: &mut PlacementReceipt,
         _durability: ReceiptPublicationDurability,
         _precomputed_checksum: Option<IntegrityDigest64>,
+        _checkpoint: Option<&PlacementReceipt>,
     ) -> Result<StoredObject> {
         Err(StoreError::InvalidOptions {
             reason: "erasure pool operation requires the distributed-repair feature",
@@ -8901,7 +8931,7 @@ impl Pool {
             });
         }
 
-        let Some(read) = self.reconstruct_erasure_with_receipt(&receipt)? else {
+        let Some(read) = self.reconstruct_erasure_with_receipt(&receipt, false)? else {
             return Ok(None);
         };
         if read.rebuilt_shard_indices.is_empty() {
@@ -9702,7 +9732,7 @@ impl Pool {
         receipt: &PlacementReceipt,
     ) -> Result<Option<Vec<u8>>> {
         let read = self
-            .reconstruct_erasure_with_receipt(receipt)
+            .reconstruct_erasure_with_receipt(receipt, true)
             .map_err(|error| {
                 if is_strict_read_authority_error(&error) {
                     error
@@ -9743,14 +9773,35 @@ impl Pool {
 
     fn get_erasure_with_receipt(&self, receipt: &PlacementReceipt) -> Result<Option<Vec<u8>>> {
         Ok(self
-            .reconstruct_erasure_with_receipt(receipt)?
+            .reconstruct_erasure_with_receipt(receipt, false)?
             .map(|read| read.payload))
+    }
+
+    #[cfg(any(feature = "distributed-repair", test))]
+    fn read_canonical_checkpoint_shard(
+        &self,
+        receipt: &PlacementReceipt,
+        idx: usize,
+        target: &PlacementReceiptTarget,
+    ) -> Result<Option<Vec<u8>>> {
+        let len = receipt.shard_len as usize;
+        let shard_key = placement_shard_object_key(receipt.object_key, target.shard_index);
+        match self.devices[idx].get(shard_key) {
+            Ok(Some(bytes)) if bytes.len() == len && digest32(&bytes) == target.stored_digest => {
+                return Ok(Some(bytes));
+            }
+            Ok(None) => return Ok(None),
+            Ok(Some(_)) | Err(StoreError::ChecksumMismatch { .. }) => {}
+            Err(error) => return Err(error),
+        }
+        self.devices[idx].read_receipted_append_predecessor(shard_key, len, &target.stored_digest)
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
     fn reconstruct_erasure_with_receipt(
         &self,
         receipt: &PlacementReceipt,
+        allow_checkpoint_predecessor: bool,
     ) -> Result<Option<ReconstructedErasureRead>> {
         self.ensure_receipt_replay_authority(receipt)?;
         let PoolRedundancyPolicy::Erasure {
@@ -9808,13 +9859,13 @@ impl Pool {
             let Some(idx) = self.resolve_receipt_target(target) else {
                 continue;
             };
-            let shard_key = placement_shard_object_key(receipt.object_key, target.shard_index);
-            let Some(bytes) = self.devices[idx].get(shard_key)? else {
-                continue;
+            let bytes = if allow_checkpoint_predecessor && receipt.object_key == Self::canonical_root_key() {
+                self.read_canonical_checkpoint_shard(receipt, idx, target)?
+            } else {
+                let shard_key = placement_shard_object_key(receipt.object_key, target.shard_index);
+                self.devices[idx].get(shard_key)?.filter(|bytes| digest32(bytes) == target.stored_digest)
             };
-            if digest32(&bytes) != target.stored_digest {
-                continue;
-            }
+            let Some(bytes) = bytes else { continue; };
             let kind = match target.role {
                 PlacementTargetRole::Data => ShardKind::Data,
                 PlacementTargetRole::Parity => ShardKind::Parity,
@@ -9871,6 +9922,7 @@ impl Pool {
     fn reconstruct_erasure_with_receipt(
         &self,
         _receipt: &PlacementReceipt,
+        _allow_checkpoint_predecessor: bool,
     ) -> Result<Option<ReconstructedErasureRead>> {
         Err(StoreError::InvalidOptions {
             reason: "erasure pool operation requires the distributed-repair feature",

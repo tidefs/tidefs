@@ -428,3 +428,27 @@ Print Assumptions unselected_prepare_cannot_publish_roster.
 Print Assumptions split_roster_with_exact_prepare_completes.
 Print Assumptions split_roster_without_exact_prepare_refuses.
 Print Assumptions convergence_preserves_selected_roster.
+
+(* Each erasure target has its own receipt-named shard. A complete strict
+   read fills every slot with that shard before decoding; reconstruction
+   cannot make a missing target pass the exact roster check. *)
+Section ErasureCheckpoint.
+Context {Shard : Type}.
+Variable matches : Shard -> Shard -> bool.
+Hypothesis exact : forall named stored, matches named stored = true <-> stored = named.
+
+Theorem unselected_stripe_preserves_every_receipted_shard targets :
+  Forall (fun (t : Shard * (Shard * list Shard)) => In (fst t) (snd (snd t))) targets ->
+  map (fun t => read_checkpoint matches (fst t) (Readable (fst (snd t))) (snd (snd t))) targets =
+  map (fun t => Some (fst t)) targets.
+Proof.
+  intro Retained. induction Retained as [|[named [staged prior]] tail Current Rest IH].
+  - reflexivity.
+  - change (In named prior) in Current.
+    cbn [map fst snd] in *.
+    rewrite (replacement_payload_without_receipt matches exact named staged prior Current).
+    now rewrite IH.
+Qed.
+End ErasureCheckpoint.
+
+Print Assumptions unselected_stripe_preserves_every_receipted_shard.
