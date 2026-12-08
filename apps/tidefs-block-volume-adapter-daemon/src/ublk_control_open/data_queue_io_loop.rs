@@ -638,22 +638,20 @@ fn run_ublk_data_queue_io_loop_impl(
                         Ok(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlAddDevOutcome::from_dev_info(
                             reconnect_dev_info.expect("named recovery retained GET_DEV_INFO2")
                         ))
-                    } else if require_no_openers {
-                        // Use the short-lived control description only for tagged
-                        // allocation. A live delegated device must not bar numeric
-                        // detach of other slots.
-                        let allocation = open_control_device_file(&inputs.control_path)
-                            .map_err(|e| AppError::new(format!("open delegated ublk allocation: {}", e.as_str())))?;
-                        Ok(tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::allocate_delegated(
-                            allocation, add_dev_input,
-                        ).map_err(|e| AppError::new(format!("allocate delegated ublk slot: {e}")))?)
                     } else {
-                        // Live and bounded exports both own a new slot. An occupied
-                        // control slot need not have a visible block disk.
-                        tidefs_block_volume_adapter_ublk_control_runtime::issue_fresh_add_dev(
-                            control_device.as_fd(),
-                            add_dev_input,
-                        )
+                        use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::{
+                            allocate_delegated, allocate_local,
+                        };
+                        // The allocation lock ends before the device starts serving.
+                        let allocation = open_control_device_file(&inputs.control_path)
+                            .map_err(|e| AppError::new(format!("open ublk allocation: {}", e.as_str())))?;
+                        let allocate = if require_no_openers {
+                            allocate_delegated
+                        } else {
+                            allocate_local
+                        };
+                        allocate(allocation, add_dev_input)
+                            .map_err(|e| format!("allocate ublk slot: {e}"))
                     };
                     if let Ok(add_outcome) = &current_add_dev_result {
                         add_dev_completed = true;
@@ -1705,9 +1703,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                 del_dev_errno = error.errno();
                             }
                         }
-                    } else if let Err(error) = &current_add_dev_result {
+                    } else if let Err(error) = current_add_dev_result {
                         io_loop_failure_class = UblkDataQueueIoLoopFailureClass::AddDevFailed;
-                        start_dev_refusal_class = Some(error.as_str().to_string());
+                        start_dev_refusal_class = Some(error);
                     }
                 } else if current_probe_result.is_ok() {
                     io_loop_failure_class =

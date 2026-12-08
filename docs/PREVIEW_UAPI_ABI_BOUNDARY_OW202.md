@@ -107,7 +107,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `block reclaim` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or control reclaim on an exact live canonical block attachment |
 | `block snapshot` | `public-operator` | `live-owner` | `local-only` | `visible` | capture a volume snapshot on an exact live canonical block attachment |
 | `block pack-move` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | inspect or queue a verified replica move directly on a native pack-backed disk |
-| `block detach` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | detach an existing ublk device by numeric id |
+| `block detach` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | remove a dead, unowned ublk slot by numeric id |
 | `block list` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | list attached ublk devices |
 | `filesystem create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create mountable filesystems through owner authority or explicit devices |
 | `dataset list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list datasets in one or all live pools, or inspect explicit offline devices |

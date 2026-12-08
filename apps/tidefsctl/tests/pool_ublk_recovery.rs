@@ -23,12 +23,12 @@ fn checked(output: Output) -> String {
 
 #[test]
 #[ignore = "requires an isolated root Linux QA guest with ublk and no existing exports"]
-fn numeric_detach_refuses_delegated_slots_and_allows_ordinary_reuse() {
+fn numeric_detach_refuses_owned_slots_and_allows_untagged_reuse() {
     use std::os::fd::AsFd;
     use tidefs_block_volume_adapter_ublk_control_runtime::{
-        control_slot_guard::allocate_delegated, issue_del_dev, issue_fresh_add_dev,
-        issue_get_dev_info2, UblkControlAddDevInput, UblkControlDelDevInput,
-        TIDEFS_UBLK_FIXED_FEATURES,
+        control_slot_guard::{allocate_delegated, allocate_local},
+        issue_del_dev, issue_fresh_add_dev, issue_get_dev_info2, UblkControlAddDevInput,
+        UblkControlDelDevInput, TIDEFS_UBLK_FIXED_FEATURES,
     };
 
     assert_eq!(
@@ -71,6 +71,16 @@ fn numeric_detach_refuses_delegated_slots_and_allows_ordinary_reuse() {
     }
     assert!(!refusal.status.success() && still_owned);
     assert!(String::from_utf8_lossy(&refusal.stderr).contains("is delegated"));
+
+    let local = allocate_local(open(), input).unwrap().dev_info.dev_id;
+    let refusal = detach(local);
+    let still_owned = issue_get_dev_info2(control.as_fd(), local).is_ok();
+    if still_owned {
+        issue_del_dev(control.as_fd(), UblkControlDelDevInput { dev_id: local }).unwrap();
+    }
+    assert!(!refusal.status.success() && still_owned);
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("close it through its attach owner"));
+    assert_eq!(local, delegated);
 
     let ordinary = issue_fresh_add_dev(control.as_fd(), input)
         .unwrap()

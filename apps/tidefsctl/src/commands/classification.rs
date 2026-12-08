@@ -624,7 +624,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "block detach",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,
-        summary: "detach an existing ublk device by numeric id",
+        summary: "remove a dead, unowned ublk slot by numeric id",
     },
     #[cfg(feature = "block-volume")]
     CommandSurface {

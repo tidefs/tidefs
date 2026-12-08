@@ -80,7 +80,7 @@ async fn socket_recall_closes_partial_client_before_handoff() {
         .open(CONTROL)
         .unwrap();
     let refusal =
-        tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::remove_nondelegated(
+        tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::remove_unowned(
             control, minor,
         )
         .unwrap_err();

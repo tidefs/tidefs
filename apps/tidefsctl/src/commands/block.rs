@@ -184,7 +184,7 @@ pub enum BlockCommand {
         #[arg(long)]
         expected_root_digest: blake3::Hash,
     },
-    /// Detach a ublk block device by its numeric device ID
+    /// Remove a dead, unowned ublk slot by its numeric ID
     Detach {
         /// Numeric ublk device ID (e.g. 0 for /dev/ublkb0)
         device_id: u32,
@@ -838,14 +838,14 @@ fn handle_detach(device_id: u32) -> Result<(), String> {
 }
 
 fn detach_at_control(device_id: u32, control_path: &Path) -> Result<(), String> {
-    use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::remove_nondelegated;
+    use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::remove_unowned;
 
     let control = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(control_path)
         .map_err(|e| format!("cannot access {}: {e}", control_path.display()))?;
-    remove_nondelegated(control, device_id).map_err(|e| e.to_string())?;
+    remove_unowned(control, device_id).map_err(|e| e.to_string())?;
     eprintln!("tidefsctl block detach: device {device_id} removed (dev_id={device_id})");
 
     Ok(())

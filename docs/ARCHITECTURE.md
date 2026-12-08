@@ -352,12 +352,18 @@ To admit writers, give each voter a separate `--holder-service-address`,
 `--writer-incarnation`, and `--writer-certificate` on every voter. The peer
 transport and holder service use distinct leaves.
 
-Numeric `tidefsctl block detach DEVICE_ID` does not stop a quorum-delegated
-ublk attachment. Its slot is tagged from allocation until removal. This
-includes a slot whose owner died before completing teardown. Stop the attach
-owner and wait for quorum return; numeric detach cannot return its grant.
-This guard covers TideFS commands using the same `/dev/ublk-control` inode,
-not privileged raw ublk commands or separately created control nodes.
+`tidefsctl block detach DEVICE_ID` removes only a dead, unowned ublk slot.
+It never closes a live attachment or exports a Pool. Close filesystem users
+first, then stop the attach owner and wait for its result. For a quorum
+attachment, wait for the owner to return its grant. For an orphaned named
+attachment, use the same-boot recovery path above.
+
+New local and quorum attachments tag their kernel slots at allocation, before
+starting the disk. Numeric detach also refuses a live or recoverable slot from
+an earlier build without a tag. The allocation and cleanup guard applies to
+TideFS commands using the same `/dev/ublk-control` inode. It does not fence
+privileged raw kernel commands, independently created control nodes, or legacy
+untagged startup racing numeric cleanup.
 
 ### Existing Source Disposition For This Architecture
 
