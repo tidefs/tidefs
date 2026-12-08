@@ -2131,6 +2131,16 @@ delegated Linux queue write-through. The Linux ublk test saw no redundant
 kernel flush and still verified exact handoff and refusal to release while a
 consumer could expose old data.
 
+**Taken — session nine, clustered canonical apply:** measure and reduce
+per-object persistence on the installed 4 KiB voter apply path by preparing
+the changed immutable volume graph, its root and the exact Raft apply receipt
+together before selecting the new root and receipt head. Preserve Data
+admission, content and receipt formats, and the final acknowledgement barrier.
+Own only the replicated volume caller in `tidefs-pool-runtime` and its
+clustered tests. Reuse the shared Pool prepare API; do not change raw member
+checkpoint or selector machinery, ordinary named-volume publication, or
+the voter journal in this slice. Compare against its exact installed parent.
+
 The ordinary canonical Pool apply path at `30f660e5` adds a larger cost than
 the journal alone. A release-profile test drove serial 4 KiB writes through
 three authenticated voters in one Linux process, with each voter on its own
@@ -4329,13 +4339,18 @@ fresh-majority check, not why the voter confirmations failed, and not the
 cause of the earlier source-side EOF. Console archive SHA-256
 `68abe556553ff952dd8ece7387a3fdd19ff831f77f294a38fa42a5610e9075c0`.
 
-**Taken — session nine (within #2735):** reproduce a single failed majority
-check with the voters still running. Test one new check on the same voter
-within the existing deadline, only after Raft reports insufficient quorum.
-Require exact Linux ublk readback after the brief interruption and refusal
-under sustained minority. Keep fresh replies and the applied floor in one
-round. Do not retry a holder mutation, a forwarded/fatal read check, or a
-peer transfer. Scope is the shared voter check and its tests.
+`4d332f46b` landed the shared voter recheck. The clean default Nix install
+at test pin `5cb39a769` (same recheck patch before rebase; CLI SHA-256
+`9a095c147ac79cf301a306f74d694fcd556765e7f4160f4081d7ad7e4d526364`)
+passed the flow-scoped fault: six dropped response packets from one peer
+and four from the other, one holder call, exact cached bytes and no new
+RoCEv2 payload. It refused the same cached block after two voter kernels
+were killed. The same package wrote and verified all 1,024 blocks and
+recovered them over RXE after all three voter kernels were killed and
+restarted on the same disks. Console archive for those two rows SHA-256
+`ba9c0d0f1b065e6f5d0116183a3ff322048b3c217501e52d1d9b0f36f4d94608`.
+This closes the injected single-round fault, not the unexplained healthy
+writer EIO, matched OpenZFS gate, or physical RNIC qualification.
 
 A third diagnostics-only build of `8b9e0b456` passed three eight-block
 lost-issuance rows and three 1,024-block all-voter restart rows. Per-peer
