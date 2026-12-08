@@ -2983,6 +2983,16 @@ The ordinary CLI lifecycle regression also passed with a separate
 regression with the named retirement series; the live-packs owner retains
 the named selection and scheduling changes.
 
+**Taken — live-packs delivery agent, named retirement witness retention:**
+on the shared raw inventory path, keep exact evidence for held old views
+without retaining every intervening publication or admitting an unselected
+prepare. A local integration on the new receipt selector compacted the
+first inventory, then exhausted the 8 MiB member on write 794 with an old
+view still open. A focused reproduction keeps the old receipt physically
+but drops the link that connects it to the selected chain. This covers
+named retirement evidence, not receipt selection, checkpoint prepare, or
+file-side relocation geometry.
+
 **Taken — live-packs delivery agent:** connect ordinary named-volume
 overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
