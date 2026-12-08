@@ -2739,12 +2739,28 @@ Clean, cut and fault log SHA-256 `9254367108ffb151594a3e38e09b8b0686859f22bc2479
 
 ### M3/M7: reduce scalar kernel digest work during verification
 
-**Taken — release integration agent:** use a checked, fixed per-round word
-schedule in the scalar kernel BLAKE3 compressor instead of shuffling all
-16 message words between rounds. Keep the same digest, authentication,
-I/O and recovery semantics with no cache or additional per-writer RAM.
-The shared kernel bridge serves native block and native VFS; verify both
-carriers and compare native replayable writes against a matched control.
+Do not land the fixed-round scalar BLAKE3 prototype. The proof checked
+that each round receives the same ordered words as the previous shuffle;
+the build checked those schedules against Rust and matched the pinned
+userspace digest for boundary lengths, streaming and key derivation.
+Linux `7.0.0-44-generic` KVM reopened the FUSE member in native VFS and
+refused selected and unselected corruption. Native block refused retained
+corruption, fenced on injected checkpoint and standalone flush failures,
+and recovered acknowledged bytes via ublk. All six matched OpenZFS cut
+arms recovered all 2,048 blocks.
+
+Six interleaved clean pairs (`f41b8594f` control; `035330305` prototype,
+same CLI and kernel) reopened at the same digest and verified every block.
+Median throughput was 4.825 vs. 4.890 MiB/s, p95 was 0.657 vs. 0.691 ms,
+and final checkpoint was 22.988 vs. 22.099 ms (control vs. prototype).
+Native block module `.text` grew by 2,384 bytes. The cut comparison still
+missed OpenZFS at 4.851 vs. 6.092 MiB/s, with the same 51 backing flushes
+and 1,720 vs. 1,240 backing sectors. The measured gain does not justify
+expanding the shared compressor. These short development runs do not
+qualify the packaged kernel or the release.
+
+Paired log SHA-256 `f80edceae808d198d5c92d44184fc9cf1c4d33b369d79023a2dfdce8c9b91389`.
+Carrier log SHA-256 `d4b7364f6fdd9bc36ceac01503d3e5ca5c751df26310b57208f97618604ec667`.
 
 ### M5: integrate clustered vhost-user-blk on master
 
