@@ -85,7 +85,11 @@ impl PendingUblkSlot {
     }
 
     /// Allocate with the previously recorded startup token, not a numeric ID.
-    pub fn allocate(self, control: File, input: UblkControlAddDevInput) -> io::Result<UblkControlAddDevOutcome> {
+    pub fn allocate(
+        self,
+        control: File,
+        input: UblkControlAddDevInput,
+    ) -> io::Result<UblkControlAddDevOutcome> {
         allocate_tagged(control, input, self.0)
     }
 
@@ -99,20 +103,31 @@ impl PendingUblkSlot {
         let mut matched = None;
         for entry in fs::read_dir(SLOT_CLASS)? {
             let entry = entry?;
-            let Some(id) = slot_id(&entry.file_name()) else { continue };
+            let Some(id) = slot_id(&entry.file_name()) else {
+                continue;
+            };
             match issue_get_dev_info2(control.as_fd(), id) {
                 Ok(info) if info.ublksrv_flags == self.0 => {
                     if matched.replace(id).is_some() {
-                        return Err(io::Error::other("multiple ublk slots have the pending allocation token"));
+                        return Err(io::Error::other(
+                            "multiple ublk slots have the pending allocation token",
+                        ));
                     }
                 }
-                Ok(_) | Err(super::UblkControlGetDevInfo2Error::UblkCommandErrno(libc::ENODEV)) => () ,
-                Err(error) => return Err(io::Error::other(format!("classify ublk slot {id}: {error:?}"))),
+                Ok(_) | Err(super::UblkControlGetDevInfo2Error::UblkCommandErrno(libc::ENODEV)) => {
+                    ()
+                }
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "classify ublk slot {id}: {error:?}"
+                    )))
+                }
             }
         }
         if let Some(id) = matched {
-            retire_asynchronously(control, id)
-                .map_err(|error| io::Error::other(format!("retire pending ublk slot {id}: {error:?}")))?;
+            retire_asynchronously(control, id).map_err(|error| {
+                io::Error::other(format!("retire pending ublk slot {id}: {error:?}"))
+            })?;
         }
         Ok(())
     }
@@ -188,7 +203,11 @@ fn retire_asynchronously(control: &File, id: u32) -> Result<(), super::UblkContr
         tidefs_ublk_abi::UBLK_CMD_DEL_DEV_ASYNC,
         size_of::<tidefs_ublk_abi::UblkSrvCtrlCmd>(),
     );
-    match submit_del_dev(control.as_fd(), UblkControlDelDevInput { dev_id: id }, request.raw()) {
+    match submit_del_dev(
+        control.as_fd(),
+        UblkControlDelDevInput { dev_id: id },
+        request.raw(),
+    ) {
         Ok(_) | Err(super::UblkControlDelDevError::UblkCommandErrno(libc::ENODEV)) => Ok(()),
         Err(error) => Err(error),
     }

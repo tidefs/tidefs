@@ -258,6 +258,20 @@ export to fail, then attach by name in the same boot. The new disk sequence
 must differ; the new disk must return the last synced page and its unchanged
 guard, and the next export must succeed.
 
+## Interrupted standalone ublk startup
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-startup recover
+```
+
+Kill the foreground owner first before Linux allocates a slot, then after
+Linux starts the disk but before TideFS publishes its exact incarnation.
+Require ordinary FUSE import to refuse while the dead carrier retains Pool
+custody. Retry the original volume by name, verify its synced pages, and
+export cleanly. After the second kill the new disk must have a different
+Linux disk sequence. This test leaves the guest running; it does not cut
+power or qualify a partially acknowledged I/O request.
+
 ## Standalone named ublk siblings
 
 ```sh
