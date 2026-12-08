@@ -61,3 +61,29 @@ Proof. unfold low_append, usable_append. lia. Qed.
 Theorem reserve_adjustment_triggers_at_usable_target reserve target :
   low_append (reserve + target) reserve target.
 Proof. unfold low_append, usable_append. lia. Qed.
+
+(* The stored reference stands for the entire decoded chunk reference, not
+   just its key or checksum. The selected birth binds payload and receipt.
+   Only a direct chunk can be reused without a second dependency witness. *)
+Section Publication.
+  Context {Reference Birth : Type}.
+  Variable direct_verified : Reference -> Birth -> Prop.
+
+  Definition publication_hit (old next : Reference)
+      (old_birth : Birth) (selected : option Birth) :=
+    old = next /\ selected = Some old_birth.
+
+  Theorem publication_hit_reuses_full_direct_check old next old_birth birth :
+    direct_verified old old_birth ->
+    publication_hit old next old_birth (Some birth) ->
+    direct_verified next birth.
+  Proof. intros H [-> Hbirth]. inversion Hbirth. exact H. Qed.
+
+  Theorem publication_hit_refuses_other_reference old next old_birth selected :
+    old <> next -> ~ publication_hit old next old_birth selected.
+  Proof. intros H [Heq _]. exact (H Heq). Qed.
+
+  Theorem publication_hit_refuses_unselected_birth old next old_birth :
+    ~ publication_hit old next old_birth None.
+  Proof. intros [_ H]. discriminate H. Qed.
+End Publication.
