@@ -612,6 +612,18 @@ of dependent closes from a single client. The full-unpack gate still applies.
 Phase summary SHA-256:
 `1d6ae6642249a017f5844551120d12c8cf5fc5a908cd253d90b3d91ec049d9c4`.
 
+A second instrumented run separated protection from queue maintenance. Of
+153.58 s spent in foreground reclaim during the mixed extraction, 152.24 s
+(99.1%) were in committed-root protection. Queue persistence before and
+after the drain took 1.18 s combined, and removal from the in-memory queue
+took 0.08 s. The late protection calls alone exceeded 12 s. Both exact
+post-kill passes and the clean reopen matched the same oracle. This run
+separates protection from queue work; it does not yet separate manifest
+I/O, strict object reads, or receipt-evidence cache churn within protection.
+Keep protection work with session three; optimizing queue encoding or tree
+removal would not address the measured delay. Phase summary SHA-256:
+`134d5225e573f583954ea24a2861298ba434ffb9c975bb3e345584b47e1c11b3`.
+
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
 files. Each member was either sparse or reserved with `fallocate` and
