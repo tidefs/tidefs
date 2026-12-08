@@ -18,16 +18,18 @@ from pathlib import Path
 PAYLOAD = hashlib.shake_256(b"unrelated committed bytes").digest(1 << 20)
 UPDATE = hashlib.shake_256(b"different file").digest(1 << 20)
 PREFIX = hashlib.shake_256(b"not the requested range").digest(1 << 20)
+SECOND_PAYLOAD = hashlib.shake_256(b"other child committed bytes").digest(1 << 20)
 
 
 def actor(kind, path, offset):
-    if kind in ("read", "read-replaced"):
+    if kind in ("read", "read-replaced", "read-second"):
+        expected = {"read": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD}[kind]
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, len(PAYLOAD)) as buf:
             print("open", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
             assert os.preadv(fd, [buf], offset) == len(PAYLOAD)
-            assert buf[:] == (UPDATE if kind == "read-replaced" else PAYLOAD)
+            assert buf[:] == expected
             print("verified", flush=True)
         os.close(fd)
     else:
@@ -39,7 +41,8 @@ def actor(kind, path, offset):
             print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit, offset, status_mode, sibling_writer, observe_capacity):
+def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
+             offset, status_mode, sibling_writer, observe_capacity, second_child):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -56,7 +59,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     sp.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
            check=True, timeout=30, env=clean_env)
-    owner = writer = reader = None
+    owner = writer = reader = other_reader = None
     pending_status = []
 
     def ctl(*args):
@@ -98,6 +101,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
 
     read_dir = mnt if mode == "same" else mnt / "child"
     write_dir = mnt / "sibling" if sibling_writer else mnt
+    other_dir = mnt / "other" if second_child else mnt
     writer_path = write_dir / "writer"
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
     try:
@@ -111,12 +115,18 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             ok("dataset", "create", "filesystem", name + "/sibling")
             assert os.path.ismount(write_dir)
         readable = PREFIX + PAYLOAD if offset else PAYLOAD
-        for path, data in ((read_dir / "readable", readable), (writer_path, b"old" if active_worker_limit is None else b"")):
+        files = [(read_dir / "readable", readable),
+                 (writer_path, b"old" if active_worker_limit is None else b"")]
+        if second_child:
+            ok("dataset", "create", "filesystem", name + "/other")
+            assert os.path.ismount(other_dir)
+            files.append((other_dir / "readable", PREFIX + SECOND_PAYLOAD))
+        for path, data in files:
             with path.open("xb") as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-        for directory in set((read_dir, write_dir, mnt)):
+        for directory in set((read_dir, write_dir, other_dir, mnt)):
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             os.fsync(fd)
             os.close(fd)
@@ -139,6 +149,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
+        if second_child:
+            other_reader = start("read-second", other_dir / "readable")
+            assert select([other_reader.stdout], [], [], 5)[0]
+            assert other_reader.stdout.readline() == b"open\n"
         if observe_capacity == "pool-status":
             result = ctl("pool", "status", name, "--json")
             assert result.returncode == 0, (result.stderr, result.stdout)
@@ -186,6 +200,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         completed = bool(select([second.stdout], [], [], 1.5)[0])
         if completed:
             assert second.stdout.readline() == b"verified\n"
+        if other_reader:
+            other_reader.stdin.write(b"g")
+            other_reader.stdin.flush()
+            other_completed = bool(select([other_reader.stdout], [], [], 1.5)[0])
+            if other_completed:
+                assert other_reader.stdout.readline() == b"verified\n"
         if active_worker_limit is not None:
             expected = 0 if active_worker_limit == 0 else 2
             assert len(worker_threads("tidefs-read-")) == expected
@@ -195,6 +215,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
         if not completed:
             assert second.stdout.readline() == b"verified\n"
+        if other_reader:
+            assert other_reader.wait(timeout=15) == 0
+            if not other_completed:
+                assert other_reader.stdout.readline() == b"verified\n"
         assert writer_path.read_bytes() == UPDATE
         if status_mode:
             for process in pending_status:
@@ -219,17 +243,22 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
         observer = "write" if read_first else "read"
         print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
-        if require_overlap:
+        if other_reader:
+            print(f"second child: read {'completed during stall' if other_completed else 'blocked until release'}")
+            if require_overlap:
+                assert other_completed, "second child did not complete before member release"
+        if require_overlap and not replace_child:
             assert completed, f"independent {observer} did not complete before member release"
-        if replace_child and (not offset or sibling_writer):
+        if replace_child and (not offset or sibling_writer or other_reader):
             assert not completed, "a rewritten child must not use its withdrawn view"
     finally:
         os.close(gate)
-        for process in (*pending_status, reader, writer, owner):
+        for process in (*pending_status, other_reader, reader, writer, owner):
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
-        for point in dict.fromkeys((read_dir, write_dir, mnt)):
+        child_points = dict.fromkeys(p for p in (other_dir, read_dir, write_dir) if p != mnt)
+        for point in (*child_points, mnt):
             if sp.run(["findmnt", "-rn", "-M", point], stdout=sp.DEVNULL, timeout=6).returncode == 0:
                 sp.run(["umount", point], check=True, timeout=10)
         mnt.rmdir()
@@ -259,6 +288,8 @@ if __name__ == "__main__":
                             help="check live status while the mounted writer still holds the member")
         parser.add_argument("--observe-capacity", choices=("pool-status", "statvfs"),
                             help="query capacity between opening the reader and arming the writer")
+        parser.add_argument("--second-child", action="store_true",
+                            help="read a distinct exact range on a second attached child")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -268,9 +299,13 @@ if __name__ == "__main__":
             parser.error("--status-during-barrier requires same write-first")
         if args.observe_capacity and (args.mode != "child" or args.read_first or args.replace_child_before_write):
             parser.error("--observe-capacity requires child write-first without --replace-child-before-write")
-        if args.replace_child_before_write and (args.mode != "child" or args.read_first or args.require_overlap):
-            parser.error("--replace-child-before-write requires child write-first without --require-overlap")
+        if args.second_child and (args.mode != "child" or args.read_first or not args.nonzero_offset):
+            parser.error("--second-child requires child write-first with --nonzero-offset")
+        if args.replace_child_before_write and (args.mode != "child" or args.read_first
+                                               or (args.require_overlap and not args.second_child)):
+            parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
-                 args.status_during_barrier, args.sibling_writer, args.observe_capacity)
+                 args.status_during_barrier, args.sibling_writer, args.observe_capacity,
+                 args.second_child)

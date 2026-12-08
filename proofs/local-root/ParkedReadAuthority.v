@@ -141,3 +141,17 @@ Proof. unfold scoped_read_after_change. now rewrite Nat.eqb_refl. Qed.
 Theorem unscoped_change_withdraws_view reader writer view :
   scoped_read_after_change reader writer false view = None.
 Proof. reflexivity. Qed.
+
+Definition withdraw_dataset (views : nat -> option child_read_stamp) (writer : nat) :=
+  fun reader => scoped_read_after_change reader writer true (views reader).
+
+Theorem withdrawing_one_view_keeps_other_admission views writer sibling current :
+  sibling <> writer -> views sibling = Some current ->
+  withdraw_dataset views writer writer = None /\
+  admit_child_read (withdraw_dataset views writer sibling) current false = true.
+Proof.
+  intros Different Current. unfold withdraw_dataset. split.
+  - apply selected_dataset_write_withdraws_view.
+  - rewrite sibling_write_keeps_exact_view by exact Different.
+    rewrite Current. apply unrelated_root_barrier_allows_selection.
+Qed.

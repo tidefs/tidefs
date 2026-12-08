@@ -60,6 +60,13 @@ or use `--observe-capacity statvfs` to query capacity after opening the cold
 reader. Neither observation should force the reader to wait for the later
 unrelated writer.
 
+Run `child --nonzero-offset --second-child --require-overlap` for two exact
+reads on separately attached children during one held primary member
+barrier. The fixture asks for the reads sequentially; only one physical read
+pin is allowed at a time. Add `--replace-child-before-write` to require the
+rewritten first child to wait and see its replacement, while the other child
+still overlaps.
+
 Run `same --status-during-barrier busy` to check text and JSON `pool status`
 while the member write barrier is held. The live owner must return a
 retryable refusal, not cached or offline capacity. The fixture checks current
