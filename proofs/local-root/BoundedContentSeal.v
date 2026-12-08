@@ -67,4 +67,30 @@ Proof. reflexivity. Qed.
 Theorem completed_version_was_selected_and_observed selected observed seal x :
   In x (publishable selected observed seal) -> In x selected /\ In x observed.
 Proof. destruct seal as [Checked|]; cbn; [auto|contradiction]. Qed.
+(* Pool reservations are separate from the byte budget used by select.
+   The same completed identities that retire overlays release their Pool
+   claims. Claims for unrelated or still-buffered versions stay with them. *)
+Variable version_eq : forall x y : version, {x = y} + {x <> y}.
+
+Definition remaining_claims (retired : list item) (open_claims : list item) :=
+  filter (fun c => if in_dec version_eq (fst c) (map fst retired)
+                   then false else true) open_claims.
+
+Theorem remaining_claim_identity retired claims c :
+  In c (remaining_claims retired claims) <->
+    In c claims /\ ~ In (fst c) (map fst retired).
+Proof.
+  unfold remaining_claims. rewrite filter_In.
+  destruct (in_dec version_eq (fst c) (map fst retired)); intuition discriminate.
+Qed.
+
+Theorem refused_group_keeps_pool_claims selected observed claims :
+  remaining_claims (publishable selected observed None) claims = claims.
+Proof.
+  change (remaining_claims [] claims = claims).
+  unfold remaining_claims.
+  induction claims as [|c rest IH]; simpl; [reflexivity|].
+  now f_equal.
+Qed.
+
 End Group.

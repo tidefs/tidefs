@@ -10655,6 +10655,9 @@ impl PoolDatasetOwner {
                 .expect("locked")
                 .clear_range(inode_id, offset, data_len);
         }
+        // Both seal paths have installed verified content and retired the
+        // write buffer; no unpublished payload remains to reserve here.
+        self.filesystem.buffered_space.remove(&inode_id);
     }
 
     fn rewrite_content_with_patch_batch(
@@ -10929,7 +10932,6 @@ impl PoolDatasetOwner {
         if let Some(buffer) = buffer {
             match result {
                 Ok(true) => {
-                    self.filesystem.buffered_space.remove(&inode_id);
                     self.finalize_write_buffer(inode_id, &buffer);
                 }
                 Ok(false) => {}
@@ -18933,6 +18935,8 @@ mod mutation_reopen_fence_tests {
             fs.write_file(path, 0, bytes).unwrap();
         }
         let ids = [first.inode_id, second.inode_id];
+        let claim_sizes = ids.map(|id| fs.buffered_space[&id].reserved_bytes());
+        assert!(claim_sizes.iter().all(|&bytes| bytes > 0));
         let root_before = fs.selected_committed_root_summary().unwrap();
         fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
         assert!(matches!(
@@ -18942,6 +18946,7 @@ mod mutation_reopen_fence_tests {
         assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
         assert!(ids.iter().all(|id| fs.write_buffers.contains_key(id)
             && fs.buffered_write_base_records.contains_key(id)));
+        assert_eq!(ids.map(|id| fs.buffered_space[&id].reserved_bytes()), claim_sizes);
         for (path, bytes) in ["/first", "/second"].into_iter().zip(expected) {
             assert_eq!(fs.read_file(path).unwrap(), bytes);
         }
@@ -18950,6 +18955,7 @@ mod mutation_reopen_fence_tests {
         assert!(ids.iter().all(|id| !fs.write_buffers.contains_key(id)
             && !fs.buffered_write_base_records.contains_key(id)));
         assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
+        assert!(ids.iter().all(|id| !fs.buffered_space.contains_key(id)));
         fs.fsync_directory("/").unwrap();
         fs.close_mounted().unwrap();
         drop(fs);

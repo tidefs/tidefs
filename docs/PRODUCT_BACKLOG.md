@@ -358,6 +358,26 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Retire Pool payload claims with verified write buffers.** Grouped writeback
+kept reservations after retiring its overlays, withholding usable capacity
+from the next write. The same finalization step now releases each verified
+buffer and its claim. The regression reproduces the leak before the fix,
+keeps exact claims and readable overlays on `ENOSPC`, then verifies the retry,
+claim release before root selection, and exact bytes after sync and reopen.
+The [model](../proofs/local-root/BoundedContentSeal.v) checks that refusal leaves
+all claims intact and successful retirement releases only those versions.
+The installed 4,096-file crash check verified both exact read passes and clean
+reopen. This fixes credit ownership, not the serial close barrier.
+
+**Not pursued — a range-synchronous write per close.** On the same Linux
+6.8/ext4 guest, 1,024 small sequential appends per run took 1.37, 1.21,
+1.24 and 1.11 s in `pwrite` + `fdatasync`, `RWF_DSYNC`, `RWF_DSYNC`,
+`pwrite` + `fdatasync` order on fresh sparse files. Preallocated files took
+1.18, 1.21, 1.39 and 1.38 s in the same order. All eight reopens matched
+7,319,040 bytes. This storage-only comparison has no selector, receipt or
+power-cut coverage; the advantage did not repeat. Do not replace the
+existing Pool barrier with a range write on this evidence.
+
 **Where the small-file placement batch spends time.** On a QA-only build
 from `d688dc0d`, every 67th eligible one-member data batch timed placement,
 append, the existing member barrier, and strict readback separately. All 488
@@ -458,6 +478,13 @@ wall time varied substantially; the repeat supports a remount improvement,
 not an exact throughput multiplier. This is not the full archive, a power
 cut, or a new OpenZFS bracket. The full-unpack gate remains at 600 s; per-close
 barriers and foreground reclaim remain separate work.
+
+The signed historical `bb557734` package took 173.13 s through all fsyncs
+and 13.49 s to remount after the immediate kill on the same 32,768-file
+slice. Both exact post-kill reads matched (25.98 and 26.31 s). Clean reopen
+also matched, but its third read took 165.50 s. That outlier has no confirmed
+cause. This run predates the in-place format correction and does not qualify
+current format compatibility or a full-archive run.
 
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
