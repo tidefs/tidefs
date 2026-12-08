@@ -1593,6 +1593,10 @@ cost before claiming a speedup. No runtime change or new parity result.
 Run log SHA-256:
 `042fa169d2e27a703097e692617328ff9f06f652c8f58a4ccf84ce9b03670f4e`.
 
+**Taken — adaptive storage, authenticated mapping leaf geometry:** bound
+leaf crossings and parent fetches for the measured fixed read window.
+Design only; no format, allocator, or publication change.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
