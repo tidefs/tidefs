@@ -501,37 +501,37 @@ async fn canonical_journey(_native: bool) {
             }
             sink.drain().unwrap();
             let listen = std::net::TcpListener::bind(addr).unwrap();
-            for interrupt_tail in [true, false] {
+            listen.set_nonblocking(true).unwrap();
+            let transfer = |sink: &mut tidefs_pool_log::write_rpc::FrameSink<'_>, block, refs: &[tidefs_canonical_frame::FrameRef; 2], interrupt_tail, expected| {
                 std::thread::scope(|t| {
                     let worker = t.spawn(|| {
-                    let src = CanonicalFrameSource {
-                        client: &a, holder: &readers[0], offer: ra, sink: rb.scope,
-                        voter: &replica, identity: &src_id, gids,
-                    };
-                    listen.set_nonblocking(true).unwrap();
-                    for (n, want) in refs.iter().enumerate() {
-                        let end = Instant::now() + Duration::from_secs(8);
-                        let socket = loop {
-                            match listen.accept() {
-                                Ok((s, _)) => break s,
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
-                                    std::thread::sleep(Duration::from_millis(1)),
-                                Err(e) => panic!("fragment {n} not requested: {e}"),
-                            }
+                        let src = CanonicalFrameSource {
+                            client: &a, holder: &readers[0], offer: ra, sink: rb.scope,
+                            voter: &replica, identity: &src_id, gids,
                         };
-                        let demand = IncomingDemand::accept(&src_id, socket, &creds[5].cert).unwrap();
-                        if n == 1 && interrupt_tail {
+                        for (n, want) in refs.iter().enumerate() {
+                            let end = Instant::now() + Duration::from_secs(8);
+                            let socket = loop {
+                                match listen.accept() {
+                                    Ok((s, _)) => break s,
+                                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
+                                        std::thread::sleep(Duration::from_millis(1)),
+                                    Err(e) => panic!("fragment {n} not requested: {e}"),
+                                }
+                            };
+                            let demand = IncomingDemand::accept(&src_id, socket, &creds[5].cert).unwrap();
                             assert_eq!(demand.ordinal(), want.key.ordinal);
-                            drop(demand);
-                            return;
+                            if n == 1 && interrupt_tail {
+                                drop(demand);
+                                return;
+                            }
+                            let mut sent = src.start_send(&rt, new, demand).unwrap();
+                            assert_eq!(sent.ordinal, want.key.ordinal);
+                            assert!(!sent.loaded_from_voter);
+                            sent.flight.wait_send_until(Instant::now() + Duration::from_secs(3)).unwrap();
+                            println!("canonical block {block} fragment {n}: SEND completion at ordinal {}", sent.ordinal);
                         }
-                        let mut sent = src.start_send(&rt, new, demand).unwrap();
-                        assert_eq!(sent.ordinal, want.key.ordinal);
-                        assert!(!sent.loaded_from_voter);
-                        sent.flight.wait_send_until(Instant::now() + Duration::from_secs(3)).unwrap();
-                        println!("canonical block {block} fragment {n}: SEND completion at ordinal {}", sent.ordinal);
-                    }
-                });
+                    });
                     let mut out = [0xaa; 4096];
                     let result = sink.prepare_block(&bg, block).and_then(|p| {
                         p.expect("control lookup reached a voter").publish(&mut out)
@@ -540,26 +540,38 @@ async fn canonical_journey(_native: bool) {
                     if interrupt_tail {
                         assert!(result.is_err());
                         assert_eq!(out, [0xaa; 4096]);
-                        println!(
-                            "canonical block {block}: a closed second demand published no bytes"
-                        );
                     } else {
                         result.unwrap();
-                        assert_eq!(out, bytes);
+                        assert_eq!(out, expected);
                     }
                     worker.join().unwrap();
                 });
                 sink.drain().unwrap();
-            }
-            drop(listen);
-            let mut out = [0; 4096];
+            };
+            transfer(&mut sink, block, &refs, true, bytes);
+            transfer(&mut sink, block, &refs, false, bytes);
+
+            // Both native endpoints share this process's limit. The cold hole
+            // still needs authenticated zero fragments; the warm block needs none.
+            let mut held: Vec<_> = (0..8)
+                .map(|_| tidefs_rdma_stage::Lane::local_pair().unwrap())
+                .collect();
+            assert!(matches!(tidefs_rdma_stage::Lane::local_pair(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+            let mut out = [0xaa; 4096];
+            assert!(sink.prepare_block(&bg, last).unwrap().is_none());
             sink.prepare_block(&bg, block)
                 .unwrap()
-                .expect("control lookup reached a voter")
+                .expect("retained frame must survive slot pressure")
                 .publish(&mut out)
                 .unwrap();
-            assert_eq!(out, bytes, "warm read needs no source connection");
-            sink.drain().unwrap();
+            assert_eq!(out, bytes);
+            assert_eq!(listen.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            // Release one pair: the sink and source each need one slot.
+            drop(held.pop().unwrap());
+            transfer(&mut sink, last, &hole, false, [0; 4096]);
+            drop(held);
+            println!("canonical RXE: exhausted slots refused cold without dialing, warm bytes intact, same sink restored with exact zero fragments");
             println!("canonical block {block}: cold and warm exact 4096 bytes");
         });
     }

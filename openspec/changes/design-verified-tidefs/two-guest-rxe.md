@@ -112,14 +112,18 @@ check, not a physical disk cache or storage power-cycle test.
 
 ### Read with no free sink endpoints
 
-Run `process_trio::two_guest::transfer::block_source` on A and
-`remote_reader::full_sink_slots` on B. After the consumer verifies block 5,
-B occupies all 16 local endpoint slots with idle queue pairs. A cold read of
-block 1 returns `EIO` and leaves all 4,096 destination bytes unchanged. The
-same descriptor still reads block 5 and a hole. B frees one slot, keeping the
-other 15 occupied; a new direct read of block 1 fetches its missing frame
-and verifies the block digest. This exercises the software slot limit, not
-physical RNIC memory exhaustion.
+Run `canonical::canonical_block_crosses_native_rdma` from the Linux
+`socket_quorum` test binary with the `native-peer-tests` feature, in a
+private software RXE environment. Set `TIDEFS_TEST_LOCAL_RC_GID` to the
+local port's configured GID. The test fills all 16 process-local endpoint
+slots with idle queue pairs. The canonical sink refuses a cold hole
+before opening any peer connection, and still returns exact warm bytes.
+After freeing one pair (one slot per endpoint), the same sink fetches and
+verifies both zero fragments from its peer. This checks software slot
+pressure, not Linux device completion or physical RNIC memory exhaustion.
+The installed [source-connect cut](../../../validation/clustered-ublk-cut/README.md)
+separately checks direct `EIO` with an unchanged buffer for a pre-post
+refusal and recovery on the same descriptor.
 
 ### Return the source while the sink is still reading
 
