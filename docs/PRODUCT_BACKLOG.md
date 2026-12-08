@@ -1879,6 +1879,11 @@ guest CPU steal. Keep `experiment/local-verified-read-spans` (`117d719b9`)
 unmerged. The trace establishes fewer calls for this layout, not lower
 latency or OpenZFS parity.
 
+**Taken — Pool cache delivery, shared host RAM on live carriers:** exercise
+one configured host slot with an ordinary FUSE owner and a managed RXE ublk
+reader on the same Linux kernel. Verify exact reads and admission in both
+arrival orders, without changing runtime budget or quorum policy.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
