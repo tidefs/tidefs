@@ -1037,11 +1037,6 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — post-checkpoint trim geometry (snajpagent):** measure aligned
-ranges outside the mounted single raw member's selected inventory, checkpoint
-metadata, and entire append window. No discard, allocation, or checkpoint
-selection changes. This excludes the mixed checkpoint geometry claim.
-
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
@@ -1073,6 +1068,23 @@ is not an acceptance pass. Separate foreground sync, checkpoint preparation
 and selector I/O before reconsidering a trim worker. Do not discard any
 range without a durable per-member free-space decision and a fence against
 reuse until completion.
+
+A diagnostic build (`tidefs/tidefs@8a7ef1e8e`) measured newly exposed 4 KiB
+aligned ranges after both raw selectors were written and verified. It
+excluded the selected checkpoint metadata, all retained record locations,
+and the entire successor append window. In three runs of the 96 MiB
+single-member fixture, the first checkpoint exposed no new ranges outside
+that window. Two runs selected a second checkpoint: one exposed 1,081,344
+bytes in ten ranges (largest 131,072 bytes), and the other exposed 1,064,960
+bytes in nine ranges (largest 258,048 bytes). All three completed 128 synced
+writes and reopened with exact live, guard, and snapshot bytes after owner
+loss. The probe did not issue discard or measure physical release.
+
+These ranges are candidates, not an authorization to discard. The next
+checkpoint can stage records or metadata there or select the range for
+appends. An off-owner discard needs a bounded reservation tied to the exact
+member and selected epoch that excludes the range from those paths until
+completion. Do not retain or replay unreserved requests after owner loss.
 
 On the exact default package at `tidefs/tidefs@8568c8f2` on Linux
 `7.0.0-44-generic`, a separate shutdown check did not reproduce the
