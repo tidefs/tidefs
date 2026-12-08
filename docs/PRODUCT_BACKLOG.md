@@ -495,6 +495,18 @@ kernel import; test the next write through that recovered owner. This is a
 whole-guest cut on local mirrored devices, not canonical host-owner handoff,
 clustered writer issuance, or the singleton receipt path.
 
+On `286a4461`, a guest cut during a mounted file sync exposed a failed
+retry. The cut came after a new Pool root payload reached a mirror member,
+before the caller received a sync reply. On fresh import, a consumer read
+the entire last acknowledged file and volume, including holes and guards.
+It wrote a different page to each. The volume synced; the file then returned
+`EIO`. The unmodified build repeated this on a copy of the interrupted disks.
+Tracing the same copy showed that the file tried to stage different bytes
+under a key that already had a placement receipt. Do not relax that check.
+A separate cut during volume sync recovered and admitted both next syncs.
+The failed file retry remains open; neither run indicates acknowledged data
+loss. The receipt-selection model is in `11331bcc`, not a proof of retry.
+
 On `f936c100`, an ordinary Pool on two 128 MiB virtio members recovered
 both a sparse file and a named volume after an abrupt guest stop. Both file
 and volume sync orders passed. The host killed QEMU after the directory
