@@ -979,10 +979,44 @@ impl PoolRuntime {
     }
 
     fn publish_prepared_dataset_root(&mut self, reference: DatasetRootRef) -> Result<()> {
+        let next = self.next_dataset_root(reference)?;
+        self.publish_root(next)
+    }
+
+    fn next_dataset_root(&self, reference: DatasetRootRef) -> Result<CanonicalPoolRoot> {
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         next.dataset_roots.insert(reference.dataset_id, reference);
-        self.publish_root(next)
+        Ok(next)
+    }
+
+    fn publish_volume_writeback(
+        &mut self,
+        reference: DatasetRootRef,
+        dependencies: &[(ObjectKey, &[u8])],
+    ) -> Result<()> {
+        let mut next = self.next_dataset_root(reference)?;
+        self.validate_root_publication(&next)?;
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = encode_pool_root(&next).len();
+        let mut started = false;
+        match self.pool.try_put_canonical_root_with_shared_dependencies(
+            dependencies, len, &mut started, |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            },
+        ) {
+            Ok(true) => self.finish_root_publication(next, len),
+            Ok(false) => {
+                self.stage_immutable_dependencies(dependencies)?;
+                self.publish_root(next)
+            }
+            Err(error) if started => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Publish caller-staged catalog and property changes only after the
@@ -2236,7 +2270,7 @@ impl PoolRuntime {
         self.finish_root_publication(next, len)
     }
 
-    fn publish_root(&mut self, mut next: CanonicalPoolRoot) -> Result<()> {
+    fn validate_root_publication(&self, next: &CanonicalPoolRoot) -> Result<()> {
         self.ensure_publishable()?;
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
         if let Some(old) = self.root.replicated_volume {
@@ -2254,8 +2288,13 @@ impl PoolRuntime {
             }
         }
         if next.replicated_volume != self.root.replicated_volume {
-            replicated_volume::verify_head(&self.pool, &next)?;
+            replicated_volume::verify_head(&self.pool, next)?;
         }
+        Ok(())
+    }
+
+    fn publish_root(&mut self, mut next: CanonicalPoolRoot) -> Result<()> {
+        self.validate_root_publication(&next)?;
         // The root's usual strict placement barrier syncs its dependencies
         // and the root records. Capture the record frontiers before
         // appending the root so its own record is not a dependency.
@@ -2961,15 +3000,14 @@ impl PoolVolume {
         );
         if batch {
             // Prepare the semantic root with the immutable graph it names.
-            // Neither makes the successor reachable. The shared stage keeps
-            // the Pool-wide barrier, and none of these writes may use commit reserve.
+            // Neither makes the successor reachable. The Pool owns whether
+            // these can share the checkpoint's barrier under ordinary Data credit.
             let mut dependencies: Vec<_> = objects
                 .iter()
                 .map(|(key, bytes)| (*key, bytes.as_slice()))
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
-            runtime.stage_immutable_dependencies(&dependencies)?;
-            runtime.publish_prepared_dataset_root(reference)?;
+            runtime.publish_volume_writeback(reference, &dependencies)?;
         } else {
             append_volume_dependencies(&mut runtime.pool, &objects)?;
             if let Some(write) = replicated {
