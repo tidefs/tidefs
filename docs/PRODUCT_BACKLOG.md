@@ -2475,6 +2475,13 @@ of the flush change against a contemporaneous TideFS baseline. CLI
 SHA-256 `d649b65d44f50bffed3f9ff6e2c3c98aefdff94583c144a3913f6acc364459f9`;
 evidence archive `b0eed045a117008a34f9ebaf84e2fa1995baaf21b9d9c25f9602f1bdc7d1c826`.
 
+**Taken — session nine:** run the combined clustered ublk fault matrix on
+one pinned CLI and runner. Include the 1,024-block restart, live leader
+and minority cuts, RXE peer partition, failed drain, queued writer and
+lost replies. Prefer the installed default package and distinguish any
+Cargo-only results. This does not claim Pool/journal tuning or read-path
+implementation.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
