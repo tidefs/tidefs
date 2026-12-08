@@ -180,10 +180,13 @@ def stage(opts, pool, dataset, genesis, tmp):
                 'state_dir': '/state/private', 'socket': '/state/private/block.sock',
             }
             (role / 'writer.json').write_text(json.dumps(config))
+        host_ram = opts.reader_host_ram if slot == 6 or (opts.ram_contention and slot in (7, 8)) else 'none'
+        if slot == 7 and opts.ram_contention_local_bypass:
+            host_ram = 'full'
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
-                                      f'host_ram={opts.reader_host_ram if slot == 6 or (opts.ram_contention and slot in (7, 8)) else "none"}\n'
+                                      f'host_ram={host_ram}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'ram_contention={int(opts.ram_contention)}\n'
                                       f'source_remote={remote if opts.rxe_root else 0}\n'
@@ -574,6 +577,7 @@ def check_successor(lab, slot, mode, blocks):
 
 def ram_contention(lab):
     capped = lab.opts.peer_cache_slots == 1
+    second_hits = not (capped or lab.opts.ram_contention_local_bypass)
     def command(slot, text):
         serial = lab.vm[slot].stdin
         serial.write(text.encode() + b'\n')
@@ -608,15 +612,15 @@ def ram_contention(lab):
     start(3, 7, 'bypassed')
     probe(3, 7, 'READ-COLD', False)
     probe(2, 6, 'READ-WARM', True)
-    probe(3, 7, 'READ-WARM', not capped)
+    probe(3, 7, 'READ-WARM', second_hits)
     heard = lambda s: lab.has(s, 'confirmed a fresh majority')
     require({s for s in (1, 2, 3) if heard(s)} == {1}, 'leader is not the independent voter')
     lab.take_down(1, cut=True)
     lab.wait('new leader while both readers remain live', lambda: heard(2) or heard(3), 90)
     probe(2, 6, 'READ-ELECTED', True)
-    probe(3, 7, 'READ-ELECTED', not capped)
+    probe(3, 7, 'READ-ELECTED', second_hits)
     finish(6)
-    probe(3, 7, 'READ-AFTER-RETURN', not capped)
+    probe(3, 7, 'READ-AFTER-RETURN', second_hits)
     # Reopen the old voter as a third, provisioned source without disturbing
     # the live bypassed reader on its independent route.
     lab.spawn(1, 'source')
@@ -1135,6 +1139,8 @@ def main():
                         help='test one peer RAM allowance with two live readers and voter failover')
     parser.add_argument('--ram-contention-uncapped', action='store_true',
                         help='run the same schedule with no ordered allowance in any domain')
+    parser.add_argument('--ram-contention-local-bypass', action='store_true',
+                        help='with uncapped contention, bypass reader two using its host policy instead')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
@@ -1143,6 +1149,8 @@ def main():
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut)),
             '--source-connect-cut requires RXE and --blocks 2 without another fault or handoff')
     require(not (opts.ram_contention and opts.ram_contention_uncapped), 'choose one RAM contention mode')
+    require(not opts.ram_contention_local_bypass or opts.ram_contention_uncapped,
+            '--ram-contention-local-bypass requires --ram-contention-uncapped')
     opts.ram_contention |= opts.ram_contention_uncapped
     if opts.ram_contention:
         require(opts.rxe_root and 2 <= opts.blocks <= 16 and not any((

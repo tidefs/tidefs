@@ -222,6 +222,11 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     fi
     pid=$!
     i=0
+    while [ ! -f /holder.log ]; do
+        if ! kill -0 "$pid" || [ "$i" = 500 ]; then fail 'holder log not ready'; fi
+        i=$((i+1))
+        sleep .1
+    done
     until grep -q 'managed block endpoint serving' /holder.log; do
         if ! kill -0 "$pid" || [ "$i" = 500 ]; then cat /holder.log; fail 'holder not ready'; fi
         i=$((i+1))
@@ -233,7 +238,9 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     fi
     if [ "$mode" = read-ram-contention ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
-        grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'no host RAM reservation'
+        local_admission=reserved
+        [ "$host_ram" != full ] || local_admission=bypassed
+        grep -Fxq "cluster block attach-reader: cache host admission $local_admission" /holder.log || fail 'wrong host RAM admission'
         if [ "$peer_cache_slots" = unset ]; then
             outcome=uncapped
             ! grep -Fq 'cache cluster admission' /holder.log || fail 'unexpected cluster RAM admission'
