@@ -1717,6 +1717,32 @@ throughput and p95 parity at the existing durable-write contract. The cold
 checkpoint repair below does not change write acknowledgment or supply
 sustained block reuse.
 
+The separate canonical-member ublk path now reuses a checked auxiliary pack
+descriptor within a single range read. The selected frame reference, pack pin,
+slot bounds and frame verifier still govern every row. The next request opens
+and verifies the pack again; this does not change pack publication, remote
+fallback admission or the durable member. The checked model is
+`PackLayout.checked_pack_read_exact`.
+
+On Linux 7.0.0-44, the same direct 12 KiB read opened four descriptors on
+the control and two on the candidate. A damaged second frame fell back to
+the member, then six overwrite and refresh cycles on the same device retired
+12 old packs. Removal of current auxiliary copies still fell back, and the
+final write reopened exactly from the member. Three alternating optimized
+Cargo pairs from `99b80a38e` used copies of the same ext4-backed member,
+one warm local pack and direct fio reads (`psync`, depth one, 7 seconds):
+
+| Request | Control IOPS by pair | Candidate IOPS by pair | Control p95 (ms) | Candidate p95 (ms) |
+| --- | --- | --- | --- | --- |
+| 128 KiB | 67.1 / 42.8 / 53.2 | 117.3 / 92.8 / 73.6 | 51.1 / 88.6 / 100.1 | 34.3 / 41.2 / 64.8 |
+| 4 KiB | 146.7 / 161.2 / 340.5 | 156.5 / 179.0 / 171.0 | 18.5 / 20.1 / 8.0 | 21.9 / 10.2 / 20.3 |
+
+All six runs read the same seeded bytes before timing and logged no pack
+fallbacks during the timing. Wide reads improved in each pair (median
+53.2 to 92.8 IOPS and 88.6 to 41.2 ms p95). The 4 KiB result was mixed,
+and guest CPU steal ranged from 31% to 38%. This does not qualify small
+reads, OpenZFS parity, or a cache tier.
+
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
 7.0.0-44, three alternating pairs of direct 4 KiB overwrite plus `fdatasync`
