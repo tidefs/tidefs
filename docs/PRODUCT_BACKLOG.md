@@ -2429,6 +2429,23 @@ declares the delegated Linux queue write-through. The Linux ublk test saw
 no redundant kernel flush and still verified exact handoff and refusal to
 release while a consumer could expose old data.
 
+The one-file ext4 prototype `47c097548cbc` passed focused storage and
+quorum tests, then four installed Linux rows: all 1,024 blocks recovered
+over RXE after the three voter kernels were killed; the leader killed
+before its write reply left two total submissions and one receipt lookup;
+lost return replies and lost issuance still gave the exact data to the
+successor. Console archive SHA-256
+`c14bbf3ae503113580eb0a031c36276654abc6630f2439160b904ec7e39f5edc`.
+All six matched trials verified exact bytes. Median TideFS throughput and
+trial p95 were 0.086351 MiB/s and 57.669 ms versus 2.214538 MiB/s and
+2.432 ms for OpenZFS. Comparison SHA-256
+`1973bdbaab4a36ce001644fe075dec3b196e4bd5b4211f7391b8efd2d2b91a46`.
+Do not ship this format as tested: one sync makes both writes durable
+only after it returns. A cut before then can leave a torn boundary or a
+valid boundary over absent records. The prototype correctly fences in
+both cases, but cannot always reopen the voter after an ordinary kernel
+interruption. The installed cuts did not exercise that storage ordering.
+
 **Taken — session nine, clustered canonical apply:** measure and reduce
 per-object persistence on the installed 4 KiB voter apply path by preparing
 the changed immutable volume graph, its root and the exact Raft apply receipt
