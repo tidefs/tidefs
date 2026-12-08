@@ -222,6 +222,7 @@ class Lab:
         self.cut_rxe = False
         self.cut_reader_control = False
         self.read_probe_leader = None
+        self.read_probe_origin = (6, b'tidefs-read/1')
         self.read_probe_flows = {}
         self.read_probe_calls = set()
         self.dropped_probe_replies = Counter()
@@ -246,6 +247,7 @@ class Lab:
 
     def spawn(self, slot, mode, source=0):
         require(slot not in self.vm, 'a disk already has a running VM')
+        successor_probe = mode == 'after-issue-cut' and self.opts.successor_read_probe_cut
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with guest:
             self.wire[slot] = self.stack.enter_context(switch)
@@ -255,7 +257,8 @@ class Lab:
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
-                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} tfs_source={source}',
+                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
+                    f'tfs_source={source} tfs_successor_probe={int(successor_probe)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
             for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
@@ -265,6 +268,7 @@ class Lab:
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority')
+            serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -355,7 +359,8 @@ class Lab:
     def cut_read_probe(self, slot, dest, segment):
         src, dst, _, payload = segment
         leader = self.read_probe_leader
-        if slot == 6 and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-read/1'):
+        holder, alpn = self.read_probe_origin
+        if slot == holder and dest <= 3 and dst == 19202 and offers_alpn(payload, alpn):
             self.read_probe_calls.add((dest, src))
         if not (dest == leader and slot <= 3 and src == 19201 and payload and
                 any(peer == leader for peer, _ in self.read_probe_calls)):
@@ -762,6 +767,28 @@ def run(opts, tmp):
                     lab.has(7, 'previously issued unused grant'), 'loss did not follow committed issuance')
             print('Dropped writer service reply packets:', dict(lab.dropped_issues), flush=True)
             lab.spawn(8, 'after-issue-cut')
+            if opts.successor_read_probe_cut:
+                lab.wait('successor with live ublk device before first read',
+                         lambda: lab.has(8, 'CUT-SUCCESSOR-READ-ARM'), 60, holders=(8,))
+                elected = leader()
+                lab.read_probe_origin = (8, b'tidefs-writer-read/1')
+                lab.read_probe_leader = elected
+                before = lab.roce.copy()
+                with lab.vm[8].stdin as commands:
+                    commands.write(b'READ-AFTER-PROBE-CUT\n')
+                    commands.flush()
+                    try:
+                        lab.wait('exact successor writer read after one failed voter check',
+                                 lambda: lab.has(8, 'CUT-SUCCESSOR-READ-RECOVERED'), 30, holders=(8,))
+                    finally:
+                        print('Dropped successor peer response packets:', dict(lab.dropped_probe_replies),
+                              'holder read flows:', sorted(lab.read_probe_calls), flush=True)
+                    require(set(lab.dropped_probe_replies) == set(votes) - {elected} and
+                            len(lab.read_probe_calls) == 1 and next(iter(lab.read_probe_calls))[0] == elected and
+                            lab.roce == before and not lab.successor_write_calls,
+                            'successor did not read through the elected voter before its first write')
+                    lab.read_probe_leader = None
+                    commands.write(b'VERIFY-SUCCESSOR\n')
             lab.wait('distinct successor write and return', lambda: 8 not in lab.vm, 120, holders=(8,))
             check_successor(lab, 8, 'after-issue-cut', opts.blocks)
         elif opts.handoff:
@@ -838,6 +865,8 @@ def main():
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
+    parser.add_argument('--successor-read-probe-cut', action='store_true',
+                        help='withhold one voter confirmation round on the distinct successor writer’s first ublk read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
@@ -865,6 +894,8 @@ def main():
     require(not opts.read_probe_cut or (opts.warm_minority_read and not opts.reader_control_cut and
                                       opts.reader_cache_frames is None),
             '--read-probe-cut requires --warm-minority-read with the default cache and no other reader fault')
+    require(not opts.successor_read_probe_cut or (opts.issue_cut and not opts.read_probe_cut),
+            '--successor-read-probe-cut requires --issue-cut and no reader probe cut')
     require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,

@@ -9,7 +9,14 @@ mount -t proc proc /proc || fail proc
 mount -t sysfs sysfs /sys || fail sysfs
 mode=
 source=0
-for word in $(cat /proc/cmdline); do case "$word" in tfs_mode=*) mode=${word#*=};; tfs_source=*) source=${word#*=};; esac; done
+successor_probe=0
+for word in $(cat /proc/cmdline); do
+    case "$word" in
+        tfs_mode=*) mode=${word#*=};;
+        tfs_source=*) source=${word#*=};;
+        tfs_successor_probe=*) successor_probe=${word#*=};;
+    esac
+done
 . /role.env
 links=0
 for p in /sys/class/net/*; do
@@ -297,6 +304,13 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
         poweroff -f
     fi
     if [ "$mode" = handoff ] || [ "$mode" = after-issue-cut ]; then
+        if [ "$successor_probe" = 1 ]; then
+            echo 'CUT-SUCCESSOR-READ-ARM'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = READ-AFTER-PROBE-CUT ] || fail 'missing successor read command'
+            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact successor read after voter probe cut'; }
+            echo 'CUT-SUCCESSOR-READ-RECOVERED'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = VERIFY-SUCCESSOR ] || fail 'missing successor verification command'
+        fi
         consumer read "$socket" "$count" || { cat /holder.log; fail 'successor did not recover exact existing data'; }
         count=$((count+1))
         consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }

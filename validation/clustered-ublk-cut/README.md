@@ -218,6 +218,15 @@ write and full range check as in orderly handoff. No production binary hooks
 or voter failures are used to cut the reply. This does not test loss of an
 acknowledged write.
 
+Add `--successor-read-probe-cut` to withhold the first voter confirmation
+round on the distinct successor writer's first read, after the unused
+writer grant has returned. That single ublk read must return the exact old
+block through the elected voter, without switching holder routes or using
+RDMA. The successor then checks the whole old range, writes and flushes one
+new block, checks the expanded range, and returns its grant. This injects
+a missed confirmation; it does not explain an unexpected EIO on a healthy
+link.
+
 Use `--return-cut --blocks 8 --member-mib 192` to lose the first return
 reply from each voter after the original writer drains. The switch leaves
 the recall and later receipt connections untouched. The holder must retire
