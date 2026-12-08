@@ -2011,6 +2011,12 @@ wire a fenced, cancellable shared lock path and verify it through two mounted
 clients, or make the unsupported scope explicit at mount admission. See the
 [clustered POSIX audit](design/locking-audit.md#clustered-posix-pool-custody-synchronous-rpc-and-local-advisory-locks).
 
+Before enabling shared-media clustered POSIX takeover, verify expiry during
+an already admitted raw root append or receipt publication. A local mutation
+deadline does not cancel member I/O. Show a downstream fence or confirmed
+quiescence and custody transfer that prevents the old owner from publishing
+after replacement. See the [checkpoint audit](design/locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2710 | `tidefsctl cluster voter` starts and reopens the fixed-roster control quorum. Three Linux CLI processes confirmed a majority, were killed, and reopened the same journals. One reopened voter did not confirm a majority; it returned with its peers. Canonical Pool replication and holder enrollment/attach are not wired. |
