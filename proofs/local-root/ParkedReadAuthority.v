@@ -153,6 +153,15 @@ Theorem volume_append_keeps_view_and_fallback_withdraws view :
   volume_read_view true true view = None.
 Proof. repeat split. Qed.
 
+(* Withdraw before rollback I/O. Previously acquired pins remain in force. *)
+Definition volume_rollback (view : option child_read_stamp) (held : bool) :=
+  (volume_read_view true true view, held).
+
+Theorem volume_rollback_refuses_new_admission view current held :
+  admit_child_read (fst (volume_rollback view held)) current false = false /\
+  snd (volume_rollback view held) = held.
+Proof. split; reflexivity. Qed.
+
 Definition withdraw_dataset (views : nat -> option child_read_stamp) (writer : nat) :=
   fun reader => scoped_read_after_change reader writer true (views reader).
 

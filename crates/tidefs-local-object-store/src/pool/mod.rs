@@ -1963,7 +1963,7 @@ struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
-    before_full_barrier: &'a mut dyn FnMut(),
+    before_unscoped: &'a mut dyn FnMut(),
 }
 
 struct PreparedDependencyBatch {
@@ -6616,6 +6616,7 @@ impl Pool {
             indices,
             receipt,
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
+            &mut || {},
         )
     }
 
@@ -6652,6 +6653,7 @@ impl Pool {
         indices: &[usize],
         receipt: &PlacementReceipt,
         durability: ReceiptPublicationDurability,
+        before_rollback: &mut dyn FnMut(),
     ) -> Result<()> {
         self.validate_placement_receipt_publication(receipt, durability)?;
         let receipt_key = placement_receipt_object_key(receipt.object_key);
@@ -6695,6 +6697,7 @@ impl Pool {
                 Err(error) => {
                     // A device write may report an error after the record
                     // reached media. Restore the failing slot too.
+                    before_rollback();
                     if !self.restore_and_sync_device_objects(&previous[..=position]) {
                         return Err(StoreError::InvalidOptions {
                             reason: "placement receipt publication failed and rollback was incomplete",
@@ -6987,6 +6990,7 @@ impl Pool {
                 None,
                 old_receipt.filter(|old| key == Self::canonical_root_key()
                     || self.can_read_ordinary_raw_predecessor(old, 0)),
+                &mut || {},
             ),
             PoolRedundancyPolicy::Erasure { .. } => self.put_erasure_with_receipt(
                 key,
@@ -7055,6 +7059,7 @@ impl Pool {
         payload_checksum: IntegrityDigest64,
         authority_indices: &[usize],
         mut receipt: PlacementReceipt,
+        before_rollback: &mut dyn FnMut(),
     ) -> Result<(StoredObject, PlacementReceipt)> {
         if receipt.object_key != key
             || receipt.epoch != self.placement_epoch
@@ -7080,6 +7085,7 @@ impl Pool {
                 ReceiptPublicationDurability::PreflightedAbsentBatch,
                 Some(payload_checksum),
                 None,
+                before_rollback,
             ),
             PoolRedundancyPolicy::Erasure { .. } => self.put_erasure_with_receipt(
                 key,
@@ -7110,6 +7116,7 @@ impl Pool {
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
             None,
             None,
+            &mut || {},
         )
     }
 
@@ -7290,6 +7297,7 @@ impl Pool {
         durability: ReceiptPublicationDurability,
         precomputed_checksum: Option<IntegrityDigest64>,
         checkpoint: Option<&PlacementReceipt>,
+        before_rollback: &mut dyn FnMut(),
     ) -> Result<StoredObject> {
         let target_indices: Vec<(usize, usize)> = receipt
             .targets
@@ -7367,6 +7375,7 @@ impl Pool {
                     last_object = Some(object);
                 }
                 Err(err) => {
+                    before_rollback();
                     if !self.restore_and_sync_device_objects(&previous_payloads) {
                         return Err(StoreError::InvalidOptions {
                             reason: "replicated payload write failed and rollback was incomplete",
@@ -7380,11 +7389,12 @@ impl Pool {
         }
 
         if let Err(error) =
-            self.write_placement_receipt_with_durability(indices, receipt, durability)
+            self.write_placement_receipt_with_durability(indices, receipt, durability, before_rollback)
         {
             if self.canonical_root_selection_uncertain {
                 return Err(error);
             }
+            before_rollback();
             if !self.restore_and_sync_device_objects(&previous_payloads) {
                 return Err(StoreError::InvalidOptions {
                     reason:
@@ -7544,7 +7554,7 @@ impl Pool {
         }
 
         if let Err(error) =
-            self.write_placement_receipt_with_durability(indices, receipt, durability)
+            self.write_placement_receipt_with_durability(indices, receipt, durability, &mut || {})
         {
             if self.canonical_root_selection_uncertain {
                 return Err(error);
@@ -8765,7 +8775,6 @@ impl Pool {
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
-        let mut before_full_barrier = None;
         if !absent.is_empty() || publishing_root || shared.is_some() {
             let count = absent
                 .len()
@@ -8821,6 +8830,11 @@ impl Pool {
                 self.devices[idx].begin_prepublication_append_batch();
             }
 
+            let mut before_rollback = || {
+                if let Some(shared) = &mut shared {
+                    (shared.before_unscoped)();
+                }
+            };
             let mut stage_error = None;
             for (key, payload, payload_checksum, placement) in planned {
                 let result = (|| {
@@ -8833,6 +8847,7 @@ impl Pool {
                         payload_checksum,
                         &authority_indices,
                         placement,
+                        &mut before_rollback,
                     )
                 })();
                 match result {
@@ -8883,8 +8898,7 @@ impl Pool {
                 }
                 self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
                 self.devices[0].store_mut().verify_raw_checkpoint_prefix(first, end)?;
-                shared_root = Some((bytes, receipt, encoded, birth, object));
-                before_full_barrier = Some(&mut *shared.before_full_barrier);
+                shared_root = Some((bytes, receipt, encoded, birth, object, &mut *shared.before_unscoped));
             } else {
                 let mut tail_error = None;
                 for &idx in &authority_indices {
@@ -8974,11 +8988,11 @@ impl Pool {
             }
         }
         let placements = readback_result?;
-        let direct_member_frontier = if let Some((bytes, receipt, encoded, birth, object)) = shared_root {
+        let direct_member_frontier = if let Some((bytes, receipt, encoded, birth, object, before_unscoped)) = shared_root {
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth).map(|()| object);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), &result);
             result?;
-            self.finish_shared_checkpoint_barrier(birth, before_full_barrier.expect("shared batch barrier"))?;
+            self.finish_shared_checkpoint_barrier(birth, before_unscoped)?;
             None
         } else if !newly_staged.is_empty() && authority_indices == [0] {
             self.direct_raw_dependency_frontier()
@@ -9001,14 +9015,14 @@ impl Pool {
         device.store().raw_member_next_record()
     }
 
-    fn finish_shared_checkpoint_barrier(&mut self, birth: u64, before_full_barrier: &mut dyn FnMut()) -> Result<()> {
+    fn finish_shared_checkpoint_barrier(&mut self, birth: u64, before_unscoped: &mut dyn FnMut()) -> Result<()> {
         if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
             && self.devices[0].store().selector_covers_final_barrier(birth)
         {
             self.ensure_writable("complete shared checkpoint barrier")?;
             return self.validate_receipt_generation_high_water();
         }
-        before_full_barrier();
+        before_unscoped();
         self.sync_all()
     }
 
@@ -9304,12 +9318,13 @@ impl Pool {
     /// Data allowance; only the separately planned checkpoint can use its
     /// own reservation. A successful shared publication includes the final
     /// Pool barrier. An attempted failure fences both raw and Pool writes.
+    /// Notify the caller before any broad barrier or error rollback.
     pub fn try_put_canonical_root_with_shared_dependencies(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         len: usize,
         write_started: &mut bool,
-        before_full_barrier: &mut dyn FnMut(),
+        before_unscoped: &mut dyn FnMut(),
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         // Bound both the positioned append and its post-barrier readback,
@@ -9363,7 +9378,7 @@ impl Pool {
         if placement.targets.len() != 1 || self.resolve_receipt_target(&placement.targets[0]) != Some(0) {
             return Ok(false);
         }
-        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_full_barrier };
+        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_unscoped };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
         );
@@ -28414,6 +28429,36 @@ mod tests {
         assert!(started);
         assert!(pool.sync_all().is_err());
         assert!(pool.put_with_receipt(IoClass::Data, root, b"fenced").is_err());
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((b"old".to_vec(), prior)));
+    }
+
+    #[test]
+    fn single_raw_checkpoint_shared_prefix_withdraws_on_payload_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"old").unwrap();
+        pool.sync_all().unwrap();
+        let mut started = false;
+        let mut withdrew = false;
+        pool.raw_primary_store_mut().enable_fault_injection(crate::FaultInjectionConfig {
+            write_failure_probability: 1.0,
+            ..crate::FaultInjectionConfig::off()
+        });
+        let result = pool.try_put_canonical_root_with_shared_dependencies(
+            &[(ObjectKey::from_name(b"failed leaf"), b"new payload")],
+            3,
+            &mut started,
+            &mut || withdrew = true,
+            |_| panic!("a failed leaf must not reach root encoding"),
+        );
+        assert!(result.is_err() && started && withdrew);
+        assert!(pool.sync_all().is_err());
         drop(pool);
         let pool = Pool::open(config, properties, &options).unwrap();
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((b"old".to_vec(), prior)));
