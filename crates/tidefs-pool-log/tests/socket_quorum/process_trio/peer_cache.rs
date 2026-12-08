@@ -42,17 +42,17 @@ pub(super) async fn acquire(client: &Client, h: &Holder, seq: Nz) -> (u64, Grant
 #[ignore = "private native source process"]
 async fn source() {
     assert_eq!(std::env::var("TIDEFS_TEST_RC_SOURCE").as_deref(), Ok("1"));
-    let (roots, me, peers) = reader_credentials();
+    let (domain, roots, me, peers) = reader_credentials();
     let identity = Identity::new(roots.clone(), vec![me.cert.clone()], me.key.clone_key()).unwrap();
     let h = Holder::start(
         Path::new("."),
-        reader_scope(),
+        reader_scope_for(&domain),
         roots.clone(),
         vec![me.cert.clone()],
         me.key.clone_key(),
     )
     .unwrap();
-    let c = Client::new(domain(), peers, roots, vec![me.cert], me.key).unwrap();
+    let c = Client::new(domain, peers, roots, vec![me.cert], me.key).unwrap();
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
     let cache = VolumeCache::default();
     c.prepare_read(id, &cache, &h, o.serial, 0, 4096)
@@ -140,7 +140,7 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
         "TIDEFS_TEST_RC_SOURCE",
         &ca,
         &c[7],
-        &trio.service,
+        &trio,
     );
     let ch = child.0.as_mut().unwrap();
     let addr: SocketAddr = report_from(&d.join("listen"), ch).await.parse().unwrap();

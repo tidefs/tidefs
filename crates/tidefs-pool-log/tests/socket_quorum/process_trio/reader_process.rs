@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Separate reader bootstrap: only its own secret, trust root and public voter routes.
+//! Separate reader bootstrap: only its own secret, trust root, volume identity and voter routes.
 use super::*;
 pub(super) fn report(name: &str, text: String) {
     fs::write("report.tmp", text).unwrap();
@@ -22,8 +22,9 @@ pub(super) async fn report_from(path: &Path, ch: &mut Child) -> String {
     .expect("holder report timed out")
 }
 
-pub(super) fn reader_credentials() -> (RootCertStore, Cred, [Peer; 3]) {
+pub(super) fn reader_credentials() -> (Domain, RootCertStore, Cred, [Peer; 3]) {
     let mut input = std::io::stdin().lock();
+    let d = serde_json::from_slice(&get(&mut input)).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(get(&mut input).into()).unwrap();
     let cert: CertificateDer = get(&mut input).into();
@@ -35,19 +36,19 @@ pub(super) fn reader_credentials() -> (RootCertStore, Cred, [Peer; 3]) {
             get(&mut input).into(),
         )
     });
-    (roots, Cred { cert, key }, peers)
+    (d, roots, Cred { cert, key }, peers)
 }
 pub(super) fn configured_reader() -> (Holder, Client) {
-    let (roots, Cred { cert, key }, peers) = reader_credentials();
+    let (d, roots, Cred { cert, key }, peers) = reader_credentials();
     let h = Holder::start(
         Path::new("."),
-        reader_scope(),
+        reader_scope_for(&d),
         roots.clone(),
         vec![cert.clone()],
         key.clone_key(),
     )
     .unwrap();
-    let client = Client::new(domain(), peers, roots, vec![cert], key).unwrap();
+    let client = Client::new(d, peers, roots, vec![cert], key).unwrap();
     (h, client)
 }
 pub(super) fn spawn_reader(
@@ -56,7 +57,7 @@ pub(super) fn spawn_reader(
     gate: &str,
     ca: &CertificateDer,
     cred: &Cred,
-    roster: &[Peer; 3],
+    trio: &Trio,
 ) -> Worker {
     let mut process = Worker(Some(
         Command::new(std::env::current_exe().unwrap())
@@ -70,10 +71,11 @@ pub(super) fn spawn_reader(
     ));
     let ch = process.0.as_mut().unwrap();
     let pipe = ch.stdin.as_mut().unwrap();
+    put(pipe, &serde_json::to_vec(&trio.domain).unwrap());
     put(pipe, ca);
     put(pipe, &cred.cert);
     put(pipe, cred.key.secret_der());
-    for p in roster {
+    for p in &trio.service {
         put(pipe, p.addr.to_string().as_bytes());
         put(pipe, &p.leaf)
     }

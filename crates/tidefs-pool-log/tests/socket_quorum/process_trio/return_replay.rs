@@ -45,7 +45,8 @@ async fn holding() {
 #[ignore = "replacement delivery process; never acquires an old grant"]
 async fn delivering() {
     assert_eq!(std::env::var(SWITCH).as_deref(), Ok("1"));
-    let (roots, me, peers) = reader_credentials();
+    let (domain, roots, me, peers) = reader_credentials();
+    let reader = reader_scope_for(&domain);
     let grant = fs::read_to_string("ready")
         .unwrap()
         .split_whitespace()
@@ -55,11 +56,11 @@ async fn delivering() {
         .unwrap();
     let dir = Path::new(".");
     assert!(
-        matches!(Holder::start(dir,reader_scope(),roots.clone(),vec![me.cert.clone()],me.key.clone_key()),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists)
+        matches!(Holder::start(dir,reader,roots.clone(),vec![me.cert.clone()],me.key.clone_key()),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists)
     );
     let p = ReturnPermit::recover(
         dir,
-        reader_scope(),
+        reader,
         grant,
         roots.clone(),
         vec![me.cert.clone()],
@@ -86,7 +87,7 @@ async fn delivering() {
         report("sent", grant.to_string());
         std::future::pending::<()>().await;
     }
-    let c = Client::new(domain(), peers, roots, vec![me.cert], me.key).unwrap();
+    let c = Client::new(domain, peers, roots, vec![me.cert], me.key).unwrap();
     if mode == 2 {
         assert!(c.finish_return(id, &p).await.is_err());
         report("refused", grant.to_string());
@@ -106,26 +107,20 @@ async fn exercise(cut: Cut) {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (domain, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
     let d = dir.path().join("reader");
     fs::create_dir(&d).unwrap();
-    let spawn = |name: &str| {
-        spawn_reader(
-            &d,
-            &format!("{PREFIX}{name}"),
-            SWITCH,
-            &ca,
-            &c[7],
-            &trio.service,
-        )
+    let spawn = |name: &str, trio: &Trio| {
+        spawn_reader(&d, &format!("{PREFIX}{name}"), SWITCH, &ca, &c[7], trio)
     };
-    let mut old = spawn("holding");
+    let mut old = spawn("holding", &trio);
     let ch = old.0.as_mut().unwrap();
     let s = report_from(&d.join("ready"), ch).await;
     let (_, grant) = s.split_once(' ').unwrap();
     let w = Holder::start(
         dir.path(),
-        scope(),
+        scope_for(&domain),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
@@ -159,7 +154,7 @@ async fn exercise(cut: Cut) {
     if cut != Cut::Deliver {
         assert_ne!(active, id)
     }
-    let mut recovered = spawn("delivering");
+    let mut recovered = spawn("delivering", &trio);
     let ch = recovered.0.as_mut().unwrap();
     let (mode, stage) = match cut {
         Cut::Pinned => (0, "absent"),
@@ -197,14 +192,14 @@ async fn exercise(cut: Cut) {
     })
     .await
     .unwrap();
-    let mut op = domain()
+    let mut op = domain
         .prepare_write(
             &w,
             g.serial,
             Nz::MIN,
             g.view.root_digest,
             0,
-            b"after restart",
+            &holder_process::expected_block(),
         )
         .unwrap();
     let (writer_leader, ack) = retry(async |i| wc.write(i, op.request()).await).await;
@@ -213,7 +208,7 @@ async fn exercise(cut: Cut) {
     trio.workers[writer_leader as usize - 1].kill();
     let mut first = None;
     for _ in 0..2 {
-        let mut again = spawn("delivering");
+        let mut again = spawn("delivering", &trio);
         let ch = again.0.as_mut().unwrap();
         ch.stdin
             .as_mut()

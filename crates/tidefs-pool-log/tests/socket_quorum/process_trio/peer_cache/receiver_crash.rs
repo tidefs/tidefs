@@ -19,7 +19,7 @@ async fn sink() {
         std::env::var("TIDEFS_TEST_RC_CRASH_SINK").as_deref(),
         Ok("1")
     );
-    let (roots, me, peers) = reader_credentials();
+    let (domain, roots, me, peers) = reader_credentials();
     let addr: SocketAddr = String::from_utf8(get(&mut std::io::stdin()))
         .unwrap()
         .parse()
@@ -27,13 +27,13 @@ async fn sink() {
     let identity = Identity::new(roots.clone(), vec![me.cert.clone()], me.key.clone_key()).unwrap();
     let h = Holder::start(
         Path::new("."),
-        reader_scope(),
+        reader_scope_for(&domain),
         roots.clone(),
         vec![me.cert.clone()],
         me.key.clone_key(),
     )
     .unwrap();
-    let c = Client::new(domain(), peers, roots, vec![me.cert], me.key).unwrap();
+    let c = Client::new(domain, peers, roots, vec![me.cert], me.key).unwrap();
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
     let cache = VolumeCache::default();
     c.prepare_read(id, &cache, &h, o.serial, 0, 0)
@@ -128,7 +128,7 @@ async fn experiment(crash: bool) {
         "TIDEFS_TEST_RC_CRASH_SINK",
         &ca,
         &c[7],
-        &trio.service,
+        &trio,
     );
     let ch = child.0.as_mut().unwrap();
     put(

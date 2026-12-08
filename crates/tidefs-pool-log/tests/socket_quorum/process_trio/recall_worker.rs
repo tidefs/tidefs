@@ -34,9 +34,20 @@ async fn hold_until_recalled(h: &Holder, client: &Client) {
     .await
     .unwrap();
     let cache = tidefs_delegation_rpc::VolumeCache::default();
-    let staged = client
-        .prepare_read(id, &cache, h, offer.serial, 0, 4)
+    let refs = client
+        .canonical_block_witness(id, h, offer, 0)
         .await
+        .unwrap();
+    let staged = cache
+        .prepare_witnessed_block::<tidefs_delegation_rpc::CacheReadError>(
+            h,
+            offer,
+            refs,
+            |_, part| {
+                part.fill(0);
+                Ok(())
+            },
+        )
         .unwrap();
     let mut w = client.recall_worker(h, offer, id).unwrap();
     assert!(client.recall_worker(h, offer, id).is_err());
@@ -60,9 +71,9 @@ async fn hold_until_recalled(h: &Holder, client: &Client) {
         })
         .await
         .unwrap();
-        let mut dst = [0x55; 4];
+        let mut dst = [0x55; 4096];
         assert!(staged.publish(&mut dst).is_err());
-        assert_eq!(dst, [0x55; 4]);
+        assert_eq!(dst, [0x55; 4096]);
     };
     let (_, done) = timeout(Duration::from_secs(30), async {
         tokio::join!(application, w.run())
@@ -86,7 +97,8 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (domain, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
     let d = dir.path().join("reader");
     fs::create_dir(&d).unwrap();
     let mut process = spawn_reader(
@@ -95,7 +107,7 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
         "TIDEFS_TEST_AUTO_READER",
         &ca,
         &c[7],
-        &trio.service,
+        &trio,
     );
     let ch = process.0.as_mut().unwrap();
     let ready = report_from(&d.join("ready"), ch).await;
@@ -105,7 +117,7 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     let wc = trio.client(&roots, &c[6]);
     let w = Holder::start(
         dir.path(),
-        scope(),
+        scope_for(&domain),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
@@ -146,7 +158,7 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     // The automatic worker checkpointed the exact round before sending it.
     let saved = tidefs_delegation_rpc::ReturnPermit::recover(
         &d,
-        reader_scope(),
+        reader_scope_for(&domain),
         grant,
         roots.clone(),
         vec![c[7].cert.clone()],
@@ -160,17 +172,18 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
         panic!("autonomous reader return did not unblock writer")
     };
     assert!(o.view.applied_index.get() > r[2]);
-    let mut write = domain()
-        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, b"done")
+    let data = holder_process::expected_block();
+    let mut write = domain
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, &data)
         .unwrap();
     let ack = wc.write(new, write.request()).await.unwrap();
     let written = write.resolve(&ack).unwrap();
     assert_eq!(written.status, WriteStatus::Written);
-    let mut dst = [0; 4];
+    let mut dst = [0x55; 4096];
     wc.read_writer(new, &w, o.serial, written.root, 0, &mut dst)
         .await
         .unwrap();
-    assert_eq!(&dst, b"done");
+    assert_eq!(dst, data);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -180,7 +193,8 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let t = Trio::start_mode(dir.path(), 1, &ca, &c, true);
+    let (domain, _) = canonical::seed(dir.path(), [42; 16]);
+    let t = Trio::start_fixture(dir.path(), 1, &ca, &c, true, Some(&domain));
     let open = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -191,7 +205,7 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
         )
         .unwrap()
     };
-    let h = open(scope(), 6);
+    let h = open(scope_for(&domain), 6);
     let client = t.client(&roots, &c[6]);
     let (id, TryGrant::Granted(first)) =
         retry(async |id| client.try_acquire(id, &h, Access::Read, Nz::MIN).await).await
@@ -303,7 +317,7 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
     ));
     // Queue on the data listener instead of self-closing the new grant on
     // the one-worker recall listener. Only its watcher will drain and return it.
-    let w = open(second_scope(), 8);
+    let w = open(second_scope_for(&domain), 8);
     let writer = t.client(&roots, &c[8]);
     let queue = async || {
         retry(async |i| writer.queue_writer(i, &w, Nz::MIN).await)
@@ -336,11 +350,12 @@ async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (domain, _) = canonical::seed(dir.path(), [42; 16]);
+    let trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
     let reader_dir = tempfile::tempdir().unwrap();
     let h = Holder::start(
         reader_dir.path(),
-        reader_scope(),
+        reader_scope_for(&domain),
         roots.clone(),
         vec![c[7].cert.clone()],
         c[7].key.clone_key(),
@@ -348,7 +363,7 @@ async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
     .unwrap();
     let w = Holder::start(
         dir.path(),
-        scope(),
+        scope_for(&domain),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
@@ -419,7 +434,7 @@ async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
         .unwrap();
     let saved = ReturnPermit::recover(
         reader_dir.path(),
-        reader_scope(),
+        reader_scope_for(&domain),
         o.serial,
         roots,
         vec![c[7].cert.clone()],

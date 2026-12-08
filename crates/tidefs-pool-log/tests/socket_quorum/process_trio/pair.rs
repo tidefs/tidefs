@@ -23,7 +23,10 @@ async fn source() {
     };
     let q = Lookup {
         own: o,
-        other: second_scope(),
+        other: Scope {
+            holder: [45; 16],
+            ..o.scope
+        },
         side: Side::Source,
     };
     let (_, pair) = retry(async |id| c.read_pair(id, q).await).await;
@@ -48,10 +51,11 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (domain, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
     let sink = Holder::start(
         dir.path(),
-        second_scope(),
+        second_scope_for(&domain),
         roots.clone(),
         vec![c[8].cert.clone()],
         c[8].key.clone_key(),
@@ -65,7 +69,7 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     };
     let q = Lookup {
         own: o,
-        other: reader_scope(),
+        other: reader_scope_for(&domain),
         side: Side::Sink,
     };
     let d = dir.path().join("reader");
@@ -76,7 +80,7 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         "TIDEFS_TEST_PAIR_SOURCE",
         &ca,
         &c[7],
-        &trio.service,
+        &trio,
     );
     let ch = child.0.as_mut().unwrap();
     let report = report_from(&d.join("plan"), ch).await;
@@ -84,7 +88,7 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     assert_eq!(describe(&p), report);
     assert_eq!(p.sink(), &(o, c[8].cert.clone()));
     assert_eq!(p.source().1, c[7].cert);
-    assert_eq!(p.source().0.scope, reader_scope());
+    assert_eq!(p.source().0.scope, reader_scope_for(&domain));
     let foreign = trio.client(&roots, &c[6]);
     assert!(foreign.locate_read_pair_outcome(id, q).await.is_err());
     assert!(client.locate_read_pair_outcome(0, q).await.is_err());
@@ -123,18 +127,20 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     let (answer, pair) = client.locate_read_pair_outcome(new, q).await.unwrap();
     assert_eq!(answer, new);
     assert!(pair.is_none());
-    // The sink grant is still open. Keep one verified empty-volume map, but
-    // do not let an isolated voter certify that same map for a cold cache.
-    use tidefs_delegation_rpc::{CacheReadError, InlineLookup, VolumeCache};
-    let warm = VolumeCache::default();
-    assert_eq!(
-        client
-            .prepare_reader_map(id, &warm, &sink, o.serial)
-            .await
-            .unwrap(),
-        new
-    );
-    // Same request and same negative local table, but no surviving majority.
+    // The sink still has a grant; a majority can witness an exact hole
+    // without the departed source. Once isolated, it cannot certify either
+    // the same hole or the absence of a pair.
+    let refs = client
+        .canonical_block_witness(new, &sink, o, 0)
+        .await
+        .unwrap();
+    use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
+    for (part, bytes) in refs.into_iter().zip([0; 4096].chunks(MAX_PAYLOAD)) {
+        assert_eq!(
+            encode_into(part.key, bytes, &mut [0; FRAME_BYTES]),
+            Ok(part)
+        );
+    }
     let last_follower = 6 - id - new;
     trio.workers[last_follower as usize - 1].kill();
     assert!(
@@ -145,32 +151,8 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         client.locate_read_pair_outcome(new, q).await.is_err(),
         "transport failure became a negative decision"
     );
-    let cold = VolumeCache::default();
     assert!(client
-        .prepare_reader_map(new, &cold, &sink, o.serial)
+        .canonical_block_witness(new, &sink, o, 0)
         .await
         .is_err());
-    let InlineLookup::Miss(fill) = cold.inline(&sink, o.serial, 0, 1).unwrap() else {
-        panic!("unknown map treated as a hole")
-    };
-    assert!(matches!(
-        fill.missing_frames(),
-        Err(CacheReadError::WrongView)
-    ));
-    drop(fill);
-    // Reusing the already verified map needs the local read grant, but not
-    // a network round. Even a reaped slot is a valid hint on that path.
-    assert_eq!(
-        client
-            .prepare_reader_map(id, &warm, &sink, o.serial)
-            .await
-            .unwrap(),
-        id
-    );
-    let InlineLookup::Hit(hole) = warm.inline(&sink, o.serial, 0, 1).unwrap() else {
-        panic!("lost verified empty map")
-    };
-    let mut dst = [0x55];
-    hole.publish(&mut dst).unwrap();
-    assert_eq!(dst, [0]);
 }

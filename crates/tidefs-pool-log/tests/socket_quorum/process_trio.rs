@@ -53,15 +53,21 @@ fn scope_for(d: &Domain) -> Scope {
     }
 }
 fn reader_scope() -> Scope {
+    reader_scope_for(&domain())
+}
+fn reader_scope_for(d: &Domain) -> Scope {
     Scope {
         holder: [44; 16],
-        ..scope()
+        ..scope_for(d)
     }
 }
 fn second_scope() -> Scope {
+    second_scope_for(&domain())
+}
+fn second_scope_for(d: &Domain) -> Scope {
     Scope {
         holder: [45; 16],
-        ..scope()
+        ..scope_for(d)
     }
 }
 fn inc(epoch: u64) -> Nz {
@@ -364,20 +370,14 @@ fn fixture_services(
         },
         Enrollment {
             holder: EnrolledHolder {
-                scope: Scope {
-                    holder: [44; 16],
-                    ..writer
-                },
+                scope: reader_scope_for(d),
                 leaf: get(input).into(),
             },
             maximum: Access::Read,
         },
         Enrollment {
             holder: EnrolledHolder {
-                scope: Scope {
-                    holder: [45; 16],
-                    ..writer
-                },
+                scope: second_scope_for(d),
                 leaf: get(input).into(),
             },
             maximum: Access::Write,
