@@ -16,6 +16,42 @@ check_reader_return() {
         echo 'CUT-READER-CACHE-DRAINED'
     fi
 }
+mount_host_fuse() {
+    tidefsctl pool mount ramfuse /state/ramfuse --devices /state/fuse.member >/fuse.log 2>&1 &
+    fuse_pid=$!
+    attempts=0
+    until tidefsctl pool status ramfuse --json >/fuse-status.json 2>/dev/null &&
+        grep -q '"mounted_cache_host_admission"' /fuse-status.json; do
+        if ! kill -0 "$fuse_pid" || [ "$attempts" = 300 ]; then cat /fuse.log; fail 'FUSE owner not ready'; fi
+        attempts=$((attempts+1))
+        sleep .1
+    done
+}
+check_host_fuse() {
+    # Keep one real open file through the resident-byte observation.
+    exec 3</state/ramfuse/payload
+    consumer fuse-payload /fuse-pattern || fail 'wrong FUSE payload'
+    tidefsctl pool status ramfuse --json >/fuse-status.json || fail 'live FUSE status'
+    busybox tr -d '[:space:]' </fuse-status.json >/fuse-compact.json
+    grep -Fq "\"mounted_cache_host_admission\":\"$1\"" /fuse-compact.json || {
+        cat /fuse-status.json; fail 'wrong FUSE host RAM admission';
+    }
+    case "$1" in
+        reserved)
+            grep -Fq '"dataset_id":"00000000000000000000000000000000","retained_bytes":65536' /fuse-compact.json ||
+                { cat /fuse-status.json; fail 'no charged FUSE payload'; };;
+        bypassed)
+            grep -Fq '"mounted_read_cache":{"dataset_limit_bytes":0,"datasets":[],"limit_bytes":0,"retained_bytes":0}' /fuse-compact.json ||
+                { cat /fuse-status.json; fail 'bypassed FUSE retained payload'; };;
+    esac
+    exec 3<&-
+    echo "CUT-HOST-FUSE-EXACT $1"
+}
+export_host_fuse() {
+    tidefsctl pool export ramfuse >/fuse-export.log 2>&1 || { cat /fuse-export.log; fail 'export FUSE owner'; }
+    wait "$fuse_pid" || { cat /fuse.log; fail 'FUSE owner did not exit'; }
+    ! grep -Fq ' /state/ramfuse ' /proc/self/mountinfo || fail 'FUSE mount remains'
+}
 mount -t devtmpfs devtmpfs /dev || fail devtmpfs
 mount -t proc proc /proc || fail proc
 mount -t sysfs sysfs /sys || fail sysfs
@@ -152,6 +188,16 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     elif [ "$source" = 0 ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
     else
+        case "$host_ram" in
+            fuse-first|fuse-second)
+                export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=3737373737373737373737373737373737373737373737373737373737373737
+                mkdir /state/ramfuse
+                busybox truncate -s 256M /state/fuse.member || fail 'create scratch FUSE member'
+                tidefsctl pool create ramfuse --file-devices --no-mount --devices /state/fuse.member || fail 'create FUSE Pool'
+                mount_host_fuse
+                busybox dd if=/fuse-pattern of=/state/ramfuse/payload bs=4096 conv=fsync || fail 'write FUSE payload'
+                export_host_fuse;;
+        esac
         if [ "$host_ram" != none ]; then
             mkdir -p /run/tidefs/cache-ram
             printf '1\n' > /run/tidefs/cache-ram/limit
@@ -160,6 +206,10 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                 exec 4<>/run/tidefs/cache-ram/slot-0
                 consumer hold-cache-slot || fail 'could not occupy host cache slot'
             fi
+        fi
+        if [ "$host_ram" = fuse-first ]; then
+            mount_host_fuse
+            check_host_fuse reserved
         fi
         tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" 4<&- >/holder.log 2>&1 &
     fi
@@ -255,31 +305,62 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         if [ "$host_ram" != none ]; then
             outcome=reserved
-            [ "$host_ram" != full ] || outcome=bypassed
+            case "$host_ram" in full|fuse-first) outcome=bypassed;; esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
                 cat /holder.log
                 fail 'wrong cache host admission'
             }
             echo "CUT-HOST-RAM $outcome"
         fi
-        consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
+        case "$host_ram" in
+            fuse-first|fuse-second) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+            *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
+        esac
+        consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
+        case "$host_ram" in
+            fuse-first) check_host_fuse reserved;;
+            fuse-second) mount_host_fuse; check_host_fuse bypassed;;
+        esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
         if [ "$action" = PROBE-CACHE ]; then
-            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact last block probe'; }
+            consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact last block probe'; }
             echo 'CUT-CACHE-LAST'
             IFS= read -r action </dev/ttyS0 && [ "$action" = READ-FIRST ] || fail 'missing evicted-block command'
-            consumer read-one "$socket" 1 || { cat /holder.log; fail 'exact first block refill'; }
+            consumer "$read_one" "$read_path" 1 || { cat /holder.log; fail 'exact first block refill'; }
             echo 'CUT-CACHE-FIRST'
             # The last block must be loaded again after the first displaces it.
             IFS= read -r action </dev/ttyS0 && [ "$action" = READ-LAST ] || fail 'missing renewed last-block command'
-            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact last block refill'; }
+            consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact last block refill'; }
             echo 'CUT-CACHE-REFILLED'
         else
             [ "$action" = READ-WARM ] || fail 'invalid warm read command'
             consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact warm sweep'; }
             echo 'CUT-CACHE-WARM'
         fi
+        case "$host_ram" in
+            fuse-first|fuse-second)
+                if [ "$host_ram" = fuse-first ]; then
+                    IFS= read -r action </dev/ttyS0 && [ "$action" = RELEASE-FUSE ] || fail 'missing FUSE export command'
+                    export_host_fuse
+                    consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact block after FUSE export'; }
+                    echo 'CUT-HOST-BYPASS-STAYS'
+                else
+                    export_host_fuse
+                fi
+                IFS= read -r action </dev/ttyS0 && [ "$action" = FINISH-MIXED ] || fail 'missing mixed stop command'
+                kill -TERM "$pid" || fail 'signal mixed reader'
+                wait "$pid" || { cat /holder.log; fail 'mixed reader did not drain'; }
+                cat /holder.log
+                check_reader_return
+                [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'mixed reader device or socket remains'
+                echo 'CUT-HOST-READER-RETURNED'
+                mount_host_fuse
+                check_host_fuse reserved
+                export_host_fuse
+                echo 'CUT-HOST-FUSE-REOPENED'
+                poweroff -f;;
+        esac
     fi
     if [ "$mode" = read-leader-cut ] || [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
         if [ "$mode" != read-warm-minority ]; then

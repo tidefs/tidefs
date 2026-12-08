@@ -212,7 +212,20 @@ static void flush(const char *path) {
     unsigned code = request(path, 3, 0);
     if (code) { errno = (int)code; fail("flush refused", 0); }
 }
+static int fuse_payload(const char *path) {
+    enum { SIZE = 65536 };
+    unsigned char payload[SIZE], want[SIZE];
+    int expected_fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (expected_fd < 0 || pread(expected_fd, want, SIZE, 0) != SIZE || close(expected_fd))
+        fail("read FUSE oracle", 0);
+    /* FD 3 belongs to init so its open file outlives the read and status probe. */
+    if (pread(3, payload, SIZE, 0) != SIZE || memcmp(payload, want, SIZE))
+        fail("read exact FUSE payload", 0);
+    return 0;
+}
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "fuse-payload"))
+        return fuse_payload(argv[2]);
     /* FD 4 belongs to init, so its slot stays held after this helper exits. */
     if (argc == 2 && !strcmp(argv[1], "hold-cache-slot"))
         return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
@@ -236,14 +249,27 @@ int main(int argc, char **argv) {
     int read_one = !strcmp(argv[1], "read-one");
     int write_one = !strcmp(argv[1], "write-one");
     int sweep = !strcmp(argv[1], "read-sweep");
+    int direct_one = !strcmp(argv[1], "direct-one");
+    int direct_sweep = !strcmp(argv[1], "direct-sweep");
     int minority_write = !strcmp(argv[1], "minority-write");
-    if (!fault_read && !read_one && !write_one && !sweep && !minority_write &&
+    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !direct_one && !direct_sweep &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
+    if (direct_one || direct_sweep) {
+        int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+        if (fd < 0) fail("open direct Linux reader", FIRST);
+        for (unsigned long i = direct_one ? count - 1 : 0; i < count; ++i) {
+            pattern(FIRST + i);
+            direct_block(fd, FIRST + i, 0, expected);
+        }
+        if (close(fd)) fail("close direct Linux reader", FIRST);
+        printf("CUT-EXACT %s %lu\n", argv[1], count);
+        return 0;
+    }
     if (minority_write) return refuse_direct_write(path, FIRST + count);
     if (fault_read) {
         if (request(path, 1, FIRST + count - 1) != EIO) return 1;

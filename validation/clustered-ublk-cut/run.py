@@ -88,6 +88,15 @@ def stage(opts, pool, dataset, genesis, tmp):
     cli_runtime = paths(opts.cli)
     for lib in cli_runtime:
         stage_runtime(lib)
+    if opts.reader_host_ram.startswith('fuse-'):
+        tool = shutil.which('fusermount3')
+        require(tool is not None, 'mixed host RAM requires fusermount3')
+        fusermount = Path(tool).resolve()
+        shutil.copyfile(fusermount, base / 'bin/fusermount3')
+        (base / 'bin/fusermount3').chmod(0o755)
+        for lib in paths(fusermount):
+            stage_runtime(lib)
+        (base / 'fuse-pattern').write_bytes(bytes(range(256)) * 256)
     if opts.rxe_root:
         for name in ('bin/rdma', 'bin/ibv_devinfo', 'etc/libibverbs.d', 'lib', 'lib64',
                      'usr', 'ib_core.ko', 'udp_tunnel.ko', 'ip6_udp_tunnel.ko', 'ib_uverbs.ko', 'rdma_rxe.ko'):
@@ -163,7 +172,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check)}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
@@ -612,7 +621,7 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
-        if opts.leader_cut or opts.rxe_source_kill:
+        if opts.leader_cut or opts.rxe_source_kill or opts.reader_host_ram.startswith('fuse-'):
             # Elect with the two voters that do not host the source. Keep
             # a non-source majority for either kernel cut.
             other = next(s for s in votes if s not in (first, source))
@@ -709,8 +718,13 @@ def run(opts, tmp):
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
             if opts.reader_host_ram != 'none':
-                outcome = 'bypassed' if opts.reader_host_ram == 'full' else 'reserved'
+                outcome = 'bypassed' if opts.reader_host_ram in ('full', 'fuse-first') else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
+                if opts.reader_host_ram.startswith('fuse-'):
+                    fuse = 'reserved' if opts.reader_host_ram == 'fuse-first' else 'bypassed'
+                    require(lab.has(6, f'CUT-HOST-FUSE-EXACT {fuse}') and
+                            lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
+                            'missing exact live FUSE or direct ublk read')
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
@@ -722,7 +736,7 @@ def run(opts, tmp):
             else:
                 for command, marker, hit in (
                     (b'PROBE-CACHE\n', 'CUT-CACHE-LAST',
-                     opts.reader_cache_frames == 2 and opts.reader_host_ram != 'full'),
+                     opts.reader_cache_frames == 2 and opts.reader_host_ram not in ('full', 'fuse-first')),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
                     (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
                 ):
@@ -744,6 +758,30 @@ def run(opts, tmp):
                 if 'CUT-EXACT read-sweep ' in line:
                     print(line, flush=True)
             print('Observed cold RoCEv2 datagrams:', dict(before), flush=True)
+            if opts.reader_host_ram.startswith('fuse-'):
+                if opts.reader_host_ram == 'fuse-first':
+                    before, controls = lab.roce.copy(), lab.traffic.copy()
+                    commands.write(b'RELEASE-FUSE\n')
+                    commands.flush()
+                    lab.wait('bypassed reader after FUSE export', lambda: lab.has(6, 'CUT-HOST-BYPASS-STAYS'), 90)
+                    require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source]
+                            and any(lab.traffic[s, 6] > controls[s, 6] for s in votes),
+                            'live bypassed reader changed cache behavior after FUSE export')
+                with commands:
+                    commands.write(b'FINISH-MIXED\n')
+                lab.wait('clean mixed carrier shutdown', lambda: 6 not in lab.vm, 120, holders=(6,))
+                require(lab.has(6, 'CUT-HOST-READER-RETURNED') and lab.has(6, 'CUT-HOST-FUSE-REOPENED'),
+                        'missing committed sink return or exact final FUSE reopen')
+                require(lab.has(6, 'CUT-READER-CACHE-DRAINED'), 'missing cache drain before sink return')
+                with lab.vm[source].stdin as stop:
+                    stop.write(b'STOP-SOURCE\n')
+                lab.wait('source return after mixed carrier test', lambda: source not in lab.vm, 90, holders=(source,))
+                require(lab.has(source, 'CUT-SOURCE-DONE') and
+                        lab.has(source, 'cluster frame source: grant returned at committed index'),
+                        'missing committed source return')
+                require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
+                print(f'PASS: host RAM {opts.reader_host_ram} shared by live FUSE and RXE block carriers', flush=True)
+                return
         if opts.read_probe_cut:
             elected = leader()
             lab.read_probe_leader = elected
@@ -973,8 +1011,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
-    parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full'], default='none',
-                        help='probe one free or exclusively held host RAM slot on the reader guest')
+    parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full', 'fuse-first', 'fuse-second'], default='none',
+                        help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
@@ -1035,6 +1073,10 @@ def main():
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
             '--reader-host-ram requires --reader-cache-frames 2')
+    require(not opts.reader_host_ram.startswith('fuse-') or not (
+            opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
+            opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
+            'mixed host RAM requires the unmodified reader and writer routes')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),

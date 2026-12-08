@@ -1903,10 +1903,17 @@ guest CPU steal. Keep `experiment/local-verified-read-spans` (`117d719b9`)
 unmerged. The trace establishes fewer calls for this layout, not lower
 latency or OpenZFS parity.
 
-**Taken — Pool cache delivery, shared host RAM on live carriers:** exercise
-one configured host slot with an ordinary FUSE owner and a managed RXE ublk
-reader on the same Linux kernel. Verify exact reads and admission in both
-arrival orders, without changing runtime budget or quorum policy.
+The [mixed host RAM check](../validation/mounted-ram-admission/README.md#verify-shared-admission-with-a-managed-block-reader)
+passed both arrival orders with the installed package on Linux
+7.0.0-44-generic. With one slot and FUSE first, its open file charged 64 KiB
+and each direct ublk probe fetched over RXE, even after FUSE exported.
+With ublk first, the retained block used no RXE payload traffic, two
+refills fetched over RXE, and FUSE returned exact bytes with zero retained
+payload. Each probe still received voter responses. Each run checked
+cache drain before the committed sink return, exact FUSE reopen with
+retention, and committed source return. This tests colocated clean read
+caches, not latency, minority handling in the mixed run, or a cluster-wide
+budget. The runtime budget and quorum policy are unchanged.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader

@@ -55,3 +55,22 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
+
+## Verify shared admission with a managed block reader
+
+Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an
+installed CLI package, an RXE guest image kit, a kernel with built-in FUSE,
+and `fusermount3` on the test host. Use separate output directories and add
+the following options to the RXE invocation, replacing `fuse-first` with
+`fuse-second` in the second run:
+
+```text
+--blocks 3 --member-mib 192 --warm-minority-read --reader-cache-frames 2 --reader-host-ram fuse-first
+```
+
+The FUSE owner and read-only ublk attachment share one guest and one slot.
+The runner checks exact bytes on both carriers, counts RXE payload traffic
+and verifies voter responses. It then verifies clean grant returns and a
+FUSE reopen with retention. The mixed modes stop before the minority cut;
+`--reader-host-ram free` and `full` still run that cut. The mixed modes do
+not measure latency or demonstrate a distributed memory limit.
