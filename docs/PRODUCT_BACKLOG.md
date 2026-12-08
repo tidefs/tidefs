@@ -1109,12 +1109,26 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, volume-side held read:** pause a selected
-named-volume data read on the member and check progress of an already-open
-FUSE reader. If the owner lock holds up the other carrier, test whether the
-volume can release it for that data read without losing exact placement
-and immutable-object verification or allowing reclaim of the selected
-range. This does not change FUSE read eligibility or worker policy.
+The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
+named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
+to wait on the installed control. A candidate released the Pool owner
+after selecting one allocation on a read-only singleton. It reused the
+same raw member lease as FUSE and required the current receipt to match
+the selected map digest and allocation length. Both FUSE readers finished
+while the ublk read was still held. Altering the payload outside the
+requested sector or changing its receipt after selection refused the block;
+restoring the byte recovered exact reads on the same ublk attachment.
+Rocq checked the held-address and full-observation invariants, and 53 Pool
+Runtime tests passed.
+
+Do not ship that candidate. In three alternating six-second pairs on
+`b4338f96d`, the 4 KiB block reader alone reached 237, 299 and 476 IOPS on
+the control versus 133, 286 and 414 on the candidate. Median p95 improved
+from 8.51 to 5.19 ms, but mixed FUSE p95 rose from 8.96 to 15.63 ms, mixed
+block p95 rose from 8.28 to 10.21 ms, and median mixed file throughput fell
+from 30.06 to 21.29 MiB/s. All timed reads were exact; guest steal was 28–36%.
+The controlled pause proves progress for that one dependency, not a
+representative performance gain. No cache payload persisted across reads.
 
 The installed block-enabled package at `59238192` served a 64 MiB volume
 and a clone of its snapshot on Linux `7.0.0-44-generic`. The source's seeded
