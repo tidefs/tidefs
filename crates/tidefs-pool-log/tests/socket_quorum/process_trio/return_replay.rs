@@ -94,7 +94,7 @@ async fn delivering() {
         return;
     }
     assert_eq!(mode, 3);
-    let (_, index) = retry(async |i| c.finish_return(i, &p).await).await;
+    let index = observe_slot(|| c.finish_return(id, &p)).await;
     report("receipt", format!("{} {index}", p.binding().0.correlation));
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -203,9 +203,28 @@ async fn exercise(cut: Cut) {
         )
         .unwrap();
     let (writer_leader, ack) = retry(async |i| wc.write(i, op.request()).await).await;
-    assert_eq!(op.resolve(&ack).unwrap().status, WriteStatus::Written);
+    let written = op.resolve(&ack).unwrap();
+    assert_eq!(written.status, WriteStatus::Written);
     recovered.kill();
-    trio.workers[writer_leader as usize - 1].kill();
+    let sole = (1..=3).find(|i| *i != active && *i != writer_leader).unwrap();
+    // A read-only check of the successor write proves that this follower has
+    // applied the preceding release, without acknowledging the old permit.
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if let Ok(Some(receipt)) = wc.write_receipt(sole, op.request()).await {
+                assert_eq!(receipt.outcome(), written);
+                break;
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("follower did not apply the successor write");
+    for (n, worker) in trio.workers.iter_mut().enumerate() {
+        if n as u64 + 1 != sole {
+            worker.kill();
+        }
+    }
     let mut first = None;
     for _ in 0..2 {
         let mut again = spawn("delivering", &trio);
@@ -213,7 +232,7 @@ async fn exercise(cut: Cut) {
         ch.stdin
             .as_mut()
             .unwrap()
-            .write_all(&[3, active as u8])
+            .write_all(&[3, sole as u8])
             .unwrap();
         let receipt = report_from(&d.join("receipt"), ch).await;
         assert!(ch.wait().unwrap().success());
@@ -227,9 +246,13 @@ async fn exercise(cut: Cut) {
         first = Some(idx);
         fs::remove_file(d.join("receipt")).unwrap()
     }
+    assert!(
+        wc.prepare_return(sole, &w, g.serial).await.is_err(),
+        "historical receipt service cannot authorize a new return in minority"
+    );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn saved_return_releases_then_recovers_lost_ack_after_leader_death() {
+async fn saved_return_releases_then_recovers_lost_ack_from_sole_follower() {
     exercise(Cut::Deliver).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
