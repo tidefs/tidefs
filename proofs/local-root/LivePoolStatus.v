@@ -63,6 +63,22 @@ Section Admission.
   Theorem successful_retry_uses_only_current_measurements owner physical carrier :
     observe (Some owner) physical carrier = Report (Some (owner, physical, carrier)).
   Proof. reflexivity. Qed.
+  Inductive RuntimeLock := Acquired (owner : Authority) | Held | Poisoned.
+  Definition observe_runtime (lock : RuntimeLock) (physical : Observation Physical)
+      (carrier : Observation Carrier) : option StatusReply :=
+    match lock with
+    | Acquired owner => Some (observe (Some owner) physical carrier)
+    | Held => Some (observe None physical carrier)
+    | Poisoned => None
+    end.
+
+  Theorem held_runtime_is_retryable physical carrier :
+    observe_runtime Held physical carrier = Some Busy.
+  Proof. reflexivity. Qed.
+
+  Theorem poisoned_runtime_is_not_retryable physical carrier :
+    observe_runtime Poisoned physical carrier = None.
+  Proof. reflexivity. Qed.
 End Admission.
 
 Print Assumptions unavailable_carrier_keeps_authority_and_physical.
@@ -71,3 +87,5 @@ Print Assumptions failed_observation_cannot_report_a_measurement.
 Print Assumptions absent_authority_never_yields_a_report.
 Print Assumptions held_owner_returns_busy.
 Print Assumptions successful_retry_uses_only_current_measurements.
+Print Assumptions held_runtime_is_retryable.
+Print Assumptions poisoned_runtime_is_not_retryable.
