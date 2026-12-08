@@ -1895,6 +1895,24 @@ This verifies an owner cut, not a VM or power cut, on the same package and
 kernel as the paired run. Positive-control log SHA-256:
 `8a8005e6d518b34d0a070b4a7463d35483d698e208dc88eb8be6ea54dc4715a6`.
 
+**The corrected mirrored `generic/001` comparison missed the time limit.**
+On Linux `7.4.0-070400rc6-generic` the installed default package
+`tidefs/tidefs@960d26d4` and ext4 over Linux RAID1 each ran the complete
+pinned copy chain three times, alternating on the same host. Both sides
+used fresh, fully allocated 1 GiB loop members in pairs. All six rows passed
+with independent exact copy witnesses. Tracing was off during timing.
+
+| Filesystem | Row + `syncfs` by run (s) | Median (s) | Separate clean close by run (s) |
+| --- | --- | ---: | --- |
+| TideFS FUSE writeback | 175.117701, 157.904420, 161.666364 | 161.666364 | 11.392701, 10.985018, 11.526957 |
+| ext4 RAID1 | 7.400284, 6.614858, 6.728197 | 6.728197 | 0.017180, 0.016749, 0.019356 |
+
+The median ratio was **24.03×** against the **1.25×** limit. TideFS spent
+0.489–0.603 s in the final drain; almost all elapsed time came before it.
+This verifies one row and its independent copy witness, not OpenZFS
+parity, the full xfstests set, or physical power loss. Series log SHA-256:
+`9a271eaa788ba2e703333a17eb33cfc7fb73d3bc47484b53dc04845933b85dd6`.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
