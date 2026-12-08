@@ -3,8 +3,8 @@
 //! No repair, redo, reuse, or dirty-suffix recovery takes place here. Those
 //! remain an explicit recovery operation through the existing writer.
 use super::{
-    inspect_member, member_label, root_wire, GraphError, Inspection, Record, Request, Sector, Tree,
-    View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, VOLUME_SECTORS,
+    inspect_member, member_label, root_wire, GraphError, Inspection, Node, Record, Request, Sector,
+    Tree, View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, VOLUME_SECTORS,
 };
 
 use super::{data_edge, leaf_wire, read_payload, row_err, volume_wire, wire};
@@ -15,7 +15,14 @@ use wire::{FrameKey, Kind};
 // aligned 4 KiB request changes at most two 4032-byte logical chunks: starts
 // advance in 64-byte steps within a chunk, so at least 64 bytes remain.
 const NATIVE_MEMBER_LIMIT: u64 = 64 * 1024 * 1024;
-const EDIT_FRAMES: u64 = 5; // two changed chunks plus map, catalog, allocator
+// Up to two data chunks, their two paths below the manifest, and the
+// manifest, catalog and allocator. Shared ancestors consume just one slot.
+const fn edit_frames(index: Option<Node>) -> u64 {
+    5 + match index {
+        None => 0,
+        Some(node) => 2 * node.level as u64,
+    }
+}
 
 /// The port owns exclusive synchronous custody of one fixed-length member
 /// (including its inactive slots) until dropped. It must not be clonable to
@@ -37,6 +44,7 @@ pub struct Scratch<'a> {
 pub enum OpenError {
     NotExclusive,
     NotClean,
+    ShapeChange,
     NoSpace,
     Clock,
     Graph(GraphError),
@@ -56,6 +64,7 @@ impl From<GraphError> for OpenError {
 pub struct CleanWriter<P> {
     port: P,
     volume: Volume,
+    index: Option<Node>,
     tip: Record,
     frontier: u64,
     bytes: u64,
@@ -108,16 +117,14 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         let View::Volume(volume) = before.view else {
             return Err(GraphError::MissingFilesystem.into());
         };
-        if volume.capacity() > Tree::Volume.limit() as u64 * CHUNK {
-            return Err(GraphError::UnsupportedProfile.into());
-        }
         let manifest = read_payload(
             &volume.manifest,
             &mut work.map[0],
             &mut |o, b| port.read(o, b),
             &hash,
         )?;
-        if super::top(manifest)?.is_some() {
+        let index = super::top(manifest)?;
+        if index.is_none() && volume.capacity() > Tree::Volume.limit() as u64 * CHUNK {
             return Err(GraphError::UnsupportedProfile.into());
         }
         let epoch = before
@@ -129,7 +136,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         epoch.checked_add(1).ok_or(OpenError::Clock)?;
         let end = member_bytes - LABEL_AREA_BYTES;
         let room = member_label::append_suffix_len(before.frontier, end)
-            .is_some_and(|len| len >= EDIT_FRAMES * BLOCK);
+            .is_some_and(|len| len >= edit_frames(index) * BLOCK);
         if !room {
             return Err(OpenError::NoSpace);
         }
@@ -183,6 +190,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         Ok(Self {
             port,
             volume,
+            index,
             tip: after.tip,
             frontier: after.frontier,
             bytes: member_bytes,
@@ -326,7 +334,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         }
         let end = self.bytes - LABEL_AREA_BYTES;
         if member_label::append_suffix_len(self.frontier, end)
-            .is_none_or(|n| n < EDIT_FRAMES * BLOCK)
+            .is_none_or(|n| n < edit_frames(self.index) * BLOCK)
         {
             return Err(OpenError::NoSpace);
         }
@@ -340,19 +348,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         // errors from here until fresh verification retain that fence.
         self.fenced = true;
         let [image, readback, scratch] = &mut *work.graph.sectors;
-        let [map, catalog, chunk, ..] = &mut *work.map;
         let volume = self.volume;
-        let old = read_payload(
-            &volume.manifest,
-            scratch,
-            &mut |o, b| self.port.read(o, b),
-            &hash,
-        )?;
-        let rows = row_err(Tree::Volume.rows(old))?;
-        let count = rows.len();
-        let h = row_err(Tree::Volume.header(count))?.len();
-        let mut used = old.len();
-        map[..used].copy_from_slice(old);
         let mut batch = Batch {
             port: &mut self.port,
             next: self.frontier,
@@ -360,72 +356,62 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             image,
             readback,
         };
-        let mut done = 0;
-        while done < data.len() {
-            let pos = offset + done as u64;
-            let ordinal = pos / CHUNK;
-            let within = (pos % CHUNK) as usize;
-            let len =
-                volume_wire::chunk_len(volume.capacity, ordinal).ok_or(GraphError::InvalidGraph)?;
-            let n = (data.len() - done).min(len - within);
-            let stride = Tree::Volume.stride();
-            let mut rows = map[h..used].chunks_exact(stride);
-            let skip = rows
-                .by_ref()
-                .take_while(|row| leaf_wire::u64_at(row, 0) < ordinal)
-                .count();
-            let i = h + skip * stride;
-            let old = map
-                .get(i..i + stride)
-                .filter(|row| i < used && leaf_wire::u64_at(row, 0) == ordinal);
-            let present = old.is_some();
-            if let Some(row) = old {
-                let prior = data_edge(volume, volume.manifest, row)?;
-                chunk[..len].copy_from_slice(read_payload(
-                    &prior,
-                    scratch,
-                    &mut |o, b| batch.port.read(o, b),
-                    &hash,
-                )?);
-            } else {
-                chunk[..len].fill(0);
+        let manifest = if let Some(index) = self.index {
+            let patches =
+                match prepare_indexed(volume, offset, data, work.map, scratch, &mut batch, &hash) {
+                    Ok(patches) => patches,
+                    Err(OpenError::ShapeChange) => {
+                        // No frames were placed; this refusal leaves a usable writer.
+                        self.fenced = false;
+                        return Err(OpenError::ShapeChange);
+                    }
+                    Err(e) => return Err(e),
+                };
+            if patches.iter().all(Option::is_none) {
+                self.fenced = false;
+                return Ok(());
             }
-            if chunk[within..within + n] != data[done..done + n] {
-                chunk[within..within + n].copy_from_slice(&data[done..done + n]);
-                // An all-zero chunk is an ordinary hole. Do not retain an
-                // unreachable placement in the replacement manifest.
-                if chunk[..len].iter().all(|&b| b == 0) {
-                    if present {
-                        map.copy_within(i + stride..used, i);
-                        used -= stride;
-                    }
-                } else {
-                    let edge = batch.stage(
-                        volume_wire::key(volume.id, Kind::Data, ordinal, g),
-                        &chunk[..len],
-                        &hash,
-                    )?;
-                    if !present {
-                        if used + stride > wire::MAX_PAYLOAD {
-                            return Err(GraphError::InvalidGraph.into());
-                        }
-                        map.copy_within(i..used, i + stride);
-                        used += stride;
-                    }
-                    map[i..i + 8].copy_from_slice(&ordinal.to_le_bytes());
-                    map[i + 8..i + stride].copy_from_slice(&leaf_wire::encode_ref(&edge));
+            let mut edits = [None; 2];
+            for (i, patch) in patches.into_iter().enumerate() {
+                if let Some((ordinal, len)) = patch {
+                    edits[i] = Some((
+                        ordinal,
+                        batch.stage(
+                            volume_wire::key(volume.id, Kind::Data, ordinal, g),
+                            &work.map[i][..len],
+                            &hash,
+                        )?,
+                    ));
                 }
             }
-            done += n;
-        }
-        map[..h].copy_from_slice(&row_err(
-            Tree::Volume.header((used - h) / Tree::Volume.stride()),
-        )?);
-        let manifest = batch.stage(
-            volume_wire::key(volume.id, Kind::Metadata, 0, g),
-            &map[..used],
-            &hash,
-        )?;
+            let (manifest, replaced) = IndexEdit {
+                volume,
+                g,
+                edits,
+                hash: &hash,
+            }
+            .rewrite(index, volume.manifest, work.map, scratch, &mut batch)?;
+            if replaced != edits.iter().flatten().count() {
+                return Err(GraphError::InvalidGraph.into());
+            }
+            manifest
+        } else {
+            let [map, _, chunk, ..] = &mut *work.map;
+            update_flat(
+                volume,
+                offset,
+                data,
+                FlatScratch {
+                    map,
+                    chunk,
+                    scratch,
+                },
+                &mut batch,
+                g,
+                &hash,
+            )?
+        };
+        let [_, catalog, chunk, ..] = &mut *work.map;
         let old = read_payload(
             &volume.catalog,
             scratch,
@@ -524,5 +510,231 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         self.request = req;
         self.fenced = false;
         Ok(())
+    }
+}
+
+struct FlatScratch<'a> {
+    map: &'a mut Sector,
+    chunk: &'a mut Sector,
+    scratch: &'a mut Sector,
+}
+
+#[inline(never)]
+fn update_flat(
+    volume: Volume,
+    offset: u64,
+    data: &Sector,
+    FlatScratch {
+        map,
+        chunk,
+        scratch,
+    }: FlatScratch<'_>,
+    batch: &mut Batch<'_, impl ExclusiveMember>,
+    g: NonZeroU64,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<leaf_wire::Edge, GraphError> {
+    let old = read_payload(
+        &volume.manifest,
+        scratch,
+        &mut |o, b| batch.port.read(o, b),
+        hash,
+    )?;
+    let rows = row_err(Tree::Volume.rows(old))?;
+    let count = rows.len();
+    let h = row_err(Tree::Volume.header(count))?.len();
+    let mut used = old.len();
+    map[..used].copy_from_slice(old);
+    let mut done = 0;
+    while done < data.len() {
+        let pos = offset + done as u64;
+        let ordinal = pos / CHUNK;
+        let within = (pos % CHUNK) as usize;
+        let len =
+            volume_wire::chunk_len(volume.capacity, ordinal).ok_or(GraphError::InvalidGraph)?;
+        let n = (data.len() - done).min(len - within);
+        let stride = Tree::Volume.stride();
+        let mut rows = map[h..used].chunks_exact(stride);
+        let skip = rows
+            .by_ref()
+            .take_while(|row| leaf_wire::u64_at(row, 0) < ordinal)
+            .count();
+        let i = h + skip * stride;
+        let old = map
+            .get(i..i + stride)
+            .filter(|row| i < used && leaf_wire::u64_at(row, 0) == ordinal);
+        let present = old.is_some();
+        if let Some(row) = old {
+            let prior = data_edge(volume, volume.manifest, row)?;
+            chunk[..len].copy_from_slice(read_payload(
+                &prior,
+                scratch,
+                &mut |o, b| batch.port.read(o, b),
+                hash,
+            )?);
+        } else {
+            chunk[..len].fill(0);
+        }
+        if chunk[within..within + n] != data[done..done + n] {
+            chunk[within..within + n].copy_from_slice(&data[done..done + n]);
+            // An all-zero chunk is an ordinary hole. Do not retain an
+            // unreachable placement in the replacement manifest.
+            if chunk[..len].iter().all(|&b| b == 0) {
+                if present {
+                    map.copy_within(i + stride..used, i);
+                    used -= stride;
+                }
+            } else {
+                let edge = batch.stage(
+                    volume_wire::key(volume.id, Kind::Data, ordinal, g),
+                    &chunk[..len],
+                    hash,
+                )?;
+                if !present {
+                    if used + stride > wire::MAX_PAYLOAD {
+                        return Err(GraphError::InvalidGraph);
+                    }
+                    map.copy_within(i..used, i + stride);
+                    used += stride;
+                }
+                map[i..i + 8].copy_from_slice(&ordinal.to_le_bytes());
+                map[i + 8..i + stride].copy_from_slice(&leaf_wire::encode_ref(&edge));
+            }
+        }
+        done += n;
+    }
+    map[..h].copy_from_slice(&row_err(
+        Tree::Volume.header((used - h) / Tree::Volume.stride()),
+    )?);
+    batch.stage(
+        volume_wire::key(volume.id, Kind::Metadata, 0, g),
+        &map[..used],
+        hash,
+    )
+}
+
+// Read and validate both chunks before placing anything. A first indexed
+// writer supports overwrites without changing map shape (no newly allocated
+// logical chunks or conversion of a data chunk into a hole). The userspace
+// writer remains the ordinary path for shape changes.
+#[inline(never)]
+fn prepare_indexed(
+    volume: Volume,
+    offset: u64,
+    data: &Sector,
+    pages: &mut [Sector; VOLUME_SECTORS],
+    scratch: &mut Sector,
+    batch: &mut Batch<'_, impl ExclusiveMember>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<[Option<(u64, usize)>; 2], OpenError> {
+    let mut pending = [None; 2];
+    let mut done = 0;
+    for (out, chunk) in pending.iter_mut().zip(pages) {
+        if done == data.len() {
+            break;
+        }
+        let pos = offset + done as u64;
+        let q = pos / CHUNK;
+        let within = (pos % CHUNK) as usize;
+        let len = volume_wire::chunk_len(volume.capacity, q).ok_or(GraphError::InvalidGraph)?;
+        let n = (data.len() - done).min(len - within);
+        super::read_volume(
+            volume,
+            q * CHUNK,
+            &mut chunk[..len],
+            scratch,
+            |o, b| batch.port.read(o, b),
+            hash,
+        )?;
+        if chunk[within..within + n] != data[done..done + n] {
+            if chunk[..len].iter().all(|&b| b == 0) {
+                return Err(OpenError::ShapeChange);
+            }
+            chunk[within..within + n].copy_from_slice(&data[done..done + n]);
+            if chunk[..len].iter().all(|&b| b == 0) {
+                return Err(OpenError::ShapeChange);
+            }
+            *out = Some((q, len));
+        }
+        done += n;
+    }
+    if done != data.len() {
+        return Err(GraphError::InvalidGraph.into());
+    }
+    Ok(pending)
+}
+
+struct IndexEdit<'a, H> {
+    volume: Volume,
+    g: NonZeroU64,
+    edits: [Option<(u64, leaf_wire::Edge)>; 2],
+    hash: &'a H,
+}
+
+impl<H: Fn(&[u8]) -> [u8; 32]> IndexEdit<'_, H> {
+    // Copy only affected pages, visiting their common ancestors once. Pass a
+    // disjoint workspace suffix down each level instead of copying pages or
+    // allocating sector arrays on the kernel stack.
+    #[inline(never)]
+    fn rewrite(
+        &self,
+        node: Node,
+        old: leaf_wire::Edge,
+        pages: &mut [Sector],
+        scratch: &mut Sector,
+        batch: &mut Batch<'_, impl ExclusiveMember>,
+    ) -> Result<(leaf_wire::Edge, usize), GraphError> {
+        let (page, rest) = pages.split_first_mut().ok_or(GraphError::Workspace)?;
+        let bytes = read_payload(&old, scratch, &mut |o, b| batch.port.read(o, b), self.hash)?;
+        let len = bytes.len();
+        let tree = if node.level == 0 {
+            Tree::Volume
+        } else {
+            Tree::VolumeIndex
+        };
+        let count = row_err(tree.rows(bytes))?.len();
+        let header = row_err(tree.header(count))?.len();
+        page[..len].copy_from_slice(bytes);
+        let mut updated = 0;
+        for row in page[header..len].chunks_exact_mut(tree.stride()) {
+            let q = leaf_wire::u64_at(row, 0);
+            let replacement = if node.level == 0 {
+                self.edits
+                    .iter()
+                    .flatten()
+                    .find(|(ord, _)| *ord == q)
+                    .map(|(_, p)| (*p, 1))
+            } else {
+                let child = node.child(q, None).ok_or(GraphError::InvalidGraph)?;
+                if self
+                    .edits
+                    .iter()
+                    .flatten()
+                    .any(|(ord, _)| child.contains(*ord))
+                {
+                    let prior = row_err(leaf_wire::decode_ref(
+                        &row[8..],
+                        old.frame.key.version,
+                        |g| child.page_key(self.volume.id, g),
+                        |_, _| false,
+                    ))?;
+                    Some(self.rewrite(child, prior, rest, scratch, batch)?)
+                } else {
+                    None
+                }
+            };
+            if let Some((edge, count)) = replacement {
+                row[8..].copy_from_slice(&leaf_wire::encode_ref(&edge));
+                updated += count;
+            }
+        }
+        if updated == 0 {
+            return Err(GraphError::InvalidGraph);
+        }
+        let key = if old == self.volume.manifest {
+            volume_wire::key(self.volume.id, Kind::Metadata, 0, self.g)
+        } else {
+            node.page_key(self.volume.id, self.g)
+        };
+        Ok((batch.stage(key, &page[..len], self.hash)?, updated))
     }
 }

@@ -54,7 +54,7 @@ def main():
                    help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
-    p.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut'))
+    p.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut'))
     opts = p.parse_args()
     dst = opts.artifacts
     if ',' in str(dst):
@@ -74,6 +74,8 @@ def exercise(opts, dst, profile):
     boot(opts, dst, disk, profile)
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
+    if profile == 'native-indexed-cut':
+        boot(opts, dst, disk, 'indexed-recovery')
 
 
 def boot(opts, dst, disk, profile):
@@ -86,7 +88,7 @@ def boot(opts, dst, disk, profile):
             '-initrd', dst / 'boot.cpio.gz', '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
-    if profile == 'native-cut':
+    if profile in ('native-cut', 'native-indexed-cut'):
         cut_at_ack(argv, console)
     else:
         with console.open('xb') as log:
@@ -97,12 +99,14 @@ def boot(opts, dst, disk, profile):
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile == 'native-cut':
+    if profile in ('native-cut', 'native-indexed-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
-    if profile == 'ublk-recovery':
+    if profile == 'native-indexed-cut':
+        markers.append('M3B:ublk-seeded-indexed-volume')
+    if profile in ('ublk-recovery', 'indexed-recovery'):
         markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0']
     if profile == 'indexed':
         markers.append('M3B:reachable-indexed-data-corruption-refused')

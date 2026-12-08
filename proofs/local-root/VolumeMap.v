@@ -50,3 +50,41 @@ Local Open Scope string_scope.
 Set Printing Width 1000.
 Redirect "volume-map-touched" Eval vm_compute in
   "dirty.iter().any(|r| end > *r.start() && start <= *r.end())".
+
+Local Close Scope string_scope.
+
+(* A shape-preserving overwrite changes the two possible adjacent logical
+   chunks and nothing else. Each path includes its root and at most one
+   frame per level; a shared parent can be staged once for both edits.
+   These are logical-map and reservation properties, not media proofs. *)
+Definition overwrite_pair {A} (prior : nat -> A) first a b q :=
+  if q =? first then a else if q =? S first then b else prior q.
+
+Theorem native_overwrite_exact A (prior : nat -> A) first a b q :
+  (q = first -> overwrite_pair prior first a b q = a) /\
+  (q = S first -> overwrite_pair prior first a b q = b) /\
+  (q <> first -> q <> S first -> overwrite_pair prior first a b q = prior q).
+Proof.
+  unfold overwrite_pair; repeat split.
+  - intros ->. now rewrite Nat.eqb_refl.
+  - intros ->. assert (E : (S first =? first) = false) by (apply Nat.eqb_neq; lia).
+    now rewrite E, Nat.eqb_refl.
+  - intros P Q. apply Nat.eqb_neq in P,Q. now rewrite P,Q.
+Qed.
+
+Theorem native_shared_parent_keeps_both A (prior : nat -> A) span first a b :
+  0 < span -> base span first = base span (S first) ->
+  forall q, ~ (base span first <= q < base span first + span) ->
+  overwrite_pair prior first a b q = prior q.
+Proof.
+  intros Pos Same q Out. destruct (native_overwrite_exact A prior first a b q) as [_ [_ C]].
+  apply C; intros ->; apply Out.
+  - now apply contained.
+  - rewrite Same. now apply contained.
+Qed.
+
+Definition native_index_budget height := 2 * height + 5.
+Theorem native_index_budget_covers_paths height data left right manifest admin :
+  data <= 2 -> left <= height -> right <= height -> manifest <= 1 -> admin <= 2 ->
+  data + left + right + manifest + admin <= native_index_budget height.
+Proof. unfold native_index_budget; lia. Qed.

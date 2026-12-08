@@ -1223,13 +1223,37 @@ the acceptance ledger.
 
 ### M3: native block writing on an existing indexed volume
 
-**Taken — release integration agent:** reproduce the writable admission
-failure on the indexed canonical volume already exercised by ublk and the
-native reader. Use that same volume, with no format conversion, to test
-native direct writes and flush followed by exact ublk reopen. Keep root
-publication, writer exclusion and bounded workspace checks intact. This
-slice does not claim regular pool allocation, clustered native I/O, or
-performance parity.
+The Linux gate reproduced the prior `EOPNOTSUPP` on the installed package
+from `e9ded7241`: ublk had flushed a populated 2 MiB sparse volume, and
+native read-only admission worked, but the native writer refused the volume.
+Refusal console SHA-256:
+`ee131ca9d547365f2747a20088da0fc6cc86e2c9062a4fd8f984506b62d9240f`.
+
+The native writer now overwrites already allocated chunks of an indexed
+canonical map without changing its shape. It authenticates and copies the
+edited map paths, then uses the existing root publication. A write that
+would add or remove a chunk fails before placement and does not fence the
+attachment. `validation/ublk-to-native/run.py --profile native-indexed-cut`
+exercises a refused shape change followed by a direct, aligned overwrite
+spanning two index leaves. Linux flushed the write, QEMU was killed, and a
+fresh ublk attachment recovered the exact replacement and untouched data
+and holes. Both runs passed using the installed Nix CLI and Linux 7.0.0
+module built from `598f44a66aed401b7448a39c0ced547045ece345`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `dd4e4aed6c10f0f87166bba806cc210c668907681733183a4b68028b37b9c770` |
+| `tidefs_block_kmod.ko` | `38091adfddb05014e175e8a1a13c1e2267dfbe5098ce21b8575e942b548e8d7e` |
+| Indexed overwrite and cut console | `ca1ce49da8e7cd9d86ce40bfb7a0f89eefdbc2334426ba7c65fb806dd1562158` |
+| Indexed ublk recovery console | `db13de91a992e50dc3383669b36d1efc328f5252a106988ce5e598078631050b` |
+| FUSE-to-native VFS with indexed neighbor console | `8e41b1ea8f711dd7d38b857d0f941d4e46d086a43c978502658ffd428749097e` |
+
+Flat native writes, exact recovery after a VM cut, and indexed read-only
+corruption refusal passed on the same package. `VolumeMap` overwrite,
+unaffected-range and reservation claims passed `check-flush.py` with Coq
+8.20.1 (temporary import-prefix translation). Native admission remains
+limited to the clean single-member append-only profile. This is not a
+physical cut, native clustered I/O, or representative performance evidence.
 
 ### M5: integrate clustered vhost-user-blk on master
 

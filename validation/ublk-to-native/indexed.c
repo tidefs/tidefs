@@ -10,11 +10,37 @@ int main(int argc, char **argv)
 {
     if (argc != 3) return 2;
     int write_mode = !strcmp(argv[1], "write");
-    if (!write_mode && strcmp(argv[1], "verify")) return 3;
-    int fd = open(argv[2], (write_mode ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    int overwrite = !strcmp(argv[1], "overwrite");
+    int changed = !strcmp(argv[1], "verify-change");
+    if (!write_mode && !overwrite && !changed && strcmp(argv[1], "verify")) return 3;
+    int fd = open(argv[2], (write_mode || overwrite ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
     if (fd < 0) { perror("block open"); return 4; }
     unsigned char buf[4096] __attribute__((aligned(4096)));
-    for (unsigned i = 0; i < 80; ++i) {
+    // A prepared page crosses the boundary between two radix leaves:
+    // offset 31 * 4096 spans logical chunks 31 and 32 (4032 bytes each).
+    off_t cross = 31 * 4096;
+    if (overwrite) {
+        // The first chunk is present and the second is absent. A write that
+        // would need a new map entry must not partially apply either chunk.
+        memset(buf, 0xee, sizeof(buf));
+        if (pwrite(fd, buf, sizeof(buf), 129 * 4096) != -1 || errno != EOPNOTSUPP) {
+            perror("expected unsupported shape change"); return 14;
+        }
+        if (pread(fd, buf, sizeof(buf), 129 * 4096) != sizeof(buf)) {
+            perror("read after refusal"); return 15;
+        }
+        for (size_t j = 0; j < sizeof(buf); ++j)
+            if (buf[j] != 0) return 16;
+    }
+    if (write_mode || overwrite) {
+        memset(buf, overwrite ? 0x7d : 0x4b, sizeof(buf));
+        if (pwrite(fd, buf, sizeof(buf), cross) != sizeof(buf)) { perror("crossing pwrite"); return 11; }
+    } else {
+        if (pread(fd, buf, sizeof(buf), cross) != sizeof(buf)) { perror("crossing pread"); return 12; }
+        for (size_t j = 0; j < sizeof(buf); ++j)
+            if (buf[j] != (changed ? 0x7d : 0x4b)) return 13;
+    }
+    for (unsigned i = 0; !overwrite && i < 80; ++i) {
         off_t pos = 16384 * i;
         if (write_mode) {
             memset(buf, i + 1, sizeof(buf));
@@ -28,6 +54,6 @@ int main(int argc, char **argv)
         for (size_t j = 0; j < sizeof(buf); ++j)
             if (buf[j]) return 9;
     }
-    if (write_mode && fsync(fd)) { perror("fsync"); return 10; }
+    if ((write_mode || overwrite) && fsync(fd)) { perror("fsync"); return 10; }
     return close(fd) != 0;
 }

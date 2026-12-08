@@ -117,7 +117,7 @@ fn map_open(e: OpenError) -> Error {
     match e {
         OpenError::Graph(GraphError::StaleRoot) => Error::from_errno(-(bindings::ESTALE as i32)),
         OpenError::Graph(GraphError::MissingFilesystem) => code::ENOENT,
-        OpenError::Graph(GraphError::UnsupportedProfile) => {
+        OpenError::Graph(GraphError::UnsupportedProfile) | OpenError::ShapeChange => {
             Error::from_errno(-(bindings::EOPNOTSUPP as i32))
         }
         OpenError::NoSpace => code::ENOSPC,
