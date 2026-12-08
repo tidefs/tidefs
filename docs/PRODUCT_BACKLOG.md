@@ -782,6 +782,41 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### Exact-package M2–M4 VM run
+
+The sandboxed Nix build at `a35b87039398f88d0a934e39d8e8a51076d03d1a` produced `.#default`,
+`.#tidefsBlockKmod`, and `.#tidefsPosixVfsKmod`. The default output contains
+both `tidefsctl` and `tidefs-virtiofs-worker`. The module tests booted the
+matching flake Linux 7.0.0, with ublk built in. All eight selected scenarios
+passed using those exact outputs:
+
+| Stage | Observed history |
+| --- | --- |
+| M2 `power-cut/run.py` | Acknowledged rename and volume flush recovered after whole-VM and torn-root cuts; reachable corruption produced `EIO`. |
+| M2 `--ordinary-fuse` | A cut after root payload durability but before its receipt recovered the predecessor and reopened it exactly. |
+| M2 `--mixed-mirror` | File-first and volume-first sync histories both recovered and advanced after interruption; fresh reopen read the successor. |
+| M3 `--owner-loss` | Pending FUSE sync returned `ECONNABORTED` and pending ublk write returned `EIO` after owner loss; both recovered earlier bytes. |
+| M3 `fuse-to-native --neighbor-ublk builtin` | Native VFS recovered the exact file and hard link, refused active custody and stale roots, and rejected corruption even in unselected graphs. |
+| M3 `ublk-to-native` | Flat and indexed volumes reopened exactly; native writer excluded the alternate inode name, flushed changes, and ublk recovered those changes after VM loss. |
+| M4 `guest-block/reset.py --inflight --handback-ublk builtin` | The old queue drained before rebind; the fresh guest and host ublk verified the full volume, and ublk refused the stale root. |
+| M4 `guest-virtiofs/reset.py --inflight` | Both old queues stopped after drain; a fresh ARM64 Linux guest and host FUSE recovered the exact changed file with the old root refused. |
+
+SHA-256 of tested outputs:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `tidefsctl` | `7bce77fc6795ae986f4e3ce27c35f909f8baf47bf1f1ccbe62901552d82c5286` |
+| `tidefs-virtiofs-worker` | `1372e6ed919c55f9894fdf04c4554a1371504697d7e2c8da5f9d19ddae45b432` |
+| Linux 7.0.0 `bzImage` | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| `tidefs_block_kmod.ko` | `28ec05c625512a210d3820f6d505ef3d2d4404316821a11e1460f588c79a3270` |
+| `tidefs_posix_vfs.ko` | `8089ad0e32638c29160c77618a72fe327f44e512ab239f831fd524160a5c04a2` |
+| Nix build output JSON | `c6804f950d9d389f40c647b158223c34061eaf43bb83b542e9aab93f8d8934d8` |
+
+This is one pinned package run across the listed histories, not cumulative
+milestone or release acceptance. It does not cover the full proof, POSIX,
+clustered-carrier or performance matrices, physical power cuts, or the FPGA.
+The current `master` may be newer than the tested source.
+
 ### M4: drain an in-flight virtiofs write on guest reset
 
 `validation/guest-virtiofs/reset.py --inflight` held a second canonical
