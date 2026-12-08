@@ -472,6 +472,14 @@ pub struct DeviceReplacement {
     pub device_index: usize,
 }
 
+/// A replacement candidate opened before the mounted owner drains. Keep its
+/// descriptor, not just its pathname, through admission and initialization.
+pub struct OpenReplacementCandidate {
+    path: PathBuf,
+    file: fs::File,
+    capacity: u64,
+}
+
 /// Receipt-backed result of replacing one present, readable Pool member.
 ///
 /// `complete` becomes true only after the replacement receipts, mounted
@@ -12314,6 +12322,32 @@ impl Pool {
         Ok(())
     }
 
+    /// Check fresh replacement geometry without draining or publishing. The
+    /// mounted caller must pass this same handle to replacement after its drain.
+    pub fn open_replacement_candidate_before_drain(
+        &self,
+        old_path: &Path,
+        config: &DeviceConfig,
+    ) -> Result<Option<OpenReplacementCandidate>> {
+        if !matches!(config.kind, DeviceKind::Block { .. }) {
+            return Ok(None);
+        }
+        let old = self
+            .devices
+            .iter()
+            .find(|device| device.root() == old_path)
+            .ok_or(StoreError::InvalidOptions {
+                reason: "device to replace not found in pool",
+            })?;
+        let (_, minimum_raw_capacity) = retained_byte_member(old)?;
+        let opened = self.open_lifecycle_candidate(config, minimum_raw_capacity)?;
+        Ok(opened.map(|(file, capacity)| OpenReplacementCandidate {
+            path: config.path.clone(),
+            file,
+            capacity,
+        }))
+    }
+
     fn open_lifecycle_candidate(
         &self,
         config: &DeviceConfig,
@@ -12616,6 +12650,19 @@ impl Pool {
         new_config: DeviceConfig,
         options: &StoreOptions,
     ) -> Result<DeviceReplacementResult> {
+        self.replace_device_with_open_candidate(old_path, new_config, options, None)
+    }
+
+    /// Prepare replacement with the same candidate handle the mounted owner
+    /// admitted before its drain. Recovery may pass `None` to open its durable
+    /// candidate here, or use the already-loaded successor in the Pool.
+    pub fn replace_device_with_open_candidate(
+        &mut self,
+        old_path: &Path,
+        new_config: DeviceConfig,
+        options: &StoreOptions,
+        opened: Option<OpenReplacementCandidate>,
+    ) -> Result<DeviceReplacementResult> {
         self.ensure_writable("pool replace device")?;
         if self.locked {
             return Err(StoreError::InvalidOptions {
@@ -12875,7 +12922,18 @@ impl Pool {
         } else {
             0
         };
-        let candidate = self.open_lifecycle_candidate(&new_config, minimum_raw_capacity)?;
+        let candidate = if let Some(OpenReplacementCandidate { path, file, capacity }) = opened {
+            if path != new_config.path || capacity < minimum_raw_capacity {
+                return Err(StoreError::InvalidOptions {
+                    reason: "opened replacement candidate no longer matches request or capacity",
+                });
+            }
+            #[cfg(target_os = "linux")]
+            self.require_disjoint_lifecycle_candidate(&path, &file, capacity, None)?;
+            Some((file, capacity))
+        } else {
+            self.open_lifecycle_candidate(&new_config, minimum_raw_capacity)?
+        };
         let evidence_persisted_before_candidate = candidate.is_some() && !resuming;
         let mut new_device = match candidate {
             Some((file, capacity)) if resuming => open_replacement_resume_candidate(

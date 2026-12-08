@@ -4270,27 +4270,6 @@ impl SharedPoolDatasetOwner {
         }
 
         let mut fs = self.borrow_mut();
-        // A reopened replacement is deliberately generation-fenced until Pool
-        // reattaches the exact recorded candidate or finishes terminal
-        // evidence for an already-published topology. Resume that Pool
-        // boundary first; the mounted replacement path below then reconciles
-        // authenticated roots and syncs them before terminal publication.
-        // Fresh replacement still requires the ordinary pre-rebuild mounted
-        // sync.
-        let replacement_resume = fs.store.pool().has_device_replacement_resume();
-        if !replacement_resume {
-            if let Err(err) = fs.sync_all() {
-                let evidence = fs.store.pool().device_replacement_result();
-                return refusal(
-                    1,
-                    format!(
-                        "device replace: could not sync mounted filesystem state before rebuilding '{}': {err}",
-                        old_device_path.display()
-                    ),
-                    evidence,
-                );
-            }
-        }
         let result =
             match fs.complete_mounted_device_replacement(&old_device_path, &new_device_path) {
                 Ok(result) => result,
@@ -4806,8 +4785,6 @@ impl PoolDatasetOwner {
         old_device_path: &std::path::Path,
         new_device_path: &std::path::Path,
     ) -> crate::Result<tidefs_local_object_store::pool::DeviceReplacementResult> {
-        let mut root_authority =
-            self.ensure_device_lifecycle_root_authority("replace device in mounted pool")?;
         let old_config = self
             .store
             .pool()
@@ -4841,10 +4818,26 @@ impl PoolDatasetOwner {
             }
         };
 
-        let preparation = self.store.pool_mut().replace_device(
+        // The mounted drain can write even on a clean owner. Refuse an alias
+        // first and keep the admitted media open across that drain. Durable
+        // resume must instead reattach through the generation-fenced Pool.
+        let opened = if self.store.pool().has_device_replacement_resume() {
+            None
+        } else {
+            let opened = self
+                .store
+                .pool()
+                .open_replacement_candidate_before_drain(old_device_path, &replacement_config)?;
+            self.sync_all()?;
+            opened
+        };
+        let mut root_authority =
+            self.ensure_device_lifecycle_root_authority("replace device in mounted pool")?;
+        let preparation = self.store.pool_mut().replace_device_with_open_candidate(
             old_device_path,
             replacement_config,
             &tidefs_local_object_store::StoreOptions::default(),
+            opened,
         );
         if preparation.as_ref().is_ok_and(|result| result.complete) {
             return preparation.map_err(FileSystemError::from);
