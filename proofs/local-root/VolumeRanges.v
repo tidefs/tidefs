@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List Lia.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List Sorting.Permutation Lia.
 Import ListNotations.
 
 (* The flat meaning of one radix leaf. Physical addresses and receipts are
@@ -91,3 +91,63 @@ Theorem reserved_payload_blocks :
   total = (total / width) * width + total mod width.
 Proof. pose proof (Nat.div_mod total width ltac:(lia)); nia. Qed.
 End BoundedPayload.
+
+(* One validated leaf has disjoint spans. A range read may reorder its
+   overlapping spans by full immutable reference (not just physical offset).
+   This model assumes authentication returns one immutable image per identity. *)
+Definition uniquely_mapped (spans : list span) :=
+  forall s t i a b, In s spans -> In t spans ->
+    loc s i = Some a -> loc t i = Some b -> a = b.
+
+Fixpoint resolve spans i :=
+  match spans with
+  | [] => None
+  | s :: rest => match loc s i with Some l => Some l | None => resolve rest i end
+  end.
+
+Lemma resolve_some spans i l :
+  resolve spans i = Some l -> exists s, In s spans /\ loc s i = Some l.
+Proof.
+  induction spans as [|s rest IH]; simpl; [discriminate|].
+  destruct (loc s i) as [a|] eqn:E.
+  - intros H; inversion H; subst. exists s; auto.
+  - intros H. apply IH in H as [t [B C]]. exists t; auto.
+Qed.
+
+Lemma resolve_none spans i :
+  resolve spans i = None -> forall s, In s spans -> loc s i = None.
+Proof.
+  induction spans as [|s rest IH]; simpl.
+  - contradiction.
+  - destruct (loc s i) eqn:E; [discriminate|].
+    intros H t [<- | B]; auto.
+Qed.
+
+Theorem grouped_span_permutation_preserves_mapping before after i :
+  uniquely_mapped before -> Permutation before after ->
+  resolve before i = resolve after i.
+Proof.
+  intros U P. destruct (resolve before i) eqn:B, (resolve after i) eqn:A; auto.
+  - destruct (resolve_some _ _ _ B) as [s [Hs Ls]].
+    destruct (resolve_some _ _ _ A) as [t [Ht Lt]].
+    assert (Ht' : In t before) by (eapply Permutation_in; [apply Permutation_sym; exact P | exact Ht]).
+    f_equal. exact (U s t i _ _ Hs Ht' Ls Lt).
+  - destruct (resolve_some _ _ _ B) as [s [Hs Ls]].
+    rewrite (resolve_none _ _ A s (Permutation_in _ P Hs)) in Ls. discriminate.
+  - destruct (resolve_some _ _ _ A) as [t [Ht Lt]].
+    rewrite (resolve_none _ _ B t (Permutation_in _ (Permutation_sym P) Ht)) in Lt. discriminate.
+Qed.
+
+Definition loads_for_spans spans := nodup Nat.eq_dec (map owner spans).
+Theorem all_references_loaded_once spans :
+  NoDup (loads_for_spans spans) /\
+  (forall ref, In ref (loads_for_spans spans) <-> exists s, In s spans /\ owner s = ref).
+Proof.
+  unfold loads_for_spans. split; [apply NoDup_nodup|].
+  intros ref. rewrite nodup_In, in_map_iff. split.
+  - intros [s [E H]]. exists s. auto.
+  - intros [s [H E]]. exists s. auto.
+Qed.
+
+Print Assumptions grouped_span_permutation_preserves_mapping.
+Print Assumptions all_references_loaded_once.
