@@ -14569,14 +14569,14 @@ fn feature_flag_mount_gate_known_features_succeeds() {
             .expect("access feature flags")
             .enable_feature(name.clone(), FeatureClass::RoCompat)
             .expect("enable known feature");
-        assert!(fs.filesystem.feature_flags().is_enabled(&name));
+        assert!(fs.feature_flags().is_enabled(&name));
         fs.persist_feature_flags().expect("persist");
     }
     // Re-open must succeed — compression_zstd is in SupportedFeaturesV1::current().
     let fs =
         LocalFileSystem::open_with_options(&root, options()).expect("re-open with known feature");
     let name = FeatureName::from_str(FEATURE_COMPRESSION_ZSTD).unwrap();
-    assert!(fs.filesystem.feature_flags().is_enabled(&name));
+    assert!(fs.feature_flags().is_enabled(&name));
     cleanup(&root);
 }
 
