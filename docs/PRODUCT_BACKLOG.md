@@ -480,6 +480,32 @@ placements for eligible closes at the existing Pool boundary, then keep
 per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
+**One verified placement seal can serve multiple ready closes.** The
+unpublished `154f3bd4` prototype used the same mounted binary for a
+control/candidate/candidate/control run on four fresh 256 MiB sparse ext4
+members. Both arms drained ready `FLUSH` requests without a gather timer;
+the candidate sealed eligible immutable content through the existing Pool
+barrier before running the original individual close callbacks. Each close
+verified its own exact data and retired its own overlay. The median time
+from the first close start to the last reply in 32-client waves was
+123.28 and 130.29 ms in the controls, versus 31.76 and 36.66 ms with the
+shared seal. The controls varied more at other widths; do not generalize
+a throughput multiplier.
+
+A separate traced pair counted successful `fsync`/`fdatasync` calls by the
+owner on its backing-member descriptor during those close intervals. All
+eight 32-client waves went from 32 calls to two; the 64-client waves went
+from 64 to three, four, or five. One-client waves stayed at one. All six
+trials verified all 844 paths and 3,440,640 file bytes twice after explicit
+file/directory fsync and immediate owner kill and a third time after clean
+export/reopen. This tests healthy media, not power loss, serial extraction,
+or production error handling. The prototype stops the trial on a group
+seal error. Do not enable it until the close that owns a refusal receives
+it without turning another independent close into a failure or accepting
+uncertain persistence. Timing and member-sync summary SHA-256:
+`29582f8fcb43af5f970777bf42cc7ca66dd8bb1c539db832c52c7891d9e17888` and
+`f2261680efc3892c8451bd7a69cfa599a9b5f3e77284f74cbcf0d4b8eadcb5a6`.
+
 **Serial extraction waits on the Pool close barrier.** In an instrumented
 repeat of the early 8,192-file Linux archive slice, extraction took 41.187 s.
 Its 8,192 `FLUSH` callbacks occupied 26.091 s, including 18.212 s in the Pool
