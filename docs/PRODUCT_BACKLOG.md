@@ -826,6 +826,18 @@ SHA-256 of tested outputs:
 | `tidefs_posix_vfs.ko` | `8089ad0e32638c29160c77618a72fe327f44e512ab239f831fd524160a5c04a2` |
 | Nix build output JSON | `c6804f950d9d389f40c647b158223c34061eaf43bb83b542e9aab93f8d8934d8` |
 
+The same default output installed offline into a new Nix profile. The
+profile resolved both executables to the built output, and its `tidefsctl
+--version` reported `0.421.0`. Both kernel modules loaded in their VM tests.
+
+On the exact candidate source, Rocq 9.3.0 with Stdlib 9.2.0 checked all
+26 queue assumptions and the emitted completion, block transport, read-only
+and stable-write rules. Verus `0.2026.11.29.f823b28` (Rust 1.100.0) checked
+the production ticket predicate and register bank: five verified items,
+zero errors, and all nine intended mutants rejected. The read-only emitter
+comparison used the workspace Rust 1.88.0 formatter. This covers the named
+queue lifetime and completion checks, not the full release proof matrix.
+
 This is one pinned package run across the listed histories, not cumulative
 milestone or release acceptance. It does not cover the full proof, POSIX,
 clustered-carrier or performance matrices, physical power cuts, or the FPGA.
