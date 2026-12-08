@@ -421,6 +421,13 @@ with exact bytes. Live capacity, predecessor validation and publication
 stay under the owner. Larger requests and standalone or clustered exports
 keep the guarded path.
 
+**Taken — independent preparation for two mounted block volumes (snajpagent):**
+allow two named ublk attachments on a FUSE-owned Pool to prepare small dirty
+leaves concurrently. Hold both hashes and sync a FUSE file, then release the
+later volume first and check that it publishes without losing the earlier
+volume or the FUSE update. Keep one selecting Pool publisher. Standalone
+sibling attachment and volume intents are separately owned.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
