@@ -319,10 +319,36 @@ UNLINK took 9.21 s during extraction; one FSYNCDIR took 8.95 s during the
 
 Both slices matched the full slice oracle twice after immediate owner kill
 and again after clean export and reopen. These QA timings are not a build
-comparison. Split the long foreground calls at root preparation, Pool
-publication and reclaim before changing the durability boundary. A faster
-ordinary write will not remove the slow tail, and eliminating it would not
-remove per-close placement barriers. Retain the 600-second full-unpack gate.
+comparison. A faster ordinary write will not remove the slow tail, and
+eliminating it would not remove per-close placement barriers. Retain the
+600-second full-unpack gate.
+
+**Foreground stalls divided between root preparation and reclaim.** On an
+installed QA build based on `1938c761`, the same 15 slow WRITE callbacks spent
+28.89 s in foreground reclaim and 28.48 s preparing and publishing their
+roots, including 18.10 s inside the Pool metadata batch. The 9.13 s UNLINK
+spent 5.17 s reclaiming and 3.83 s preparing and publishing its root. The
+9.02 s FSYNCDIR spent 5.31 s reclaiming and 3.62 s on its root. Nested times
+are not additive. This measurement is independent of the earlier callback
+trace and does not change policy or move work off the fsync path.
+
+A second QA build based on `5dbc782f` measured the 17 foreground metadata
+batches on the same 32,768-file slice. They staged 347,904 new metadata
+objects and their placement receipts, with 174,534,737 logical payload bytes.
+Record staging took 15.12 of 22.22 s; placement planning took 2.29 s and the
+member barrier took 0.57 s. Startup and export are not included. The 4,096-
+and 32,768-file oracles matched twice after immediate owner kill and again
+after clean export and reopen on both QA builds. These are measurements,
+not product speedups.
+
+**Taken — session eight, immutable extent-map retention.** Mounted successors
+currently stage every tracked extent map, including unchanged maps whose data
+remains live across commits. Make successor publication reuse the prior
+root's authenticated map reference when the exact map is unchanged. Preserve
+typed inode ownership, sparse/unwritten and reservation state, predecessor
+and snapshot retention, send/receive compatibility checks, and strict
+reopen. Treat this as a separate task from foreground reclaim scheduling
+and from batching the barriers caused by ordinary file close.
 
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
