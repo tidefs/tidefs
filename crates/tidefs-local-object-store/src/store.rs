@@ -13584,6 +13584,51 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_receipt_selection_survives_inventory_with_a_newer_unselected_birth() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        disk.set_len(8 * raw_span::TARGET).unwrap();
+        let id = block_test_identity();
+        let reopen = || LocalObjectStore::open_block_device_writable_existing(
+            &image, StoreOptions::test_fast(), id,
+        ).unwrap();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let key = crate::pool::canonical_root_receipt_key();
+        let mut writer = reopen();
+        writer.put_pool_internal(key, b"selected").unwrap();
+        writer.sync_data().unwrap();
+        let chosen = writer.index[&key];
+        let newer = b"staged";
+        let sequence = writer.next_sequence;
+        let staged = writer.append_record(
+            RecordKind::Put, key, newer, checksum64(newer), sequence, 0,
+        ).unwrap();
+        // Simulate a cut after writing the frame but before choosing the birth.
+        disk.write_all_at(b"x", staged.payload_offset).unwrap();
+        disk.sync_all().unwrap();
+        drop(writer);
+        let mut recovered = reopen();
+        assert_eq!(recovered.index[&key], chosen);
+        assert_eq!(recovered.history[&key], [chosen, staged]);
+        assert_eq!(recovered.get(key).unwrap().as_deref(), Some(&b"selected"[..]));
+        assert_ne!(
+            recovered
+                .checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new())
+                .unwrap()
+                .0,
+            0
+        );
+        drop(recovered);
+        let mut recovered = reopen();
+        assert_eq!(recovered.index[&key], chosen);
+        assert_eq!(recovered.history[&key], [chosen, staged]);
+        recovered.put_pool_internal(key, b"successor").unwrap();
+        drop(recovered);
+        assert_eq!(reopen().get(key).unwrap().as_deref(), Some(&b"successor"[..]));
+    }
+
+    #[test]
     fn leased_raw_reads_hold_their_birth_until_checkpoint_can_run() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
