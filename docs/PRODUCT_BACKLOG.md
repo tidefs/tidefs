@@ -440,6 +440,20 @@ removal refusal behavior, and verify both owner-cut and clean remount. This
 scope does not change writeback, device lifecycle, raw append geometry, or
 which committed or replayable roots recover.
 
+**Repeated physical framing and receipt inventory.** A second 32,768-file
+QA-only run from `0b42150e` reached the last fsync in 189.88 s, then reopened
+in 35.15 s after owner kill and 34.64 s after clean export. All three
+readback passes matched the complete oracle. The read-only probe, writable
+preflight and writable open each scanned the physical record stream and
+validated the placement receipts. After the cut they spent 3.87, 3.37 and
+3.39 s in framing scans and 4.24, 4.10 and 4.16 s in receipt inventory
+validation, respectively. Each validation checked 417,523 receipts; roughly
+half its time was fetching those receipts. Inside this scope, test a
+streaming ceiling check for one plain raw member with exactly one physical
+slot per derived receipt key. Keep exact record and receipt decoding, key
+binding and generation checks; keep the existing inventory for every
+multi-slot case and every caller that needs the complete placement map.
+
 **Not shipped — reading raw split tails into the final buffer.** A Linux
 `preadv` candidate (`7bb7202`) removed one heap allocation and one payload
 copy from each nonempty split-tail read. It preserved the small-window path,
