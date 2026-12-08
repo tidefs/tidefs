@@ -7476,11 +7476,47 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered filesystem observation connections:**
-Test bounded holder-to-voter TLS reuse for verified filesystem observations.
-Neither the per-request majority/read check nor the exact selected-root
-verification may be cached; edits, block RPCs, and voter transport are out
-of scope. Check closed and stale connections, failover, handback and ingress.
+Clustered filesystem observations reuse a bounded TLS connection to the
+same authenticated voter. The old EOF-delimited protocol is replaced by
+`tidefs-filesystem-observe/2`; holder and voters must run the same package.
+The server allows 32 increasing rounds, at most 125 ms idle between frames
+and the same three-second total worker limit. The client keeps at most one
+idle stream per voter and discards it on cancellation or protocol failure;
+a broken reused stream can retry the read once with a new round within
+the original deadline. Each request still verifies a fresh majority,
+the exact grant and selected root, and the published result. No edits,
+block RPCs, kernel pathname TTLs, or media formats changed.
+
+The installed FUSE regression used two new TLS connections for 64 verified
+reads, then recovered from a forced disconnect and idle expiry. With fewer
+than two voters it refused retained reads and directory operations. Cold
+restart, exact rename retry, fenced abandonment, and handback passed.
+The acknowledged and lost-reply VM cuts each reopened three members with
+exactly one committed rename. Rocq checked fresh observation authority and
+that incomplete or recalled observations cannot retain the stream.
+
+| Observation transport | Trial | Durable rename + directory sync/s | Pair p95 (ms) |
+| --- | ---: | ---: | ---: |
+| One-shot TLS | 1 | 67.644 | 15.496 |
+| One-shot TLS | 2 | 66.714 | 15.929 |
+| One-shot TLS | 3 | 67.469 | 15.512 |
+| One-shot TLS | median | 67.469 | 15.512 |
+| Framed TLS reuse | 1 | 97.086 | 11.054 |
+| Framed TLS reuse | 2 | 96.922 | 11.185 |
+| Framed TLS reuse | 3 | 98.361 | 11.122 |
+| Framed TLS reuse | median | 97.086 | 11.122 |
+
+Three alternating 96-pair runs with exact handback and remount verification.
+The control and candidate have the same clustered carrier and checked
+member path apart from the observation transport; unrelated changes to
+local volume preparation and pack creation are outside the workload.
+These are VM measurements, not matched OpenZFS parity, simultaneous
+holder-ingress saturation evidence, or physical power-loss acceptance.
+
+- Tested package source: `120c455fd4a0362b3989cbd455055207ddc41479` (control `a14a20770b35d7330df3b747d1120a5fb60b35a7`).
+- Installed CLI SHA-256: `dd13d170213da9eb45f665d0076d1dfe948779e0532ed88ee38a9516d9da00f0`.
+- Trial log SHA-256 (before 1–3, then after 1–3): `33267a8981dd6e7b78a785c4e7c11db136748d24c87d0692c1ea7b0292c058cb`.
+- Mounted/VM log SHA-256 (steady, retry, abandon, ack VM, lost VM): `370c6aacec38d27d2ba1341f5f96015b3693e03061b1ea10de52f2a8a811862c`.
 
 On Linux `7.0.0-44-generic`, kernel FUSE request tracepoints accounted
 for the pathname part of clustered rename. All 576 measured pairs issued
