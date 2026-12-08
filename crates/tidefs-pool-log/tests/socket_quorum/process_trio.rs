@@ -550,7 +550,8 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -561,15 +562,24 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
         )
         .unwrap()
     };
-    let w = holder(scope(), 6);
-    let r = holder(reader_scope(), 7);
+    let writer = scope_for(&d);
+    let w = holder(writer, 6);
+    let r = holder(
+        Scope {
+            holder: [44; 16],
+            ..writer
+        },
+        7,
+    );
     let wc = trio.client(&roots, &c[6]);
     let rc = trio.client(&roots, &c[7]);
     use reader_process::retry;
     let (_, o) = trio.writer(&wc, &w).await;
-    let data = b"after voluntary return";
-    let mut write = domain()
-        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 73, data)
+    let data = &holder_process::expected_block();
+    let block = holder_process::BLOCK;
+    let at = block * 4096;
+    let mut write = d
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, at, data)
         .unwrap();
     // Admission does not reserve the leader. A failed transport reply is
     // unknown; only retry the same operand, grant, or numbered attempt.
@@ -686,10 +696,23 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
     assert!(wc.prepare_return(id, &w, o.serial).await.is_err());
     assert!(w.offer(o).is_err());
     assert!(wc.finish_return(id, &stale).await.is_err());
-    let cache = tidefs_delegation_rpc::VolumeCache::default();
-    let mut dst = [0x55; 22];
-    rc.prepare_read(id, &cache, &r, published.serial, 73, dst.len())
+    use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
+    use tidefs_delegation_rpc::{CacheReadError, VolumeCache};
+    let refs = rc
+        .canonical_block_witness(id, &r, published, block)
         .await
+        .unwrap();
+    let cache = VolumeCache::default();
+    let mut dst = [0x55; 4096];
+    cache
+        .prepare_witnessed_block(&r, published, refs, |part: FrameRef, dst: &mut [u8]| {
+            dst.copy_from_slice(
+                data.chunks(MAX_PAYLOAD)
+                    .nth((part.key.ordinal - 2 * block) as usize)
+                    .unwrap(),
+            );
+            Ok::<(), CacheReadError>(())
+        })
         .unwrap()
         .publish(&mut dst)
         .unwrap();
@@ -702,7 +725,7 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
         }
     }
     drop(trio);
-    let cold = Trio::start(dir.path(), 2, &ca, &c);
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
     let wc = cold.client(&roots, &c[6]);
     let rc = cold.client(&roots, &c[7]);
     let id = timeout(Duration::from_secs(15), async {
@@ -722,9 +745,15 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
     assert_eq!(wc.finish_return(id, &permit).await.unwrap(), release_slot);
     // A prepared cache hit still owns the reader pin; the local floor must
     // win even though these bytes are already verified and resident.
-    let staged = rc
-        .prepare_read(id, &cache, &r, published.serial, 73, data.len())
+    let recovered = rc
+        .canonical_block_witness(id, &r, published, block)
         .await
+        .unwrap();
+    assert_eq!(recovered, refs);
+    let staged = cache
+        .prepare_witnessed_block::<CacheReadError>(&r, published, recovered, |_, _| {
+            panic!("expected a hit on the verified frames")
+        })
         .unwrap();
     assert!(rc
         .prepare_return(id, &r, published.serial)
@@ -733,7 +762,7 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
         .is_none());
     dst.fill(0x55);
     assert!(staged.publish(&mut dst).is_err());
-    assert_eq!(dst, [0x55; 22]);
+    assert_eq!(dst, [0x55; 4096]);
     let done = rc
         .prepare_return(id, &r, published.serial)
         .await
@@ -749,7 +778,7 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
     // Same holder, different grant. An ACK for its old return must be evidence
     // about the old slot only, not a way to close this writer.
     assert_eq!(wc.finish_return(id, &permit).await.unwrap(), release_slot);
-    wc.read_writer(id, &w, new_writer.serial, written.root, 73, &mut dst)
+    wc.read_writer(id, &w, new_writer.serial, written.root, at, &mut dst)
         .await
         .unwrap();
     assert_eq!(&dst, data);
