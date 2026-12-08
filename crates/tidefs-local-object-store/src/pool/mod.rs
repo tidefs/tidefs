@@ -1983,6 +1983,11 @@ enum MemberReadBinding {
     Digest([u8; 32]),
 }
 
+enum MemberReadPin {
+    Exclusive,
+    Shared,
+}
+
 /// Single-member lookup authority for a stable, disjoint dataset view.
 /// The caller owns logical admission and must withdraw this source before
 /// changing that dataset, topology, or receipt visibility.
@@ -9768,25 +9773,33 @@ impl Pool {
         &self,
         keys: &[(ObjectKey, u64, u64)],
     ) -> Result<Option<PreparedMemberReads>> {
-        self.prepare_bound_member_reads(keys.iter().map(|&(key, generation, len)| {
-            (key, MemberReadBinding::Generation(generation), len)
-        }))
+        self.prepare_bound_member_reads(
+            keys.iter().map(|&(key, generation, len)| {
+                (key, MemberReadBinding::Generation(generation), len)
+            }),
+            MemberReadPin::Exclusive,
+        )
     }
 
     /// Select an immutable record whose parent authenticates its digest and
-    /// whole plaintext length rather than its placement generation.
+    /// whole plaintext length rather than its placement generation. Take one
+    /// of the same two shared pins used by detached filesystem reads.
     pub fn prepare_member_read_by_digest(
         &self,
         key: ObjectKey,
         digest: [u8; 32],
         len: u64,
     ) -> Result<Option<PreparedMemberReads>> {
-        self.prepare_bound_member_reads(std::iter::once((key, MemberReadBinding::Digest(digest), len)))
+        self.prepare_bound_member_reads(
+            std::iter::once((key, MemberReadBinding::Digest(digest), len)),
+            MemberReadPin::Shared,
+        )
     }
 
     fn prepare_bound_member_reads(
         &self,
         keys: impl ExactSizeIterator<Item = (ObjectKey, MemberReadBinding, u64)>,
+        pin: MemberReadPin,
     ) -> Result<Option<PreparedMemberReads>> {
         let [device @ Device::Single(single)] = self.devices.as_slice() else {
             return Ok(None);
@@ -9803,7 +9816,11 @@ impl Pool {
             return Ok(None);
         }
         let member = device.store();
-        let Some(lease) = member.lease_raw_read()? else {
+        let lease = match pin {
+            MemberReadPin::Exclusive => member.lease_raw_read()?,
+            MemberReadPin::Shared => member.raw_read_source()?.and_then(|source| source.pin_shared()),
+        };
+        let Some(lease) = lease else {
             return Ok(None);
         };
         let mut budget = 2_u64 * 1024 * 1024;
@@ -28477,10 +28494,18 @@ mod tests {
         assert!(pool.prepare_member_read_by_digest(key, [0; 32], 4096).unwrap().is_none());
         assert!(pool.prepare_member_read_by_digest(key, digest, 4095).unwrap().is_none());
         let plan = pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().unwrap();
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let reader = source.pin().unwrap();
         assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_none());
         pool.put(IoClass::Data, ObjectKey::from_name(b"disjoint append"), b"new").unwrap();
         let mut rows = plan.read(None).unwrap();
         assert_eq!(rows.pop().unwrap().unwrap(), bytes);
+        assert!(pool.raw_primary_store().lease_raw_read().unwrap().is_none());
+        assert_eq!(reader.read_metadata(key).unwrap().unwrap(), bytes);
+        drop(reader);
+        let exclusive = pool.raw_primary_store().lease_raw_read().unwrap().unwrap();
+        assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_none());
+        drop(exclusive);
         assert!(pool.prepare_member_read_by_digest(key, digest, 4096).unwrap().is_some());
     }
 

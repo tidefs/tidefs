@@ -86,9 +86,10 @@ def scenario(cli, work, mode):
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
     assert not list(Path('/sys/class/ublk-char').iterdir())
-    cold = mode.startswith('cold-')
+    mixed_read = mode.startswith('mixed-read-')
+    cold = mode.startswith('cold-') or mixed_read
     fallback = mode == 'cold-fallback'
-    block_read = mode.startswith('block-read-')
+    block_read = mode.startswith('block-read-') or mixed_read
     dirty_read = mode == 'block-read-dirty'
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
@@ -98,7 +99,8 @@ def scenario(cli, work, mode):
         env.pop('LD_PRELOAD', None)
         mnt = row / 'mnt'
         mnt.mkdir()
-        file = mnt / 'child' / 'file' if cold else mnt / 'file'
+        writer_path = mnt / 'file'
+        file = mnt / 'child' / 'file' if cold else writer_path
         interposer = row / 'stall.so'
         image = row / 'member'
         with image.open('xb') as f:
@@ -108,11 +110,11 @@ def scenario(cli, work, mode):
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
         suffixes = ('', '.second', '.third')[:len(volumes)]
         gates = {}
-        for suffix in suffixes:
+        for suffix in (*suffixes, '.sync') if mixed_read else suffixes:
             path = row / ('release' + suffix)
             os.mkfifo(path, 0o600)
             gates[suffix] = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-        owner = block = fuse = second = third = None
+        owner = block = fuse = second = third = writer = None
         clients = {}
         disks = {}
 
@@ -143,6 +145,10 @@ def scenario(cli, work, mode):
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
                 if block_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
+                if mixed_read:
+                    mounted_env.update(TIDEFS_TEST_SYNC_ARM=str(row / 'arm.sync'),
+                                       TIDEFS_TEST_SYNC_READY=str(row / 'held.sync'),
+                                       TIDEFS_TEST_SYNC_RELEASE=str(row / 'release.sync'))
             elif instrument:
                 mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
             with path.open('xb') as log:
@@ -226,8 +232,8 @@ def scenario(cli, work, mode):
                     os.fsync(f.fileno())
                 export()
             mount('live', instrument=mode != 'plain')
-            if not cold:
-                with file.open('xb', buffering=0) as f:
+            if not cold or mixed_read:
+                with writer_path.open('xb', buffering=0) as f:
                     assert f.write(b'old') == 3
                     os.fsync(f.fileno())
             for disk in disks.values():
@@ -248,10 +254,16 @@ def scenario(cli, work, mode):
             else:
                 block = start('large' if fallback else 'volume', disks['volume'])
             fuse = start('cold' if cold else 'file', file)
+            if mixed_read:
+                writer = start('file', writer_path)
             if mode != 'plain':
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
+                if mixed_read:
+                    (row / 'arm.sync').touch(exist_ok=False)
+                    go(writer)
+                    wait_until((row / 'held.sync').exists, [writer, block, owner])
                 if dual:
                     (row / 'arm.second').touch(exist_ok=False)
                     go(second)
@@ -265,7 +277,7 @@ def scenario(cli, work, mode):
                         assert not (row / 'held.third').exists(), 'third hash bypassed the full credits'
                 go(fuse)
                 overlap = bool(select([fuse.stdout], [], [], 1.5)[0])
-                held = [p for p in (block, second, third) if p is not None]
+                held = [p for p in (block, second, third, writer) if p is not None]
                 assert not select([p.stdout for p in held], [], [], 0)[0], 'held block request replied before release'
                 operation = 'cold FUSE read' if cold else 'FUSE sync'
                 print(f'{operation} ' + ('overlapped the block hold' if overlap else 'waited'), flush=True)
@@ -283,6 +295,9 @@ def scenario(cli, work, mode):
                         print('queued volume synced after one credit was released', flush=True)
                     assert not select([block.stdout], [], [], 0)[0], 'the earlier block fsync replied before release'
                     print('later volume published before the earlier volume', flush=True)
+                if mixed_read:
+                    assert os.write(gates['.sync'], b'g') == 1
+                    done(writer)
                 assert os.write(gates[''], b'g') == 1
             else:
                 go(block)
@@ -303,6 +318,8 @@ def scenario(cli, work, mode):
                 finally:
                     os.close(fd)
             assert file.read_bytes() == (COLD_PREFIX + COLD_DATA if cold else FILE)
+            if mixed_read:
+                assert writer_path.read_bytes() == FILE
             export()
             print('exact FUSE and ublk bytes after reopen', flush=True)
             if mode != 'plain':
@@ -314,7 +331,7 @@ def scenario(cli, work, mode):
         finally:
             for gate in gates.values():
                 os.close(gate)
-            for proc in (block, second, third, fuse, *clients.values(), owner):
+            for proc in (block, second, third, fuse, writer, *clients.values(), owner):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
@@ -335,6 +352,7 @@ if __name__ == '__main__':
         parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
-                                             'block-read-serial', 'block-read-overlap', 'block-read-dirty'))
+                                             'block-read-serial', 'block-read-overlap', 'block-read-dirty',
+                                             'mixed-read-serial', 'mixed-read-overlap'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

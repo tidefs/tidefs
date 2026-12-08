@@ -56,6 +56,20 @@ Theorem detached_cannot_join_exclusive_or_exceed_two :
   acquire_detached Exclusive = None /\ acquire_detached Two = None.
 Proof. now split. Qed.
 
+(* The volume and filesystem consume the same two units, not separate
+   budgets. Releasing either reader cannot make the address reusable. *)
+Theorem two_shared_readers_keep_generation g :
+  pin_step (g, Free) (g, One) /\
+  pin_step (g, One) (g, Two) /\
+  pin_step (g, Two) (g, One) /\
+  (forall after, pin_step (g, One) after -> fst after = g).
+Proof.
+  split; [apply pin_detached; reflexivity|].
+  split; [apply pin_detached; reflexivity|].
+  split; [apply drop_of_two|].
+  intros after Step. inversion Step; reflexivity.
+Qed.
+
 (* A volume plan binds the root's expected digest and the complete span
    length before selecting one address. Dirty, unsupported or unpinned reads
    still use the owner, even when a cached mapping exists. *)

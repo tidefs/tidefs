@@ -49,5 +49,11 @@ the volume must return its pending overwrite and the adjacent committed bytes,
 but the FUSE sync still waits. All three rows verify the two carriers after
 reopen.
 
+Run `mixed-read-serial` on the baseline and `mixed-read-overlap` on the
+candidate. Hold the ublk payload read, then hold a primary writer at its
+member sync. A cold read on the child must return the exact 1 MiB range at
+offset 1 MiB with both gates held. Neither held operation may reply early.
+Check both files and the volume after reopen.
+
 This does not qualify larger reads or maps, standalone or clustered exports,
 or physical power loss.
