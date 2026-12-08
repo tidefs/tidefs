@@ -3438,12 +3438,28 @@ owner user-CPU samples, respectively; the raw checkpoint itself accounted
 for 1.19%. In the 512 MiB runs, many one-second syncs occurred with over
 160 MiB of usable append credit left.
 
-**Taken — session three, mounted singleton protection during sustained
-reclaim:** reuse exact retained-entry evidence in the rotating handoff when
-that handoff has work, and verify recovery and timing on the synced overwrite
-fixture. Session eight's no-op scheduling and queue publication work remain
-separate. Recheck full root and dependency coverage before authorizing any
-handoff; keep explicit drains and legacy fallback authority unchanged.
+`edd281ac4` reuses exact retained-entry evidence for the rotating mounted
+handoff on indexed raw singletons without old root slots. It still checks
+all current and held roots before deletion; explicit drains and legacy
+fallback checks stay unchanged. The production-equivalent candidate
+(SHA-256 `901fd280263c814d5554a0e8e691606c4a741fa5345cb918dea63b2a0a6fc005`)
+reached 3.665 MiB/s and 349.452 ms p95 in one 512 MiB comparison arm; it
+reopened with all exact bytes. Unpressured batch medians remained near
+152 ms. The candidate also passed the 512 MiB half-live whole guest cut,
+with the live file, guard and snapshot exact on a fresh boot. The rebased
+candidate passed the separate 256 MiB installed owner-cut test and seven
+focused checks, including refusal to reclaim after a held root's payload
+birth changes. These are not physical-power or performance-parity results.
+
+**Taken — session three, retained chunks in singleton file publication:**
+Partial `fsync` on a large inode re-verifies payloads for all its chunks,
+including those unaffected by the write. Keep strict validation of changed
+references and every cold, scrub and recovery read. Evaluate reuse only
+for a previously verified full chunk reference whose exact selected
+payload, receipt and dedup target identities remain current in the same
+open Pool. Keep metadata queue publication, no-op handoff scheduling and
+small-file close batching with session eight. Use matched mounted tests
+with exact cold readback and reject a replaced birth before publication.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
