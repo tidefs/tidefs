@@ -1724,6 +1724,18 @@ and authentication; use the existing bounded canonical intent and replay work
 to remove per-sector publication from the fast path only if every carrier
 can recover or refuse an outstanding intent without serving stale state.
 
+### M3/M7: share replayable member admission with native block
+
+**Taken — release integration agent:** make the existing local replayable
+root and intent wire checks available to native admission without a second
+format or storage owner. Start with the shared observation and refusal
+boundary. A clean replayable member may become eligible only after its
+actual selector and retained graph are authenticated; a pending intent or
+redo-dependent root must not return a stale root-only disk. Do not enable a
+native redo writer before native admission and real same-member recovery
+can be tested. Scope: native block, the portable codec it needs, and
+same-member handoff; not further Pool ublk intake, FUSE, or reclaim work.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
