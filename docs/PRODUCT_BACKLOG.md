@@ -2549,12 +2549,35 @@ SHA-256 `65034b659868f4e7335670c8e048ca437843ce323d521bf05772e80da16c2727`.
 
 ### M3/M7: isolate Linux direct-write post-FUA flush cost
 
-**Taken — release integration agent:** use the same durable single-submitter
-4 KiB workload on the canonical native export and OpenZFS, comparing Linux
-synchronous direct writes with single-in-flight native AIO direct writes.
-Keep the final explicit flush and cold byte oracle in both arms. Trace
-actual persistence traffic before considering the upstream direct-write
-fix for the packaged kernel. No TideFS flush, FUA, or wire changes.
+On Ubuntu `7.0.0-44-generic` in KVM, both `pwrite` and serialized Linux
+AIO on `O_DIRECT | O_DSYNC` submitted 48 writes with FUA to the native
+export. Both traced 48 intent-pair barriers and one window seal. Only
+`pwrite` also submitted 48 post-write flushes. In both paths the explicit
+final `fdatasync` submitted one standalone flush that reached the backing
+block device. Counts reconciled with diskstats: 99 total backing flushes
+for `pwrite`, 51 for AIO. This reproduces the redundant flush addressed
+upstream by Linux commit `bec7d36a6514153ded6ffe1323ab14912ced42df`;
+this commit neither backports that change nor changes TideFS durability.
+
+The untraced run used the same archived product binaries (`a2afc547f`)
+for both submitters. Three fresh images per arm and submitter all recovered
+all 2,048 blocks after a VM cut:
+
+| Submitter | Native median MiB/s / p95 ms | OpenZFS median MiB/s / p95 ms |
+| --- | ---: | ---: |
+| `pwrite` | 4.1969 / 0.771 | 5.8817 / 0.739 |
+| Linux AIO, one request in flight | 4.6782 / 0.658 | 6.0523 / 0.745 |
+
+AIO removed the flush-count gap (51 each), not the throughput gap. Both
+submitters recorded 1,720 native backing sectors versus 1,240 for zvol.
+AIO throughput spread was 3.22% for native and 13.29% for zvol; the short
+trials do not support a parity or durable-tail performance claim. Preserve
+standalone flush error handling, and target the remaining publication work
+rather than treating a kernel-only fix as sufficient. This is not a
+physical power cut or installed-release benchmark.
+
+Trace log SHA-256 `6d3550ae0b0725f8bb0f822ed1b4fdcb72859f709c89424d36b451351c90cf9b`.
+Untraced log SHA-256 `4b842b8440b94787328aaf5a8b9058ec57fa4d9a37e4ba017307c35a3a630b33`.
 
 ### M5: integrate clustered vhost-user-blk on master
 
