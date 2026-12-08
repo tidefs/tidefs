@@ -1619,6 +1619,10 @@ page fetches at one parent level. An unaligned window can need three walks.
 These are design bounds, not measured page I/O. No format, allocator, or
 publication change.
 
+**Taken — adaptive storage, authenticated mapping frame budget:** size
+exact leaf and parent references against the 4 KiB target, including raw
+record overhead. Design only; no writer, allocator, or format change.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
