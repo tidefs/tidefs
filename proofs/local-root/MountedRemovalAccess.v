@@ -46,3 +46,26 @@ Proof. destruct phase, inventory, readback, roots; simpl; intuition discriminate
 Theorem incomplete_projection_crash_keeps_source phase :
   phase <> Detached -> recover_projection phase = SourceOnly.
 Proof. destruct phase; simpl; intuition. Qed.
+
+(* The append result must describe the exact receipt on the sole survivor.
+   Reuse represents an already durable record, not a bypass of pending strict
+   store work. Nothing below authorizes dropping subsequent owner barriers. *)
+Definition exact_evacuation_flush scoped append_synced same_frontier strict_work :=
+  scoped && append_synced && same_frontier && negb strict_work.
+
+Definition select_evacuated_receipt append_ok reuse strict_ok readback_ok :=
+  append_ok && (reuse || strict_ok) && readback_ok.
+
+Theorem reuse_requires_exact_synced_append scoped synced exact pending :
+  exact_evacuation_flush scoped synced exact pending = true ->
+  scoped = true /\ synced = true /\ exact = true /\ pending = false.
+Proof. destruct scoped, synced, exact, pending; simpl; intuition discriminate. Qed.
+
+Theorem unresolved_work_requires_strict_sync scoped synced frontier append_ok strict_ok readback :
+  select_evacuated_receipt append_ok (exact_evacuation_flush scoped synced frontier true) strict_ok readback = true ->
+  strict_ok = true.
+Proof. destruct scoped, synced, frontier, append_ok, strict_ok, readback; simpl; intuition discriminate. Qed.
+
+Theorem receipt_reuse_does_not_skip_verification append_ok reuse strict_ok :
+  select_evacuated_receipt append_ok reuse strict_ok false = false.
+Proof. destruct append_ok, reuse, strict_ok; reflexivity. Qed.

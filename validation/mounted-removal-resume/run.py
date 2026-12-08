@@ -17,6 +17,7 @@ parser.add_argument('--retire', type=int, choices=[0, 1], default=1)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--live', action='store_true', help='finish removal without interrupting the owner')
 mode.add_argument('--cut-projection', action='store_true', help='cut before the survivor stores the manifest')
+mode.add_argument('--cut-receipt', action='store_true', help='cut after a survivor receipt append flush')
 parser.add_argument('--chunks', type=int, choices=[40, 160], default=40)
 args = parser.parse_args()
 if args.cut_projection and args.retire != 0:
@@ -55,6 +56,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
             preload['TIDEFS_WAVE_PROJECTION_MEMBER'] = str(survivor)
         else:
             preload['TIDEFS_WAVE_MEMBER'] = str(members[1])
+            if args.cut_receipt:
+                preload['TIDEFS_WAVE_RECEIPT_MEMBER'] = str(survivor)
 
     def cli(*row, code=0):
         p = sp.run([ctl, *row], env=env, text=True, capture_output=True, timeout=60)
@@ -180,7 +183,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         assert cli('snapshot','scrub',name+'@before','--json')['pass']
         export_pool()
         print(json.dumps({'binary':ctl.name, 'elapsed_ms': round(elapsed, 3), 'retired': args.retire, 'live': args.live,
-                          'cut_projection': args.cut_projection,
+                          'cut_projection': args.cut_projection, 'cut_receipt': args.cut_receipt,
                           **({} if args.live else {'recovery_mount_ms': round(elapsed, 3)}),
                           'verified_bytes_after_reopen':len(payload)}), flush=True)
     except Exception:

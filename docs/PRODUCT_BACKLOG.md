@@ -849,18 +849,24 @@ manifest write. Writable recovery completed the operation, and the survivor
 reopened with exact bytes and passed Pool and snapshot scrub. These are
 process cuts on disposable file-backed media, not power-loss tests.
 
-**Taken — single-survivor evacuation receipt flush (snajpagent):**
-qualify exact record flush reuse only for ordinary mounted removal from
-one of two direct raw, single-copy Data members. Keep receipt readback,
-rollback, the final survivor barrier, and topology publication unchanged.
+On mounted removal from a two-member, single-copy Pool of direct raw Data
+members, the survivor can reuse the flush of its exact receipt append.
+The store still runs the strict barrier if it has pending work. Receipt
+readback, rollback, the final survivor barrier, retained-root reconciliation,
+and topology publication remain unchanged. Other carriers do not use this
+exception. The absent-object append batch does not authorize replacing
+existing receipts during removal.
 
-Keep the explicit barriers. A candidate may reuse an exact receipt append
-flush only when the store has no pending work for the strict barrier and
-must still qualify failure and cold recovery. The final survivor barrier,
-predecessor recovery, manifest reconciliation, and detach order remain
-required. The absent-object append batch does not authorize replacing
-existing receipts during removal. Named-volume retirement and standalone
-rebake are separate.
+In three alternating pairs per removal direction on disposable Linux FUSE
+(`tidefs/tidefs@0fc5d5602` versus `tidefs/tidefs@76621c207`), median live
+removal for a 20 MiB file and retained snapshot fell from 11.20 to 9.69 s
+when retiring member 0, and from 11.58 to 10.33 s when retiring member 1.
+Five of six pairs were faster. All twelve reopened on the survivor with
+exact bytes and passed Pool and snapshot scrub. On both builds and in both
+directions, a separate owner kill after the survivor receipt append flush
+allowed writable recovery from both members and a byte-exact survivor-only
+reopen. This was a process cut, not power loss. Named-volume retirement
+and standalone rebake are separate.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate

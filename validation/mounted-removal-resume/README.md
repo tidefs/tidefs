@@ -25,3 +25,9 @@ but before it writes the space-accounting manifest. The test checks for both
 physical record headers at the cut, then checks the same refusal and recovery
 paths. To test uninterrupted detach, use `--live`; `--chunks 160` uses a
 20 MiB file and two 256 MiB members.
+
+To interrupt receipt publication, pass `--cut-receipt`. The fixture waits
+for the removal intent to sync on both members, then kills the owner after
+a survivor placement receipt append completes its `fdatasync`, before
+receipt readback or detach. Use `--retire 0` or `--retire 1` to exercise
+each direction.

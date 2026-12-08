@@ -1843,8 +1843,14 @@ enum OldReceiptPolicy<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReceiptPublicationDurability {
-    Immediate,
+    Immediate { reuse_evacuation_flush: bool },
     PreflightedAbsentBatch,
+}
+
+impl ReceiptPublicationDurability {
+    const fn is_immediate(self) -> bool {
+        matches!(self, Self::Immediate { .. })
+    }
 }
 
 /// An exact mixed-roster publication checked at cold open. The Runtime
@@ -6482,7 +6488,7 @@ impl Pool {
         self.write_placement_receipt_with_durability(
             indices,
             receipt,
-            ReceiptPublicationDurability::Immediate,
+            ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )
     }
 
@@ -6492,7 +6498,7 @@ impl Pool {
         durability: ReceiptPublicationDurability,
     ) -> Result<()> {
         match durability {
-            ReceiptPublicationDurability::Immediate => {
+            ReceiptPublicationDurability::Immediate { .. } => {
                 self.validate_receipt_generation_high_water()?;
             }
             ReceiptPublicationDurability::PreflightedAbsentBatch => {
@@ -6523,14 +6529,14 @@ impl Pool {
         self.validate_placement_receipt_publication(receipt, durability)?;
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let encoded = receipt.encode()?;
-        if durability == ReceiptPublicationDurability::Immediate
+        if durability.is_immediate()
             && indices.len() > 1
             && self.has_complete_raw_canonical_roster(IoClass::Data, receipt.object_key, indices)
         {
             return self.publish_canonical_roster_receipt(indices, receipt, &encoded);
         }
         let previous = match durability {
-            ReceiptPublicationDurability::Immediate => {
+            ReceiptPublicationDurability::Immediate { .. } => {
                 let mut previous = Vec::with_capacity(indices.len());
                 for &idx in indices {
                     previous.push((idx, receipt_key, self.devices[idx].get(receipt_key)?));
@@ -6543,10 +6549,12 @@ impl Pool {
                 .map(|idx| (idx, receipt_key, None))
                 .collect(),
         };
-        let reuse_single_record_flush = durability == ReceiptPublicationDurability::Immediate
+        let reuse_single_record_flush = (durability.is_immediate()
             && receipt.object_key == Self::canonical_root_key()
             && indices == [0]
-            && self.has_single_raw_checkpoint_inventory();
+            && self.has_single_raw_checkpoint_inventory())
+            || (matches!(durability, ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: true })
+                && matches!(indices, [idx] if self.devices[*idx].has_single_raw_receipt_slot()));
         let mut strict_barrier_covered = false;
         for position in 0..previous.len() {
             let idx = previous[position].0;
@@ -6570,8 +6578,8 @@ impl Pool {
             }
         }
         match durability {
-            ReceiptPublicationDurability::Immediate if strict_barrier_covered => {}
-            ReceiptPublicationDurability::Immediate => {
+            ReceiptPublicationDurability::Immediate { .. } if strict_barrier_covered => {}
+            ReceiptPublicationDurability::Immediate { .. } => {
                 for &idx in indices {
                     if let Err(error) = self.devices[idx].sync_strict_pool_authority() {
                         if !self.restore_and_sync_device_objects(&previous) {
@@ -6706,7 +6714,7 @@ impl Pool {
             payload,
             indices,
             old_receipt_policy,
-            ReceiptPublicationDurability::Immediate,
+            ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )
     }
 
@@ -6795,7 +6803,7 @@ impl Pool {
         // canonical root/receipt pair. A replacement append leaves all births
         // intact; only verified inventory selection can omit an unheld one.
         // Other objects and topologies still use exact queue handoffs.
-        let inventory_owns_retirement = durability == ReceiptPublicationDurability::Immediate
+        let inventory_owns_retirement = durability.is_immediate()
             && class == IoClass::Data
             && key == Self::canonical_root_key()
             && self.has_single_raw_checkpoint_inventory();
@@ -6936,7 +6944,7 @@ impl Pool {
             payload,
             indices,
             receipt,
-            ReceiptPublicationDurability::Immediate,
+            ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
             None,
             None,
         )
@@ -6969,7 +6977,7 @@ impl Pool {
     ) -> Result<Vec<u8>> {
         let key = receipt.object_key;
         receipt.targets[0].stored_digest = receipt.payload_digest;
-        self.validate_placement_receipt_publication(receipt, ReceiptPublicationDurability::Immediate)?;
+        self.validate_placement_receipt_publication(receipt, ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false })?;
         let encoded = receipt.encode()?;
         // Never hide a damaged choice by appending a successor. Absence
         // must independently prove virgin genesis.
@@ -7108,7 +7116,7 @@ impl Pool {
         // the canonical checkpoint by receipt, not by the store's private
         // commit-group log. The ordinary append barrier still precedes the
         // *first* write of the successor receipt, even on a failed publication.
-        let verify_checkpoint_prepare = durability == ReceiptPublicationDurability::Immediate
+        let verify_checkpoint_prepare = durability.is_immediate()
             && key == Self::canonical_root_key()
             && self.expected_device_count == 1
             && self.devices.len() == 1
@@ -7128,7 +7136,7 @@ impl Pool {
         let virgin = checkpoint.is_none()
             && self.has_unselected_canonical_genesis(IoClass::Data, key, indices);
         match durability {
-            ReceiptPublicationDurability::Immediate if !virgin => {
+            ReceiptPublicationDurability::Immediate { .. } if !virgin => {
                 for (_, idx) in &target_indices {
                     let bytes = self.replicated_rollback_payload(*idx, key, checkpoint)?;
                     previous_payloads.push((*idx, key, bytes));
@@ -7139,7 +7147,7 @@ impl Pool {
         let mut last_object = None;
         for (target_pos, idx) in target_indices {
             let result = match durability {
-                ReceiptPublicationDurability::Immediate if verify_checkpoint_prepare => {
+                ReceiptPublicationDurability::Immediate { .. } if verify_checkpoint_prepare => {
                     self.devices[idx]
                         .put_prepublication(key, payload)
                         .and_then(|object| {
@@ -7152,7 +7160,7 @@ impl Pool {
                             }
                         })
                 }
-                ReceiptPublicationDurability::Immediate => self.devices[idx].put(key, payload),
+                ReceiptPublicationDurability::Immediate { .. } => self.devices[idx].put(key, payload),
                 ReceiptPublicationDurability::PreflightedAbsentBatch => {
                     match precomputed_checksum {
                         Some(checksum) => self.devices[idx]
@@ -7194,7 +7202,7 @@ impl Pool {
             }
             return Err(error);
         }
-        if durability == ReceiptPublicationDurability::Immediate {
+        if durability.is_immediate() {
             self.cleanup_stale_replicated_copies(key, indices, receipt);
         }
         self.health = compute_health(&self.devices);
@@ -7282,7 +7290,7 @@ impl Pool {
             };
             let shard_key = placement_shard_object_key(key, shard_index as u16);
             let previous = match (durability, recoverable_checkpoint) {
-                (ReceiptPublicationDurability::Immediate, Some(previous)) => {
+                (ReceiptPublicationDurability::Immediate { .. }, Some(previous)) => {
                     let target = previous.targets.iter().find(|target| {
                         target.shard_index as usize == shard_index
                             && self.resolve_receipt_target(target) == Some(idx)
@@ -7298,7 +7306,7 @@ impl Pool {
                         self.devices[idx].get(shard_key)?
                     }
                 }
-                (ReceiptPublicationDurability::Immediate, None) if !virgin => {
+                (ReceiptPublicationDurability::Immediate { .. }, None) if !virgin => {
                     self.devices[idx].get(shard_key)?
                 }
                 _ => None,
@@ -7319,7 +7327,7 @@ impl Pool {
                 });
             };
             let result = match durability {
-                ReceiptPublicationDurability::Immediate => {
+                ReceiptPublicationDurability::Immediate { .. } => {
                     self.devices[idx].put_pool_internal(shard_key, &shard.bytes)
                 }
                 ReceiptPublicationDurability::PreflightedAbsentBatch => {
@@ -7358,7 +7366,7 @@ impl Pool {
             }
             return Err(error);
         }
-        if durability == ReceiptPublicationDurability::Immediate {
+        if durability.is_immediate() {
             self.cleanup_stale_erasure_shards(key, indices, receipt);
         }
         self.health = compute_health(&self.devices);
@@ -9018,7 +9026,7 @@ impl Pool {
             &authority,
             plan.predecessor.as_ref(),
             placement,
-            ReceiptPublicationDurability::Immediate,
+            ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
         )?;
         Ok(())
     }
@@ -11241,23 +11249,30 @@ impl Pool {
             crate::reclaim_queue::DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME.as_bytes(),
         ));
         accounted_internal_keys.insert(receipt_generation_high_water_key());
-        let projection = match surviving_indices.as_slice() {
+        let direct_survivor = match surviving_indices.as_slice() {
             [survivor]
                 if mounted
                     && topology_len == 2
-                    && self.class_map.get(IoClass::Data).first() == Some(&target_idx)
+                    && self.class_map.get(IoClass::Data).len() == 2
                     && self.redundancy_policy() == PoolRedundancyPolicy::replicated(1)
-                    && [target_idx, *survivor].into_iter().all(|index| {
-                        matches!(&self.devices[index], Device::Single(_))
-                            && self.devices[index].store().supports_raw_retirement()
-                    })
-                    && crate::store::RemovalSpaceProjection::read(self.devices[target_idx].store())?
-                        .is_some() =>
+                    && self.devices.iter().all(Device::has_single_raw_receipt_slot) =>
             {
-                accounted_internal_keys.extend(crate::store::RemovalSpaceProjection::keys());
-                Some((target_idx, *survivor))
+                Some(*survivor)
             }
             _ => None,
+        };
+        let projection = if let Some(survivor) = direct_survivor {
+            if self.class_map.get(IoClass::Data).first() == Some(&target_idx)
+                && crate::store::RemovalSpaceProjection::read(self.devices[target_idx].store())?
+                    .is_some()
+            {
+                accounted_internal_keys.extend(crate::store::RemovalSpaceProjection::keys());
+                Some((target_idx, survivor))
+            } else {
+                None
+            }
+        } else {
+            None
         };
         let mut current_logical_keys = BTreeSet::new();
         let mut rewritten_logical_keys = BTreeSet::new();
@@ -11417,12 +11432,15 @@ impl Pool {
             let digest: [u8; 32] = blake3::hash(&data).into();
             let len = data.len() as u64;
 
-            let survivor_receipt = match self.put_pool_wide(
+            let survivor_receipt = match self.put_pool_wide_with_durability(
                 IoClass::Data,
                 receipt.object_key,
                 &data,
                 &surviving_indices,
                 OldReceiptPolicy::KnownCurrent(&receipt),
+                ReceiptPublicationDurability::Immediate {
+                    reuse_evacuation_flush: direct_survivor.is_some(),
+                },
             ) {
                 Ok((_stored, receipt)) => receipt,
                 Err(_) => {
@@ -26794,6 +26812,46 @@ mod tests {
             .unwrap();
         pool.sync_all().unwrap();
         assert!(pool.raw_primary_store().committed_root_u64().is_some());
+    }
+
+    #[test]
+    fn mounted_evacuation_flush_keeps_pending_work_and_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config, PoolProperties::default(), &options).unwrap();
+        let key = ObjectKey::from_name(b"mounted evacuation receipt");
+        let payload = b"exact relocation payload";
+        let (_, predecessor) = pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
+        let source = pool.resolve_receipt_target(&predecessor.targets[0]).unwrap();
+        let survivor = 1 - source;
+        pool.sync_all().unwrap();
+        let durability = ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: true };
+        let before = pool.devices[survivor].store().strict_sync_calls;
+        let (_, selected) = pool.put_pool_wide_with_durability(
+            IoClass::Data, key, payload, &[survivor], OldReceiptPolicy::KnownCurrent(&predecessor), durability,
+        ).unwrap();
+        assert_eq!(pool.devices[survivor].store().strict_sync_calls, before);
+        assert_eq!(pool.get_with_receipt(&selected).unwrap().as_deref(), Some(payload.as_slice()));
+
+        let before = pool.devices[survivor].store().strict_sync_calls;
+        pool.fail_placement_receipt_verification_once = true;
+        let result = pool.put_pool_wide_with_durability(
+            IoClass::Data, key, payload, &[survivor], OldReceiptPolicy::KnownCurrent(&selected), durability,
+        );
+        assert_invalid_options_reason_contains(result, "placement receipt verification failed");
+        assert!(pool.devices[survivor].store().strict_sync_calls > before);
+        assert_eq!(pool.load_placement_receipt(&[survivor], key).unwrap(), Some(selected.clone()));
+        assert_eq!(pool.get_with_receipt(&selected).unwrap().as_deref(), Some(payload.as_slice()));
+
+        let before = pool.devices[survivor].store().strict_sync_calls;
+        let (_, selected) = pool.put_pool_wide_with_durability(
+            IoClass::Data, key, payload, &[survivor], OldReceiptPolicy::KnownCurrent(&selected), durability,
+        ).unwrap();
+        // Replacing a placement already on the survivor stages a reclaim row
+        // on that same store. The strict barrier must publish it.
+        assert_eq!(pool.devices[survivor].store().strict_sync_calls, before + 1);
+        assert_eq!(pool.get_with_receipt(&selected).unwrap().as_deref(), Some(payload.as_slice()));
     }
 
     #[test]

@@ -26,6 +26,10 @@ static void hold(const char *ready)
     _exit(195);
 }
 
+// The owner writes and syncs each ordinary raw receipt on the same thread.
+static _Thread_local int receipt_pending;
+static _Thread_local int removal_intent_synced;
+
 ssize_t write(int fd, const void *buf, size_t count)
 {
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
@@ -45,7 +49,25 @@ ssize_t write(int fd, const void *buf, size_t count)
         !memcmp((const unsigned char *)buf + 56, manifest_key, sizeof manifest_key) &&
         access(arm, F_OK) == 0 && is_member(fd, target))
         hold(ready);
+    const char *receipt_member = getenv("TIDEFS_WAVE_RECEIPT_MEMBER");
+    if (removal_intent_synced && receipt_member && arm && ready && count == 96 && !memcmp(buf, "VLOSREC1", 8) &&
+        !memcmp((const unsigned char *)buf + 56, "TFSPRCPT", 8) &&
+        access(arm, F_OK) == 0 && is_member(fd, receipt_member))
+        receipt_pending = 1;
     return real(fd, buf, count);
+}
+
+int fdatasync(int fd)
+{
+    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    if (!real) _exit(197);
+    int result = real(fd);
+    if (receipt_pending && result == 0 &&
+        is_member(fd, getenv("TIDEFS_WAVE_RECEIPT_MEMBER"))) {
+        receipt_pending = 0;
+        hold(getenv("TIDEFS_WAVE_READY"));
+    }
+    return result;
 }
 
 int fsync(int fd)
@@ -71,6 +93,9 @@ int fsync(int fd)
         if (got < 0) _exit(193);
         if (!memmem(label, got, "TFSDRM3\0", 8)) return result;
     }
-    hold(ready);
+    if (getenv("TIDEFS_WAVE_RECEIPT_MEMBER"))
+        removal_intent_synced = 1;
+    else
+        hold(ready);
     return result;
 }
