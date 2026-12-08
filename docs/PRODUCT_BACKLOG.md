@@ -1734,6 +1734,18 @@ and even the runner alone misses the 1.25× limit. Before accepting performance,
 repeat with a kernel that forwards `syncfs` and verify the actual owner
 barrier separately. Do not compare the short syscall with a working drain.
 
+**The mount-wide barrier now has a qualified comparison kernel.** With the
+same installed `tidefs/tidefs@b0867c4f` CLI in two isolated KVM boots, a file
+`fsync` sent one FUSE request and completed successfully on both kernels.
+`sync -f` sent none on Linux `7.0.0-44-generic`. On Linux
+`7.4.0-070400rc6-generic` it sent one `FUSE_SYNCFS` request and the owner
+replied successfully. Killing the owner immediately afterward, with the
+writer descriptor still open, left the exact bytes readable after a fresh
+read-only mount. This was a process cut on a single disposable virtio
+member, not power-loss evidence or a timed comparison. Probe log SHA-256:
+`8573cd42cbdd8a9d559a7eec3455115013f85351537d4083ea9870ac878359e0`.
+Repeat that barrier check with the package used for the next paired series.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
