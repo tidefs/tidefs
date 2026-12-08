@@ -4719,6 +4719,11 @@ volume test installed a refreshed map after a write and reopened with
 exact bytes. Both live-pack tests and all four signed loopback mirror
 cases passed. This checks worker pacing, not installed ublk throughput.
 
+**Taken — adaptive supply, S3 range timeout on canonical ublk:** test the
+existing five-second member preference from an ordinary Linux block read.
+Use a disposable member and signed loopback endpoint. No routing changes,
+clustered handback, or FUA validation.
+
 In the Linux signed loopback test on `tidefs/tidefs@67f010af4`, two
 consecutive reads after a local pack miss each issued a range GET to an
 endpoint that withheld its response. The reads took 2.07 s and 2.02 s,
