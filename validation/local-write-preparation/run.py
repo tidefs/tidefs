@@ -17,7 +17,8 @@ CHILD = hashlib.shake_256(b"child complete dirty image").digest(384 << 10)
 ROOT = hashlib.shake_256(b"root must cross its durability boundary").digest(4096)
 NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
 EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").digest(len(CHILD))
-NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA}
+LATER = hashlib.shake_256(b"an attached close arriving after an older waiter").digest(len(CHILD))
+NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER}
 
 
 def actor(kind, path, child_sync):
@@ -32,14 +33,14 @@ def actor(kind, path, child_sync):
     if kind == "root":
         assert os.pwrite(fd, ROOT, 0) == len(ROOT)
         os.fsync(fd)
-    if kind == "extra-new":
+    if kind in ("extra-new", "later-new"):
         print("closing", flush=True)
     if kind == "child" and child_sync != "close":
         (os.fsync if child_sync == "fsync" else os.fdatasync)(fd)
         print("synced", flush=True)
         assert sys.stdin.buffer.read(1) == b"g"
     os.close(fd)
-    if kind in ("root-new", "extra-new"):
+    if kind in ("root-new", "extra-new", "later-new"):
         with open(path, "rb", buffering=0) as f:
             os.fsync(f.fileno())
     print("done", flush=True)
@@ -55,15 +56,17 @@ def scenario(cli, work, mode, child_sync):
         with member.open("xb") as f:
             f.truncate(256 << 20)
         dual = mode.startswith("ready-")
+        fifo = mode.startswith("fifo-")
+        suffixes = (".first", ".second") if dual else ("",)
         releases = {}
-        for suffix in (".first", ".second") if dual else ("",):
+        for suffix in (*suffixes, ".waiter") if fifo else suffixes:
             gate = row / f"release{suffix}"
             os.mkfifo(gate, 0o600)
             releases[suffix] = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
         env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
         env.pop("TIDEFS_QA_PREP_CUT", None)
         env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
-        owner = child = root = extra = None
+        owner = child = root = extra = later = None
 
         def ctl(*args):
             return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
@@ -89,7 +92,7 @@ def scenario(cli, work, mode, child_sync):
 
         def start(kind, path):
             return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync],
-                            stdin=sp.PIPE, stdout=sp.PIPE)
+                            stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
 
         def expect(process, token, timeout=8):
             assert select([process.stdout], [], [], timeout)[0], token
@@ -115,6 +118,9 @@ def scenario(cli, work, mode, child_sync):
         def hold(process, suffix):
             (row / "arm").write_text(suffix)
             go(process)
+            wait_held(process, suffix)
+
+        def wait_held(process, suffix):
             deadline = time.monotonic() + 8
             while not (row / f"held{suffix}").exists() and time.monotonic() < deadline:
                 assert not select([process.stdout], [], [], 0.01)[0], "close returned before encoder hold"
@@ -133,7 +139,40 @@ def scenario(cli, work, mode, child_sync):
             child = start("child", child_path)
             expect(root, b"ready\n")
             expect(child, b"ready\n")
-            if dual:
+            if fifo:
+                extra_path, later_path = mnt / "extra" / "new", mnt / "later" / "new"
+                for dataset in ("extra", "later"):
+                    ok("dataset", "create", "filesystem", name + "/" + dataset)
+                    assert os.path.ismount(mnt / dataset)
+                extra = start("extra-new", extra_path)
+                later = start("later-new", later_path)
+                expect(extra, b"ready\n")
+                expect(later, b"ready\n")
+                hold(child, "")
+                (row / "wait-arm").touch(exist_ok=False)
+                go(extra)
+                expect(extra, b"closing\n")
+                wait_held(extra, ".waiter")
+                os.write(releases[""], b"g")
+                expect(child, b"done\n")
+                go(later)
+                expect(later, b"closing\n")
+                overtook = bool(select([later.stdout], [], [], 1.5)[0])
+                if overtook:
+                    expect(later, b"done\n")
+                assert overtook == (mode == "fifo-baseline"), "wrong preparation admission order"
+                go(root)
+                expect(root, b"done\n")
+                assert not select([extra.stdout], [], [], 0)[0], "older close escaped its hold"
+                os.write(releases[".waiter"], b"g")
+                expect(extra, b"done\n")
+                if not overtook:
+                    expect(later, b"done\n")
+                assert extra.wait(timeout=10) == later.wait(timeout=10) == 0
+                for directory in (mnt / "extra", mnt / "later"):
+                    fsync(directory, os.O_RDONLY | os.O_DIRECTORY)
+                print("newer close overtook older waiter" if overtook else "older waiter kept its credit")
+            elif dual:
                 extra_path = mnt / "extra" / "new"
                 if mode == "ready-overlap":
                     ok("dataset", "create", "filesystem", name + "/extra")
@@ -194,17 +233,19 @@ def scenario(cli, work, mode, child_sync):
             assert root_path.read_bytes() == (NEW_ROOT if dual else ROOT)
             if extra:
                 assert extra_path.read_bytes() == EXTRA
+            if later:
+                assert later_path.read_bytes() == LATER
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             print("exact contents after reopen")
         finally:
             for release in releases.values():
                 os.close(release)
-            for process in (extra, child, root, owner):
+            for process in (later, extra, child, root, owner):
                 if process and process.poll() is None:
                     process.kill()
                     process.wait(timeout=10)
-            for point in (mnt / "extra", mnt / "child", mnt):
+            for point in (mnt / "later", mnt / "extra", mnt / "child", mnt):
                 if sp.run(["findmnt", "-rn", "-M", point], stdout=sp.DEVNULL, timeout=6).returncode == 0:
                     sp.run(["umount", point], check=True, timeout=10)
 
@@ -216,9 +257,10 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
-        parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap"))
+        parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap",
+                                             "fifo-baseline", "fifo-ordered"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         args = parser.parse_args()
-        if args.child_sync != "close" and args.mode.startswith("ready-"):
+        if args.child_sync != "close" and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync applies to plain, serial, and overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.child_sync)

@@ -2440,6 +2440,49 @@ struct NewFileImage {
     policy: ContentCompressionPolicy,
 }
 
+#[derive(Default)]
+struct NewFilePreparationLane {
+    tickets: Mutex<PreparationTickets>,
+    ready: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct PreparationTickets {
+    serving: u64,
+    next: u64,
+}
+
+impl NewFilePreparationLane {
+    fn reserve(&self) -> (u64, bool) {
+        let mut tickets = self.tickets.lock().unwrap();
+        let ticket = tickets.next;
+        // There is at most one outstanding ticket per FUSE callback.
+        tickets.next = ticket.wrapping_add(1);
+        (ticket, ticket == tickets.serving)
+    }
+
+    fn wait(&self, ticket: u64) {
+        drop(
+            self.ready
+                .wait_while(self.tickets.lock().unwrap(), |tickets| tickets.serving != ticket)
+                .unwrap(),
+        );
+    }
+}
+
+struct NewFilePreparationPermit<'a>(&'a NewFilePreparationLane);
+
+impl Drop for NewFilePreparationPermit<'_> {
+    fn drop(&mut self) {
+        let mut tickets = self.0.tickets.lock().unwrap();
+        tickets.serving = tickets.serving.wrapping_add(1);
+        if tickets.serving != tickets.next {
+            // Only the next ticket can pass, regardless of wakeup order.
+            self.0.ready.notify_all();
+        }
+    }
+}
+
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -2452,7 +2495,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_read: Arc<Mutex<Option<Arc<OpenFileRead>>>>,
-    new_file_preparation: Arc<[Mutex<()>; 2]>,
+    new_file_preparation: Arc<[NewFilePreparationLane; 2]>,
     attached: bool,
 }
 
@@ -2487,7 +2530,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_read: Arc::new(Mutex::new(None)),
-            new_file_preparation: Arc::new([Mutex::new(()), Mutex::new(())]),
+            new_file_preparation: Arc::default(),
             attached: false,
             dataset,
         }
@@ -2676,15 +2719,15 @@ impl SharedPoolDatasetOwner {
         // mount. A saturated lane must not queue for credit with the owner
         // held, nor encode inline and block an already prepared close.
         let lane = &self.new_file_preparation[usize::from(self.attached)];
-        let permit = match lane.try_lock() {
-            Ok(permit) => permit,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                drop(owner);
-                let permit = lane.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                owner = self.lock_selected();
-                permit
-            }
+        let (ticket, ready) = lane.reserve();
+        let permit = if ready {
+            NewFilePreparationPermit(lane)
+        } else {
+            drop(owner);
+            lane.wait(ticket);
+            let permit = NewFilePreparationPermit(lane);
+            owner = self.lock_selected();
+            permit
         };
         let Some(image) = owner.pin_new_file(inode) else {
             drop(permit);

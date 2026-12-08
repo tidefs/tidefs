@@ -36,3 +36,10 @@ current counters while both are paused. An extra attached close must wait
 without holding the owner. Release the primary encoder first: its close and
 fsync must finish and expose its exact bytes while the other close is still
 paused. Release the remaining encoder, then verify every file after reopen.
+
+Use the instrumenter's `--queue-cut` option with `fifo-baseline` and
+`fifo-ordered` to pause an older attached close after it drops the Pool
+owner. Release the active encoder, then start a newer eligible close on a
+third child. The baseline lets it pass; the ordered build keeps the credit
+for the older waiter. The primary can still sync its own file before the
+waiter resumes. Verify every file after reopen.

@@ -79,3 +79,17 @@ Proof. reflexivity. Qed.
 Theorem a_second_image_in_the_same_lane_waits l before after :
   reserve l before = Some after -> reserve l after = None.
 Proof. destruct l, before as [p a], p, a; cbn; intros H; inversion H; reflexivity. Qed.
+
+(* A ticket is issued before yielding the Pool, and a release serves exactly
+   the next ticket, even if its owner has not resumed. No scheduler fairness
+   is assumed for exclusion; eventual progress needs the head to run. *)
+Definition served (head ticket : nat) : bool := Nat.eqb head ticket.
+
+Theorem release_grants_only_the_oldest_waiter holder newer :
+  S holder < newer ->
+  served (S holder) (S holder) = true /\ served (S holder) newer = false.
+Proof.
+  intro H. split; unfold served.
+  - apply Nat.eqb_refl.
+  - apply Nat.eqb_neq. intro E. rewrite <- E in H. exact (Nat.lt_irrefl _ H).
+Qed.

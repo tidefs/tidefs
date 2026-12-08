@@ -50,6 +50,26 @@ fn cleanup(root: &Path) {
 }
 
 #[test]
+fn preparation_credit_survives_a_slow_waiter_and_ticket_wrap() {
+    let lane = NewFilePreparationLane {
+        tickets: Mutex::new(PreparationTickets { serving: u64::MAX, next: u64::MAX }),
+        ..Default::default()
+    };
+    assert_eq!(lane.reserve(), (u64::MAX, true));
+    let (older, ready) = lane.reserve();
+    assert!(!ready);
+    drop(NewFilePreparationPermit(&lane));
+    let (later, ready) = lane.reserve();
+    assert!(!ready);
+    lane.wait(older); // The earlier notification need not have been observed.
+    drop(NewFilePreparationPermit(&lane));
+    lane.wait(later);
+    drop(NewFilePreparationPermit(&lane));
+    assert_eq!(lane.reserve(), (2, true));
+    drop(NewFilePreparationPermit(&lane));
+}
+
+#[test]
 #[cfg(not(feature = "policy-observation"))]
 fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let root = tempfile::tempdir().unwrap();
