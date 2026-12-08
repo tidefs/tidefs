@@ -471,6 +471,9 @@ mod tests {
         cache.insert(3, b"next", 4);
         assert_eq!(cache.get_range(1, 0, 4, 4), None);
         cache.insert(4, b"last", 4);
+        assert!(cache.data.contains_key(&2));
+        assert!(!cache.data.contains_key(&3));
+        cache.insert(5, b"tail", 4);
         assert_eq!(cache.get_range(2, 0, 4, 4), None);
         assert_eq!(cache.used_bytes(), 8);
     }
