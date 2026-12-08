@@ -5236,8 +5236,16 @@ run stopped fencing but still returned `ESTALE`. The trace recorded a
 successful `mkdir` for inode 1120, then a later `force_commit` rollback
 removed that same inode. The [live-prefix model](../proofs/local-root/MountedAcknowledgedPrefix.v)
 separates preserving earlier acknowledgements during live refusal from
-what the durable selector permits after owner loss. Neither this model nor
-the floor preflight resolves repeated copying.
+what the durable selector permits after owner loss. The workspace trace
+located the rollback in a write-admission retry, before the next write had
+changed the owner. The ordinary dirty-permit retry also used that rollback
+path. It now commits the earlier group without undoing it on refusal. On a
+Linux singleton FUSE mount, a one-shot low-watermark refusal of that retry
+removed an earlier acknowledged directory before the fix. With the fix,
+strict and writeback kept the directory and exact prior bytes; retry on the
+same mount, sync, owner kill, and cold readback preserved the exact image.
+This check uses an injected refusal; it does not show that the full device
+can publish or reuse space after truncate.
 
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and

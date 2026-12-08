@@ -11758,7 +11758,10 @@ impl PoolDatasetOwner {
                 if !self.filesystem.in_transaction
                     && !self.filesystem.pending_permits.is_empty() =>
             {
-                self.force_commit(())?;
+                // This commit contains only previously accepted work. The
+                // incoming write has not earned a permit or touched live
+                // state. A clean refusal must not undo those acknowledgements.
+                self.commit_with_cleanup()?;
                 Ok(true)
             }
             Err(error) => Err(error.into()),
@@ -15518,21 +15521,22 @@ impl PoolDatasetOwner {
         Ok(value)
     }
 
+    fn commit_with_cleanup(&mut self) -> Result<()> {
+        self.do_commit()?;
+        self.discard_mutation_delta();
+        // Run deferred cleanup only after a successful commit.
+        #[cfg(feature = "data-policy")]
+        if let Some(ref mut engine) = self.filesystem.cleanup_engine {
+            engine.run_cleanup_pass();
+        }
+        Ok(())
+    }
+
     /// Force a synchronous commit, resetting the deferred mutation counter.
     fn force_commit<T>(&mut self, value: T) -> Result<T> {
         self.filesystem.uncommitted_mutation_count = 0;
-        match self.do_commit() {
-            Ok(()) => {
-                self.discard_mutation_delta();
-                // Run deferred cleanup (orphan drain, block reclamation)
-                // after each committed-root advance. No-op when no engine
-                // is attached.
-                #[cfg(feature = "data-policy")]
-                if let Some(ref mut engine) = self.filesystem.cleanup_engine {
-                    engine.run_cleanup_pass();
-                }
-                Ok(value)
-            }
+        match self.commit_with_cleanup() {
+            Ok(()) => Ok(value),
             Err(err) => {
                 if !err.keeps_live_state_on_error() {
                     self.rollback_mutation_delta();
@@ -18844,6 +18848,49 @@ mod mutation_reopen_fence_tests {
             b"durable close"
         );
         assert!(reopened.lookup("/late.txt").is_err());
+    }
+
+    #[test]
+    fn refused_write_admission_commit_keeps_acknowledged_group() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        let file = fs.create_file("/file", 0o640).unwrap().inode_id;
+        fs.sync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
+        fs.filesystem.write_admission = LocalWriteAdmission::new(
+            crate::admission::LocalAdmissionConfig::new(4096, 128, 128, 2),
+        )
+        .unwrap();
+        let before = fs.selected_committed_root_summary().unwrap();
+        let prior = fs.create_dir("/acknowledged", 0o750).unwrap();
+        let first = vec![0x4d; 4096];
+        fs.write_file("/file", 0, &first).unwrap();
+        assert!(fs.filesystem.pending_permits.contains_key(&file));
+
+        // The next byte exceeds the dirty budget. Refuse publication of
+        // the older group without letting the new write enter that group.
+        fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
+        assert!(matches!(
+            fs.write_file("/file", 4096, b"!"),
+            Err(FileSystemError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        assert_eq!(fs.lookup("/acknowledged").unwrap(), prior.inode_id);
+        assert_eq!(fs.read_file("/file").unwrap(), first);
+        assert!(fs.filesystem.pending_permits.contains_key(&file));
+
+        fs.store.pool_mut().set_low_watermark_bytes(0);
+        fs.write_file("/file", 4096, b"!").unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let fs = LocalFileSystem::open(root.path()).unwrap();
+        let reopened = fs.stat("/acknowledged").unwrap();
+        assert_eq!(reopened.inode_id, prior.inode_id);
+        assert_eq!(reopened.mode, prior.mode);
+        let mut expected = first;
+        expected.push(b'!');
+        assert_eq!(fs.read_file("/file").unwrap(), expected);
     }
 
     #[test]
