@@ -3533,11 +3533,28 @@ checks synchronous drain before stop, not an injected post-stop callback.
 
 ### M4: virtiofs reset and host FUSE reopen
 
-**Taken — release integration agent, virtiofs reset package evidence:** run
-QMP reset and in-flight write drain with the CLI and worker from one installed
-Nix package, recovered through fresh guest virtiofs and exact-root host FUSE.
-Use an existing x86-64 kernel where practical rather than an untracked guest
-asset. No guest protocol, cluster implementation or xfstests scope changes.
+Both the ordinary reset and held-write cases passed on the same offline
+Nix profile built from `349964c45ba7e0c2ad9c9ad5463df93e5ecb08dd`. QEMU 8.2.2 ran the
+Linux 6.8.0-31 ARM64 consumer; a separate flake Linux 7.0.0 VM exercised
+host FUSE. In the held case the old queue started stopping while the write
+was paused and did not acknowledge stop until release. The old guest saw
+no write result; both old queue positions were returned. A fresh virtiofs
+guest and host FUSE read the exact updated 811 bytes, and FUSE refused the
+old root without changing the member. This reruns the previously recorded
+single-package in-flight gate, adds the ordinary reset control on that
+same package, and does not inject a completion after stop or test clustered
+backing, physical power loss or the cumulative release.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `d2a41b3da55241d54a77ac4a4d8d49c4ec68612ce8f8f0028054e26535eca723` |
+| Installed `tidefs-virtiofs-worker` | `763c9d93a808a18ce89bb1ed70743057c2a529b2c9c8bd7e0aaeb01adb2d3334` |
+| Flake Linux `bzImage` | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| Input manifest | `24ac8d54d7c23c4e9ac6a8de31c46e6255fac77924ba9eab23ea984de188a03e` |
+| Ordinary reset log (includes manifest verification) | `7594b5b14de36b6996c5c7ae382347f20aa2ee3d355b0b25209592813b11acf0` |
+| Held-write reset log (includes manifest verification) | `e40031361efa56937eb062465adff71ff16f8af27ea8d56f6aff3564860de5cf` |
+
+Earlier mixed-build history:
 
 The default Nix derivation now builds and installs the canonical virtiofs
 worker (`6ea21238a`). The [reset runner](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
@@ -3550,7 +3567,7 @@ recovered root without changing the member. A wrong data oracle failed.
 
 The reset QEMU cannot restart virtiofs on its stopped connection; the
 runner uses a fresh QEMU and worker. It does not inject a late completion,
-check clustered backing, or substitute for the full pinned package run.
+check clustered backing, or substitute for the single-package result above.
 
 ### M4: recover one canonical volume across guest reset
 
