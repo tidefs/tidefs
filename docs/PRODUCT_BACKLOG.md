@@ -419,6 +419,27 @@ record reader accounted for 21% and 22% versus 3% and 4% for open dispatch.
 These inclusive samples overlap; do not sum them or treat them as elapsed
 wait. Do not retry the full archive on this evidence.
 
+**Taken — session eight, loaded filesystem remount.** On a QA-only build
+from `b7b18acc`, the 32,768-file slice reopened in 34.40 s after immediate
+owner kill and 35.15 s after clean export. The same names, modes, file
+bytes, and symlink targets passed on both fresh-mount passes and on the
+clean-reopen pass. The application reached the final fsync in 195.81 s.
+
+| Startup phase | Owner cut (s) | Clean export (s) |
+| --- | ---: | ---: |
+| Open members for read-only access probe | 9.90 | 10.09 |
+| Open members for writable owner, including its preflight | 18.14 | 18.76 |
+| Recover selected filesystem state | 5.65 | 5.75 |
+
+Pool composition, the access property lookup and FUSE initialization were
+not the bottleneck in this run. Separate physical framing scans, receipt
+inventory validation and lifecycle work inside member open. Optimize within
+that layer without treating an earlier read-only observation as writable
+authority. Keep wrong-key, changed-member, untrusted receipt and pending
+removal refusal behavior, and verify both owner-cut and clean remount. This
+scope does not change writeback, device lifecycle, raw append geometry, or
+which committed or replayable roots recover.
+
 **Not shipped — reading raw split tails into the final buffer.** A Linux
 `preadv` candidate (`7bb7202`) removed one heap allocation and one payload
 copy from each nonempty split-tail read. It preserved the small-window path,
