@@ -1,0 +1,49 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool List Lia.
+Import ListNotations.
+
+(* Generations are coupled to complete file bytes on fill. Every intervening
+   file-data or size change contributes to the whole-inode generation, even
+   when a sparse extending write lies beyond the requested range. *)
+Record file_view := File { generation : nat; bytes : list nat }.
+
+Definition range (data : list nat) offset size :=
+  firstn size (skipn offset data).
+
+Definition cache_reply (cached : file_view) current offset size :=
+  if (current <=? generation cached) && (offset <=? length (bytes cached))
+  then Some (range (bytes cached) offset size)
+  else None.
+
+Theorem current_complete_view_is_exact cached live offset size result :
+  generation cached <= generation live ->
+  (generation cached = generation live -> bytes cached = bytes live) ->
+  cache_reply cached (generation live) offset size = Some result ->
+  result = range (bytes live) offset size.
+Proof.
+  intros Order Agree. unfold cache_reply.
+  destruct (_ && _) eqn:valid; [|discriminate].
+  apply andb_true_iff in valid as [Current _]. apply Nat.leb_le in Current.
+  intros Hit; inversion Hit. now rewrite (Agree ltac:(lia)).
+Qed.
+
+Theorem completed_mutation_refuses_previous_eof cached current offset size :
+  generation cached < current ->
+  cache_reply cached current offset size = None.
+Proof.
+  intros Older. unfold cache_reply.
+  now rewrite (proj2 (Nat.leb_gt current (generation cached)) Older).
+Qed.
+
+Example valid_short_read :
+  cache_reply (File 9 [1; 2; 3]) 9 1 4 = Some [2; 3].
+Proof. reflexivity. Qed.
+
+(* A distant write can turn old EOF into holes inside the bounded read. *)
+Example sparse_extension_rejects_old_view :
+  cache_reply (File 9 [1; 2; 3]) 10 0 4 = None /\
+  range [1; 2; 3; 0; 0; 0; 4] 0 4 = [1; 2; 3; 0].
+Proof. split; reflexivity. Qed.
+
+Print Assumptions current_complete_view_is_exact.
+Print Assumptions completed_mutation_refuses_previous_eof.

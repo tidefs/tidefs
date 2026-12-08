@@ -135,12 +135,40 @@ impl ReadCache {
         size: u32,
         minimum_generation: u64,
     ) -> Option<Vec<u8>> {
+        self.get_with_end(ino, offset, size, minimum_generation, false)
+    }
+
+    /// Read up to a known EOF. The caller must fence the entire inode, not
+    /// just the requested range: a distant sparse write can advance EOF.
+    pub(crate) fn get_through_eof(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        size: u32,
+        minimum_generation: u64,
+    ) -> Option<Vec<u8>> {
+        self.get_with_end(ino, offset, size, minimum_generation, true)
+    }
+
+    fn get_with_end(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        size: u32,
+        minimum_generation: u64,
+        through_eof: bool,
+    ) -> Option<Vec<u8>> {
         let entry = self.data.get_mut(&ino)?;
         if entry.generation < minimum_generation {
             return None;
         }
         let start = usize::try_from(offset).ok()?;
         let end = start.checked_add(size as usize)?;
+        let end = if through_eof {
+            end.min(entry.bytes.len())
+        } else {
+            end
+        };
         let bytes = entry.bytes.get(start..end)?;
         entry.referenced |= !bytes.is_empty();
         Some(bytes.to_vec())
@@ -511,6 +539,20 @@ mod tests {
         cache.insert(1, b"data".to_vec(), 0);
         // Offset 2 + size 4 = 6 > 4
         assert_eq!(cache.get_range(1, 2, 4, 0), None);
+    }
+
+    #[test]
+    fn complete_current_file_answers_through_eof() {
+        let mut cache = ReadCache::new(1);
+        cache.insert(1, b"short", 4);
+        assert_eq!(
+            cache.get_through_eof(1, 0, 4096, 4),
+            Some(b"short".to_vec())
+        );
+        assert_eq!(cache.get_through_eof(1, 3, 4096, 4), Some(b"rt".to_vec()));
+        assert_eq!(cache.get_through_eof(1, 5, 4096, 4), Some(Vec::new()));
+        assert_eq!(cache.get_through_eof(1, 6, 4096, 4), None);
+        assert_eq!(cache.get_through_eof(1, 0, 4096, 5), None);
     }
 
     #[test]

@@ -591,20 +591,25 @@ uncertain persistence. Timing and member-sync summary SHA-256:
 `29582f8fcb43af5f970777bf42cc7ca66dd8bb1c539db832c52c7891d9e17888` and
 `f2261680efc3892c8451bd7a69cfa599a9b5f3e77284f74cbcf0d4b8eadcb5a6`.
 
-**Taken — session eight, local FUSE read cache:** serve a page-sized
-buffered read through the exact EOF of a generation-checked whole-file
-cache entry. Keep the existing memory budget, timestamps and kernel flags.
-An extension, truncate, replacement or stale generation must not reuse an
-old EOF. This is the daemon's whole-file cache, not raw extent verification
-or clustered cache authority.
+**Reuse the verified whole-file cache through EOF.** On the default local
+buffered mount, a warm page-sized read can stop at the cached file's exact
+EOF. The whole inode's data generation must still match: extending a sparse
+file can invalidate its old EOF without touching the read's byte range.
+The cache budget, timestamp policy, kernel flags and cold verification are
+unchanged. [CachedWholeFileRead](../proofs/local-root/CachedWholeFileRead.v)
+checks the response and stale-generation refusal.
 
-On installed `3e8a8c79`, 32 reopened 173-byte files each caused a FUSE
-read and six member reads on each exact byte pass. For 32 aligned 4 KiB
-files, the second pass still issued FUSE reads but no member reads. The
-default and explicit `noatime` mounts both showed this distinction. The
-current cache rejects a request extending past its stored bytes even when
-the entry covers the complete file. This traced result is not timing or
-OpenZFS parity evidence.
+Two alternating installed pairs compared `7581af54` with candidate
+`c9cd29e9`. On pass two over 32 reopened 173-byte files, backing-member
+`pread64` calls fell from 197 to five in both pairs, with 32 FUSE reads
+in each arm. The first pass still issued 192 member reads. Sparse growth,
+truncate/regrow, `O_TRUNC`, and rename replacement with an open old handle
+all returned exact bytes. On the 8,192-file archive window, second byte
+passes were 5.62–5.80 s on the parent and 5.61–5.63 s on the candidate.
+All four runs verified the window twice after file/directory fsync and an
+immediate owner kill, and again after clean export and reopen. The candidate
+also passed the mounted close-write failure regression. This removes extra
+reads on cache hits, not the serial close bottleneck or the OpenZFS gap.
 
 **Serial extraction waits on the Pool close barrier.** In an instrumented
 repeat of the early 8,192-file Linux archive slice, extraction took 41.187 s.

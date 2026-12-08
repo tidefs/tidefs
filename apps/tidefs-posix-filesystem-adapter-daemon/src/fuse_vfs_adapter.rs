@@ -3765,6 +3765,14 @@ impl FuseVfsAdapter {
         datasync
     }
 
+    fn retains_local_buffered_read(&self, open_flags: u32, fuse_flags: u32) -> bool {
+        self.retain_local_read_cache
+            && !self.writeback_cache_enabled
+            && self.timestamp_policy == TimestampPolicy::NoAtime
+            && (fuse_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
+            && (open_flags & libc::O_ACCMODE as u32) == libc::O_RDONLY as u32
+    }
+
     fn active_read_atime_policy(&self) -> bool {
         !self.read_only && self.timestamp_policy != TimestampPolicy::NoAtime
     }
@@ -5672,13 +5680,12 @@ impl FuseVfsAdapter {
         // cache entirely. POSIX O_DIRECT is stricter than FUSE direct_io,
         // so alignment is enforced only when the original Linux open flags
         // requested O_DIRECT.
-        let fuse_direct_io = {
+        let fuse_flags = {
             let fht = self.file_handles.lock().unwrap();
-            fht.handles
-                .get(&fh)
-                .map(|h| (h.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO) != 0)
-                .unwrap_or(false)
+            fht.handles.get(&fh).map(|h| h.fuse_open_flags)
         };
+        let fuse_direct_io =
+            fuse_flags.is_some_and(|flags| (flags & fuser::consts::FOPEN_DIRECT_IO) != 0);
         let posix_direct_io = (resolved_engine_fh.open_flags & libc::O_DIRECT as u32) != 0;
 
         // ── direct-I/O alignment validation ──────────────────────────────
@@ -5693,11 +5700,25 @@ impl FuseVfsAdapter {
         // A mount that cannot retain payload needs neither a cache probe nor
         // metadata for a fill. The authoritative read path is the same.
         let retain = self.retain_payload && !fuse_direct_io && !writeback_write_only_cache_fill;
-        let read_snapshot = retain
-            .then(|| self.data_cache_generation_snapshot(ino, plan.offset, u64::from(plan.size)));
+        let through_eof = retain
+            && fuse_flags.is_some_and(|flags| {
+                self.retains_local_buffered_read(resolved_engine_fh.open_flags, flags)
+            });
+        // A sparse extension beyond the request replaces its old EOF too.
+        let (fence_start, fence_len) = if through_eof {
+            (0, u64::MAX)
+        } else {
+            (plan.offset, u64::from(plan.size))
+        };
+        let read_snapshot =
+            retain.then(|| self.data_cache_generation_snapshot(ino, fence_start, fence_len));
         if let Some(snapshot) = read_snapshot {
             let cached = self.page_cache.lock().ok().and_then(|mut cache| {
-                cache.get_range(ino, plan.offset, plan.size, snapshot.generation)
+                if through_eof {
+                    cache.get_through_eof(ino, plan.offset, plan.size, snapshot.generation)
+                } else {
+                    cache.get_range(ino, plan.offset, plan.size, snapshot.generation)
+                }
             });
             if let Some(data) = cached {
                 if !data.is_empty() {
@@ -5822,7 +5843,12 @@ impl FuseVfsAdapter {
                 let read_covers_whole_file =
                     engine_data.len() as u64 == file_size && plan.size as u64 >= file_size;
                 if read_covers_whole_file
-                    && self.data_cache_snapshot_still_current(ino, 0, file_size, snapshot)
+                    && self.data_cache_snapshot_still_current(
+                        ino,
+                        0,
+                        if through_eof { fence_len } else { file_size },
+                        snapshot,
+                    )
                 {
                     if let Ok(mut cache) = self.page_cache.lock() {
                         cache.insert(ino, &engine_data, snapshot.generation);
@@ -8122,12 +8148,10 @@ impl FuseVfsAdapter {
             match fht.handles.get(&fh) {
                 Some(handle) => (
                     (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0
-                        || (self.retain_local_read_cache
-                            && !self.writeback_cache_enabled
-                            && self.timestamp_policy == TimestampPolicy::NoAtime
-                            && (handle.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
-                            && (handle.engine_handle.open_flags & libc::O_ACCMODE as u32)
-                                == libc::O_RDONLY as u32),
+                        || self.retains_local_buffered_read(
+                            handle.engine_handle.open_flags,
+                            handle.fuse_open_flags,
+                        ),
                     Some(handle.engine_handle.open_flags),
                 ),
                 None => (false, None),
@@ -20900,6 +20924,60 @@ mod tests {
                 .unwrap(),
             b"new!"
         );
+    }
+
+    #[test]
+    fn local_short_read_cache_rejects_old_eof_after_distant_extension() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.retain_local_read_cache = true;
+        fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
+        let adapter = &fixture.adapter;
+        let ctx = root_ctx();
+        let (inode, writer, _) =
+            create_adapter_file_handle(adapter, &ctx, b"distant-extension", libc::O_RDWR as u32);
+        let ino = inode.get();
+        adapter
+            .dispatch_write(&ctx, ino, writer, 0, b"old!", 0)
+            .unwrap();
+        let reader = adapter
+            .dispatch_open_entry(&ctx, ino, libc::O_RDONLY as u32)
+            .unwrap();
+        let old = adapter
+            .data_cache_generation_snapshot(ino, 0, u64::MAX)
+            .generation;
+        assert_eq!(
+            adapter
+                .dispatch_read(&ctx, ino, reader.adapter_fh, 0, 4096, None)
+                .unwrap(),
+            b"old!"
+        );
+        assert_eq!(
+            adapter
+                .page_cache
+                .lock()
+                .unwrap()
+                .get_through_eof(ino, 0, 4096, old),
+            Some(b"old!".to_vec())
+        );
+
+        adapter
+            .dispatch_write(&ctx, ino, writer, 8192, b"tail", 0)
+            .unwrap();
+        // A late insertion of the old fill must still fail the generation
+        // check, even though the extending write didn't touch this request.
+        adapter.page_cache.lock().unwrap().insert(ino, b"old!", old);
+        assert_eq!(
+            adapter
+                .data_cache_generation_snapshot(ino, 0, 4096)
+                .generation,
+            old
+        );
+        let fetched = adapter
+            .dispatch_read(&ctx, ino, reader.adapter_fh, 0, 4096, None)
+            .unwrap();
+        assert_eq!(&fetched[..4], b"old!");
+        assert_eq!(fetched.len(), 4096);
+        assert!(fetched[4..].iter().all(|&b| b == 0));
     }
 
     #[test]
