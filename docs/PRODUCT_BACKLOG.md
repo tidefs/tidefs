@@ -923,6 +923,11 @@ allowed writable recovery from both members and a byte-exact survivor-only
 reopen. This was a process cut, not power loss. Named-volume retirement
 is separate.
 
+**Taken — mounted evacuation chunk validation (snajpagent):** qualify
+bounded CPU verification of immutable current-file chunks after the owner has
+read their strict receipts. Limit the experiment to mounted removal; keep
+retained-root handling, receipt selection, and publication unchanged.
+
 [Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
 remains open. The mounted scrub bridge records blocked rebake evidence, but
 does not execute rebake jobs. Placement-runtime intents and the standalone
