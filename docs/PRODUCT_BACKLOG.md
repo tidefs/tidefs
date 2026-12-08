@@ -442,15 +442,17 @@ attachments on one FUSE-owned Pool can each prepare one small dirty leaf.
 With both hashes paused in the [mixed-carrier test](../validation/mounted-volume-preparation/README.md),
 FUSE `fsync` completed; on `6739ae0b7` it waited. The later-ready volume
 published while the earlier hash was still paused. Both volumes and the
-FUSE file reopened byte-for-byte. A third preparation uses the guarded path,
-and the single Pool publisher, standalone attachments and intents are unchanged.
+FUSE file reopened byte-for-byte. The single Pool publisher, standalone
+attachments and intents are unchanged.
 
-**Taken — keep the Pool owner free when mounted ublk preparation is full
-(snajpagent):** when two bounded leaves are already preparing, keep a third
-eligible flush in the credit queue rather than hashing it under the owner.
-Check FUSE `fsync` while the first two hashes are held, no premature block
-reply, and all exact data after reopen. Ineligible flushes keep their
-current path; no standalone, intent or on-disk change.
+**Mounted ublk preparation under saturation:** a third eligible flush
+waits in FIFO order without holding the Pool lock. In the [Linux FUSE/ublk
+regression](../validation/mounted-volume-preparation/README.md), FUSE synced
+while the two active hashes and the queued flush were pending. On
+`6cc0276b4` the third hash held the Pool lock and FUSE waited. After one
+credit was released, the queued volume synced while the first hash was
+still paused. All bytes matched after reopen. Ineligible flushes keep
+the guarded path; no standalone, intent or on-disk change.
 
 ### Local filesystem: repeat the source-tree gate
 
