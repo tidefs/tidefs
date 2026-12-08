@@ -113,6 +113,19 @@ mode therefore exits nonzero on that build, even though its earlier
 `--ordinary-fuse` cut before the receipt succeeds. Do not treat refusal as
 successful crash recovery or add blind fallback to an older checkpoint.
 
+## First ordinary Pool catalog publication
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-first-publication
+```
+
+Create a labelled Pool with `--no-mount`, then cut its first writable mount
+after the initial canonical root reaches the carrier, before a catalog is
+selected. The retry must publish the catalog, accept two file writes and a
+directory sync, cleanly export, and read both expected byte strings on a fresh
+read-only mount. This is separate from tests that seed a predecessor catalog
+before cutting a later write.
+
 ## Pending host requests across owner loss
 
 ```sh

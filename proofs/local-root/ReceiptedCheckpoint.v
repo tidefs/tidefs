@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List Bool.
+From Stdlib Require Import Arith List Bool Lia.
 Import ListNotations.
 
 Section Recovery.
@@ -195,3 +195,167 @@ Proof.
   change (recover DamagedBody = RefuseDamagedSelection) in after.
   rewrite before in after. discriminate after.
 Qed.
+
+(* Each observed copy has already been checked against the member identity.
+   None is a damaged or unreadable copy, not an empty authenticated choice.
+   The writer only starts after the copies agree, writes and verifies the
+   exact receipt first, then activates it one disjoint copy at a time. *)
+Record receipt_selection := {
+  selection_generation : nat;
+  exact_receipt_birth : option nat;
+}.
+
+Definition select_receipt (a b : option receipt_selection) :=
+  match a, b with
+  | None, single | single, None => single
+  | Some x, Some y =>
+      let gx := selection_generation x in
+      let gy := selection_generation y in
+      if Nat.eqb gx gy then
+        match exact_receipt_birth x, exact_receipt_birth y with
+        | None, None => Some x
+        | Some px, Some py => if Nat.eqb px py then Some x else None
+        | _, _ => None
+        end
+      else if Nat.eqb (S gx) gy then Some y
+      else if Nat.eqb (S gy) gx then Some x
+      else None
+  end.
+
+Inductive selected_read := EmptyCheckpoint | ExactCheckpoint (birth : nat) | RefuseCheckpoint.
+
+Definition read_selected_receipt (verify : nat -> bool) a b :=
+  match select_receipt a b with
+  | None => RefuseCheckpoint
+  | Some choice =>
+      match exact_receipt_birth choice with
+      | None => EmptyCheckpoint
+      | Some birth => if verify birth then ExactCheckpoint birth else RefuseCheckpoint
+      end
+  end.
+
+Theorem unselected_damage_cannot_hide_exact_predecessor verify generation previous :
+  verify previous = true ->
+  let old := {| selection_generation := generation; exact_receipt_birth := Some previous |} in
+  read_selected_receipt verify (Some old) (Some old) = ExactCheckpoint previous /\
+  read_selected_receipt verify None (Some old) = ExactCheckpoint previous.
+Proof.
+  intro V. cbv beta iota zeta delta [read_selected_receipt select_receipt selection_generation exact_receipt_birth].
+  rewrite ?Nat.eqb_refl, ?V. auto.
+Qed.
+
+Theorem one_new_copy_never_falls_back_to_old_receipt verify generation previous next :
+  verify next = false ->
+  let old := {| selection_generation := generation; exact_receipt_birth := Some previous |} in
+  let new := {| selection_generation := S generation; exact_receipt_birth := Some next |} in
+  read_selected_receipt verify (Some new) (Some old) = RefuseCheckpoint /\
+  read_selected_receipt verify (Some old) (Some new) = RefuseCheckpoint.
+Proof.
+  intro V. cbv beta iota zeta delta [read_selected_receipt select_receipt selection_generation exact_receipt_birth].
+  assert (G1 : S generation =? generation = false) by (apply Nat.eqb_neq; lia).
+  assert (G2 : generation =? S generation = false) by (apply Nat.eqb_neq; lia).
+  assert (G3 : S (S generation) =? generation = false) by (apply Nat.eqb_neq; lia).
+  rewrite ?G1, ?G2, ?G3, ?Nat.eqb_refl, ?V. auto.
+Qed.
+
+Theorem acknowledged_choice_survives_either_copy_loss verify choice :
+  read_selected_receipt verify None (Some choice) =
+  read_selected_receipt verify (Some choice) None.
+Proof. reflexivity. Qed.
+
+Theorem no_selector_cannot_be_interpreted_as_empty verify :
+  read_selected_receipt verify None None = RefuseCheckpoint.
+Proof. reflexivity. Qed.
+
+(* Inventory addresses are not selection. A stable birth may move to any
+   verified address. Staging another birth cannot alter the chosen one. *)
+Definition exact_inventory_lookup (digest expected : nat) (at_birth : option nat) :=
+  match at_birth with
+  | Some address => if Nat.eqb digest expected then Some address else None
+  | None => None
+  end.
+
+Theorem unselected_inventory_birth_does_not_change_the_selected_address
+    selected_birth (address : nat) digest
+    (lookup : nat -> option nat) other_birth other_address :
+  selected_birth <> other_birth -> lookup selected_birth = Some address ->
+  exact_inventory_lookup digest digest
+    ((fun birth => if Nat.eqb birth other_birth then Some other_address else lookup birth)
+       selected_birth) = Some address.
+Proof.
+  intros H Located. unfold exact_inventory_lookup.
+  apply Nat.eqb_neq in H. rewrite H, Located, Nat.eqb_refl. reflexivity.
+Qed.
+
+(* The member emits a link only to its previously selected receipt, not its
+   latest append. A complete staged record cannot enter that selected chain.
+   Reclamation can forget a prefix; it may never substitute a different link. *)
+Definition stage_birth (birth parent : nat) (parents : nat -> option nat) :=
+  fun query => if Nat.eqb query birth then Some parent else parents query.
+
+Fixpoint selected_chain (fuel selected : nat) (parents : nat -> option nat) : list nat :=
+  match fuel with
+  | 0 => nil
+  | S remaining =>
+      match parents selected with
+      | Some parent =>
+          if parent <? selected then cons selected (selected_chain remaining parent parents)
+          else nil
+      | None => nil
+      end
+  end.
+
+Theorem newer_staged_birth_cannot_change_selection_history fuel selected parents birth parent :
+  selected < birth ->
+  selected_chain fuel selected (stage_birth birth parent parents) =
+  selected_chain fuel selected parents.
+Proof.
+  revert selected. induction fuel as [|fuel IH]; intros selected Ordered; simpl; auto.
+  unfold stage_birth at 1.
+  assert (Ne : (selected =? birth) = false) by (apply Nat.eqb_neq; lia).
+  rewrite Ne. destruct (parents selected) as [previous|]; auto.
+  destruct (previous <? selected) eqn:Step; auto.
+  f_equal. apply IH. apply Nat.ltb_lt in Step. lia.
+Qed.
+
+Theorem selected_successor_skips_an_intervening_staged_birth
+    fuel old staged new parents : old < staged -> staged < new ->
+  selected_chain (S fuel) new (stage_birth new old (stage_birth staged old parents)) =
+    cons new (selected_chain fuel old parents).
+Proof.
+  intros Old New. simpl. unfold stage_birth at 1. rewrite Nat.eqb_refl.
+  assert (Link : (old <? new) = true) by (apply Nat.ltb_lt; lia). rewrite Link.
+  f_equal. rewrite newer_staged_birth_cannot_change_selection_history by lia.
+  rewrite newer_staged_birth_cannot_change_selection_history by lia. reflexivity.
+Qed.
+
+(* Only the never-activated, authenticated initialization choice allows an
+   unpublished catalog. Explicit deletion and unverifiable authority are
+   not initialization. Pool admission additionally requires the full roster. *)
+Definition virgin_member (choice : option receipt_selection) : bool :=
+  match choice with
+  | Some {| selection_generation := 0; exact_receipt_birth := None |} => true
+  | _ => false
+  end.
+
+Definition admit_unpublished (complete : bool) (members : list (option receipt_selection)) :=
+  if complete then
+    match members with
+    | nil => false
+    | _ => forallb virgin_member members
+    end
+  else false.
+
+Theorem unselected_initial_append_is_unpublished staged :
+  let genesis := {| selection_generation := 0; exact_receipt_birth := None |} in
+  admit_unpublished true (cons (Some genesis) nil) = true /\
+  admit_unpublished true (cons (Some {| selection_generation := 1;
+                                        exact_receipt_birth := Some staged |}) nil) = false.
+Proof. split; reflexivity. Qed.
+
+Theorem deletion_and_missing_copy_are_not_genesis generation others :
+  admit_unpublished true (cons (Some {| selection_generation := S generation;
+                                       exact_receipt_birth := None |}) others) = false /\
+  admit_unpublished true (cons None others) = false /\
+  admit_unpublished false others = false.
+Proof. repeat split; reflexivity. Qed.
