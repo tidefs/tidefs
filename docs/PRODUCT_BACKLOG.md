@@ -678,11 +678,6 @@ reopen. These process cuts do not cover erasure, clustered rebuild, or
 physical power loss. Log SHA-256:
 `e8ced72b01b763e95b8cf26f9d30330f1f08a536f75869555a981202bba0fbf9`.
 
-**Taken — mounted evacuation stage timing (snajpagent):** measure source
-read and verification, survivor publication, and topology commit on a
-disposable live removal. Keep the unqualified workers off and do not
-change removal or recovery semantics.
-
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
@@ -696,9 +691,29 @@ order. Across five alternating Linux trials (`a53286613` vs. `33170f04b`),
 median live removal time rose from 4.09 to 5.02 s. Both builds reopened on
 the survivor with all 5 MiB and a clean retained snapshot. With the mount
 recovery fix, the worker build also recovered after an owner cut during a
-worker read. This does not justify replacing the serial path. Measure
-survivor publication and flush cost separately before another evacuation
-worker change. Named-volume retirement and standalone rebake are separate.
+worker read. This does not justify replacing the serial path.
+
+A diagnostic release build (`tidefs/tidefs@da7331418`, based on
+`tidefs/tidefs@4fa11e8ac`) timed the unchanged `device remove` stages on
+Linux `6.8.0-147-generic`. Each size used two file-backed members and a
+retained snapshot. Three trials per size alternated with three trials on
+the same binary without stage logging. All twelve reopened on the
+survivor with exact bytes and passed Pool and snapshot scrub.
+
+| Live file | Command, profile off / on | Source read and check | Survivor object and receipt publication | Survivor sync after the loop | Manifest and snapshot reconciliation, including sync | Root ring and sync | Smaller topology and final sync |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 MiB | 5.43 / 5.11 s | 0.22 s | 1.58 s | 0.04 s | 1.68 s | 0.67 s | 0.08 s |
+| 20 MiB | 13.28 / 12.72 s | 1.14 s | 6.22 s | 0.55 s | 2.64 s | 0.44 s | 0.08 s |
+
+Values are medians of separate stages, not parts of a single run. Source
+reads took less than one tenth of command time in each profiled trial.
+The publication stage includes payload writes, receipt writes, and their
+per-object durability work. The final survivor sync column does not
+measure those earlier barriers. Measure inside publication before trying
+another worker lane. The absent-object append batch does not authorize
+replacing existing receipts during removal: keep predecessor recovery,
+manifest reconciliation, and detach order intact. Named-volume retirement
+and standalone rebake are separate.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
