@@ -13,7 +13,9 @@ import tempfile
 import time
 
 
-cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
+scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
+assert scenario in ('read', 'serial-read-control', 'write')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -80,10 +82,15 @@ class Pool:
         finally:
             os.close(fd)
 
+    def read(self, name, direct=True):
+        flags = ['iflag=direct'] if direct else []
+        return sp.Popen(['dd', f'if={self.mount / name}', *flags, 'bs=1M', 'status=none'],
+                        stdout=sp.PIPE)
+
     def exact(self):
-        data = sp.check_output(['dd', f'if={self.mount / "guard"}', 'iflag=direct',
-                                'bs=256K', 'status=none'], timeout=20)
-        assert data == guard
+        with self.read('guard') as reader:
+            data, _ = reader.communicate(timeout=20)
+            assert reader.returncode == 0 and data == guard
 
     def kill(self):
         self.owner.kill()
@@ -119,6 +126,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                            TIDEFS_TEST_STALL_RELEASE=str(gate),
                            TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
                            TIDEFS_TEST_STALL_WORKER='tidefs-write-')
+        if scenario != 'write':
+            service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-read-', TIDEFS_TEST_STALL_READ='1')
         worker = sp.Popen([service, directory, '2', '1'], env=service_env)
         pools = []
         writers = []
@@ -127,6 +136,39 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             for path in (row / 'a', row / 'b'):
                 pools.append(Pool(path))
             a, b = pools
+            if scenario != 'write':
+                # Separate files on the same ordinary RW mount. Reopen to avoid
+                # both the adapter and the kernel satisfying the test from cache.
+                a.put('first', payload)
+                a.put('second', payload[::-1])
+                a.export()
+                a.start()
+                arm.touch()
+                first = a.read('first')
+                writers.append(first)
+                until(ready.exists, first)
+                second = a.read('second', direct=False)
+                writers.append(second)
+                if scenario == 'serial-read-control':
+                    try:
+                        second.communicate(timeout=1)
+                    except sp.TimeoutExpired:
+                        pass
+                    else:
+                        raise AssertionError('serial control completed before release')
+                else:
+                    exact, _ = second.communicate(timeout=8)
+                    assert second.returncode == 0 and exact == payload[::-1]
+                assert first.poll() is None
+                release.write(b'g')
+                exact, _ = first.communicate(timeout=20)
+                assert first.returncode == 0 and exact == payload
+                exact, _ = second.communicate(timeout=20)
+                assert second.returncode == 0 and exact == payload[::-1]
+                a.export()
+                b.export()
+                print(f'{scenario}: exact same-mount responses passed')
+                raise SystemExit(0)
             arm.touch()
             writers.append(sp.Popen(['dd', f'if={expected}', f'of={a.mount / "cut"}',
                                      'bs=1M', 'conv=fsync', 'status=none']))
@@ -154,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             assert (b.mount / 'queued').read_bytes() == payload
             b.export()
             print('cross-Pool write bound, independent read, dead-owner fence, and exact reopen passed')
-        except BaseException:
+        except Exception:
             for pool in pools:
                 print(pool.log.read_text(), file=sys.stderr)
             raise

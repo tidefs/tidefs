@@ -44,6 +44,14 @@ static void stall_member(int fd) {
     if (result != 1 || read(gate, &byte, 1) != 1 || byte != 'g' || close(gate)) _exit(192);
 }
 
+/* Stop one large raw record, not its header or placement receipt. */
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(196);
+    if (getenv("TIDEFS_TEST_STALL_READ") && count >= 128 * 1024) stall_member(fd);
+    return real(fd, buf, count, offset);
+}
+
 /* Stop the actual delegated append, not the submitting FUSE process. */
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
