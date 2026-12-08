@@ -1677,10 +1677,15 @@ and an older snapshot keeps its bytes. At most one plain chunk straddles
 the cut. The future carrier must select the changed mapping and size together.
 No format, raw install, read pin, or runtime behavior changed.
 
-**Taken — adaptive storage, full mapping leaf receipt pilot:** check one
-full-size test leaf under the existing canonical Pool receipt on disposable
-raw media. Uses ordinary dependencies only; no detached installer, mounted
-read pins, format, or runtime changes.
+The [full mapping leaf fixture](../crates/tidefs-local-object-store/tests/full_mapping_leaf.rs)
+selected a 3,456-byte leaf with 32 rows through the canonical Pool receipt
+on a disposable Linux file-backed raw singleton. A root-encoding refusal
+left the predecessor selected on read-only reopen despite the durable leaf.
+After selection and a clean reopen, all 32 rows resolved to the exact bytes
+and receipt identities. The fixture refused a valid replacement at the same
+leaf key because it did not match the digest in the selected root. The test
+uses ordinary Pool dependencies, not detached physical references or the
+mounted filesystem mapping. No runtime or format changed.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
