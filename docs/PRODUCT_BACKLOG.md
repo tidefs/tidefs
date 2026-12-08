@@ -1587,6 +1587,12 @@ test attempt timed out at source startup before any reader was attached.
 This is a live contention and election check, not a latency or availability
 estimate. The candidate runtime is not merged.
 
+**Taken — Pool cache delivery, clustered read attribution:** measure the
+managed reader's repeated 4 KiB RAM hit and RXE miss through the same
+Linux block device, with fresh voter checks and exact bytes in both cases.
+This is a performance diagnostic, not a change to the carrier, quorum,
+or the installed writer handoff gate.
+
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
 host reservation before releasing that pin and requesting committed return.
