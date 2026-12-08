@@ -10694,7 +10694,7 @@ impl PoolDatasetOwner {
             // The previous owner may have sealed content but not published the inode.
             // Retry only an immutable preflight conflict; a read or barrier error
             // is not evidence that another version may safely be used.
-            let content_write = loop {
+            let mut content_write = loop {
                 let mut dedup = self.filesystem.dedup_index.borrow_mut();
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
@@ -10732,6 +10732,7 @@ impl PoolDatasetOwner {
                     self.ensure_content_capacity_with_planned_inode(Some(inode_id), entries)?;
                 }
             };
+            self.filesystem.publication_chunk_evidence.record_checked_batch(&mut content_write);
             self.rewrite_side_state_after_content_write(
                 inode_id,
                 old_layout,

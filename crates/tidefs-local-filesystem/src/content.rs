@@ -107,6 +107,12 @@ pub(crate) trait ContentWriteStore {
 
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject>;
 
+    /// Observe a physical identity after an immutable batch has been sealed.
+    /// A birth alone is not evidence that the submitted payload was valid.
+    fn current_raw_birth(&self, _key: ObjectKey) -> Option<RawReceiptIdentity> {
+        None
+    }
+
     fn raw_store(&self) -> &LocalObjectStore;
     fn raw_store_mut(&mut self) -> &mut LocalObjectStore;
 }
@@ -120,6 +126,7 @@ pub(crate) trait ContentWriteStore {
 pub(crate) struct ContentWriteOutcome {
     layout: ContentLayout,
     has_persisted_receipt_authority: bool,
+    checked_batch_chunks: Vec<(ObjectKey, ContentChunkRef, RawReceiptIdentity)>,
 }
 
 impl ContentWriteOutcome {
@@ -132,6 +139,7 @@ impl ContentWriteOutcome {
         Self {
             layout: ContentLayout::Chunked(manifest),
             has_persisted_receipt_authority,
+            checked_batch_chunks: Vec::new(),
         }
     }
 
@@ -217,6 +225,10 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
         self.inner.put(self.keyspace.scope(key), payload)
     }
 
+    fn current_raw_birth(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        self.inner.current_raw_birth(self.keyspace.scope(key))
+    }
+
     fn raw_store(&self) -> &LocalObjectStore {
         self.inner.raw_store()
     }
@@ -265,6 +277,10 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
     fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
         Ok(PoolStoreMut::put(self, key, payload)?)
     }
+    fn current_raw_birth(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        self.raw_placement_birth(key)
+    }
+
     fn raw_store(&self) -> &LocalObjectStore {
         PoolStoreMut::raw_store(self)
     }
@@ -736,9 +752,30 @@ impl MountedPatchPredecessor {
 #[derive(Debug, Default)]
 pub(crate) struct PublicationChunkEvidence {
     verified: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
+    sealed: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
 }
 
+const MAX_VERIFIED_CHUNKS: usize = 8_192;
+
 impl PublicationChunkEvidence {
+    fn remember(
+        entries: &mut HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
+        key: ObjectKey,
+        reference: &ContentChunkRef,
+        birth: RawReceiptIdentity,
+    ) {
+        if entries.len() >= MAX_VERIFIED_CHUNKS && !entries.contains_key(&key) {
+            entries.clear();
+        }
+        entries.insert(key, (reference.clone(), birth));
+    }
+
+    pub(crate) fn record_checked_batch(&mut self, write: &mut ContentWriteOutcome) {
+        for (key, reference, birth) in write.checked_batch_chunks.drain(..) {
+            Self::remember(&mut self.sealed, key, &reference, birth);
+        }
+    }
+
     pub(crate) fn verify(
         &mut self,
         reader: &MountedContentReadAuthority<'_>,
@@ -746,28 +783,31 @@ impl PublicationChunkEvidence {
         reference: &ContentChunkRef,
         retained: bool,
     ) -> Result<()> {
-        const MAX_VERIFIED_CHUNKS: usize = 8_192;
         let key = reader.keyspace.content_chunk(
             inode_id,
             reference.data_version,
             reference.chunk_index,
         );
         let witness = reader.pool.raw_receipt_identity(DeviceIoClass::Data, key);
-        if retained && witness.is_some_and(|witness| {
-            self.verified.get(&key).is_some_and(|(checked_ref, checked_birth)| {
+        let sealed = self.sealed.remove(&key);
+        if let Some(witness) = witness {
+            if sealed.as_ref().is_some_and(|(checked_ref, checked_birth)|
                 checked_ref == reference && *checked_birth == witness
-            })
-        }) {
-            return Ok(());
+            ) {
+                Self::remember(&mut self.verified, key, reference, witness);
+                return Ok(());
+            }
+            if retained && self.verified.get(&key).is_some_and(|(checked_ref, checked_birth)|
+                checked_ref == reference && *checked_birth == witness
+            ) {
+                return Ok(());
+            }
         }
         let (_, redirect) = reader.read_chunk_with_redirect(inode_id, reference)?;
         // A redirect also depends on an independently placed canonical
         // object. Keep both reads strict rather than retaining partial evidence.
         if let Some(witness) = witness.filter(|_| !redirect && !reference.is_hole()) {
-            if self.verified.len() >= MAX_VERIFIED_CHUNKS && !self.verified.contains_key(&key) {
-                self.verified.clear();
-            }
-            self.verified.insert(key, (reference.clone(), witness));
+            Self::remember(&mut self.verified, key, reference, witness);
         }
         Ok(())
     }
@@ -2514,7 +2554,26 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
             &encode_content_manifest_sparse(&manifest),
         );
     }
-    Ok(ContentWriteOutcome::chunked(manifest, receipt))
+    let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
+    // Strict Pool batch success means readback verified these exact submitted
+    // bytes. Redirects and compressed frames still get the strict read.
+    if let Some(ContentLayout::Chunked(manifest)) = outcome.receipted_layout() {
+        outcome.checked_batch_chunks = chunk_batch.iter().zip(&descriptors).filter_map(|((key, bytes), &(index, _, _))| {
+            let birth = store.current_raw_birth(*key)?;
+            let reference = find_chunk_in_manifest(manifest, index)?;
+            let frame = crate::encoding::decode_content_chunk_frame(bytes).ok()?;
+            (*key == content_chunk_object_key_for_version(record.inode_id, record.data_version, index)
+                && !reference.is_hole()
+                && frame.algorithm == ContentCompressionAlgorithm::None
+                && frame.inode_id == record.inode_id
+                && frame.data_version == reference.data_version
+                && frame.chunk_index == reference.chunk_index
+                && frame.payload.len() == reference.len as usize
+                && checksum64(bytes) == reference.checksum)
+                .then(|| (store.physical_key(*key), reference.clone(), birth))
+        }).collect();
+    }
+    Ok(outcome)
 }
 
 fn write_sparse_size_change<S: ContentWriteStore>(

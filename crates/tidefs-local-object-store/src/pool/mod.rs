@@ -14382,6 +14382,12 @@ impl<'a> PoolStoreMut<'a> {
         self.pool.put(IoClass::Data, key, payload)
     }
 
+    /// Compare the selected ordinary Data birth within this live Pool owner.
+    /// The caller still needs strict evidence for those payload and receipt bytes.
+    pub fn raw_placement_birth(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        self.pool.raw_receipt_identity(IoClass::Data, key)
+    }
+
     /// Store an object and return the authoritative placement receipt.
     pub fn put_with_receipt(
         &mut self,

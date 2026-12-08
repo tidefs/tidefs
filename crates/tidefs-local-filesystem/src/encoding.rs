@@ -1576,7 +1576,15 @@ pub(crate) fn encode_content_chunk(
     Ok(out)
 }
 
-pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
+pub(crate) struct ContentChunkFrame<'a> {
+    pub(crate) inode_id: InodeId,
+    pub(crate) data_version: u64,
+    pub(crate) chunk_index: u64,
+    pub(crate) algorithm: ContentCompressionAlgorithm,
+    pub(crate) payload: &'a [u8],
+}
+
+pub(crate) fn decode_content_chunk_frame(bytes: &[u8]) -> Result<ContentChunkFrame<'_>> {
     let mut decoder = Decoder::new("local filesystem content chunk", bytes);
     decoder.expect_magic(CONTENT_CHUNK_MAGIC)?;
     let version = decoder.read_u16()?;
@@ -1596,11 +1604,16 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
     let data_version = decoder.read_u64()?;
     let chunk_index = decoder.read_u64()?;
     let stored_len = decoder.read_count()?;
-    let stored_payload = decoder.read_bytes(stored_len)?.to_vec();
+    let payload = decoder.read_bytes(stored_len)?;
     decoder.finish()?;
+    Ok(ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload })
+}
 
+pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
+    let ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload } =
+        decode_content_chunk_frame(bytes)?;
     let result_bytes = match algorithm {
-        ContentCompressionAlgorithm::None => stored_payload,
+        ContentCompressionAlgorithm::None => payload.to_vec(),
         ContentCompressionAlgorithm::Zstd => {
             #[cfg(not(feature = "data-policy"))]
             return Err(FileSystemError::Unsupported {
@@ -1608,7 +1621,7 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
                 reason: "zstd content decoding requires the data-policy feature",
             });
             #[cfg(feature = "data-policy")]
-            zstd::decode_all(&stored_payload[..]).map_err(|_| FileSystemError::CorruptState {
+            zstd::decode_all(payload).map_err(|_| FileSystemError::CorruptState {
                 reason: "zstd decompression of content chunk payload failed",
             })?
         }
@@ -1619,7 +1632,7 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
                 reason: "lz4 content decoding requires the data-policy feature",
             });
             #[cfg(feature = "data-policy")]
-            lz4_flex::block::decompress_size_prepended(&stored_payload[..]).map_err(|_| {
+            lz4_flex::block::decompress_size_prepended(payload).map_err(|_| {
                 FileSystemError::CorruptState {
                     reason: "lz4 decompression of content chunk payload failed",
                 }
