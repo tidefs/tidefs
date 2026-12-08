@@ -2289,6 +2289,11 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
+**Taken — Pool cache delivery, alternating kernel block comparison:** run
+the same exact direct-read consumer on the ordered RAM candidate and Ceph
+RBD in alternating nested Linux runs. Record timed I/O and whole-batch
+throughput without changing the product paths or persistence settings.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
