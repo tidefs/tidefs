@@ -366,6 +366,12 @@ returned exact bytes at offset 1 MiB during a later unrelated member barrier
 after either capacity query; `b1df7eb0c` waited after both. Quota and capacity
 reporting, busy refusal, and withdrawal on actual mutations are unchanged.
 
+**Taken — fair mounted new-file preparation credit (snajpagent):** once an
+eligible attached FUSE close queues for its lane, a later close cannot take
+the credit first. Exercise a descheduled older waiter and a newer close on
+separate mounts; neither may hold the Pool owner while waiting. Keep the
+two-image bound, revalidation, and existing ordered publisher.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
