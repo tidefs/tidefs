@@ -4210,16 +4210,18 @@ and all three matched runs recovered exact bytes. Median TideFS throughput
 rose from 20.811 to 22.964 MiB/s and p95 fell from 110.876 to 105.439 ms.
 OpenZFS reached 494.719 MiB/s and 5.083 ms p95. The gate remains open.
 
-**Taken — session three, successor chunk evidence at mounted publication.**
-After the mounted content batch's strict Pool readback, publication rereads
-new direct chunks through receipts. In the geometry-first trace, checking
-content manifest entries cost 6.085 ms median on ordinary overwrites, versus
-4.879 ms summed across the observed barriers. Carry exact sealed direct
-chunk births from the content builder into publication; a changed birth,
-redirect, stale reference, or different topology still requires the
-existing strict read. No change to Pool barriers, mounted reads, snapshot
-closure, EC, or packed-media layout. This is separate from the EC barrier
-trial and retained partial-chunk work.
+`d337d86de` carries verified direct plaintext chunks from the immutable
+Pool batch into mounted publication. The witness binds the parsed chunk
+reference and the exact selected payload and receipt births. A changed
+birth, wrong reference, redirect, or transformed chunk falls back to
+strict reading. `fb923da5f` exercises those distinctions. Rocq checks the
+reuse rule under exact frame and seal premises, not the Rust or member
+I/O. The rebased candidate recovered the exact guard, live file, and
+snapshot after both a mounted-owner kill and whole-guest cut. Three
+matched runs recovered exact bytes; TideFS reached 24.462 MiB/s and
+104.605 ms p95, versus OpenZFS 509.025 MiB/s and 4.944 ms p95. The prior
+landed build reached 23.080 MiB/s and 105.455 ms p95. The required
+performance baseline still fails.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
