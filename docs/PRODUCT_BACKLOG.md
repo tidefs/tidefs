@@ -524,24 +524,23 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two:** interrupt a healthy two-member ordinary Pool during
-publication of a new root, before the mounted caller's sync returns. Check
-the last acknowledged file, named-volume data and guards after a fresh
-kernel import; test the next write through that recovered owner. This is a
-whole-guest cut on local mirrored devices, not canonical host-owner handoff,
-clustered writer issuance, or the singleton receipt path.
+A healthy two-member Pool now accepts a new file write after a guest stops
+inside `fsync`. On `286a4461`, a sparse file reused a data version left
+by the interrupted write. The volume synced, but file sync returned `EIO`:
+the same immutable chunk key already had a receipt for different bytes.
+In `796f8ba9`, the ordinary file writer chooses a higher version on this
+specific conflict. It never replaces the earlier chunk or treats an I/O or
+integrity error as permission to retry.
 
-On `286a4461`, a guest cut during a mounted file sync exposed a failed
-retry. The cut came after a new Pool root payload reached a mirror member,
-before the caller received a sync reply. On fresh import, a consumer read
-the entire last acknowledged file and volume, including holes and guards.
-It wrote a different page to each. The volume synced; the file then returned
-`EIO`. The unmodified build repeated this on a copy of the interrupted disks.
-Tracing the same copy showed that the file tried to stage different bytes
-under a key that already had a placement receipt. Do not relax that check.
-A separate cut during volume sync recovered and admitted both next syncs.
-The failed file retry remains open; neither run indicates acknowledged data
-loss. The receipt-selection model is in `11331bcc`, not a proof of retry.
+The corrected build synced new file and volume data on copies of the disks
+that reproduced the failure. In fresh tests the host stopped the VM after
+acknowledgement, then again inside the next file or volume sync. Each new
+kernel recovered the last acknowledged sparse file and the whole 8 MiB
+volume. Both accepted a different edit, synced and exported; another boot
+verified every byte. The [mirror test](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+exercises FUSE and ublk. The model at `06e4485d` checks version selection,
+not the Rust implementation or drive durability. These runs do not cover
+deduplicated writes, degraded members, or physical power failure.
 
 On `f936c100`, an ordinary Pool on two 128 MiB virtio members recovered
 both a sparse file and a named volume after an abrupt guest stop. Both file
