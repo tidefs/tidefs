@@ -39,6 +39,9 @@ fi
 if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
+    if [ "$mode" = owner-retire ]; then
+        tidefsctl volume create "$pool/sibling" --size 8388608 --devices "$@"
+    fi
 fi
 # After a cut the owner is gone. Check the actual layout from every label
 # without asking for live status or importing the pool for inspection.
@@ -111,7 +114,29 @@ if [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
         fi
         losses=$((losses-1))
     done
-    [ "$mode" != owner-retire ] || echo M2:mixed-slots-bounded
+    if [ "$mode" = owner-retire ]; then
+        echo M2:mixed-slots-bounded
+        before=$($bb cat "$diskseq")
+        # Allocation now scans with another mounted disk live. Demand a new
+        # sibling and verify the original disk with the upcoming data check.
+        tidefsctl block attach "$pool/sibling" >/sibling.log 2>&1 & sibling=$!
+        i=0
+        while :; do
+            other=$($bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p' /owner.log | $bb tail -n 1)
+            if [ "$other" != "$disk" ] && [ -b "$other" ]; then break; fi
+            kill -0 "$owner"; kill -0 "$sibling"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+        done
+        [ "$($bb cat "$diskseq")" = "$before" ]
+        $bb dd if="$other" of=/dev/null bs=4096 count=1 iflag=direct
+        kill -TERM "$sibling"
+        wait "$sibling" || [ "$?" = 143 ]
+        other_id=${other#/dev/ublkb}
+        i=0
+        while [ -e "$other" ] || [ -e "/sys/class/ublk-char/ublkc$other_id" ]; do
+            kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+        done
+        echo M2:mixed-live-sibling-preserved
+    fi
     m2-consumer advance "$order"
 elif [ "$mode" = busy-export ]; then
     m2-consumer busy-seed "$order"

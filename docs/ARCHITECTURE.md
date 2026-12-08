@@ -264,7 +264,13 @@ It does not request Linux recovery or request reissue. After the owner dies,
 old block descriptors cannot serve data. Unmount the disconnected FUSE
 mount, mount the Pool again with the same devices and key, and start a fresh
 `block attach`. Do not reuse the old descriptor or remove an old control slot
-based on its number. Linux may retain a dead slot until the next boot.
+based on its number. A new mounted attachment asks Linux to retire only
+TideFS-mounted slots that carry the mounted tag, are dead, and have no owner
+still holding their slot lock. Linux controls when a number is reusable;
+an open descriptor can delay its release. Standalone and quorum slots are
+not eligible. Older slots lacking the mounted tag are not reclaimed by this
+path. The guard serializes TideFS allocations and cleanup against one
+another, not raw ublk control commands from an administrator.
 
 Normal `tidefsctl pool export` asks the standalone ublk queue to stop its
 own disk with Linux `TRY_STOP_DEV`. The queue continues serving until Linux

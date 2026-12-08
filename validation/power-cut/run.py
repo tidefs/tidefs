@@ -421,9 +421,10 @@ def main():
         with disk.open('xb') as image:
             image.truncate(128 << 20)
         mode = 'owner-retire' if opts.mixed_retire else 'owner-loss'
-        first = 'M2:mixed-slots-bounded' if opts.mixed_retire else 'M2:mixed-old-disk-rejects-io'
+        first = ('M2:mixed-slots-bounded', 'M2:mixed-live-sibling-preserved') if opts.mixed_retire else (
+            'M2:mixed-old-disk-rejects-io',)
         boot(opts, f'mixed-{mode}:volume-first', disk,
-             expect=(first, 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+             expect=(*first, 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
         boot(opts, 'mixed-final:volume-first', disk,
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return

@@ -165,6 +165,9 @@ read of data passes. Without deleting the old slot, unmount the disconnected
 FUSE mount, mount the Pool and attach a fresh disk in the same boot. Check
 both acknowledged datasets, make another durable update on each, and export.
 A second boot verifies both updates and the untouched bytes.
+Use `--mixed-retire` to repeat the owner kill five times in one boot. Each
+reattach must leave one control slot, and attaching a sibling must preserve
+the live disk and its data.
 
 ## Named ublk: refuse I/O on a fenced Pool owner
 
