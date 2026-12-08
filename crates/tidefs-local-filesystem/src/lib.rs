@@ -20534,7 +20534,10 @@ mod orphan_index_integration_tests {
         let keyspace = fs.object_keyspace();
         let retained = keyspace
             .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
+        let id = keyspace.dataset_id();
+        let retained_typed = fs.store.dataset_root(id).unwrap().object_key;
         fs.create_snapshot("hold").unwrap();
+        let obsolete_typed = fs.store.dataset_root(id).unwrap().object_key;
         let obsolete = keyspace
             .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
         assert_ne!(retained, obsolete);
@@ -20542,11 +20545,14 @@ mod orphan_index_integration_tests {
         fs.sync_all().unwrap();
         let current = keyspace
             .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
+        let current_typed = fs.store.dataset_root(id).unwrap().object_key;
         let queued = reclaim_persistence::load(&fs.store, keyspace).unwrap();
         assert!(queued
             .entries_by_family(ReclaimQueueFamily::FilesystemMetadata)
             .iter()
             .any(|(key, _)| key.0 == *obsolete.as_bytes()));
+        assert!(queued.entries_by_family(ReclaimQueueFamily::FilesystemMetadata).iter()
+            .any(|(key, _)| key.0 == *obsolete_typed.as_bytes()));
         for i in 0..31_u8 {
             let pool = fs.store.pool_mut();
             if pool.has_raw_online_checkpoint_work() {
@@ -20570,6 +20576,10 @@ mod orphan_index_integration_tests {
             .get_with_current_receipt(DeviceIoClass::Metadata, obsolete)
             .unwrap()
             .is_none());
+        assert!(pool.get_with_current_receipt(DeviceIoClass::Data, obsolete_typed).unwrap().is_none());
+        for keep in [retained_typed, current_typed] {
+            assert!(pool.get_with_current_receipt(DeviceIoClass::Data, keep).unwrap().is_some());
+        }
         for keep in [retained, current] {
             assert!(pool
                 .get_with_current_receipt(DeviceIoClass::Metadata, keep)
@@ -20590,6 +20600,10 @@ mod orphan_index_integration_tests {
             .get_with_current_receipt(DeviceIoClass::Metadata, obsolete)
             .unwrap()
             .is_none());
+        assert!(pool.get_with_current_receipt(DeviceIoClass::Data, obsolete_typed).unwrap().is_none());
+        for keep in [retained_typed, current_typed] {
+            assert!(pool.get_with_current_receipt(DeviceIoClass::Data, keep).unwrap().is_some());
+        }
         for keep in [retained, current] {
             assert!(pool
                 .get_with_current_receipt(DeviceIoClass::Metadata, keep)
