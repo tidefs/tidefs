@@ -440,6 +440,53 @@ from successful writes or the allocator state of the dead process. These
 properties are not provided by the raw-member test and are required before
 switching ordinary mounted writes.
 
+### Select a rebake replacement through the current Pool root
+
+Start with one bounded, immutable, receipt-backed object on an ordinary
+local Pool. Keep the same protection policy and roster. This first move is
+not device evacuation, an EC conversion, or a cache promotion. Choose an
+object with one live mapping and use a fresh destination key and allocation.
+Keep the logical bytes, holes, EOF, namespace identity, and application-visible
+metadata unchanged. Refuse unresolved deduplication or other live sharing.
+Retained roots may still reference the source and prevent its retirement.
+
+1. Pin the source mapping, receipt, and physical births under the owner.
+   Reserve room on each required member for the destination, publication,
+   and reconciliation if the move fails. Do not count the source as free.
+   Prepare the replacement from that verified source. Check the exact
+   destination at its reserved range after the member barrier.
+2. Recheck owner epoch, policy, roster, source mapping, and outstanding
+   dirty data under the publisher. Require the exact attempt and destination
+   evidence, not just an equal payload. For the first serial trial, refuse
+   any intervening root. Do not publish the staged root, a copied allocator
+   image, or retirement decisions made by the worker.
+3. Select the new mapping through the existing Pool root and receipt.
+   Preserve retained roots and leave unrelated pending work with the
+   foreground owner. If selection is uncertain, resolve it from recovery
+   before retrying or releasing either allocation. Selection does not
+   advance an application acknowledgement or grant permission to reuse the
+   source. Retire that exact birth separately after all recovery and
+   retained roots, live readers, and providers release it.
+
+[RebakeSelection.v](../../proofs/local-root/RebakeSelection.v) models the
+publication candidate, not the commit or media barriers. It rejects a
+changed source or authority, dirty source, and readback for a different
+attempt or destination. It assumes the readback follows a valid barrier
+and the owner has checked funding and policy eligibility. Once the source
+mapping has been replaced, the same attempt no longer applies. The model
+also checks a narrower patch against the current root that preserves unrelated
+changes. Use it only when the owner tracks every relevant dependency.
+
+On small hosts, keep one bounded move and do not add a worker to qualify
+it. Reserve the peak while both representations exist. For streaming or
+checkpoint bursts, a whole-root check can waste every staged copy even
+when the source is unchanged. Before adding concurrency, test whether the
+narrower patch avoids that recopy without making foreground sync drain
+maintenance work. Compare at the same protection and free-space outcome:
+count both copies, refused attempts, publication, and retirement through
+actual reuse, as well as foreground tail latency. A move whose source is
+still pinned has not reclaimed space.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted

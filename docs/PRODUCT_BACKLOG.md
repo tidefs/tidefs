@@ -2027,15 +2027,17 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — adaptive storage, rebake selection:** reconcile the first
-receipt-backed move with the current Pool publisher and model exact source
-and destination evidence. Design only; no relocation or allocator changes.
+The [rebake selection design](design/foreground-storage-redesign.md#select-a-rebake-replacement-through-the-current-pool-root)
+qualifies one bounded, receipt-backed move without changing protection.
+The model checks exact source, policy, roster, and post-barrier destination
+evidence. It distinguishes proposing a replacement from selecting it or
+releasing its predecessor. No relocation or allocator behavior changed.
 
 [Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
 remains open. The mounted scrub bridge records blocked rebake evidence, but
 does not execute rebake jobs. Placement-runtime intents and the standalone
 rebake service have no mounted publication and recovery path. Qualify one
-serial receipt-backed conversion before attaching a dedicated worker lane.
+serial receipt-backed move before attaching a dedicated worker lane.
 Mounted evacuation and extent-map defrag do not qualify that lane.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers

@@ -171,13 +171,10 @@ writer, and committer have no live Pool implementations in the tree. Its
 resume path reconstructs the cursor with no-op adapters and the default
 policy. Resuming that cursor is not mounted recovery.
 
-Qualify a serial path that converts one receipt-backed ingest extent before
-adding workers. The owner must bind the job to the Pool, dataset, source
-receipt, and destination policy, then reserve the work and bytes. A worker
-can prepare immutable replacement bytes from a pinned source. Only the owner
-can recheck that source, publish the verified replacement and extent map,
-and advance the recoverable cursor. Freeing the old placement still requires
-proof that no retained root, snapshot, reader, or replay path can reach it.
+Qualify a serial [receipt-backed move](foreground-storage-redesign.md#select-a-rebake-replacement-through-the-current-pool-root)
+under the existing Pool publisher before adding workers or changing the
+protection policy. Only the owner can publish a verified replacement.
+Selecting it and retiring the old placement are separate operations.
 
 On disposable mounted media, verify exact live and snapshot bytes and the
 selected receipt after cuts before and after the selecting commit. Include
