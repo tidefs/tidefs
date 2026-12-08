@@ -163,6 +163,11 @@ try:
         mutate(i, 1, path)
         check_seek(path, filled=True)
     inode_ids = [path.stat().st_ino for path in paths]
+    only_live = root / "created-after-snapshot"
+    with only_live.open("xb") as f:
+        f.write(b"this name must disappear after rollback")
+        f.flush()
+        os.fsync(f.fileno())
     sync_directory(root)
     sync_directory(mountpoint)
     owner.kill()
@@ -172,6 +177,7 @@ try:
 
     mount("recover")
     check_live(paths, inode_ids)
+    assert only_live.read_bytes() == b"this name must disappear after rollback"
     assert json.loads(ctl("pool", "scrub", pool, "--json"))["pass"] is True
     retained = json.loads(ctl("snapshot", "scrub", saved, "--json"))
     assert retained["snapshot"] == saved and retained["pass"] is True
@@ -186,6 +192,23 @@ try:
     check_live(paths, inode_ids)
     assert json.loads(ctl("snapshot", "scrub", saved, "--json")) == retained
     export()
+    report = ctl("snapshot", "rollback", saved, "--devices", str(member))
+    assert "rolled back to snapshot" in report.lower(), report
+    print(report.strip(), flush=True)
+    mount("rollback-first", "--read-only")
+    assert set(root.iterdir()) == set(paths) and not only_live.exists()
+    for i, path in enumerate(paths):
+        assert path.stat().st_ino == inode_ids[i]
+        assert path.read_bytes() == expected(i, 0), path
+        check_seek(path, filled=False)
+    assert json.loads(ctl("snapshot", "scrub", saved, "--json")) == retained
+    export()
+    mount("rollback-second")
+    assert set(root.iterdir()) == set(paths)
+    for i, path in enumerate(paths):
+        assert path.read_bytes() == expected(i, 0), path
+    export()
+    print("OFFLINE-RESTORE-ACKNOWLEDGED-SPARSE-FILES-EXACT", flush=True)
     print(f"verified live and retained bytes for {files} sparse files after SIGKILL and export/reopen",
           flush=True)
     print(f"verified sparse seeks on {files} live files before and after recovery", flush=True)
