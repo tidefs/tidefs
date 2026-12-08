@@ -118,6 +118,10 @@ impl Selection {
         self.choice.receipt
     }
 
+    pub(super) const fn needs_repair(self) -> bool {
+        self.repair_slot.is_some()
+    }
+
     pub fn repair(&mut self, file: &File, path: &Path) -> Result<()> {
         if let Some(slot) = self.repair_slot {
             self.write_copy(file, path, slot, self.choice)?;
