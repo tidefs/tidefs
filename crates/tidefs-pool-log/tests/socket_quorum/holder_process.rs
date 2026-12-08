@@ -8,8 +8,19 @@ use std::{
 };
 use tidefs_pool_log::write_rpc::{Client, TryGrant};
 const DONE: i32 = 32;
+pub(super) const BLOCK: u64 = 2055;
+pub(super) fn expected_block() -> [u8; 4096] {
+    std::array::from_fn(|i| {
+        if (16..4080).contains(&i) {
+            (i % 251 + 1) as u8
+        } else {
+            0
+        }
+    })
+}
 pub(super) fn run(
     dir: &Path,
+    domain: &Domain,
     leader: u64,
     peers: &[Peer; 3],
     ca: &CertificateDer<'static>,
@@ -30,6 +41,10 @@ pub(super) fn run(
         out.write_all(&(b.len() as u32).to_le_bytes()).unwrap();
         out.write_all(b).unwrap()
     };
+    blob(&domain.pool);
+    blob(&domain.dataset);
+    blob(&domain.root);
+    blob(&domain.volume_bytes.to_le_bytes());
     blob(ca);
     blob(&me.cert);
     blob(me.key.secret_der());
@@ -63,6 +78,12 @@ fn read_and_exit() {
         input.read_exact(&mut b).unwrap();
         b
     };
+    let d = Domain {
+        pool: blob().try_into().unwrap(),
+        dataset: blob().try_into().unwrap(),
+        root: blob().try_into().unwrap(),
+        volume_bytes: u64::from_le_bytes(blob().try_into().unwrap()),
+    };
     let mut roots = RootCertStore::empty();
     roots.add(blob().into()).unwrap();
     let leaf: CertificateDer = blob().into();
@@ -74,7 +95,6 @@ fn read_and_exit() {
         leaf: blob().into(),
     });
     assert_eq!(input.read(&mut [0]).unwrap(), 0);
-    let d = Domain::empty_volume([3; 16], [4; 16]);
     let h = Holder::start(
         Path::new("."),
         Scope {
@@ -101,21 +121,14 @@ fn read_and_exit() {
             else {
                 panic!("remote reader refused")
             };
-            let cache = tidefs_delegation_rpc::VolumeCache::default();
-            let mut dst = [0x55; 11];
-            svc.prepare_read(
-                id,
-                &cache,
-                &h,
-                o.serial,
-                tidefs_canonical_frame::MAX_PAYLOAD as u64 - 2,
-                dst.len(),
-            )
-            .await
-            .unwrap()
-            .publish(&mut dst)
-            .unwrap();
-            assert_eq!(&dst, b"both frames");
+            let refs = svc.canonical_block_witness(id, &h, o, BLOCK).await.unwrap();
+            use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
+            for (part, bytes) in refs.into_iter().zip(expected_block().chunks(MAX_PAYLOAD)) {
+                assert_eq!(
+                    encode_into(part.key, bytes, &mut [0; FRAME_BYTES]),
+                    Ok(part)
+                );
+            }
         });
     // No destructor, application-level detach or delegation return.
     std::process::exit(DONE)

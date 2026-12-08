@@ -140,6 +140,7 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     let (id, ()) = retry(async |id| match rc.poll_recall(id, &r, o.serial).await? {
         RecallPoll::NoRecall => {
             lose_acquire_reply(
+                None,
                 &trio.service[id as usize - 1],
                 id,
                 (&roots, &c[6]),
@@ -157,6 +158,7 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
     // Discard the withdrawal acknowledgement too. A duplicate queue attempt
     // cannot activate while the pin is held, and Stale proves withdrawal won.
     lose_acquire_reply(
+        None,
         &trio.service[id as usize - 1],
         id,
         (&roots, &c[6]),
@@ -169,6 +171,7 @@ async fn lost_waiting_and_withdraw_replies_survive_cold_voter_replay() {
         Q::Stale => Ok(()),
         Q::Waiting(_) => {
             lose_acquire_reply(
+                None,
                 &trio.service[id as usize - 1],
                 id,
                 (&roots, &c[6]),

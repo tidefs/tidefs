@@ -543,6 +543,7 @@ async fn lose_write_reply(
     abandon(peer, cred, b"tidefs-write/1", &b).await;
 }
 async fn lose_acquire_reply(
+    canonical: Option<&Domain>,
     peer: &Peer,
     id: u64,
     cred: (&RootCertStore, &Cred),
@@ -552,7 +553,8 @@ async fn lose_acquire_reply(
 ) {
     let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
     b.extend(84u32.to_le_bytes());
-    b.extend(41u32.to_le_bytes());
+    let len = if canonical.is_some() { 73u32 } else { 41 };
+    b.extend(len.to_le_bytes());
     b.extend(scope.pool);
     b.extend(scope.holder);
     for n in [scope.incarnation.get(), 81, 0, 1] {
@@ -563,6 +565,12 @@ async fn lose_acquire_reply(
         b.extend(n.to_le_bytes())
     }
     b.push(op);
+    if let Some(d) = canonical {
+        let mut h = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
+        h.update(&d.root);
+        h.update(&d.volume_bytes.to_le_bytes());
+        b.extend(h.finalize().as_bytes());
+    }
     abandon(peer, cred, b"tidefs-acquire/1", &b).await;
 }
 async fn abandon(peer: &Peer, cred: (&RootCertStore, &Cred), alpn: &[u8], b: &[u8]) {
@@ -617,12 +625,16 @@ async fn read_majority(v: &Voter, h: &Holder, grant: Nz, at: u64, dst: &mut [u8]
     .expect("read majority unavailable")
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result() {
+async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_result() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
-    use tidefs_canonical_frame::MAX_PAYLOAD;
     use tidefs_delegation_rpc::authority::WriteStatus;
     let tmp = tempfile::tempdir().unwrap();
-    let d = Domain::empty_volume([3; 16], [4; 16]);
+    let (d, seed) = canonical::seed(tmp.path(), [4; 16]);
+    let members: [_; 3] = std::array::from_fn(|i| {
+        let member = tmp.path().join(format!("member-{i}"));
+        canonical::copy_member(&seed, &member);
+        member
+    });
     let (roots, c, ca) = credentials();
     use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant};
     let rpc_client = |peers: [Peer; 3], i: usize| {
@@ -654,7 +666,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
             .collect()
     };
     let open_nodes = |cold: bool| {
-        let (d, tmp, roots, c) = (&d, &tmp, &roots, &c);
+        let (d, tmp, roots, c, members) = (&d, &tmp, &roots, &c, &members);
         async move {
             let mut ls = vec![];
             for _ in 0..3 {
@@ -682,24 +694,16 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
                 )
                 .unwrap();
                 let path = tmp.path().join(format!("voter-{id}"));
-                let v = if cold {
-                    // A stopped engine's last storage task may still own the
-                    // exclusive file lock. Never unlink the lock or bootstrap.
-                    timeout(Duration::from_secs(5), async {
-                        loop {
-                            match Voter::reopen(&path, d.clone(), id, net.clone()).await {
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                    sleep(Duration::from_millis(20)).await
-                                }
-                                r => break r,
-                            }
-                        }
-                    })
-                    .await
-                    .expect("old store owner did not exit")
-                } else {
-                    Voter::create(&path, d.clone(), id, net.clone()).await
-                }
+                let v = Voter::open_canonical(
+                    &path,
+                    d.clone(),
+                    id,
+                    net.clone(),
+                    canonical::owner(tmp.path(), &members[i]),
+                    "vol".to_owned(),
+                    !cold,
+                )
+                .await
                 .unwrap();
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let inc = Nz::new(71 + id + if cold { 10 } else { 0 }).unwrap();
@@ -762,6 +766,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         .is_err());
     assert_eq!(v.metrics().last_log_index, prev);
     lose_acquire_reply(
+        Some(&d),
         &peers[first as usize - 1],
         first,
         (&roots, &c[3]),
@@ -815,16 +820,17 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
             .unwrap(),
         TryGrant::Busy
     );
-    let at = MAX_PAYLOAD as u64 - 2;
-    let bytes = b"both frames";
-    let mut dst = [0x55; 15];
-    let init = read_majority(v, &w, o.serial, at - 2, &mut dst).await;
+    let at = holder_process::BLOCK * 4096;
+    let expected = holder_process::expected_block();
+    let bytes = &expected;
+    let mut dst = [0x55; 4096];
+    let init = read_majority(v, &w, o.serial, at, &mut dst).await;
     assert!(
         w.attach_writer(o).is_err(),
         "a completed voter read must count as a writer use"
     );
     assert_eq!(init, d.root);
-    assert_eq!(dst, [0; 15]);
+    assert_eq!(dst, [0; 4096]);
     let mut op = d
         .prepare_write(&w, o.serial, Nz::MIN, init, at, bytes)
         .unwrap();
@@ -864,7 +870,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     // The test observed apply, but the client has no receipt. Keep the writer pinned.
     assert!(v.read_volume(&w, o.serial, at, &mut dst).await.is_err());
     assert!(d
-        .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, b"racing")
+        .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, &[0x61; 4096])
         .is_err());
     let service = services.remove(&first).unwrap();
     service.abort();
@@ -891,15 +897,13 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         (committed, WriteStatus::Written, bytes.len() as u32)
     );
     assert_ne!(written.root, init);
-    let mut expected = [0; 15];
-    expected[2..2 + bytes.len()].copy_from_slice(bytes);
     assert_eq!(
-        read_majority(v, &w, o.serial, at - 2, &mut dst).await,
+        read_majority(v, &w, o.serial, at, &mut dst).await,
         written.root
     );
     assert_eq!(dst, expected);
     let mut conflict = d
-        .prepare_write(&w, o.serial, Nz::MIN, written.root, at, b"different")
+        .prepare_write(&w, o.serial, Nz::MIN, written.root, at, &[0x31; 4096])
         .unwrap();
     assert!(conflict.resolve(&again).is_err());
     let resp = client_rpc.write(live, conflict.request()).await.unwrap();
@@ -908,7 +912,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         WriteStatus::Conflict
     );
     let mut wrong = d
-        .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, b"stale root")
+        .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, &[0x32; 4096])
         .unwrap();
     let resp = client_rpc.write(live, wrong.request()).await.unwrap();
     assert_eq!(wrong.resolve(&resp).unwrap().status, WriteStatus::WrongRoot);
@@ -919,7 +923,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
             Nz::new(3).unwrap(),
             written.root,
             at,
-            b"too late",
+            &[0x33; 4096],
         )
         .unwrap();
     let close = v.inspect(|t| t.recall(o).unwrap());
@@ -1004,7 +1008,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     // No holder gate, map, keys for other identities, or voter handle crosses
     // this process boundary. Child exit is not evidence that a grant returned.
     let private = tempfile::tempdir().unwrap();
-    holder_process::run(private.path(), cold, &peers, &ca, &c[10]);
+    holder_process::run(private.path(), &d, cold, &peers, &ca, &c[10]);
     let stranded = v.inspect(|t| t.blockers().collect::<Vec<_>>());
     assert_eq!(stranded.len(), 1);
     assert_eq!(stranded[0].scope, client(10).scope);
@@ -1024,31 +1028,52 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     };
     assert_eq!(ro.view.root_digest, written.root);
     assert!(d
-        .prepare_write(&r, ro.serial, Nz::MIN, written.root, 0, b"readonly")
+        .prepare_write(&r, ro.serial, Nz::MIN, written.root, 0, &[0x34; 4096])
         .is_err());
-    use tidefs_delegation_rpc::{InlineLookup, VolumeCache};
+    use holder_process::BLOCK;
+    use tidefs_canonical_frame::{encode_into, FRAME_BYTES, MAX_PAYLOAD};
+    use tidefs_delegation_rpc::{CacheReadError, VolumeCache};
     let cache = VolumeCache::default();
     let late_cache = VolumeCache::default();
-    // Wrong client instance may not borrow another holder's pin, even on a hit.
+    // Wrong client instance may not borrow another holder's pin.
     assert!(client_rpc
-        .prepare_read(cold, &cache, &r, ro.serial, at, 1)
+        .canonical_block_witness(cold, &r, ro, BLOCK)
         .await
         .is_err());
-    dst.fill(0x55);
-    other
-        .prepare_read(cold, &cache, &r, ro.serial, at - 2, dst.len())
+    let refs = other
+        .canonical_block_witness(cold, &r, ro, BLOCK)
         .await
+        .unwrap();
+    let hole = other
+        .canonical_block_witness(cold, &r, ro, BLOCK + 1)
+        .await
+        .unwrap();
+    for (part, bytes) in hole.into_iter().zip([0; 4096].chunks(MAX_PAYLOAD)) {
+        assert_eq!(
+            encode_into(part.key, bytes, &mut [0; FRAME_BYTES]),
+            Ok(part)
+        );
+    }
+    // Inject known payload at the cache's fragment boundary; the quorum
+    // witness must match each byte. The installed ublk test covers the actual
+    // RDMA transport and confirms cached reads still require fresh control.
+    let fill = |reference: tidefs_canonical_frame::FrameRef, dst: &mut [u8]| {
+        let part = (reference.key.ordinal - 2 * BLOCK) as usize;
+        let bytes = expected.chunks(MAX_PAYLOAD).nth(part).unwrap();
+        dst.copy_from_slice(bytes);
+        Ok::<(), CacheReadError>(())
+    };
+    dst.fill(0x55);
+    cache
+        .prepare_witnessed_block(&r, ro, refs, fill)
         .unwrap()
         .publish(&mut dst)
         .unwrap();
     assert_eq!(dst, expected);
-    // Keep an actual received, verified result private until after recall.
-    let delayed = other
-        .prepare_read(cold, &late_cache, &r, ro.serial, at - 2, dst.len())
-        .await
+    // Keep an actual verified fill private until after recall.
+    let delayed = late_cache
+        .prepare_witnessed_block(&r, ro, refs, fill)
         .unwrap();
-    // A second legitimate reader of the same view can observe whether the
-    // failed fill populated shared immutable cache state.
     let second = make_holder(9);
     let second_client = rpc_client(peers.clone(), 9);
     let TryGrant::Granted(second_offer) = second_client
@@ -1060,45 +1085,20 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     };
     let pair = v.read_pair(ro, second_offer).await.unwrap();
     assert_eq!((pair.source().0, pair.sink().0), (ro, second_offer));
-    let socket = services.remove(&cold).unwrap();
-    socket.abort();
-    let _ = socket.await;
-    assert!(other
-        .prepare_read(cold, &VolumeCache::default(), &r, ro.serial, at, 1)
-        .await
-        .is_err());
-    let mut hole = [0x55; 8];
-    other
-        .prepare_read(cold, &cache, &r, ro.serial, 24 * 1024, hole.len())
-        .await
-        .unwrap()
-        .publish(&mut hole)
-        .unwrap();
-    assert_eq!(hole, [0; 8]);
-    dst.fill(0x55);
-    other
-        .prepare_read(cold, &cache, &r, ro.serial, at - 2, dst.len())
-        .await
-        .unwrap()
-        .publish(&mut dst)
-        .unwrap();
-    assert_eq!(dst, expected);
-    // Two independently enrolled readers stage hits from the same cache with
-    // the selected data listener down. Only the first reader is recalled.
-    let staged_first = other
-        .prepare_read(cold, &cache, &r, ro.serial, at - 2, dst.len())
+    let second_refs = second_client
+        .canonical_block_witness(cold, &second, second_offer, BLOCK)
         .await
         .unwrap();
-    let staged_second = second_client
-        .prepare_read(
-            cold,
-            &cache,
-            &second,
-            second_offer.serial,
-            at - 2,
-            dst.len(),
-        )
-        .await
+    assert_eq!(second_refs, refs);
+    let no_fetch = |_, _: &mut [u8]| -> Result<(), CacheReadError> {
+        panic!("expected a hit on verified shared frames")
+    };
+    // Both readers have independent witness checks and pins on shared bytes.
+    let staged_first = cache
+        .prepare_witnessed_block(&r, ro, refs, no_fetch)
+        .unwrap();
+    let staged_second = cache
+        .prepare_witnessed_block(&second, second_offer, second_refs, no_fetch)
         .unwrap();
     let close = v.inspect(|t| t.recall(ro).unwrap());
     assert_eq!(v.propose(&close).await.unwrap().1, Decision::Recalling);
@@ -1109,41 +1109,50 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     assert!(r.recall(&p.recall).unwrap().is_none());
     dst.fill(0x55);
     assert!(delayed.publish(&mut dst).is_err());
-    assert_eq!(dst, [0x55; 15]);
+    assert_eq!(dst, [0x55; 4096]);
     assert!(
         r.recall(&p.recall).unwrap().is_none(),
         "staged cache hit still pins the returning reader"
     );
     assert!(staged_first.publish(&mut dst).is_err());
-    assert_eq!(dst, [0x55; 15]);
+    assert_eq!(dst, [0x55; 4096]);
     assert!(r.recall(&p.recall).unwrap().is_some());
-    assert!(matches!(
-        late_cache.inline(&second, second_offer.serial, at, 1),
-        Ok(InlineLookup::Miss(_))
-    ));
     assert!(other
-        .prepare_read(cold, &cache, &r, ro.serial, at, 1)
+        .canonical_block_witness(cold, &r, ro, BLOCK)
         .await
         .is_err());
+    let second_refs = second_client
+        .canonical_block_witness(cold, &second, second_offer, BLOCK)
+        .await
+        .unwrap();
+    let mut misses = 0;
+    drop(
+        late_cache
+            .prepare_witnessed_block(&second, second_offer, second_refs, |reference, dst| {
+                misses += 1;
+                fill(reference, dst)
+            })
+            .unwrap(),
+    );
+    assert_eq!(misses, 2, "recalled private fill populated the cache");
     staged_second
         .publish(&mut dst)
         .expect("recall of a different reader invalidated a staged hit");
     assert_eq!(dst, expected);
     dst.fill(0x55);
-    second_client
-        .prepare_read(
-            cold,
-            &cache,
-            &second,
-            second_offer.serial,
-            at - 2,
-            dst.len(),
-        )
-        .await
+    cache
+        .prepare_witnessed_block(&second, second_offer, second_refs, no_fetch)
         .unwrap()
         .publish(&mut dst)
         .expect("surviving reader lost the shared verified frames");
     assert_eq!(dst, expected);
+    let socket = services.remove(&cold).unwrap();
+    socket.abort();
+    let _ = socket.await;
+    assert!(second_client
+        .canonical_block_witness(cold, &second, second_offer, BLOCK)
+        .await
+        .is_err());
     for (_, t) in services {
         t.abort();
         let _ = t.await;
