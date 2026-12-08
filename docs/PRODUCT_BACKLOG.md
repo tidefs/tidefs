@@ -1478,6 +1478,10 @@ workload. Trace summary SHA-256:
 `c9dcc9f97275f7ae023fc768a4ee7f1c4dc60ebee5b408e3e31273c7103db16c`.
 No runtime change.
 
+**Taken — adaptive storage, owned raw read tail:** check whether a
+positioned raw read can return its verified payload without allocating
+and copying it a second time. No format, authority, or checksum change.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
