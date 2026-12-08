@@ -253,15 +253,22 @@ export and reopen. Eight focused persistence tests passed. Installed CLI
 SHA-256 `599f61bdd37128a4a453a01955acb0cfb082ada3ef329f98a40f0fad4af81c35`.
 The full unpack remains gated at ten minutes.
 
-**Taken — session eight, dense small-file content:** test using the existing
-checksummed inline encoding for small complete mounted writes on the default
-single raw member. The 16,384-file slice has 11,163 nonempty files at most
-4 KiB; the full archive has 47,884. Remove a separate chunk and its receipt,
-not the batch's barrier or readback. Preserve partial overwrite, sparse growth,
-allocation and retention, close errors, and strict recovery. Do not select the
-representation for deduplication, compression, or replicated repair by
-changing those policies. Scope: filesystem data representation, not Pool
-checkpoint selection, authority recovery, or reclaim progress.
+**Deferred — dense small-file content:** do not enable the legacy inline
+encoding for normal mounted writes. It removes one chunk and receipt on the
+first close of a dense file (11,163 of 16,384 files in the slice), but extending
+that file into a later sparse chunk would recopy and rewrite the immutable
+prefix that the chunked layout retains. The inline layout also lacks mounted
+replicated repair reconciliation. A replacement must retain dense prefixes
+without copying and retain strict placement/repair authority. No writer change
+shipped.
+
+**Taken — session eight, mounted filesystem manifest assembly:** use the
+canonical predecessor's exact inode checksum and contiguous owning content
+span once per inode. Append verified clean spans directly to the successor;
+strictly read changed content and retain that read evidence across transaction
+ID collisions. No change to staged object checks, recovery, retirement, or
+media barriers. This removes intermediate work in the existing format; the
+full namespace walk and durable manifest size still need independent work.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
