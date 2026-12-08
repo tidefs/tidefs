@@ -68,6 +68,27 @@ Theorem either_drain_failure_forbids_clean_labels secondary_ok block_ok fs_ok :
   may_export_labels (snd (drain_after_shutdown secondary_ok block_ok)) fs_ok = false.
 Proof. unfold drain_after_shutdown, may_export_labels; intros [-> | ->]; auto using andb_false_r; now destruct secondary_ok. Qed.
 
+(* Busy leaves the carrier and its close custody intact. Once the carrier
+   is detached, a failed close cannot be retried on that carrier. Retain the
+   failure until the owner ends; successful closes cannot clear it. *)
+Inductive SecondaryOutcome := Busy | Closed | CloseFailed.
+Definition secondary_close_failed (prior : bool) (outcome : SecondaryOutcome) :=
+  match outcome with CloseFailed => true | Busy | Closed => prior end.
+
+Theorem busy_is_retryable_without_recording_a_close_failure prior :
+  secondary_close_failed prior Busy = prior.
+Proof. reflexivity. Qed.
+
+Theorem detached_close_failure_survives_any_following_attempt prior next :
+  secondary_close_failed (secondary_close_failed prior CloseFailed) next = true.
+Proof. now destruct next. Qed.
+
+Theorem detached_close_failure_prevents_clean_labels prior next block_ok primary_ok :
+  may_export_labels
+    (negb (secondary_close_failed (secondary_close_failed prior CloseFailed) next) && block_ok)
+    primary_ok = false.
+Proof. now rewrite detached_close_failure_survives_any_following_attempt. Qed.
+
 Print Assumptions block_custody_refuses_before_unmount.
 Print Assumptions a_concurrent_attach_either_blocks_export_or_is_excluded.
 Print Assumptions failed_unmount_does_not_close_admission.
@@ -75,3 +96,6 @@ Print Assumptions failed_carrier_drain_preserves_recovery_requirement.
 Print Assumptions clean_label_requires_both_close_results.
 Print Assumptions failed_secondary_still_attempts_block_drain.
 Print Assumptions either_drain_failure_forbids_clean_labels.
+Print Assumptions busy_is_retryable_without_recording_a_close_failure.
+Print Assumptions detached_close_failure_survives_any_following_attempt.
+Print Assumptions detached_close_failure_prevents_clean_labels.
