@@ -534,6 +534,3 @@ async fn flush_and_recall_through_two_fresh_devices() {
 #[cfg(feature = "native-reader-tests")]
 #[path = "delegated_ublk/remote_reader.rs"]
 mod remote_reader;
-
-#[path = "delegated_ublk/four_guest_writer.rs"]
-mod four_guest_writer;

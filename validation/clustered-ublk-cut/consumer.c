@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,6 +95,64 @@ static int refuse_direct_write(const char *disk, uint64_t block) {
     if (close(fd)) fail("close direct Linux disk", block);
     return 0;
 }
+static void direct_block(int fd, uint64_t block, int write, const unsigned char *want) {
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    off_t at = (off_t)(block * BLOCK);
+    if (write) memcpy(page, want, BLOCK);
+    ssize_t n = write ? pwrite(fd, page, sizeof(page), at) : pread(fd, page, sizeof(page), at);
+    if (n != BLOCK) {
+        if (n >= 0) errno = EIO;
+        fail(write ? "direct write" : "direct read", block);
+    }
+    if (!write && memcmp(page, want, BLOCK)) {
+        errno = EILSEQ;
+        fail("direct readback differs", block);
+    }
+}
+static void *read_after_election(void *arg) {
+    int fd = *(const int *)arg;
+    const unsigned char hole[BLOCK] = {0};
+    for (unsigned i = 0; i < 32; ++i) {
+        direct_block(fd, FIRST, 0, expected);
+        direct_block(fd, FIRST + 1, 0, hole);
+    }
+    return NULL;
+}
+static int writer_leader_cut(const char *disk) {
+    int fd = open(disk, O_RDWR | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux disk", FIRST);
+    pattern(FIRST);
+    direct_block(fd, FIRST, 1, expected);
+    if (fsync(fd)) fail("flush guard", FIRST);
+    puts("CUT-WRITER-LEADER-ARM");
+    if (fflush(stdout)) fail("publish guard marker", FIRST);
+    char command[32];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "IO-AFTER-WRITER-LEADER\n"))
+        return 2;
+
+    const unsigned char hole[BLOCK] = {0};
+    direct_block(fd, FIRST, 0, expected);
+    direct_block(fd, FIRST + 1, 0, hole);
+    pthread_t workers[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        int rc = pthread_create(&workers[i], NULL, read_after_election, &fd);
+        if (rc) { errno = rc; fail("start direct reader", FIRST); }
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        int rc = pthread_join(workers[i], NULL);
+        if (rc) { errno = rc; fail("join direct reader", FIRST); }
+    }
+    puts("CUT-WRITER-LEADER-READ-EXACT");
+    pattern(FIRST + 1);
+    direct_block(fd, FIRST + 1, 1, expected);
+    if (fsync(fd)) fail("flush after election", FIRST + 1);
+    direct_block(fd, FIRST + 1, 0, expected);
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    if (close(fd)) fail("close direct Linux disk", FIRST);
+    puts("CUT-WRITER-LEADER-DIRECT-DONE");
+    return 0;
+}
 static void check(const char *path, uint64_t block, int write) {
     pattern(block);
     unsigned code = request(path, write ? 2 : 1, block);
@@ -108,6 +167,8 @@ int main(int argc, char **argv) {
     /* FD 4 belongs to init, so its slot stays held after this helper exits. */
     if (argc == 2 && !strcmp(argv[1], "hold-cache-slot"))
         return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
+    if (argc == 3 && !strcmp(argv[1], "writer-leader-cut"))
+        return writer_leader_cut(argv[2]);
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");

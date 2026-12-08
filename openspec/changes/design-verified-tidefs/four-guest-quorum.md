@@ -73,48 +73,14 @@ directory and a **new** log directory to `private_link.py` in that order.
 
 ## Stop a voter between Linux block writes
 
-Keep the same three voter images, holder bundle and private-link runner. In
-**guest 4 only**, enable io_uring and ublk, provide `/dev/ublk-control`, and
-start with no ublk exports. Instead of the socket-only client, run:
-
-```sh
-TIDEFS_TEST_ISOLATED_UBLK=1 delegated_ublk --ignored --exact four_guest_writer::takeover --nocapture
-```
-
-Build `delegated_ublk` with `--features delegated-volume` for the guest
-architecture. The test checks the service PID, device geometry and writable
-flag before using the device. A child opens it with `O_DIRECT`, writes block
-1, and observes a completed kernel flush. Guest 4 then asks the host to stop
-the voter that granted the writer. After the host acknowledges the stop, the
-child writes block 2 **once on the same descriptor**, flushes, and reads back
-both patterns and the adjacent hole. Blocks 1 and 2 share a canonical frame.
-
-The device owner requests return on a survivor. The other holder still gets
-`Busy` after the device disappears and before the owner confirms the consumer
-is gone. After the committed return, a read grant with its own certificate
-and an empty cache verifies both blocks and the hole. Stopping a second voter
-prevents a fresh cache from reading block 1; the open reader can still publish
-its previously verified block 2. Both holders run in guest 4; the three voters
-run on separate kernels. This is a cut **between** writes, not loss of an
-in-flight write reply or a physical-media flush test.
-
-To leave the writer's return unacknowledged, run
-`four_guest_writer::follower_return_receipt` instead. In this variant, the first
-device operation after the granting voter stops is a read. Guest 4 first
-waits for a survivor to answer a read-only recall poll for the open writer.
-This establishes a serving majority without passing the survivor's slot to
-the device. On the original `O_DIRECT` descriptor, the child reads back block
-1 and checks that block 2 still contains zeros **before** writing block 2.
-The test does not require reads to succeed during an election.
-
-After device deletion and consumer confirmation, the writer sends its exact return but does not read the
-reply. The separately authenticated reader acquires its grant and verifies the
-blocks. The fixture then stops the voter that accepted the return. The writer
-gets its **first** release acknowledgement from the only remaining voter by
-replaying the same permit. A second replay gives the same index, after the
-writer's recall and before the reader grant. That voter cannot start a new
-reader return or satisfy a cold read. The sender retains the permit in memory;
-this profile does not restart the holder or recover an evicted receipt.
+Use `--blocks 2 --member-mib 192 --writer-leader-cut` with the
+[installed clustered ublk runner](../../../validation/clustered-ublk-cut/README.md).
+The canonical test keeps the original Linux descriptor open across the voter
+kill, verifies a committed block and a hole on the new majority, then writes
+and flushes the adjacent block. It checks both blocks again after all voter
+kernels restart. For lost return acknowledgements, use `--return-cut`. The
+canonical `process_trio::return_replay` test separately checks exact receipt
+replay from a lone follower and refusal to authorize a new return in minority.
 
 ## Live partition and catch-up
 

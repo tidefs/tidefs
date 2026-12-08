@@ -75,7 +75,7 @@ def stage(opts, pool, dataset, genesis, tmp):
         p.chmod(0o755)
     for applet in ('sh', 'mount', 'grep', 'cat', 'ip', 'poweroff', 'sleep', 'insmod', 'mkdir', 'chmod'):
         (base / 'bin' / applet).symlink_to('busybox')
-    quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static', HERE / 'consumer.c',
+    quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-static', HERE / 'consumer.c',
           '-o', base / 'bin/consumer')
     paths = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
     def stage_runtime(path):
@@ -273,7 +273,7 @@ class Lab:
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
-                                    'read-fragment-cut')
+                                    'read-fragment-cut', 'write-leader-cut')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -456,7 +456,7 @@ class Lab:
                             self.roce[slot, dest] += 1
                         if tcp:
                             self.traffic[slot, dest] += 1
-                            if self.opts.minority_write:
+                            if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
                             if self.opts.issue_cut or self.opts.handoff:
                                 self.observe_successor_write(slot, dest, tcp)
@@ -540,7 +540,7 @@ def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
         votes = (1, 2, 3)
-        leader = lambda: next((s for s in votes if lab.has(s, 'confirmed a fresh majority')), None)
+        leader = lambda: next((s for s in votes if s in lab.vm and lab.has(s, 'confirmed a fresh majority')), None)
         for s in votes:
             lab.spawn(s, 'create')
         lab.wait('initial quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 90)
@@ -548,10 +548,29 @@ def run(opts, tmp):
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
             return
-        lab.spawn(4, 'write')
+        writer_mode = 'write-leader-cut' if opts.writer_leader_cut else 'write'
+        lab.spawn(4, writer_mode)
+        if opts.writer_leader_cut:
+            lab.wait('flushed direct guard',
+                     lambda: lab.has(4, 'CUT-WRITER-LEADER-ARM') and lab.write_calls, 90)
+            guard = lab.write_calls.copy()
+            require(len(guard) == 1 and next(iter(guard))[0] == original_leader,
+                    'no single guard write to the voter about to be cut')
+            lab.take_down(original_leader, cut=True)
+            lab.wait('fresh writer majority after voter kernel kill', lambda: leader() is not None, 90)
+            new_leader = leader()
+            print(f'HOST: writer voter {original_leader} killed; voter {new_leader} ready', flush=True)
+            lab.vm[4].stdin.write(b'IO-AFTER-WRITER-LEADER\n')
+            lab.vm[4].stdin.flush()
         lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holders=(4,))
-        require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
-                and lab.has(4, 'CUT-HOLDER-DONE write'), 'no usable old-writer evidence')
+        if opts.writer_leader_cut:
+            require(lab.has(4, 'CUT-WRITER-LEADER-READ-EXACT') and lab.has(4, 'CUT-WRITER-LEADER-DIRECT-DONE') and
+                    [s for s, _ in lab.write_calls - guard] == [new_leader],
+                    'the direct writer did not read and submit exactly one new write after the cut')
+        else:
+            require(lab.has(4, f'CUT-EXACT write {opts.blocks} '), 'no usable initial write evidence')
+        require(lab.has(4, f'CUT-EXACT read {opts.blocks} ') and lab.has(4, f'CUT-HOLDER-DONE {writer_mode}'),
+                'no exact writer readback and committed return')
         if opts.return_cut:
             require({s for s, _ in lab.return_cut} == set(votes) and lab.dropped_returns[leader()],
                     'the switch did not lose the old writer’s committed return reply')
@@ -867,6 +886,9 @@ def run(opts, tmp):
         require(len(lab.boot_ids) == opts.guests + 3, f'missing independent Linux boots: {lab.boot_ids}')
         if opts.leader_cut:
             print('PASS: live reader recovered exact cold RXE bytes after elected voter kernel loss', flush=True)
+        elif opts.writer_leader_cut:
+            print('PASS: same direct writer read and flushed after voter loss; both blocks recovered after restart',
+                  flush=True)
         elif opts.minority_read:
             print('PASS: live reader refused a cold read without RoCEv2 while one voter survived', flush=True)
         elif opts.warm_minority_read:
@@ -904,6 +926,7 @@ def main():
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
+    parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
@@ -968,6 +991,10 @@ def main():
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain)),
             '--minority-write requires --blocks 1 and no simultaneous fault or handoff')
+    require(not opts.writer_leader_cut or (opts.blocks == 2 and not (
+            opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
+            opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
+            opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
                    7 if opts.handoff or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')

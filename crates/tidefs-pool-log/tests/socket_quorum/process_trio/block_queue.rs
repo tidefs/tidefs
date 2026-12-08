@@ -52,6 +52,15 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     );
     let (old, o) = t.writer(&wc, &h).await;
     let id = old as u64 + 1;
+    let mut dst = [0x55; BLOCK];
+    assert_eq!(
+        next.read_writer(id, &h, o.serial, o.view.root_digest, 0, &mut dst)
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(dst, [0x55; BLOCK]);
     // A block witness requires a frozen read view, not the writer's mutable root.
     let read = GrantOffer {
         mode: Access::Read,
@@ -83,7 +92,6 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     assert!(q.pending());
     assert!(q.flush().is_err());
     assert!(q.drained_receipt().is_err());
-    let mut dst = [0x55; BLOCK];
     assert!(q.read(id, 1, &mut dst).await.is_err());
     assert_eq!(dst, [0x55; BLOCK]);
     assert!(q.write(id, 2, &[0x91; BLOCK]).await.is_err());

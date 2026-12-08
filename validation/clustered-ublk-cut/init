@@ -90,7 +90,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -345,6 +345,8 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
         consumer read "$socket" "$count" || { cat /holder.log; fail 'successor did not recover exact existing data'; }
         count=$((count+1))
         consumer write-one "$socket" "$count" || { cat /holder.log; fail 'successor write or flush'; }
+    elif [ "$mode" = write-leader-cut ]; then
+        consumer writer-leader-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct I/O across writer leader cut'; }
     elif [ "$mode" = write ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi

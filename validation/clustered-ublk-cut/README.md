@@ -261,6 +261,16 @@ runner kills the remaining voter kernels and verifies both blocks after
 reopening all three media. This cuts the write's reply, not the persistence
 operation in progress.
 
+Use `--writer-leader-cut --blocks 2 --member-mib 192` to kill the elected
+voter after a direct write and flush. After a surviving voter confirms a
+fresh majority, the same open Linux `O_DIRECT` descriptor checks the flushed
+block and its adjacent hole, then checks them again with four concurrent
+readers. One new write and flush must succeed on that descriptor, with no
+retry of a failed syscall. The writer returns its grant, and a fresh reader
+verifies both blocks after all three voter kernels restart. With `--rxe-root`,
+that fresh reader uses RXE. This tests live writer routing **after** election,
+not reads submitted while no leader is available.
+
 Use `--minority-write --blocks 1 --member-mib 192` to isolate two voters
 after the live Linux writer flushes and verifies a guard block. The third
 voter still receives the following write request, but the writer's direct
@@ -282,7 +292,8 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Case | Additional flags |
 | --- | --- |
 | Full restart | None (1,024 blocks and 1,536 MiB members) |
-| Elected voter loss | `--blocks 8 --member-mib 192 --leader-cut` |
+| Elected voter loss with a live reader | `--blocks 8 --member-mib 192 --leader-cut` |
+| Elected voter loss between direct writes | `--blocks 2 --member-mib 192 --writer-leader-cut` |
 | Cold read in minority | `--blocks 8 --member-mib 192 --minority-read` |
 | Direct write in minority | `--blocks 1 --member-mib 192 --minority-write` |
 | Warm read and control-route recovery | `--blocks 8 --member-mib 192 --warm-minority-read --reader-control-cut` |
