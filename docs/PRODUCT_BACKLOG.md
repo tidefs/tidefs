@@ -374,6 +374,12 @@ waited, while the primary synced independently. All files matched after
 reopen. The two-image bound and existing Pool publisher are unchanged. A
 queued close still needs the head of its own lane to make progress.
 
+**Taken — bounded independent read views for two attached mounts (snajpagent):**
+allow two distinct eligible FUSE datasets to keep one open read view each.
+Check exact sequential cold reads from both while an unrelated writer holds
+the member barrier, and verify that a rewrite withdraws only the affected
+view. Keep a single active raw read pin and the existing global withdrawal.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
