@@ -4081,15 +4081,16 @@ recovered exact bytes. TideFS median was 20.733 MiB/s and 109.512 ms p95,
 versus 508.589 MiB/s and 4.960 ms p95 for OpenZFS. The performance
 baseline still fails.
 
-**Taken — session three, fully covered mounted chunks.** The installed geometry
-fix at `04c4d6f1a` reproduced 20.811 MiB/s and 110.876 ms p95, versus OpenZFS
-476.886 MiB/s and 4.952 ms. On ordinary writes without reclaim, a separate
-trace found eight strict old payload reads per aligned 1 MiB patch, totaling
-4.201 ms median inside writeback. None of those old bytes can enter the new
-chunk if one accepted patch covers it completely. Use that patch's exact slice
-without reading the predecessor payload; keep the authenticated predecessor
-layout, partial-chunk reads, and successor placement/checkpoint verification.
-This does not take preallocation or retained partial-chunk work.
+`23651a1e7` uses the last patch's exact slice when it supplies an entire
+chunk. It still authenticates the predecessor layout and reads any old
+payload that could contribute a byte. `5a6826674` exercises an unreadable
+predecessor: a partial overwrite fails, and a complete overwrite uses the
+last patch exactly. Rocq checks that covered bytes come from the patch;
+it does not check the Rust implementation or the media barriers. The
+installed candidate passed the mounted owner kill and the whole-guest cut,
+and all three matched runs recovered exact bytes. Median TideFS throughput
+rose from 20.811 to 22.964 MiB/s and p95 fell from 110.876 to 105.439 ms.
+OpenZFS reached 494.719 MiB/s and 5.083 ms p95. The gate remains open.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
