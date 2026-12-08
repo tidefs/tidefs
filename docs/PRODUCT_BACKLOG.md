@@ -3693,12 +3693,21 @@ frames. A zero limit serves verified private results without retaining
 payload; neither policy changes voter or read-grant checks. The model checks
 `retain_at_most_limit` and `zero_limit_retains_nothing`.
 
-**Taken — Pool cache delivery, witnessed payload admission:** the managed
-peer reader copies fetched bytes into cache allocations before publication
-even when residency is disabled. Defer those copies until the existing
-publish gate and actual space admission. Keep the private verified block
-and return/drain behavior unchanged. This covers the managed sink cache,
-not voter transport, cluster lease allocation, or other read routes.
+The managed peer reader currently makes private cache copies of each fetched
+frame even when retention is disabled. A candidate deferred the copies until
+the existing publication gate and FIFO admission. Ten focused cache tests
+and the Rocq checks for refused and bounded copies passed. The candidate
+served exact data and refused without a grant return in minority with two
+frames on all three tested bases. Zero-frame tests completed on the first
+base and once on matched builds at `eebaa6e21`: all three probes fetched
+over RXE and the minority probe refused. Other candidate runs failed before
+the minority cut, including one at writer readback, where this sink path is
+not used. On matched builds at `297af7b4e`, neither of the two zero-frame
+runs per build completed: the control failed at reader readiness and cold
+readback, and the candidate failed at cold readback and the first probe
+after a successful cold sweep. These runs do not establish a regression
+or qualify the change. Leave the existing fill path in place until the
+healthy cold reader is stable enough to validate zero-frame admission.
 
 On Linux 7.0.0-44 with nested KVM, real managed ublk and RXE, the same
 optimized CLI seeded and read three exact blocks. With two frames, probing
