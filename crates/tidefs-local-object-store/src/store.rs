@@ -866,6 +866,8 @@ pub struct LocalObjectStore {
     block_device_tail_terminator_verifications: u64,
     #[cfg(test)]
     pub(crate) full_sync_calls: u64,
+    #[cfg(test)]
+    pub(crate) strict_sync_calls: u64,
     /// When true, the store operates directly on a block device instead of
     /// a directory of segment files. Segment files are not created;
     /// all I/O goes through current_file which points to the block device.
@@ -2676,6 +2678,8 @@ impl LocalObjectStore {
             block_device_tail_terminator_verifications: 0,
             #[cfg(test)]
             full_sync_calls: 0,
+            #[cfg(test)]
+            strict_sync_calls: 0,
             block_device_mode: true,
             pool_bound_block_member: expected_identity.is_some(),
             raw_span: expected_identity.map(|_| active),
@@ -3035,6 +3039,8 @@ impl LocalObjectStore {
             block_device_tail_terminator_verifications: 0,
             #[cfg(test)]
             full_sync_calls: 0,
+            #[cfg(test)]
+            strict_sync_calls: 0,
             block_device_mode: false,
             pool_bound_block_member: false,
             raw_span: None,
@@ -8454,7 +8460,28 @@ impl LocalObjectStore {
             && sidecar_files_unavailable(&self.root)
     }
 
+    /// Called only with the sequence returned by a successful receipt append
+    /// under the same mutable Pool operation. The append flushed the record
+    /// and terminator; the strict barrier may still have other media work.
+    pub(crate) fn can_reuse_receipt_record_flush(&self, sequence: u64) -> bool {
+        self.supports_raw_retirement()
+            && self.has_synchronous_record_appends()
+            && self.ensure_writable("complete strict Pool receipt").is_ok()
+            && sequence.checked_add(1) == Some(self.next_sequence)
+            && self.prepublication_append_bytes.is_empty()
+            && !self.dead_object_reclaim_queue_dirty
+            && self
+                .raw_span
+                .is_some_and(|active| !active.strict_barrier_has_work(self.current_offset))
+            && sidecar_files_unavailable(&self.segments_dir)
+            && sidecar_files_unavailable(&self.root)
+    }
+
     pub(crate) fn sync_strict_pool_authority(&mut self) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.strict_sync_calls += 1;
+        }
         self.sync_pool_authority_storage(true)
     }
 

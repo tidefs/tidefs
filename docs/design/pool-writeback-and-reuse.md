@@ -101,6 +101,12 @@ locations, and the previous inventory still owns its records until the new
 selector is durable. Ordinary objects and other topologies still use exact
 reclaim handoffs; this rule does not authorize retiring dataset data.
 
+After the canonical payload is durable and verified, a successful synchronous
+receipt append flushes its record and stop header. On the same singleton at
+that frontier, the strict receipt barrier can reuse this flush if there is
+no pending reclaim delta, raw selector work, or sidecar. Exact receipt
+readback and rollback still run. The final consumer barrier is unchanged.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,

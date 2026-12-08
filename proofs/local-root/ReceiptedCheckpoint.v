@@ -146,3 +146,25 @@ Theorem dependency_barrier_cannot_acknowledge_checkpoint direct pending current 
   may_reuse_dependency_barrier direct pending current batch = true ->
   may_acknowledge PayloadPending = false.
 Proof. reflexivity. Qed.
+
+(* The successful synchronous append establishes a durable record at the
+   exact frontier. The ordinary strict barrier additionally handles pending
+   reclaim state, the raw selector and sidecars. Reuse discharges just the
+   receipt's media flush when those extra effects are not needed. It neither
+   authenticates the receipt nor authorizes consumer acknowledgement. *)
+Definition reuse_receipt_record_flush direct synchronous quiet frontier_match :=
+  direct && synchronous && quiet && frontier_match.
+
+Theorem reuse_requires_durable_exact_frontier direct synchronous quiet frontier_match :
+  reuse_receipt_record_flush direct synchronous quiet frontier_match = true ->
+  direct = true /\ synchronous = true /\ quiet = true /\ frontier_match = true.
+Proof. now destruct direct, synchronous, quiet, frontier_match. Qed.
+
+Theorem pending_strict_work_requires_barrier direct synchronous frontier_match :
+  reuse_receipt_record_flush direct synchronous false frontier_match = false.
+Proof. now destruct direct, synchronous. Qed.
+
+Theorem reused_receipt_flush_is_not_acknowledgement direct synchronous quiet frontier_match :
+  reuse_receipt_record_flush direct synchronous quiet frontier_match = true ->
+  may_acknowledge ReceiptUncertain = false /\ may_acknowledge ReceiptExact = false.
+Proof. auto. Qed.
