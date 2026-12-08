@@ -30,6 +30,7 @@ MODELS = {
     "generic/014": "SparseTruncate.v",
     "generic/015": "FillSpace.v",
     "generic/016": "Collapse.v",
+    "generic/020": "Xattr.v",
     "generic/021": "Collapse.v",
     "generic/022": "Collapse.v",
     "generic/023": "Rename.v",

@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016` and
-`021`–`025`. No mapping covers all filesystem behavior in its row.
+`020`–`025`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -45,13 +45,42 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **21 rows to observation models** and leaves **1,869 unmapped**.
+The TSV maps **22 rows to observation models** and leaves **1,868 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
 is shared, then connect each row's observed success, refusal and recovery
 conditions to the relevant properties. Keep mounted evidence separate for
 each carrier and do not infer it from static admission.
+
+## Extended attributes: generic/020
+
+The row exercises the `user.*` namespace: empty and missing queries,
+insert, replace, remove, a batch of numbered attributes, one long binary
+value, and refusals for an overlong name. The batch count and long value
+size come from the row's filesystem profile. At this pin, ordinary FUSE
+asks for 1,000 numbered names and a 65,536-byte value. For `FSTYP=tidefs`
+the fallback uses the reported block size divided by 40 and the reported
+block size minus 256 bytes, respectively; the native result is unverified.
+
+`Xattr.v` proves that successful edits change only the requested binding,
+refused edits leave the table unchanged, and removing a batch clears exactly
+its selected keys without dropping unrelated keys. The model's listing is
+exact over its known keys. It represents the live bindings on one regular
+inode and treats capacity admission as an input; it does not prove that the
+carrier can admit any particular count or size, or that a value persists.
+
+The Linux companion reads complete name lists and compares every `user.*`
+value against the extracted model on a held descriptor. It checks all batch
+values, not just the count, and rechecks the table after each invalid-name
+refusal. It uses direct syscalls, so the overlong name returns `ERANGE`;
+the upstream `attr` command reports `Invalid argument` in its output. The
+normal Linux proof gate uses a small control profile, not a capacity test.
+
+On strict FUSE at `c6debc5`, the pinned row passed without skips. A separate
+fresh mount matched the companion at the full FUSE profile, including the
+surviving anchor and all 65,536 zero bytes, and exported cleanly. This is
+live behavior, not a durability or crash-recovery result.
 
 ## Rename results and identity: generic/023–025
 
