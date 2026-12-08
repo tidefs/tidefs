@@ -67,6 +67,12 @@ A discard or shrink trims references; it never copies the retained prefix.
 Reads authenticate the whole allocation for any span they touch, and
 retirement follows every surviving span through live and retained roots.
 
+The volume geometry fixes the radix depth: one node covers up to 256
+chunks, and each higher level adds another eight index bits. Growth adds
+zero-index parents to the previous root. Shrink drops higher subtrees and
+prunes the retained tail before publishing. Snapshot and reclaim walks
+use the depth of the root they are traversing, not the live volume's depth.
+
 There is one current leaf encoding, one root publication, and no migration
 reader for old development volumes. Recreate disposable development Pools
 with volumes after updating. Placement, receipt durability, and physical

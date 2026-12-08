@@ -47,7 +47,8 @@ const VOLUME_MAP_VERSION: u16 = 1;
 const CHECKSUM_LEN: usize = 32;
 const DEFAULT_VOLUME_BLOCK_SIZE: u32 = 4096;
 const VOLUME_CHUNK_SIZE: usize = 1024 * 1024;
-const VOLUME_MAP_ROOT_LEVEL: u8 = 7;
+// u64 byte capacity addresses at most 2^44 chunks; six radix bytes suffice.
+const VOLUME_MAP_MAX_LEVEL: u8 = 5;
 const VOLUME_RECLAIM_PLAN_MAGIC: &[u8; 8] = b"TFSVRCL1";
 const VOLUME_RECLAIM_PLAN_VERSION: u16 = 1;
 const VOLUME_RECLAIM_HANDOFF_LIMIT: usize = 1024;
@@ -1339,14 +1340,20 @@ impl PoolRuntime {
 
         let generation = next_generation(volume.root.generation)?;
         let resize_generation = next_generation(volume.root.resize_generation)?;
-        let mut map_root = volume.root.map_root;
+        let mut map_root = resize_volume_map_depth(
+            &mut self.pool,
+            volume.dataset_id,
+            volume.root.map_root,
+            volume.root.geometry.map_level(),
+            geometry.map_level(),
+        )?;
         if geometry.capacity_bytes < volume.root.geometry.capacity_bytes {
-            let retained_chunk_count = geometry.capacity_bytes.div_ceil(VOLUME_CHUNK_SIZE as u64);
+            let retained_chunk_count = geometry.chunk_count();
             map_root = truncate_volume_map(
                 &mut self.pool,
                 volume.dataset_id,
                 map_root,
-                VOLUME_MAP_ROOT_LEVEL,
+                geometry.map_level(),
                 0,
                 retained_chunk_count,
             )?;
@@ -1357,9 +1364,12 @@ impl PoolRuntime {
                 let final_chunk_index = retained_chunk_count
                     .checked_sub(1)
                     .ok_or(PoolRuntimeError::Bounds)?;
-                if let Some(leaf) =
-                    lookup_volume_map(&self.pool, volume.dataset_id, map_root, final_chunk_index)?
-                {
+                if let Some(leaf) = lookup_volume_map(
+                    &self.pool,
+                    map_root,
+                    geometry.map_level(),
+                    final_chunk_index,
+                )? {
                     let mut spans = volume_leaf_spans(&self.pool, leaf)?;
                     volume_ranges::replace(
                         &mut spans,
@@ -1373,7 +1383,7 @@ impl PoolRuntime {
                         &self.pool,
                         volume.dataset_id,
                         map_root,
-                        VOLUME_MAP_ROOT_LEVEL,
+                        geometry.map_level(),
                         &[(final_chunk_index, replacement)],
                         &mut objects,
                     )?;
@@ -2662,6 +2672,20 @@ impl VolumeGeometry {
         })
     }
 
+    fn chunk_count(self) -> u64 {
+        self.capacity_bytes.div_ceil(VOLUME_CHUNK_SIZE as u64)
+    }
+
+    fn map_level(self) -> u8 {
+        let mut last = self.chunk_count().saturating_sub(1);
+        let mut level = 0;
+        while last >= 256 {
+            last >>= 8;
+            level += 1;
+        }
+        level
+    }
+
     #[must_use]
     pub fn block_count(self) -> u64 {
         self.capacity_bytes / u64::from(self.block_size_bytes)
@@ -2869,9 +2893,12 @@ impl PoolVolume {
             let mut fresh = DirtyLeaf::default();
             let existing = self.dirty_ranges.get(&index);
             if existing.is_none() {
-                if let Some(leaf) =
-                    lookup_volume_map(runtime.pool(), self.dataset_id, self.root.map_root, index)?
-                {
+                if let Some(leaf) = lookup_volume_map(
+                    runtime.pool(),
+                    self.root.map_root,
+                    self.root.geometry.map_level(),
+                    index,
+                )? {
                     fresh.base = volume_leaf_spans(runtime.pool(), leaf)?;
                 }
             }
@@ -2967,7 +2994,7 @@ impl PoolVolume {
             .capacity_bytes
             .div_ceil(VOLUME_CHUNK_SIZE as u64);
         let mut map = 0u64;
-        for _ in 0..=VOLUME_MAP_ROOT_LEVEL {
+        for _ in 0..=self.root.geometry.map_level() {
             let size = volume_map_encoded_len(n.min(256));
             n = n.div_ceil(256);
             // prepare_volume_map groups all edits in each child before emitting
@@ -3202,7 +3229,7 @@ impl PoolVolume {
             runtime.pool(),
             self.dataset_id,
             self.root.map_root,
-            VOLUME_MAP_ROOT_LEVEL,
+            self.root.geometry.map_level(),
             &edits,
             objects,
         )
@@ -3231,8 +3258,8 @@ impl PoolVolume {
         }
         if let Some(leaf) = lookup_volume_map(
             runtime.pool(),
-            self.dataset_id,
             self.root.map_root,
+            self.root.geometry.map_level(),
             chunk_index,
         )? {
             read_volume_spans(
@@ -3542,7 +3569,7 @@ fn visit_volume_root_object_keys(
     let Some(reference) = root.map_root else {
         return Ok(());
     };
-    visit_volume_map_object_keys(pool, reference, VOLUME_MAP_ROOT_LEVEL, visit)
+    visit_volume_map_object_keys(pool, reference, root.geometry.map_level(), visit)
 }
 
 fn visit_volume_map_object_keys(
@@ -3552,12 +3579,7 @@ fn visit_volume_map_object_keys(
     visit: &mut impl FnMut(ObjectKey),
 ) -> Result<()> {
     visit(reference.object_key);
-    let node = load_volume_map_node(
-        pool,
-        DatasetId::from_bytes([0_u8; 16]),
-        reference,
-        expected_level,
-    )?;
+    let node = load_volume_map_node(pool, reference, expected_level)?;
     for &child in node.children.values() {
         if expected_level == 0 {
             visit(child.object_key);
@@ -3660,16 +3682,15 @@ fn volume_reclaim_candidates(
 
 fn lookup_volume_map(
     pool: &Pool,
-    id: DatasetId,
     root: Option<ImmutableObjectRef>,
+    mut level: u8,
     chunk_index: u64,
 ) -> Result<Option<ImmutableObjectRef>> {
     let Some(mut reference) = root else {
         return Ok(None);
     };
-    let mut level = VOLUME_MAP_ROOT_LEVEL;
     loop {
-        let node = load_volume_map_node(pool, id, reference, level)?;
+        let node = load_volume_map_node(pool, reference, level)?;
         let digit = ((chunk_index >> (u32::from(level) * 8)) & 0xff) as u8;
         let Some(child) = node.children.get(&digit).copied() else {
             return Ok(None);
@@ -3691,7 +3712,7 @@ fn prepare_volume_map(
     changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
 ) -> Result<Option<ImmutableObjectRef>> {
     let mut node = match current {
-        Some(reference) => load_volume_map_node(pool, id, reference, level)?,
+        Some(reference) => load_volume_map_node(pool, reference, level)?,
         None => VolumeMapNode {
             level,
             children: BTreeMap::new(),
@@ -3724,13 +3745,40 @@ fn prepare_volume_map(
     if node.children.is_empty() {
         return Ok(None);
     }
-    let bytes = encode_volume_map_node(&node);
-    let digest = *blake3::hash(&bytes).as_bytes();
-    let reference = ImmutableObjectRef {
-        object_key: volume_map_node_key(id, level, digest),
-        digest,
-    };
+    let (reference, bytes) = encode_volume_map_ref(id, &node);
     changed_nodes.push((reference.object_key, bytes));
+    Ok(Some(reference))
+}
+
+/// Growth adds zero digits to old indices. Shrink drops high digits: only
+/// child zero can contain any retained index. The caller must still prune
+/// the retained subtree to the exact new capacity before publication.
+fn resize_volume_map_depth(
+    pool: &mut Pool,
+    id: DatasetId,
+    root: Option<ImmutableObjectRef>,
+    old_level: u8,
+    next_level: u8,
+) -> Result<Option<ImmutableObjectRef>> {
+    let Some(mut reference) = root else {
+        return Ok(None);
+    };
+    for level in ((next_level + 1)..=old_level).rev() {
+        let node = load_volume_map_node(pool, reference, level)?;
+        let Some(child) = node.children.get(&0).copied() else {
+            return Ok(None);
+        };
+        reference = child;
+    }
+    for level in (old_level + 1)..=next_level {
+        let node = VolumeMapNode {
+            level,
+            children: BTreeMap::from([(0, reference)]),
+        };
+        let (parent, bytes) = encode_volume_map_ref(id, &node);
+        pool.put(DeviceIoClass::Data, parent.object_key, &bytes)?;
+        reference = parent;
+    }
     Ok(Some(reference))
 }
 
@@ -3745,7 +3793,7 @@ fn truncate_volume_map(
     let Some(reference) = current else {
         return Ok(None);
     };
-    let mut node = load_volume_map_node(pool, id, reference, level)?;
+    let mut node = load_volume_map_node(pool, reference, level)?;
     let shift = u32::from(level) * 8;
     let mut retained = BTreeMap::new();
     for (digit, child) in node.children {
@@ -3783,19 +3831,25 @@ fn truncate_volume_map(
     if node.children.is_empty() {
         return Ok(None);
     }
-    let bytes = encode_volume_map_node(&node);
-    let digest = *blake3::hash(&bytes).as_bytes();
-    let reference = ImmutableObjectRef {
-        object_key: volume_map_node_key(id, level, digest),
-        digest,
-    };
+    let (reference, bytes) = encode_volume_map_ref(id, &node);
     pool.put(DeviceIoClass::Data, reference.object_key, &bytes)?;
     Ok(Some(reference))
 }
 
+fn encode_volume_map_ref(id: DatasetId, node: &VolumeMapNode) -> (ImmutableObjectRef, Vec<u8>) {
+    let bytes = encode_volume_map_node(node);
+    let digest = *blake3::hash(&bytes).as_bytes();
+    (
+        ImmutableObjectRef {
+            object_key: volume_map_node_key(id, node.level, digest),
+            digest,
+        },
+        bytes,
+    )
+}
+
 fn load_volume_map_node(
     pool: &Pool,
-    _id: DatasetId,
     reference: ImmutableObjectRef,
     expected_level: u8,
 ) -> Result<VolumeMapNode> {
@@ -4152,7 +4206,7 @@ fn encode_volume_root(root: &VolumeRoot) -> Vec<u8> {
     bytes.extend_from_slice(&geometry.discard_granularity_bytes.to_le_bytes());
     bytes.extend_from_slice(&root.resize_generation.to_le_bytes());
     bytes.extend_from_slice(&root.snapshot_generation.to_le_bytes());
-    bytes.push(VOLUME_MAP_ROOT_LEVEL);
+    bytes.push(root.geometry.map_level());
     bytes.extend_from_slice(&volume_ranges::BLOCKS.to_le_bytes());
     bytes.push(u8::from(root.map_root.is_some()));
     if let Some(reference) = root.map_root {
@@ -4194,9 +4248,9 @@ fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
     validate_volume_geometry(geometry)?;
     let resize_generation = take_u64(bytes, &mut offset)?;
     let snapshot_generation = take_u64(bytes, &mut offset)?;
-    if take_u8(bytes, &mut offset)? != VOLUME_MAP_ROOT_LEVEL {
+    if take_u8(bytes, &mut offset)? != geometry.map_level() {
         return Err(PoolRuntimeError::InvalidVolume(
-            "volume map has unsupported depth",
+            "volume map depth differs from its geometry",
         ));
     }
     if take_u16(bytes, &mut offset)? != volume_ranges::BLOCKS {
@@ -4343,7 +4397,7 @@ fn decode_volume_map_node(bytes: &[u8]) -> Result<VolumeMapNode> {
         ));
     }
     let level = take_u8(bytes, &mut offset)?;
-    if level > VOLUME_MAP_ROOT_LEVEL {
+    if level > VOLUME_MAP_MAX_LEVEL {
         return Err(PoolRuntimeError::InvalidVolume(
             "volume-map node level is invalid",
         ));
@@ -4488,10 +4542,14 @@ mod tests {
                 live.read_blocks(&owner, block, 1).unwrap(),
                 [live_byte; 4096]
             );
-            let leaf =
-                lookup_volume_map(&owner.pool, live.dataset_id, held.map_root, block / second)
-                    .unwrap()
-                    .unwrap();
+            let leaf = lookup_volume_map(
+                &owner.pool,
+                held.map_root,
+                held.geometry.map_level(),
+                block / second,
+            )
+            .unwrap()
+            .unwrap();
             let spans = volume_leaf_spans(&owner.pool, leaf).unwrap();
             let mut bytes = vec![0; 4096];
             read_volume_spans(&owner.pool, &spans, 0, &mut bytes).unwrap();
@@ -4520,7 +4578,7 @@ mod tests {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
-        let id = create_volume(&mut owner, "vol", 78);
+        create_volume(&mut owner, "vol", 78);
         let mut volume = owner.open_volume("vol").unwrap();
         // Two identical full payloads must have different placement keys.
         // A hole between them must not shift the stored block offsets.
@@ -4556,9 +4614,14 @@ mod tests {
         volume.flush(&mut owner).unwrap();
         let owner = reopen(owner);
         let volume = owner.open_volume("vol").unwrap();
-        let leaf = lookup_volume_map(&owner.pool, id, volume.root.map_root, 0)
-            .unwrap()
-            .unwrap();
+        let leaf = lookup_volume_map(
+            &owner.pool,
+            volume.root.map_root,
+            volume.root.geometry.map_level(),
+            0,
+        )
+        .unwrap()
+        .unwrap();
         let spans = volume_leaf_spans(&owner.pool, leaf).unwrap();
         assert_eq!(spans.len(), 3);
         assert_eq!(spans[1].start as usize, PAYLOAD_BLOCKS + 1);
@@ -4612,15 +4675,20 @@ mod tests {
     fn range_overwrite_retains_shared_allocations_without_copying_clean_blocks() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
-        let id = create_volume(&mut owner, "vol", 75);
+        create_volume(&mut owner, "vol", 75);
         let mut first = owner.open_volume("vol").unwrap();
         first
             .write_blocks(&owner, 0, &vec![0x71; VOLUME_CHUNK_SIZE])
             .unwrap();
         first.flush(&mut owner).unwrap();
-        let leaf = lookup_volume_map(&owner.pool, id, first.root.map_root, 0)
-            .unwrap()
-            .unwrap();
+        let leaf = lookup_volume_map(
+            &owner.pool,
+            first.root.map_root,
+            first.root.geometry.map_level(),
+            0,
+        )
+        .unwrap()
+        .unwrap();
         let old_key = volume_leaf_spans(&owner.pool, leaf).unwrap()[0]
             .reference
             .object_key;
@@ -5470,6 +5538,71 @@ mod tests {
                 .unwrap(),
             vec![0; 4096]
         );
+    }
+
+    #[test]
+    fn volume_map_depth_grows_shrinks_and_restores_across_radix_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 78);
+        let boundary = 256 * VOLUME_CHUNK_SIZE as u64;
+        let high = boundary / 4096;
+        assert_eq!(VolumeGeometry::new(boundary).unwrap().map_level(), 0);
+        assert_eq!(VolumeGeometry::new(boundary + 4096).unwrap().map_level(), 1);
+        assert_eq!(
+            VolumeGeometry::new(u64::MAX - 4095).unwrap().map_level(),
+            VOLUME_MAP_MAX_LEVEL
+        );
+
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x17; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let original = volume.root.map_root.unwrap();
+        assert_eq!(
+            load_volume_map_node(&owner.pool, original, 0)
+                .unwrap()
+                .children
+                .len(),
+            1
+        );
+        owner.create_volume_snapshot("vol@small").unwrap();
+        owner.resize_volume("vol", boundary + 4096).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        assert_eq!(
+            load_volume_map_node(&owner.pool, volume.root.map_root.unwrap(), 1)
+                .unwrap()
+                .children,
+            BTreeMap::from([(0, original)])
+        );
+        assert_eq!(volume.read_blocks(&owner, high, 1).unwrap(), [0; 4096]);
+        volume
+            .write_blocks(&owner, high - 1, &[0x28; 4096])
+            .unwrap();
+        volume.write_blocks(&owner, high, &[0x39; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        owner.create_volume_snapshot("vol@large").unwrap();
+
+        owner.resize_volume("vol", boundary - 4096).unwrap();
+        let mut owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.geometry.map_level(), 0);
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x17; 4096]);
+        owner.resize_volume("vol", boundary + 4096).unwrap();
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, high - 1, 2).unwrap(), [0; 8192]);
+        owner.restore_volume_snapshot("vol@large").unwrap();
+        let mut owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(
+            volume.read_blocks(&owner, high - 1, 1).unwrap(),
+            [0x28; 4096]
+        );
+        assert_eq!(volume.read_blocks(&owner, high, 1).unwrap(), [0x39; 4096]);
+        owner.restore_volume_snapshot("vol@small").unwrap();
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.root.map_root, Some(original));
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x17; 4096]);
     }
 
     #[test]
