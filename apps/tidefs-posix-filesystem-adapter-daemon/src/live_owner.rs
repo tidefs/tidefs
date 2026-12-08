@@ -28,7 +28,9 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
     PoolVolumeBackend, PoolVolumeSnapshotSummary, SharedPoolRuntime,
 };
 #[cfg(feature = "block-volume")]
-use tidefs_block_volume_adapter_daemon::ublk_control_open::run_ublk_live_device;
+use tidefs_block_volume_adapter_daemon::ublk_control_open::{
+    run_ublk_live_device, StandaloneExportRequest,
+};
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{PoolHealth, PoolMemberStatus, PoolTopologyStatus};
@@ -161,6 +163,8 @@ struct PoolExportCompletion {
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
+    #[cfg(feature = "block-volume")]
+    standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
     #[cfg(target_os = "linux")]
     fuse_unmount: Option<Mutex<FuseExportUnmount>>,
     #[cfg(target_os = "linux")]
@@ -173,6 +177,8 @@ impl PoolExportCompletion {
             state: Arc::new(PoolExportCompletionState {
                 result: Mutex::new(None),
                 ready: Condvar::new(),
+                #[cfg(feature = "block-volume")]
+                standalone_stop: None,
                 #[cfg(target_os = "linux")]
                 fuse_unmount: None,
                 #[cfg(target_os = "linux")]
@@ -204,6 +210,25 @@ impl PoolExportCompletion {
     }
 
     fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<(), String> {
+        #[cfg(feature = "block-volume")]
+        if let Some(stop) = &self.state.standalone_stop {
+            let stop = stop.try_lock().map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => {
+                    "another block export request is in progress"
+                }
+                std::sync::TryLockError::Poisoned(_) => "block export request lock poisoned",
+            })?;
+            if shutdown.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let (response, received) = std::sync::mpsc::channel();
+            stop.send(response)
+                .map_err(|_| "ublk queue is not serving")?;
+            return received
+                .recv()
+                .map_err(|_| "ublk queue stopped before deciding export")?
+                .map_err(|error| error.to_string());
+        }
         #[cfg(target_os = "linux")]
         if let Some(unmount) = &self.state.fuse_unmount {
             let unmount = unmount
@@ -692,14 +717,19 @@ pub fn start_block_owner(
     runtime: SharedPoolRuntime,
     active_volume: String,
     shutdown: Arc<AtomicBool>,
+    stop: std::sync::mpsc::Sender<StandaloneExportRequest>,
 ) -> Result<LiveOwnerHandle, String> {
+    let mut completion = PoolExportCompletion::new();
+    Arc::get_mut(&mut completion.state)
+        .expect("new export completion is private")
+        .standalone_stop = Some(Mutex::new(stop));
     start_owner(
         config,
         "ublk",
         LiveOwnerAdmin::StandaloneBlock { runtime },
         Some(active_volume),
         shutdown,
-        PoolExportCompletion::new(),
+        completion,
     )
 }
 
@@ -3649,6 +3679,7 @@ mod tests {
             Arc::clone(&runtime),
             "vol".to_string(),
             Arc::clone(&shutdown),
+            std::sync::mpsc::channel().0,
         )
         .unwrap();
 
