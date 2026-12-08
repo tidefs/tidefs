@@ -1566,7 +1566,17 @@ source: handle reads survived unlink, last close left only the root at
 read-only reopen without recovery, and a member checkpoint omitted the deleted
 payload but preserved the snapshot. The exact `67f19975` revision separately
 passed the 320 MiB FUSE run, the three named ublk tests, and the 320 MiB
-whole-guest cut. A longer run with the orphan fix is still in progress.
+whole-guest cut.
+
+The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
+cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
+last reached selector epoch 40 at write 313 before also running out of space.
+The failed orphan-fix checkpoint still indexed about 28 MiB of file chunks
+and the filesystem reclaim queue held 312 entries. The successful 320 MiB
+runs are not a reliable floor. The mounted idle path returns immediately
+after each successful checkpoint, so repeated checkpoints can prevent the
+bounded authenticated unlink handoff from running. Session three is testing
+a reclaim turn between checkpoints without changing protection or selection.
 
 Named-volume overwrites still do not retire superseded payloads. Sustained
 mixed workloads need bounded retirement and reclaim work before this can
