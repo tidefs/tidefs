@@ -44,6 +44,16 @@ static void verify(int fd, int volume, int later) {
 }
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
+    if (!strcmp(argv[1], "old-disk")) {
+        errno = 0;
+        ssize_t n = pread(9, got, PAGE, 3 * PAGE);
+        if (n != -1 || errno != EIO) {
+            fprintf(stderr, "old disk read: result=%zd errno=%d\n", n, errno);
+            return 1;
+        }
+        puts("M2:mixed-old-disk-eio");
+        return 0;
+    }
     const int busy = !strcmp(argv[1], "busy-seed");
     const int seed = busy || !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
     const int interrupt = !strcmp(argv[1], "interrupt");
