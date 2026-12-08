@@ -608,17 +608,20 @@ fn handle_attach(
             return Err("Pool identity changed during block attach".to_string());
         }
         let active_label = current.state == tidefs_types_pool_label_core::PoolState::Active;
-        let stale = active_label
-            && tidefs_pool_import::stale_import_lock_pid(&lock_dir, &config.pool_uuid)
+        let predecessor = if active_label {
+            tidefs_pool_import::stale_carrier_owner_pid(&lock_dir, &config.pool_uuid)
                 .map_err(|error| format!("inspect Pool import lock for ublk recovery: {error}"))?
-                .is_some();
-        if stale {
-            Some(standalone_owner.read().map_err(|error| {
+        } else {
+            None
+        };
+        if let Some(pid) = predecessor {
+            let disk = standalone_owner.read().map_err(|error| {
                 format!(
                     "refuse ublk recovery for {}/{}: recorded disk incarnation: {error}",
                     target.pool, target.dataset
                 )
-            })?)
+            })?;
+            Some((pid, disk))
         } else {
             super::live_owner::route_or_refuse_active_for_uuid_with_args(
                 "block",
@@ -632,7 +635,10 @@ fn handle_attach(
                 // A disk record without a recoverable lock means same-boot
                 // custody is unresolved. A reboot leaves neither record.
                 standalone_owner.require_absent().map_err(|error| {
-                    format!("refuse fresh ublk attach for {}/{}: {error}", target.pool, target.dataset)
+                    format!(
+                        "refuse fresh ublk attach for {}/{}: {error}",
+                        target.pool, target.dataset
+                    )
                 })?;
             }
             None
@@ -649,11 +655,12 @@ fn handle_attach(
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
 
     let recovery_requested = recovery_disk.is_some();
-    let import_owner = if !recovery_requested {
-        tidefs_pool_import::pool_import_owned_unclaimed(devices, &lock_dir, config.pool_uuid)
-    } else {
-        tidefs_pool_import::pool_import_owned(devices, &lock_dir, false, None)
-    }
+    let import_owner = tidefs_pool_import::pool_import_owned_for_carrier(
+        devices,
+        &lock_dir,
+        config.pool_uuid,
+        recovery_disk.as_ref().map(|(pid, _)| *pid),
+    )
     .map_err(|error| format!("import Pool: {error}"))?;
     if !recovery_requested {
         if let Err(error) = standalone_owner.clear() {
@@ -698,7 +705,7 @@ fn handle_attach(
         }
     };
 
-    if let Some(disk) = &recovery_disk {
+    if let Some((_, disk)) = &recovery_disk {
         eprintln!(
             "tidefsctl block attach: recovering exact ublk device {}",
             disk.dev_id
@@ -754,7 +761,7 @@ fn handle_attach(
     let mut unpublished_removed = false;
     let mut publish = |disk| standalone_owner.publish(disk);
     let disk = match &recovery_disk {
-        Some(disk) => PoolUblkDisk::Recover(disk),
+        Some((_, disk)) => PoolUblkDisk::Recover(disk),
         None => PoolUblkDisk::Publish(PublishUblkDisk {
             publish: &mut publish,
             unpublished_removed: &mut unpublished_removed,

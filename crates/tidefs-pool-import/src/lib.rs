@@ -130,6 +130,11 @@ pub enum ImportError {
         /// Pool UUID.
         pool_uuid: [u8; 16],
     },
+    /// A dead local owner left a carrier that has not released Pool custody.
+    CarrierRecoveryRequired {
+        /// Pool UUID.
+        pool_uuid: [u8; 16],
+    },
     /// Feature flags in the label require a newer or different importer.
     IncompatibleFeatures {
         /// Bitmask of unsupported feature bits.
@@ -205,6 +210,10 @@ impl std::fmt::Display for ImportError {
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
             }
+            Self::CarrierRecoveryRequired { pool_uuid } => write!(
+                f,
+                "pool {pool_uuid:02x?} retains same-boot carrier custody; recover the named block attachment before importing or modifying the Pool"
+            ),
             Self::IncompatibleFeatures { unsupported } => {
                 write!(
                     f,
@@ -483,6 +492,7 @@ pub fn pool_import_owned(
         read_only,
         encryption_key,
         false,
+        ImportClaim::Ordinary,
         None,
     )
 }
@@ -495,23 +505,38 @@ pub fn pool_import_owned_for_filesystem_mount(
     lock_dir: &Path,
     read_only: bool,
 ) -> Result<PoolImportOwner, ImportError> {
-    pool_import_owned_inner(device_paths, lock_dir, read_only, None, true, None)
+    pool_import_owned_inner(
+        device_paths,
+        lock_dir,
+        read_only,
+        None,
+        true,
+        ImportClaim::Ordinary,
+        None,
+    )
 }
 
-/// Start a fresh writable owner without replacing even a stale import record.
-/// A caller that cannot recover a same-boot carrier must not reclaim its lock
-/// and start another carrier instead. The expected Pool comes from preflight.
-pub fn pool_import_owned_unclaimed(
+/// Claim the exact Pool for a carrier that can outlive its userspace owner.
+/// With no predecessor, require an unclaimed Pool. To recover, the caller
+/// must hold carrier admission and resolve its exact recovery record; only
+/// the same dead carrier owner's claim can then be replaced.
+pub fn pool_import_owned_for_carrier(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     expected_pool: [u8; 16],
+    recover_from: Option<u32>,
 ) -> Result<PoolImportOwner, ImportError> {
+    let claim = match recover_from {
+        Some(pid) => ImportClaim::RecoverCarrier(pid),
+        None => ImportClaim::NewCarrier,
+    };
     pool_import_owned_inner(
         device_paths,
         lock_dir,
         false,
         None,
         false,
+        claim,
         Some(expected_pool),
     )
 }
@@ -522,7 +547,8 @@ fn pool_import_owned_inner(
     read_only: bool,
     encryption_key: Option<tidefs_encryption::StoreKey>,
     filesystem_mount: bool,
-    require_unclaimed: Option<[u8; 16]>,
+    claim: ImportClaim,
+    expected_pool: Option<[u8; 16]>,
 ) -> Result<PoolImportOwner, ImportError> {
     let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
@@ -540,12 +566,12 @@ fn pool_import_owned_inner(
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    if let Some(expected_pool) = require_unclaimed {
+    if let Some(expected_pool) = expected_pool {
         require_pool_identity(&config, expected_pool)?;
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
-    let stats = admission.admit_owned(read_only, require_unclaimed.is_none())?;
+    let stats = admission.admit_owned(read_only, claim)?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
@@ -558,60 +584,68 @@ fn pool_import_owned_inner(
     })
 }
 
-/// Return the dead process recorded by this Pool's exact import lock.
-///
-/// This is a read-only recovery preflight. The normal import path remains the
-/// sole authority that may reclaim the lock and activate Pool ownership.
-///
-/// # Errors
-///
-/// Returns [`ImportError`] when an existing lock cannot be read or does not
-/// contain one valid Linux process id.
-pub fn stale_import_lock_pid(
+#[derive(Clone, Copy)]
+enum ImportClaim {
+    Ordinary,
+    NewCarrier,
+    RecoverCarrier(u32),
+}
+
+/// Observe a dead carrier owner for this exact Pool. Claiming it rechecks the
+/// same owner and recovery requirement under the import-directory lock.
+pub fn stale_carrier_owner_pid(
     lock_dir: &Path,
     pool_uuid: &[u8; 16],
 ) -> Result<Option<u32>, ImportError> {
-    stale_import_lock_pid_at(&lock_dir.join(hex_uuid(pool_uuid)))
+    let path = lock_dir.join(hex_uuid(pool_uuid));
+    Ok(read_import_record(&path)?
+        .and_then(|record| (record.stale && record.carrier).then_some(record.pid)))
 }
 
-fn stale_import_lock_pid_at(lock_path: &Path) -> Result<Option<u32>, ImportError> {
+struct ImportRecord {
+    pid: u32,
+    carrier: bool,
+    stale: bool,
+}
+
+fn read_import_record(lock_path: &Path) -> Result<Option<ImportRecord>, ImportError> {
     let content = match fs::read_to_string(lock_path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(ImportError::Io {
-                device_path: Some(lock_path.to_path_buf()),
-                msg: format!("read import lock owner: {error}"),
-            });
+            return Err(import_lock_error(
+                lock_path,
+                "read import lock owner",
+                error,
+            ))
         }
     };
-    let pid = content
-        .trim()
+    let content = content.trim();
+    let carrier_pid = content.strip_prefix("carrier ");
+    let pid = carrier_pid
+        .unwrap_or(content)
         .parse::<u32>()
-        .map_err(|error| ImportError::Io {
-            device_path: Some(lock_path.to_path_buf()),
-            msg: format!("parse import lock owner PID: {error}"),
-        })?;
+        .map_err(|error| import_lock_error(lock_path, "parse import lock owner PID", error))?;
     if !(2..=i32::MAX as u32).contains(&pid) {
-        return Err(ImportError::Io {
-            device_path: Some(lock_path.to_path_buf()),
-            msg: format!("import lock owner PID {pid} is outside the Linux process-id range"),
-        });
-    }
-    match Path::new(&format!("/proc/{pid}")).try_exists() {
-        Ok(true) => Ok(None),
-        Ok(false) => {
-            // Without a visible procfs, an absent path does not prove death.
-            fs::metadata("/proc/self")
-                .map_err(|error| import_lock_error(lock_path, "verify procfs is visible", error))?;
-            Ok(Some(pid))
-        }
-        Err(error) => Err(import_lock_error(
+        return Err(import_lock_error(
             lock_path,
-            "check import lock owner",
-            error,
-        )),
+            "parse import lock owner PID",
+            format!("PID {pid} is outside the Linux process-id range"),
+        ));
     }
+    let stale = !Path::new(&format!("/proc/{pid}"))
+        .try_exists()
+        .map_err(|error| import_lock_error(lock_path, "check import lock owner", error))?;
+    if stale {
+        // Without a visible procfs, an absent path does not prove death.
+        fs::metadata("/proc/self")
+            .map_err(|error| import_lock_error(lock_path, "verify procfs is visible", error))?;
+    }
+    Ok(Some(ImportRecord {
+        pid,
+        carrier: carrier_pid.is_some(),
+        stale,
+    }))
 }
 // ---------------------------------------------------------------------------
 // pool_export — public entry point
@@ -640,36 +674,61 @@ fn lock_import_directory(lock_dir: &Path) -> Result<File, ImportError> {
 fn acquire_import_lock(
     lock_path: &Path,
     pool_uuid: [u8; 16],
-    replace_stale: bool,
+    claim: ImportClaim,
 ) -> Result<(), ImportError> {
     let directory = lock_path.parent().expect("import lock path has a parent");
     let _admission = lock_import_directory(directory)?;
-    if replace_stale && stale_import_lock_pid_at(lock_path)?.is_some() {
-        fs::remove_file(lock_path)
-            .map_err(|error| import_lock_error(lock_path, "remove stale import lock", error))?;
+    let previous = read_import_record(lock_path)?;
+    match (claim, previous) {
+        (ImportClaim::Ordinary | ImportClaim::NewCarrier, None)
+        | (
+            ImportClaim::Ordinary,
+            Some(ImportRecord {
+                stale: true,
+                carrier: false,
+                ..
+            }),
+        ) => {}
+        (
+            ImportClaim::RecoverCarrier(expected),
+            Some(ImportRecord {
+                pid,
+                stale: true,
+                carrier: true,
+            }),
+        ) if expected == pid => {}
+        (
+            _,
+            Some(ImportRecord {
+                stale: true,
+                carrier: true,
+                ..
+            }),
+        ) => {
+            return Err(ImportError::CarrierRecoveryRequired { pool_uuid });
+        }
+        (ImportClaim::RecoverCarrier(_), None) => {
+            return Err(import_lock_error(
+                lock_path,
+                "recover carrier",
+                "no preceding carrier claim",
+            ));
+        }
+        _ => return Err(ImportError::AlreadyImported { pool_uuid }),
     }
-    let mut record = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(lock_path)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                ImportError::AlreadyImported { pool_uuid }
-            } else {
-                import_lock_error(lock_path, "create import lock", error)
-            }
-        })?;
-    if let Err(error) = writeln!(record, "{}", std::process::id()) {
-        drop(record);
-        fs::remove_file(lock_path).map_err(|cleanup| {
-            import_lock_error(lock_path, "remove incomplete import lock", cleanup)
-        })?;
-        return Err(import_lock_error(
-            lock_path,
-            "write import lock owner PID",
-            error,
-        ));
-    }
+    // Never unlink the predecessor first. If recovery dies before rename,
+    // other importers still see the old record barring non-carrier takeover.
+    let mut record = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| import_lock_error(lock_path, "stage import lock", error))?;
+    let prefix = match claim {
+        ImportClaim::Ordinary => "",
+        _ => "carrier ",
+    };
+    writeln!(record, "{prefix}{}", std::process::id())
+        .map_err(|error| import_lock_error(lock_path, "write import lock owner PID", error))?;
+    record
+        .persist(lock_path)
+        .map_err(|error| import_lock_error(lock_path, "publish import lock", error.error))?;
     Ok(())
 }
 
@@ -690,7 +749,11 @@ fn with_offline_pool_authority(
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let pool_uuid = config.pool_uuid;
-    acquire_import_lock(&lock_dir.join(hex_uuid(&pool_uuid)), pool_uuid, true)?;
+    acquire_import_lock(
+        &lock_dir.join(hex_uuid(&pool_uuid)),
+        pool_uuid,
+        ImportClaim::Ordinary,
+    )?;
     let result = operation(pool_uuid);
     let release = release_import_lock(lock_dir, &pool_uuid);
     result.and(release)
@@ -2092,13 +2155,13 @@ impl PoolImport {
     fn admit_owned(
         &mut self,
         read_only: bool,
-        replace_stale: bool,
+        claim: ImportClaim,
     ) -> Result<PoolImportStats, ImportError> {
         let start = Instant::now();
         self.read_only = read_only;
         self.stats.read_only = read_only;
 
-        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, replace_stale)?;
+        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
         if read_only {
             self.open_devices_readonly()?;
         } else {
@@ -2193,7 +2256,11 @@ impl PoolImport {
     /// cannot be opened exclusively, another importer has claimed this
     /// pool.
     fn acquire_import_lock(&self) -> Result<(), ImportError> {
-        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, true)
+        acquire_import_lock(
+            &self.lock_path,
+            self.pool_config.pool_uuid,
+            ImportClaim::Ordinary,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -3386,18 +3453,26 @@ mod tests {
         let lock_path = lock_dir.join(hex_uuid(&pool_uuid));
 
         fs::write(&lock_path, format!("{}\n", std::process::id())).unwrap();
-        assert_eq!(stale_import_lock_pid(&lock_dir, &pool_uuid).unwrap(), None);
+        assert_eq!(
+            stale_carrier_owner_pid(&lock_dir, &pool_uuid).unwrap(),
+            None
+        );
 
         let dead_pid = i32::MAX as u32;
         assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
         fs::write(&lock_path, format!("{dead_pid}\n")).unwrap();
         assert_eq!(
-            stale_import_lock_pid(&lock_dir, &pool_uuid).unwrap(),
+            stale_carrier_owner_pid(&lock_dir, &pool_uuid).unwrap(),
+            None
+        );
+        fs::write(&lock_path, format!("carrier {dead_pid}\n")).unwrap();
+        assert_eq!(
+            stale_carrier_owner_pid(&lock_dir, &pool_uuid).unwrap(),
             Some(dead_pid)
         );
 
         fs::write(&lock_path, "not-a-pid\n").unwrap();
-        assert!(stale_import_lock_pid(&lock_dir, &pool_uuid).is_err());
+        assert!(stale_carrier_owner_pid(&lock_dir, &pool_uuid).is_err());
     }
 
     // -- read-only import tests --
@@ -4901,7 +4976,7 @@ mod tests {
             let record = format!("{pid}\n");
             fs::write(&lock, &record).unwrap();
             assert!(matches!(
-                pool_import_owned_unclaimed(devices, &lock_dir, uuid),
+                pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
             ));
             assert_eq!(fs::read_to_string(&lock).unwrap(), record);
@@ -4910,10 +4985,77 @@ mod tests {
         // A reboot clears the boot-local lock without changing ACTIVE media.
         drop(owner);
         fs::remove_file(&lock).unwrap();
-        assert!(pool_import_owned_unclaimed(devices, &lock_dir, [0; 16]).is_err());
+        assert!(pool_import_owned_for_carrier(devices, &lock_dir, [0; 16], None).is_err());
         assert!(!lock.exists());
         assert_eq!(fs::read(&dev_path).unwrap(), media);
-        pool_import_owned_unclaimed(devices, &lock_dir, uuid)
+        pool_import_owned_for_carrier(devices, &lock_dir, uuid, None)
+            .unwrap()
+            .export()
+            .unwrap();
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn dead_carrier_retains_import_and_offline_custody_until_exact_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        write_test_label(&mut File::create(&member).unwrap(), "protected_block");
+        let lock_dir = dir.path().join("locks");
+        let devices = std::slice::from_ref(&member);
+        let ordinary = pool_import_owned(devices, &lock_dir, false, None).unwrap();
+        let uuid = ordinary.imported().config.pool_uuid;
+        ordinary.export().unwrap();
+        let lock = lock_dir.join(hex_uuid(&uuid));
+        let predecessor = i32::MAX as u32;
+        let other_pid = predecessor - 1;
+        assert!(!Path::new(&format!("/proc/{predecessor}")).exists());
+        assert!(!Path::new(&format!("/proc/{other_pid}")).exists());
+        assert!(
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(predecessor)).is_err()
+        );
+        assert!(!lock.exists());
+
+        let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        let live_record = format!("carrier {}\n", std::process::id());
+        assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
+        assert!(matches!(
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(std::process::id())),
+            Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
+        ));
+        drop(carrier);
+        let orphan_record = format!("carrier {predecessor}\n");
+        fs::write(&lock, &orphan_record).unwrap();
+        let media = fs::read(&member).unwrap();
+
+        assert!(matches!(
+            pool_import_owned_for_filesystem_mount(devices, &lock_dir, true),
+            Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert!(matches!(
+            pool_import_owned(devices, &lock_dir, false, None),
+            Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert!(matches!(
+            pool_export(devices, &lock_dir, true),
+            Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert!(matches!(
+            pool_destroy(devices, &lock_dir, true),
+            Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
+        ));
+        for attempted_owner in [None, Some(other_pid)] {
+            assert!(matches!(
+                pool_import_owned_for_carrier(devices, &lock_dir, uuid, attempted_owner),
+                Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
+            ));
+        }
+        assert_eq!(fs::read_to_string(&lock).unwrap(), orphan_record);
+        assert_eq!(fs::read(&member).unwrap(), media);
+        let successor =
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(predecessor)).unwrap();
+        assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
+        successor.export().unwrap();
+        pool_import_owned_for_filesystem_mount(devices, &lock_dir, false)
             .unwrap()
             .export()
             .unwrap();
