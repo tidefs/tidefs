@@ -575,6 +575,7 @@ pub struct IncrementalJobAdapter<J: IncrementalJob> {
     job: J,
     priority: ServicePriority,
     last_was_complete: bool,
+    accounted_progress: Option<(u64, u64)>,
 }
 
 #[cfg(feature = "alloc")]
@@ -590,6 +591,7 @@ impl<J: IncrementalJob> IncrementalJobAdapter<J> {
             job,
             priority,
             last_was_complete: false,
+            accounted_progress: None,
         }
     }
 
@@ -609,6 +611,8 @@ impl<J: IncrementalJob> IncrementalJobAdapter<J> {
     /// Return a mutable reference to the inner job.
     #[must_use]
     pub fn inner_mut(&mut self) -> &mut J {
+        // Work performed through the mutable borrow is not a scheduler tick.
+        self.accounted_progress = None;
         &mut self.job
     }
 }
@@ -631,14 +635,24 @@ impl<J: IncrementalJob + Send> BackgroundService for IncrementalJobAdapter<J> {
             });
         }
 
-        let wb = budget.to_work_budget();
-        let step = self.job.step(wb);
-
-        // Track items and bytes consumed from the checkpoint progress delta.
-        // The StepResult.checkpoint.progress reflects cumulative totals, so
-        // we report the full tick consumption from the progress field.
-        let items = step.checkpoint.progress.items_processed;
-        let bytes = step.checkpoint.progress.bytes_processed;
+        // The first tick starts at the job's actual cursor, including resume.
+        let (prior_items, prior_bytes) = self.accounted_progress.unwrap_or_else(|| {
+            let progress = self.job.persist_checkpoint().progress;
+            (progress.items_processed, progress.bytes_processed)
+        });
+        let step = self.job.step(budget.to_work_budget());
+        let progress = &step.checkpoint.progress;
+        let (Some(items), Some(bytes)) = (
+            progress.items_processed.checked_sub(prior_items),
+            progress.bytes_processed.checked_sub(prior_bytes),
+        ) else {
+            self.accounted_progress = Some((prior_items, prior_bytes));
+            return Err(ServiceError::Internal {
+                service: self.name,
+                message: "cumulative job progress retreated",
+            });
+        };
+        self.accounted_progress = Some((progress.items_processed, progress.bytes_processed));
 
         if step.is_complete {
             self.last_was_complete = true;
@@ -2228,9 +2242,9 @@ mod tests {
             self.processed += batch;
 
             let progress = JobProgress {
-                items_processed: batch,
+                items_processed: self.processed,
                 items_total_estimate: self.total,
-                bytes_processed: batch * 1024,
+                bytes_processed: self.processed * 1024,
                 bytes_total_estimate: self.total * 1024,
                 elapsed_ms: 5,
             };
@@ -2261,6 +2275,7 @@ mod tests {
                 progress: JobProgress {
                     items_processed: self.processed,
                     items_total_estimate: self.total,
+                    bytes_processed: self.processed * 1024,
                     ..JobProgress::default()
                 },
             }
@@ -2469,6 +2484,25 @@ mod tests {
         let report = adapter.tick(&budget).unwrap();
         assert!(report.processed > 0);
         assert!(report.has_more);
+    }
+
+    #[test]
+    fn adapter_does_not_charge_progress_before_resume() {
+        let mut job = MockJob::new(1, JobKind::DeferredCleanup, 100);
+        let mut budget = ServiceBudget::UNBOUNDED;
+        budget.max_items = 7;
+        let checkpoint = job.step(budget.to_work_budget()).checkpoint;
+        let resumed = MockJob::resume(checkpoint).unwrap();
+        let mut adapter = IncrementalJobAdapter::new("resumed", resumed);
+        budget.max_items = 2;
+        for total in [9, 11] {
+            let tick = adapter.tick(&budget).unwrap();
+            assert_eq!(tick.items_consumed, 2);
+            assert_eq!(tick.bytes_consumed, 2048);
+            let progress = adapter.dispatch_checkpoint().unwrap().progress;
+            assert_eq!(progress.items_processed, total);
+            assert_eq!(progress.bytes_processed, total * 1024);
+        }
     }
 
     #[test]

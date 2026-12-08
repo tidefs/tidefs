@@ -119,9 +119,9 @@ impl IncrementalJob for MockJob {
         let batch = max.min(20);
         self.processed += batch;
         let progress = JobProgress {
-            items_processed: batch,
+            items_processed: self.processed,
             items_total_estimate: self.total,
-            bytes_processed: batch * 1024,
+            bytes_processed: self.processed * 1024,
             bytes_total_estimate: self.total * 1024,
             elapsed_ms: 5,
         };
@@ -152,6 +152,7 @@ impl IncrementalJob for MockJob {
             progress: JobProgress {
                 items_processed: self.processed,
                 items_total_estimate: self.total,
+                bytes_processed: self.processed * 1024,
                 ..JobProgress::default()
             },
         }

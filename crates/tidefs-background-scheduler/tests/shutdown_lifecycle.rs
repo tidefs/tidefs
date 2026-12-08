@@ -93,7 +93,7 @@ impl IncrementalJob for DummyJob {
             epoch: 1,
             cursor_state: CursorState(self.processed.to_le_bytes().to_vec()),
             progress: JobProgress {
-                items_processed: batch,
+                items_processed: self.processed,
                 ..JobProgress::default()
             },
         };

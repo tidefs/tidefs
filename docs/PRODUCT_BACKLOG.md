@@ -14,10 +14,16 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
-**Taken — adaptive storage, incremental job progress:** charge only the
-current tick in the infallible scheduler adapter, including after resume.
-Check the cumulative checkpoint contract with cleanup and defrag jobs.
-No change to the work granted or to checkpoint selection.
+The infallible scheduler adapter now charges the difference between
+cumulative progress counters instead of charging the entire checkpoint on
+each tick. The first tick starts from the job's current checkpoint, so
+resumed jobs do not spend their old progress again. The scheduler tests
+cover exact cleanup and resume charges; the filesystem test checks two
+successive defrag ticks against cumulative stats. On Linux
+`7.0.0-44-generic`, a data-policy debug build ran background cycles on a
+writable FUSE mount and recovered all 24 sparse files and their retained
+snapshot bytes after owner loss. This checks accounting and recovery,
+not mounted scheduling throughput or rebake execution.
 
 A background service cycle now stops when it exhausts a bounded item or
 byte allowance. An exhausted counter cannot become an unlimited grant to

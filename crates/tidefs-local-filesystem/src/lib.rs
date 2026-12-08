@@ -19404,14 +19404,13 @@ mod orphan_index_integration_tests {
                 .register_incremental_job("online-defrag", defrag_svc)
                 .expect("register online defrag");
 
-            let report = scheduler.run_cycle();
-            assert!(
-                report
-                    .per_service
-                    .iter()
-                    .any(|(name, _tick)| *name == "online-defrag"),
-                "scheduler report should include online-defrag"
-            );
+            for total in [1, 2] {
+                let report = scheduler.run_cycle();
+                assert_eq!(report.per_service.len(), 1);
+                assert_eq!(report.per_service[0].0, "online-defrag");
+                assert_eq!(report.per_service[0].1.items_consumed, 1);
+                assert_eq!(stats.lock().unwrap().inodes_scanned, total);
+            }
 
             let entries_after = extent_maps
                 .lock()
@@ -19427,10 +19426,10 @@ mod orphan_index_integration_tests {
             );
 
             let stats = stats.lock().unwrap().clone();
-            assert_eq!(stats.inodes_scanned, 1);
+            assert_eq!(stats.inodes_scanned, 2);
             assert_eq!(stats.inodes_defragmented, 0);
-            assert_eq!(stats.extents_before, 2);
-            assert_eq!(stats.extents_after, 2);
+            assert_eq!(stats.extents_before, 4);
+            assert_eq!(stats.extents_after, 4);
         }
 
         #[test]

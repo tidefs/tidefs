@@ -494,9 +494,9 @@ mod tests {
             self.processed += batch;
 
             let progress = JobProgress {
-                items_processed: batch,
+                items_processed: self.processed,
                 items_total_estimate: self.total,
-                bytes_processed: batch * 1024,
+                bytes_processed: self.processed * 1024,
                 bytes_total_estimate: self.total * 1024,
                 elapsed_ms: 5,
             };
@@ -527,6 +527,7 @@ mod tests {
                 progress: JobProgress {
                     items_processed: self.processed,
                     items_total_estimate: self.total,
+                    bytes_processed: self.processed * 1024,
                     ..JobProgress::default()
                 },
             }

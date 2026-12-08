@@ -78,9 +78,9 @@ impl IncrementalJob for MockJob {
         let batch = max.min(20);
         self.processed += batch;
         let progress = JobProgress {
-            items_processed: batch,
+            items_processed: self.processed,
             items_total_estimate: self.total,
-            bytes_processed: batch * 1024,
+            bytes_processed: self.processed * 1024,
             bytes_total_estimate: self.total * 1024,
             elapsed_ms: 5,
         };
@@ -111,6 +111,7 @@ impl IncrementalJob for MockJob {
             progress: JobProgress {
                 items_processed: self.processed,
                 items_total_estimate: self.total,
+                bytes_processed: self.processed * 1024,
                 ..JobProgress::default()
             },
         }
@@ -216,22 +217,12 @@ fn cleanup_job_cursor_preserved_across_ticks() {
     let mut scheduler = BackgroundScheduler::new(tight_budget);
     scheduler.register(Box::new(adapter));
 
-    let r1 = scheduler.run_cycle();
-    assert!(r1.total_processed >= 2, "should process at least 2 items");
-    assert!(
-        scheduler.any_work_pending(),
-        "more items should remain after first cycle"
-    );
-
-    let r2 = scheduler.run_cycle();
-    assert!(
-        r2.total_processed >= 2,
-        "should process more items in second cycle"
-    );
-    assert!(
-        scheduler.any_work_pending(),
-        "more items remain after 2 cycles"
-    );
+    for bytes in [3 * 4096, 7 * 4096] {
+        let report = scheduler.run_cycle();
+        assert_eq!(report.total_processed, 2);
+        assert_eq!(report.per_service[0].1.bytes_consumed, bytes);
+        assert!(scheduler.any_work_pending());
+    }
 }
 // ═══════════════════════════════════════════════════════════════════════
 // Multi-service concurrent scheduling

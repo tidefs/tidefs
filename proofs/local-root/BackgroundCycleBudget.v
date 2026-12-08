@@ -44,3 +44,19 @@ Theorem clamping_a_positive_share_keeps_it_positive_and_bounded stage_share rema
   0 < stage_share -> 0 < remaining ->
   0 < Nat.min stage_share remaining /\ Nat.min stage_share remaining <= remaining.
 Proof. intros. split; [apply Nat.min_glb; lia|apply Nat.le_min_r]. Qed.
+
+(* A checkpoint holds totals for the job lifetime, not a tick receipt. *)
+Definition tick_delta before after := after - before.
+
+Theorem tick_charges_only_new_progress before spent :
+  tick_delta before (before + spent) = spent.
+Proof. unfold tick_delta. lia. Qed.
+
+Theorem resumed_ticks_do_not_charge_the_old_prefix checkpoint first second :
+  tick_delta checkpoint (checkpoint + first) +
+  tick_delta (checkpoint + first) (checkpoint + first + second) = first + second.
+Proof. now rewrite !tick_charges_only_new_progress. Qed.
+
+Theorem exhausted_job_does_not_repeat_last_charge total :
+  tick_delta total total = 0.
+Proof. unfold tick_delta. lia. Qed.
