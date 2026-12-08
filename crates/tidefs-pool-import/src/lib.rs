@@ -5064,6 +5064,26 @@ mod tests {
     }
 
     #[test]
+    fn owner_cannot_cleanly_export_with_provider_custody() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        write_test_label(&mut File::create(&member).unwrap(), "custody");
+        let lock_dir = dir.path().join("locks");
+        let owner = pool_import_owned(std::slice::from_ref(&member), &lock_dir, false, None).unwrap();
+        let id = owner.imported().config.pool_uuid;
+        let record = lock_dir.join(hex_uuid(&id));
+        let provider = owner.retain_member_io().unwrap();
+        let bytes = fs::read(&member).unwrap();
+        assert!(matches!(owner.export(), Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == id));
+        assert!(record.exists());
+        assert_eq!(fs::read(&member).unwrap(), bytes);
+        assert!(matches!(flock(&File::open(&record).unwrap(), FlockOperation::NonBlockingLockExclusive),
+            Err(rustix::io::Errno::WOULDBLOCK)));
+        drop(provider);
+        flock(&File::open(&record).unwrap(), FlockOperation::NonBlockingLockExclusive).unwrap();
+    }
+
+    #[test]
     fn writable_owner_export_accepts_current_same_pool_paths() {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("device-original");
