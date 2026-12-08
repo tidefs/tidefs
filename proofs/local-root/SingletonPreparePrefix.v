@@ -25,10 +25,10 @@ Proof.
   simpl. unfold admits. now rewrite Receipt, Root, ReceiptOk, Nat.eqb_refl.
 Qed.
 
-(* Equal-sized corruption of a payload or receipt is covered by the frame
-   check; a stale frame from another lifetime fails the birth check. Neither
-   permits the root to claim the omitted record, even if its own frame and
-   the following receipt are readable. *)
+(* Replay loses the frontier at a torn frame or stale birth, even if both
+   selector inputs are readable. The raw scanner does not authenticate put
+   payloads to count births; exact payload and receipt readback are separate
+   requirements below. *)
 Theorem bad_dependency_cannot_satisfy_bound start prefix bad rest root receipt :
   (forall i r, nth_error prefix i = Some r ->
        birth r = start + i /\ framed r = true) ->

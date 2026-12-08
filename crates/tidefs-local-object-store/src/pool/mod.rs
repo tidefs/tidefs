@@ -26628,6 +26628,75 @@ mod tests {
     }
 
     #[test]
+    fn single_raw_checkpoint_shared_prefix_uses_exact_births_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let reused = ObjectKey::from_name(b"already durable");
+        let absent = ObjectKey::from_name(b"new leaf");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, reused, b"retained").unwrap();
+        pool.put(IoClass::Data, root, b"old").unwrap();
+        pool.sync_all().unwrap();
+        let start = pool.raw_primary_store().raw_member_next_record().unwrap();
+        let mut started = false;
+        let entries = [(reused, &b"retained"[..]), (absent, &b"new"[..]), (absent, &b"new"[..])];
+        assert!(pool.try_put_canonical_root_with_shared_dependencies(&entries, 8, &mut started, |frontiers| {
+            assert_eq!(frontiers.len(), 1);
+            let required = *frontiers.values().next().unwrap();
+            // Exactly one new dependency and its receipt, not three inputs.
+            assert_eq!(required, start + 2);
+            required.to_le_bytes().to_vec()
+        }).unwrap());
+        assert!(started);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start + 4));
+        pool.sync_all().unwrap();
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.get(IoClass::Data, root).unwrap(), Some((start + 2).to_le_bytes().to_vec()));
+        assert_eq!(pool.get(IoClass::Data, absent).unwrap().as_deref(), Some(&b"new"[..]));
+        assert_eq!(pool.get(IoClass::Data, reused).unwrap().as_deref(), Some(&b"retained"[..]));
+    }
+
+    #[test]
+    fn single_raw_checkpoint_shared_prefix_refuses_large_and_corrupt_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let absent = ObjectKey::from_name(b"new leaf");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"old").unwrap();
+        pool.sync_all().unwrap();
+        let start = pool.raw_primary_store().raw_member_next_record().unwrap();
+        let large = vec![3; 256 * 1024];
+        let mut started = false;
+        assert!(!pool.try_put_canonical_root_with_shared_dependencies(&[(absent, &large)], 3, &mut started, |_| {
+            panic!("a bounded refusal must not call the encoder");
+        }).unwrap());
+        assert!(!started);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start));
+
+        pool.raw_primary_store_mut().enable_fault_injection(crate::FaultInjectionConfig {
+            byte_corruption_probability: 1.0,
+            ..crate::FaultInjectionConfig::off()
+        });
+        let result = pool.try_put_canonical_root_with_shared_dependencies(
+            &[(absent, &b"payload"[..])], 3, &mut started, |_| b"new".to_vec(),
+        );
+        assert!(matches!(result, Err(StoreError::ChecksumMismatch { .. })), "{result:?}");
+        assert!(started);
+        assert!(pool.sync_all().is_err());
+        assert!(pool.put_with_receipt(IoClass::Data, root, b"fenced").is_err());
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((b"old".to_vec(), prior)));
+    }
+
+    #[test]
     fn single_raw_checkpoint_failed_prepare_keeps_exact_selection_and_fences_writes() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
