@@ -3,6 +3,7 @@
 export PATH=/bin
 set -eu
 umask 077
+export TIDEFS_TRACE_WRITER_READ=1
 fail() { echo "CUT-FAIL: $*"; poweroff -f; }
 check_reader_return() {
     grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
@@ -177,6 +178,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before minority'; }
         echo 'CUT-MINORITY-WRITE-ARM'
         IFS= read -r action </dev/ttyS0 && [ "$action" = WRITE-WITHOUT-QUORUM ] || fail 'missing minority write command'
+        consumer minority-writer-read /dev/ublkb0 || { cat /holder.log; fail 'minority writer read did not return Linux EIO'; }
         consumer minority-write /dev/ublkb0 "$count" || { cat /holder.log; fail 'minority write did not return Linux EIO'; }
         if wait "$pid"; then cat /holder.log; fail 'faulted writer exited cleanly'; fi
         cat /holder.log

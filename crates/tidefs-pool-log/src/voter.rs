@@ -329,8 +329,8 @@ impl Voter {
         root: [u8; 32],
         at: u64,
         len: usize,
-    ) -> io::Result<Vec<u8>> {
-        self.data_barrier().await?;
+    ) -> Result<Vec<u8>, (&'static str, io::Error)> {
+        self.data_barrier().await.map_err(|e| ("quorum", e))?;
         self.applied.read_writer(scope, grant, leaf, root, at, len)
     }
     pub(crate) async fn peer_frames(

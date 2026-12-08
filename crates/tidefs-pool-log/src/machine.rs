@@ -129,19 +129,22 @@ impl Machine {
         root: [u8; 32],
         at: u64,
         n: usize,
-    ) -> std::io::Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, (&'static str, std::io::Error)> {
         let s = self.0.lock().unwrap();
         if s.table
             .open_leaf(scope, grant, tidefs_delegation_rpc::Access::Write)
             .is_none_or(|l| l.as_ref() != leaf)
         {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
+            return Err(("applied grant", std::io::ErrorKind::PermissionDenied.into()));
         }
-        let vol = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        let vol = s
+            .volume
+            .as_ref()
+            .ok_or_else(|| ("volume", std::io::ErrorKind::Unsupported.into()))?;
         if vol.root(&s.domain) != root {
-            return Err(std::io::ErrorKind::InvalidInput.into());
+            return Err(("applied root", std::io::ErrorKind::InvalidInput.into()));
         }
-        vol.read(at, n)
+        vol.read(at, n).map_err(|e| ("member read", e))
     }
     pub(super) fn read(
         &self,

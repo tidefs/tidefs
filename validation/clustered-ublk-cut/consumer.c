@@ -222,6 +222,14 @@ int main(int argc, char **argv) {
         return dead_source_read(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "source-connect-refused"))
         return source_connect_refused(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "minority-writer-read")) {
+        int fd = open(argv[2], O_RDWR | O_DIRECT | O_CLOEXEC);
+        if (fd < 0) fail("open direct Linux writer", FIRST);
+        refuse_direct_read(fd, FIRST);
+        if (close(fd)) fail("close direct Linux writer", FIRST);
+        puts("CUT-MINORITY-WRITER-READ-EIO");
+        return 0;
+    }
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");

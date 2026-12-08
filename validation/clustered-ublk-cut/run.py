@@ -501,6 +501,13 @@ def minority_write(lab, votes, leader, elected):
         commands.write(b'WRITE-WITHOUT-QUORUM\n')
     lab.wait('minority write and local teardown', lambda: 4 not in lab.vm, 75, holders=(4,))
     attempted = lab.write_calls - writes
+    require(lab.has(4, 'CUT-MINORITY-WRITER-READ-EIO'), 'missing direct writer read refusal')
+    refusals = r'cluster writer read: voter quorum; slot (\d+) round (\d+) byte 8392704:'
+    quorum = {m.groups() for line in lab.lines[elected] if (m := re.search(refusals, line))}
+    replies = r'cluster writer read: holder receive and validate reply; slot (\d+) round (\d+) byte 8392704:'
+    holder = {m.groups() for line in lab.lines[4] if (m := re.search(replies, line))}
+    require(any(int(slot) == elected for slot, _ in quorum & holder),
+            'missing correlated voter quorum and holder reply refusals')
     require(lab.has(4, 'CUT-MINORITY-WRITE-EIO AND RETIRED'),
             'missing direct DATA refusal or local teardown')
     require(all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters) and

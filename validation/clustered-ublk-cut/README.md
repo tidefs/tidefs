@@ -287,14 +287,23 @@ that fresh reader uses RXE. This tests live writer routing **after** election,
 not reads submitted while no leader is available.
 
 Use `--minority-write --blocks 1 --member-mib 192` to isolate two voters
-after the live Linux writer flushes and verifies a guard block. The third
-voter still receives the following write request, but the writer's direct
-4 KiB `pwrite` must return `EIO` without a subsequent flush. The faulted
+after the live Linux writer flushes and verifies a guard block. A direct read
+of that block must return `EIO` without changing the destination. The runner
+matches the voter-side quorum refusal to the holder-side read error by slot,
+round, and byte offset. The third voter still receives the following write
+request, but the writer's direct 4 KiB `pwrite` must return `EIO` without a
+subsequent flush. The faulted
 writer must retire the local device and socket without returning its grant.
 After all three voter kernels restart with connectivity restored, the new
 majority must refuse a distinct writer as busy without creating a device.
 This verifies the fence; it does not recover the faulted writer or prove
 the outcome of an interrupted media append.
+
+For an unexpected writer read error, set `TIDEFS_TRACE_WRITER_READ=1` on the
+foreground writer and all voters before attaching. Collect both sets of logs.
+The trace records failed phases, including quorum, applied grant or root,
+member read, transport, and local publication. It does not change routing,
+retry a failed read, or include block contents.
 
 ## Qualify one package across the matrix
 
