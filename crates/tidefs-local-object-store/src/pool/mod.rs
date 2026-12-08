@@ -21,6 +21,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -3692,6 +3693,7 @@ impl Pool {
         if pool_config_has_label_authority(&config) {
             return Self::open(config, properties, options);
         }
+        let raw_members = preflight_raw_creation_members(&config)?;
 
         // Only create the root directory if it is a directory path.
         // Block-device-backed pools use the block device itself as the root;
@@ -3719,7 +3721,7 @@ impl Pool {
                 device_guid: *device_guid,
             })
             .collect();
-        let mut devices = open_candidate_devices(&config, options, &identities)?;
+        let mut devices = open_candidate_devices(&config, options, &identities, raw_members)?;
         let reserved_placement_receipt_generation_through =
             initialize_receipt_generation_high_water(&mut devices, pool_guid)?;
         let next_placement_receipt_generation = 1;
@@ -14075,12 +14077,68 @@ fn open_devices_existing(
         .collect()
 }
 
+struct RawCreationMember {
+    file: fs::File,
+    inspection: BlockStoreBootstrapInspection,
+}
+
+fn preflight_raw_creation_members(config: &PoolConfig) -> Result<Vec<Option<RawCreationMember>>> {
+    let mut identities = BTreeSet::new();
+    config
+        .devices
+        .iter()
+        .map(|member| {
+            let DeviceKind::Block { path } = &member.kind else {
+                return Ok(None);
+            };
+            let io = |operation, source| StoreError::Io {
+                operation,
+                path: path.clone(),
+                source,
+            };
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|error| io("open raw Pool creation member", error))?;
+            let metadata = file
+                .metadata()
+                .map_err(|error| io("stat raw Pool creation member", error))?;
+            let identity = match member.backing {
+                DeviceBacking::BlockDevice if metadata.file_type().is_block_device() => {
+                    (0, metadata.rdev(), 0)
+                }
+                DeviceBacking::RegularFileDev if metadata.is_file() => {
+                    (1, metadata.dev(), metadata.ino())
+                }
+                _ => {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "raw Pool creation member does not match its backing type",
+                    });
+                }
+            };
+            if !identities.insert(identity) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "raw Pool creation members must have distinct backing identities",
+                });
+            }
+            let capacity = file
+                .seek(SeekFrom::End(0))
+                .map_err(|error| io("seek raw Pool creation member", error))?;
+            let inspection =
+                LocalObjectStore::inspect_open_block_device_bootstrap(&mut file, path, capacity)?;
+            Ok(Some(RawCreationMember { file, inspection }))
+        })
+        .collect()
+}
+
 fn open_candidate_devices(
     config: &PoolConfig,
     options: &StoreOptions,
     identities: &[BlockStoreIdentity],
+    raw_members: Vec<Option<RawCreationMember>>,
 ) -> Result<Vec<Device>> {
-    if identities.len() != config.devices.len() {
+    if identities.len() != config.devices.len() || raw_members.len() != config.devices.len() {
         return Err(StoreError::InvalidOptions {
             reason: "new Pool Store identity count does not match topology",
         });
@@ -14091,9 +14149,19 @@ fn open_candidate_devices(
         .devices
         .iter()
         .zip(identities)
-        .map(|(device, identity)| {
+        .zip(raw_members)
+        .map(|((device, identity), raw_member)| {
             let mut device_options = options.clone();
             device_options.max_segment_bytes = device.media_class.default_segment_size();
+            if let Some(raw) = raw_member {
+                return open_preflighted_block_candidate(
+                    device,
+                    &device_options,
+                    *identity,
+                    raw.file,
+                    &raw.inspection,
+                );
+            }
             open_candidate_device(
                 device,
                 &device_options,
