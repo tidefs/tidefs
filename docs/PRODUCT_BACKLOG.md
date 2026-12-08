@@ -927,6 +927,13 @@ performance remain separate work.
 
 ### Shared Pool read cost
 
+**Taken — Pool cache delivery, mixed reader baseline:** measure independent
+direct filesystem and named ublk readers alone and together on one ordinary
+local Pool, with a matched OpenZFS filesystem and zvol on the same host.
+Verify exact bytes; separate guest member I/O and owner scheduling from the
+userspace cache limit. This does not change write publication, worker
+admission, raw reclaim, or clustered read routing.
+
 An ordinary named ublk read can repeat the entire immutable map walk when
 it crosses a 1 MiB leaf boundary. A candidate at `5a36d713f` reused a checked
 node only within one read and keyed it by level, object key and digest. On
