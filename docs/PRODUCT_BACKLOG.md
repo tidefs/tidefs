@@ -6513,6 +6513,21 @@ and writeback respectively:
 `1e1a411bb4bfc22c3f0aa3e4639955a3406ffd23b55ca3fb0865dafdfbc540fe`,
 `82c0890e5cb1a933fa261a803d0a4f2648a7606109323f0d6027d5332fdf8bfc`.
 
+A separate mounted failure was a read-only append-plan refusal when reclaim
+tried to remove already completed entries from its inline queue. The
+3,950-byte rewrite did not advance the member frontier, yet the idle worker
+forced the mount to reopen. `DeferredInlineQueueCleanup.v` specifies why the
+old queue can remain replayable after the durable handoff. On eligible raw
+singletons, retain the exact queue and keep the mount writable only when
+that plan proves no write began. A failed write or sync still fences.
+The native regression exhausts append space on a real file member and
+checks both the live and cold queue. In a separate split-run comparison,
+both mounted profiles stopped emitting mount-wide `EIO` and still passed
+immediate replacement with exact owner-loss recovery. Copy two remained
+short at 75,759,616 bytes and failed the metadata check; the unmodified
+allocator still refuses the immediate full-member replacement. The space
+reuse outcome remains open.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the

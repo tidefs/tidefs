@@ -10,7 +10,7 @@ const INDEX_MAGIC: &[u8; 8] = b"VLFSRQI1";
 const ENTRY_BYTES: usize = ReclaimQueueEntry::ENCODED_SIZE;
 const PAGE_ENTRIES: usize = 1024;
 const INDEX_ROW_BYTES: usize = 34;
-const INLINE_BYTES: usize = 1024 * 1024;
+pub(crate) const INLINE_BYTES: usize = 1024 * 1024;
 
 fn corrupt(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }

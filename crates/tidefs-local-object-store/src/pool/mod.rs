@@ -9157,20 +9157,41 @@ impl Pool {
         bytes: &[u8],
         preflight_refused: &mut bool,
     ) -> Result<()> {
+        self.put_receipted_control_with_preflight(IoClass::Metadata, key, bytes, preflight_refused)
+    }
+
+    /// Persist the legacy inline filesystem reclaim queue with its original
+    /// Data roster and watermark. A refusal during preflight writes neither
+    /// the queue nor its receipt; a later error is not a clean refusal.
+    pub fn put_inline_reclaim_with_preflight(
+        &mut self,
+        key: ObjectKey,
+        bytes: &[u8],
+        preflight_refused: &mut bool,
+    ) -> Result<()> {
         *preflight_refused = false;
-        if !self.has_single_raw_checkpoint_inventory() {
-            self.put(IoClass::Metadata, key, bytes)?;
-            return Ok(());
-        }
-        self.ensure_writable("put preflighted metadata")?;
-        if self.pending_deletion_for_subject(IoClass::Metadata, key).is_some()
+        self.check_write_admission(IoClass::Data, bytes.len() as u64)?;
+        self.put_receipted_control_with_preflight(IoClass::Data, key, bytes, preflight_refused)
+    }
+
+    fn put_receipted_control_with_preflight(
+        &mut self,
+        class: IoClass,
+        key: ObjectKey,
+        bytes: &[u8],
+        preflight_refused: &mut bool,
+    ) -> Result<()> {
+        *preflight_refused = false;
+        if !self.has_single_raw_checkpoint_inventory()
+            || self.pending_deletion_for_subject(class, key).is_some()
             || self.persisted_label_epoch != Some(self.placement_epoch)
         {
-            self.put(IoClass::Metadata, key, bytes)?;
+            self.put(class, key, bytes)?;
             return Ok(());
         }
+        self.ensure_writable("put preflighted control object")?;
         self.put_pool_wide_with_preflight(
-            IoClass::Metadata, key, bytes, &[0], OldReceiptPolicy::RequireValid,
+            class, key, bytes, &[0], OldReceiptPolicy::RequireValid,
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
             Some(preflight_refused),
         ).map(|_| ())

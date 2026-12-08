@@ -7782,22 +7782,53 @@ impl PoolDatasetOwner {
             // dequeue_batch is a read-only peek. Protected and uncertain
             // entries already retain their exact obligations; don't rewrite
             // them. Remove only the originals whose handoff completed.
-            if !completed_keys.is_empty() {
-                self.filesystem
-                    .reclaim_queue
-                    .lock()
-                    .unwrap()
-                    .delete_batch(&completed_keys)
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "mounted filesystem reclaim queue failed to rebuild after handoff",
-                    })?;
-                self.persist_local_reclaim_queue(true)?;
+            if !completed_keys.is_empty() && !self.forget_completed_reclaim_entries(&completed_keys, idle_protection.is_some())? {
+                // The old exact entries are still selected and replayable.
+                // No queue progress is reported for a refused forget.
+                entries_drained = 0;
             }
             self.filesystem.total_reclaim_drains += 1;
             self.filesystem.total_reclaim_entries_drained += entries_drained as u64;
         }
 
         Ok(ReclaimDrainStats { entries_drained })
+    }
+
+    fn forget_completed_reclaim_entries(
+        &mut self,
+        completed: &BTreeSet<ReclaimObjectKey>,
+        mounted_idle: bool,
+    ) -> Result<bool> {
+        let invalid_queue = |_| FileSystemError::CorruptState {
+            reason: "mounted filesystem reclaim queue failed to rebuild after handoff",
+        };
+        let keyspace = self.object_keyspace();
+        let queue = Arc::clone(&self.filesystem.reclaim_queue);
+        let mut current = queue.lock().unwrap();
+        if mounted_idle && self.store.pool().has_single_raw_checkpoint_inventory()
+            && current.encoded_len() <= reclaim_persistence::INLINE_BYTES
+            && self.store.filesystem_reclaim_index(keyspace.dataset_id())?.is_none()
+        {
+            // Durable body/receipt handoff already completed. Do not lose the
+            // replay log in memory if a removal-only rewrite cannot begin.
+            let mut next = current.clone();
+            next.delete_batch(completed).map_err(invalid_queue)?;
+            if let Some((key, bytes)) = pending_legacy_filesystem_reclaim_queue(self.store.pool(), keyspace, &next)? {
+                let mut preflight_refused = false;
+                match self.store.pool_mut().put_inline_reclaim_with_preflight(key, &bytes, &mut preflight_refused) {
+                    Ok(()) => {},
+                    Err(tidefs_local_object_store::StoreError::NoSpace) if preflight_refused => return Ok(false),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            self.store.pool_mut().sync_all()?;
+            *current = next;
+            return Ok(true);
+        }
+        current.delete_batch(completed).map_err(invalid_queue)?;
+        drop(current);
+        self.persist_local_reclaim_queue(true)?;
+        Ok(true)
     }
 
     /// Build a deferred extent trim plan for a content rewrite.
@@ -21030,6 +21061,74 @@ mod orphan_index_integration_tests {
         );
         assert!(persisted.len() >= MOUNTED_RECLAIM_DEBT_THRESHOLD - MOUNTED_RECLAIM_COMMIT_SLICE);
         assert_eq!(fs.read_file("/keep").unwrap(), vec![0x44; 4096]);
+    }
+
+    #[test]
+    fn mounted_idle_inline_cleanup_refusal_retains_the_exact_replay_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(16 << 20).unwrap();
+        let open = || {
+            let mut fs = LocalFileSystem::open_with_block_devices(
+                root.path(), std::slice::from_ref(&member), StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open();
+        fs.create_file("/keep", 0o640).unwrap();
+        fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
+        assert!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().is_none());
+        let already_absent = ReclaimObjectKey([0xc3; 32]);
+        {
+            let mut queue = fs.filesystem.reclaim_queue.lock().unwrap();
+            // All keys are exact, absent objects. Keep other obligations
+            // pending to give the smaller queue a nontrivial wire size.
+            for i in 0..1536_u32 {
+                let mut key = [0x73; 32];
+                key[..4].copy_from_slice(&i.to_le_bytes());
+                queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey(key), -1, QueueFamily::Extent));
+            }
+            queue.insert(ReclaimQueueEntry::new(already_absent, -1, QueueFamily::Extent));
+        }
+        fs.persist_local_reclaim_queue(true).unwrap();
+        let done = BTreeSet::from([already_absent]);
+        let exact = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
+        assert!(exact.iter().any(|(key, _)| *key == already_absent));
+        let mut i = 0_u32;
+        for size in [1 << 20, 128 << 10, 4 << 10, 256] {
+            let bytes = vec![0x51; size];
+            loop {
+                let mut refused = false;
+                match fs.store.pool_mut().put_metadata_with_preflight(
+                    ObjectKey::from_name(i.to_le_bytes()), &bytes, &mut refused,
+                ) {
+                    Ok(()) => i += 1,
+                    Err(tidefs_local_object_store::StoreError::NoSpace) if refused => break,
+                    result => panic!("cannot set up exact physical append refusal: {result:?}"),
+                }
+                assert!(i < 1024, "append pressure should be bounded by member size");
+            }
+        }
+        let birth = fs.store.pool().raw_member_next_records();
+        let selector = fs.store.generation();
+        assert!(!fs.forget_completed_reclaim_entries(&done, true).unwrap());
+        assert_eq!(fs.store.pool().raw_member_next_records(), birth);
+        assert_eq!(fs.store.generation(), selector);
+        assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().entries(), exact);
+        assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
+        fs.ensure_mutation_allowed("another mounted mutation").unwrap();
+        assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let mut fs = open();
+        assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
+        assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
     }
 
     #[test]
