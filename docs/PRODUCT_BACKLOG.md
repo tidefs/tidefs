@@ -3564,8 +3564,33 @@ new copies can reopen the old checkpoint instead of refusing. Keep the
 current two selector barriers and do not add another pair to the format.
 
 `bb48cb6e` landed shared root/receipt preparation for one clean, synchronous,
-direct raw member. The exact landed carrier gates and matched benchmark are
-running. Both selectors and the final acknowledgement barrier are unchanged.
+direct raw member. Both selectors and the final acknowledgement barrier are
+unchanged. The exact landed release CLI (SHA-256
+`f0da79952cfc0d346972d6a8d029bb3c815a10a7a754909f00b6575aae2b5984`)
+passed 55 fault-enabled Runtime tests, all nine VM gates, and all three
+Linux named ublk checks. A full 8 MiB Pool returned `ENOSPC` on overwrite
+533; a fresh owner recovered the last flushed bytes and the independent
+guard. Idle close took 352 ms. The same source in the default Nix install
+(CLI SHA-256 `ce5d963638996a573aed0f256f711f4c0a40a7913bec7429635841d15d23b98c`)
+refused a wrong same-size member without changing it, reopened clean ext4
+and verified both fsynced files, passed the ordinary FUSE and first-mount
+cuts, refused post-acknowledgement receipt damage, and recovered the
+explicit-member FUSE/ublk state after VM cuts. These are VM and process
+cuts, not physical power cuts.
+
+Four interleaved 160-overwrite pairs on Linux `7.0.0-44-generic` compared
+that installed CLI with its exact parent `0b549a5f3` (CLI SHA-256
+`fea8abb3df37c2472e2e497967da659470ff846911f36db86e3d4c8e34aec681`).
+The change reduced every arm from 960 to 800 backing flushes and from
+11,648 to 10,328 written 512-byte sectors. TideFS improved in three pairs
+(87.4, 101.4, and 126.3 vs 87.0, 76.8, and 84.2 ops/s) and regressed in
+one (34.1 vs 58.7 ops/s; p95 65.03 vs 26.96 ms). The two OpenZFS zvol
+arms reached 362.9 and 370.9 ops/s, p95 5.89 and 5.10 ms, with 162 backing
+flushes each. All ten arms recovered all 32 pages and the independent guard.
+The flush and write-amplification savings are repeatable in this workload;
+the timing gain is not uniform, and the OpenZFS performance gate is still
+open. Run log SHA-256
+`8c48d692a9fcc6715497d0a577aa15da043dc94f96078aa0a84a675bb58971e4`.
 
 **Taken — session six, bounded singleton dependency and checkpoint prepare:**
 check whether the immutable dependency prefix, canonical root and its
