@@ -620,6 +620,7 @@ impl ObjectKey {
 #[derive(Debug)]
 struct PrepublicationReadbackRecord {
     location: ObjectLocation,
+    raw_window_epoch: u64,
     payload_start: usize,
     payload_end: usize,
     compression_algorithm: u8,
@@ -7098,6 +7099,7 @@ impl LocalObjectStore {
             pending_records.push(PendingPrepublicationReadbackRecord {
                 indexed: PrepublicationReadbackRecord {
                     location,
+                    raw_window_epoch: header.raw_window_epoch,
                     payload_start,
                     payload_end,
                     compression_algorithm: header.compression_algorithm,
@@ -7747,10 +7749,12 @@ impl LocalObjectStore {
     pub(crate) fn verify_raw_checkpoint_prefix(&mut self, first: u64, end: u64) -> Result<()> {
         self.load_prepublication_batch_readback()?;
         let count = u64::try_from(self.prepublication_readback_records.len()).ok();
+        let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
         if count == Some(0) || end.checked_sub(first) != count
             || self.raw_member_next_record() != Some(end)
             || self.prepublication_readback_records.iter().enumerate().any(|(i, checked)| {
                 first.checked_add(i as u64) != Some(checked.location.sequence)
+                    || checked.raw_window_epoch != epoch
             })
         {
             return Err(StoreError::InvalidOptions {
