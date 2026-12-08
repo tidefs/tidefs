@@ -160,6 +160,12 @@ verifies the new bytes and the unchanged guard page. The test does not require
 a particular sibling resize outcome or claim to recover the previous kernel's
 ublk device across reboot.
 
+On the next boot the test kills just the standalone owner while a consumer
+keeps the Linux block device open. Ordinary FUSE mount must refuse rather
+than claim that Pool. Named attach must recover the same disk sequence and
+return the exact two pages through the original descriptor. After that
+descriptor and the recovered owner close, FUSE must mount and export cleanly.
+
 ## Pending host requests across owner loss
 
 ```sh

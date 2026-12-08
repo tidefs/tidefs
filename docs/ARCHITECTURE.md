@@ -257,8 +257,11 @@ UUID and exact volume name to the Linux boot UUID, ublk number, and disk
 sequence. The record is host runtime state, not an on-member format.
 
 On the same boot, `tidefsctl block attach --devices ... <pool>/<volume>`
-serializes standalone attach for that Pool, checks the stale Pool import
-lock, and reopens the canonical volume. It pins the disk whose kernel identity
+serializes standalone attach for that Pool and reopens the canonical volume.
+The boot-local Pool import record marks the attachment's custody before
+Linux can start the disk. If the owner dies, an ordinary FUSE import or
+offline Pool change cannot take that claim. Named recovery atomically
+replaces only the observed dead carrier claim. It pins the disk whose kernel identity
 matches the record, then verifies that `GET_DEV_INFO2` reports an orphaned,
 quiesced carrier with recovery/reissue flags, valid queue geometry, and the
 canonical volume capacity. Other orphaned disks do not participate in this
@@ -271,8 +274,10 @@ carrier that never published its identity. After a reboot, run `tidefsctl
 block attach <pool>/<volume> --devices <device>...`. Even if the labels still
 say `ACTIVE`, the normal Pool import must acquire an unclaimed lock and the
 Pool Runtime must recover a verified root before the new disk can serve. No
-FUSE mount is needed. An unresolved same-boot disk record cannot start a new
-carrier, and a fresh attach cannot replace a live or stale import record.
+FUSE mount is needed. If owner loss leaves a carrier claim but no verifiable
+disk record, same-boot import refuses. Reboot ends boot-local custody; do not
+remove its records to force a handoff. A fresh attach cannot replace a live
+or stale import record.
 
 The logical block size may have a documented default, but capacity is required
 and exact; neither may be synthesized by the adapter. A pool may own mounted
