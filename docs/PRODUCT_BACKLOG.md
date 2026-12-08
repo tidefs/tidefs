@@ -492,24 +492,31 @@ receive and any other root consumers. Reject stale layouts rather than
 adding a migration for disposable development data. The observations below
 are historical evidence, not upgrade instructions.
 
-**Taken — session four, filesystem root format cutover:** keep manifest
-paging and immutable extent-map reuse, but select one authenticated layout
-at the existing version. Update writers, recovery, snapshots and
-changed-record receive together. Check fresh and stale media through the
-installed FUSE carrier, with exact restored sparse data. This does not
-claim the mounted write, receipt inventory, or source-tree timing work.
+The filesystem root keeps one authenticated layout at the existing format
+version. Manifest paging and immutable extent-map reuse remain; readers do
+not reopen media from the superseded development layouts. Earlier `v6`,
+`v7`, and `v8` development evidence below refers to those older binaries,
+not compatibility in the current reader. Create fresh media for this cutover.
 
-The first commit that uses bound maps writes a version 8 filesystem root.
-The current reader still reads v6 and v7. A v7 binary explicitly refused
-an upgraded Pool in mounted testing; use a reader that understands v8. The
-bound format remains selected after the last live map is removed. Changed-
-record receive preserves this epoch when re-signing with the target key.
-The raw receive authority test checks the resulting root and an unwritten
-reservation. It does not qualify canonical import of the raw receive root:
-three older canonical-reopen tests fail at the same missing paths on the
-baseline and candidate. The receive path also still needs an exact test of
-implicit content holes inside EOF; a sparse full receive currently rejects
-that shape, separately from extent-map decoding.
+The locked package from the patch-equivalent `tidefs/tidefs@55b680cb`
+candidate passed installed Linux FUSE recovery: 24 exact sparse files,
+snapshot rollback after owner loss, clean reopens, and no byte change when
+read-only import refused either old `v6` or old `v8` media. The same package
+passed overlapping member refusal, adjacent controls, both interrupted
+mirror rebuilds, mixed FUSE/ublk guest cuts, and named ublk volume-map reopen
+and restore. These are VM cuts on one physical host. The separately modeled
+selection assumes authenticated root identity and validated dependencies;
+it does not prove the implementation or storage durability.
+
+- Installed CLI SHA-256: `fd3f7dfcea0848e587e9d7a91f5467a9a26cc6064f5103ab0180912facfe3d57`.
+- Local recovery log SHA-256: `750d6622f34fad97ee7221b3dce92737b7d3feaa621ff0eb76825f35c3a35ed6`.
+- Mixed carrier sequence SHA-256: `f88d63495a2475a50da396902c50f5e4408c543436228772a3d6c00eef60e5a4`.
+
+**Taken — session four, combined root-format validation:** repeat the
+installed checks on the landed package and qualify the clustered carriers
+separately. The older changed-record receive tests are not end-to-end
+replication qualification: implicit holes within EOF need a real sparse
+receive check, and canonical reopen still needs separate coverage.
 
 The installed `24efed1d` baseline and `b26694d9` candidate ran in baseline,
 candidate, candidate, baseline order on equal fresh 12 GiB sparse ext4
