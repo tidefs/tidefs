@@ -1331,9 +1331,13 @@ rules are unchanged.
 **Taken — host-wide foreground read/write executors (snajpagent):**
 route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.
-No per-mount executor or local executor fallback. Start with exact member
-I/O and verify same-mount progress, cross-Pool bounds, and owner loss.
-This does not claim the Linux 7.0 selftests/OpenZFS comparison.
+No per-mount executor or local executor fallback for admitted work. The
+[completion custody model](design/local-fuse-concurrency.md#host-executor-completion-custody)
+checks the exact owner and slot generation and retains in-flight buffers
+until terminal release. Start the carrier work with exact immutable member
+reads; verify same-mount progress, cross-Pool bounds, and owner loss. The
+executor and carrier tests have not landed. This does not claim the Linux
+7.0 selftests/OpenZFS comparison.
 
 The local owner now runs independent encoding and checksums for complete
 new buffered files of at least 512 KiB (and at least four chunks) on a
