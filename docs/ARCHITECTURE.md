@@ -251,6 +251,14 @@ tidefsctl block attach <pool>/<volume>
   -> detach or process crash -> reopen the same Pool-backed volume root and exact ublk device
 ```
 
+Normal `tidefsctl pool export` asks the standalone ublk queue to stop its
+own disk with Linux `TRY_STOP_DEV`. The queue continues serving until Linux
+decides. If the disk is open, export returns busy and leaves the owner and
+disk live. On a kernel without `TRY_STOP_DEV`, normal export refuses rather
+than using a forced stop. The operator can close all block users and then
+stop the foreground attach process. A successful normal export still needs
+the final backend flush, device deletion and Pool release.
+
 Standalone process-crash recovery uses the same operator path. Before
 serving I/O, a standalone owner publishes a boot-local record binding the Pool
 UUID and exact volume name to the Linux boot UUID, ublk number, and disk

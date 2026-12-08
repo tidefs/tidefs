@@ -189,6 +189,8 @@ Print Assumptions ordinary_import_never_interposes_during_recovery.
    still requires a backend barrier, disk deletion and Pool export. *)
 Inductive StopDecision := Busy | Unsupported | Stopped.
 Inductive ClosePhase := LiveDisk | StoppedDisk | DurableDisk | DeletedDisk | ExportedPool.
+(* Successful close only. Failed durability or deletion may take the disk
+   offline, but must not acknowledge Pool export. *)
 Inductive CloseStep : ClosePhase -> ClosePhase -> Prop :=
   | try_stop : CloseStep LiveDisk StoppedDisk
   | final_barrier : CloseStep StoppedDisk DurableDisk

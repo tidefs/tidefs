@@ -267,6 +267,11 @@ def ordinary_ublk_fence(opts):
     boot(opts, 'volume-fence-same-boot', disk,
          expect=('M2:ublk-orphan-mount-refused', 'M2:ublk-orphan-recovered-and-exported'),
          forbid=('M2:ublk-orphan-mount-admitted',))
+    if opts.standalone_export:
+        phase = f'{opts.standalone_export}-export'
+        boot(opts, f'volume-fence-{phase}', disk,
+             expect=(f'M2:ublk-{phase}-refused', f'M2:ublk-{phase}-closed'),
+             forbid=('M2:ublk-busy-export-admitted',))
 
 
 def mixed_mirror(opts):
@@ -360,6 +365,8 @@ def main():
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
     modes.add_argument('--ordinary-first-publication', action='store_true',
                        help='cut the first writable Pool mount before a catalog is selected')
+    p.add_argument('--standalone-export', choices=('busy', 'unsupported'),
+                   help='also check refused standalone export on a kernel with or without TRY_STOP_DEV')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
     erasure = p.add_mutually_exclusive_group()
@@ -368,6 +375,8 @@ def main():
     erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    if opts.standalone_export and not opts.ordinary_ublk_fence:
+        p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
     receipt_damage = opts.ordinary_receipt_damage

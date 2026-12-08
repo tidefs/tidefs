@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log /busy-export.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -85,6 +85,41 @@ same-boot)
     wait "$mount_owner"
     ! mounted
     echo M2:ublk-orphan-recovered-and-exported
+    ;;
+busy-export|unsupported-export)
+    m2-consumer volume-fence-verify /dev/ublkb0
+    exec 9<>/dev/ublkb0
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    if $bb timeout 8 tidefsctl pool export "$pool" 9>&- > /busy-export.log 2>&1; then
+        echo M2:ublk-busy-export-admitted
+        exit 1
+    fi
+    $bb cat /busy-export.log
+    case "$phase" in
+        busy-export) $bb grep -q 'Device or resource busy' /busy-export.log ;;
+        unsupported-export) $bb grep -q 'kernel does not support ublk TRY_STOP_DEV' /busy-export.log ;;
+    esac
+    kill -0 "$owner"
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    m2-consumer volume-fence-held-verify /dev/ublkb0
+    # A new direct write and fsync prove the old server still services I/O.
+    m2-consumer volume-fence-after-refusal /dev/ublkb0
+    echo "M2:ublk-$phase-refused"
+    exec 9>&-
+    if [ "$phase" = busy-export ]; then
+        $bb timeout 8 tidefsctl pool export "$pool"
+        wait "$owner"
+        [ ! -e /dev/ublkb0 ]
+        attach
+        m2-consumer volume-fence-verify-after-refusal /dev/ublkb0
+        $bb timeout 8 tidefsctl pool export "$pool"
+    else
+        # Operator-controlled stop is still possible after all users close.
+        kill -TERM "$owner"
+    fi
+    wait "$owner"
+    [ ! -e /dev/ublkb0 ]
+    echo "M2:ublk-$phase-closed"
     ;;
 *) exit 2;;
 esac

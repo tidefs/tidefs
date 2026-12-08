@@ -3,11 +3,11 @@ use super::*;
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    issue_try_stop_dev, UblkControlStopDevError,
+    issue_try_stop_dev, UblkControlStopDevError, UblkControlStopDevOutcome,
 };
 use tidefs_ublk_abi::UblkFeatureFlags;
 
@@ -41,6 +41,7 @@ pub struct PublishUblkDisk<'a> {
 type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
 struct UblkDataQueueIoLoopConfig<'a> {
     ready: Option<Notify<'a>>,
+    export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
     initial_probe_blocks: Option<usize>,
@@ -193,6 +194,49 @@ fn stop_and_retire_tags(
     })
 }
 
+/// One operator request, answered by the serving queue after the kernel
+/// decides whether the exact attached disk can be stopped.
+pub type StandaloneExportRequest = mpsc::Sender<io::Result<()>>;
+
+struct StandaloneStop {
+    request: StandaloneExportRequest,
+    worker: std::thread::JoinHandle<Result<UblkControlStopDevOutcome, UblkControlStopDevError>>,
+}
+
+impl StandaloneStop {
+    fn start(
+        control: &std::fs::File,
+        id: u32,
+        request: &StandaloneExportRequest,
+    ) -> io::Result<Self> {
+        let control = control.try_clone()?;
+        let worker = std::thread::Builder::new()
+            .name("tidefs-ublk-try-stop".into())
+            .spawn(move || {
+                issue_try_stop_dev(
+                    control.as_fd(),
+                    UblkControlStopDevInput::from_kernel_dev_id(id),
+                )
+            })?;
+        Ok(Self {
+            request: request.clone(),
+            worker,
+        })
+    }
+
+    fn complete(self) -> (StandaloneExportRequest, io::Result<()>) {
+        let result = match self.worker.join() {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(UblkControlStopDevError::UblkCommandErrno(errno))) => {
+                Err(io::Error::from_raw_os_error(errno))
+            }
+            Ok(Err(error)) => Err(io::Error::other(format!("TRY_STOP_DEV: {error:?}"))),
+            Err(_) => Err(io::Error::other("TRY_STOP_DEV worker failed")),
+        };
+        (self.request, result)
+    }
+}
+
 pub fn run_ublk_live_device(
     reconnect_device: Option<&UblkDiskIncarnation>,
     backend: &mut dyn BlockVolumeStorageBackend,
@@ -206,6 +250,7 @@ pub fn run_ublk_live_device(
         reconnect_device.map(PoolUblkDisk::Recover),
         backend,
         shutdown,
+        None,
         io_uring_enabled,
         nr_hw_queues,
         queue_depth,
@@ -213,10 +258,33 @@ pub fn run_ublk_live_device(
     )
 }
 
-pub fn run_pool_ublk_live_device<'a>(
+pub fn run_standalone_ublk_device(
+    disk: PoolUblkDisk<'_>,
+    backend: &mut dyn BlockVolumeStorageBackend,
+    shutdown: Arc<AtomicBool>,
+    export_requests: mpsc::Receiver<StandaloneExportRequest>,
+    nr_hw_queues: u16,
+    queue_depth: u16,
+    drain_deadline_secs: u64,
+) -> Result<UblkDataQueueIoLoopReport, AppError> {
+    run_pool_ublk_live_device(
+        Some(disk),
+        backend,
+        shutdown,
+        Some(export_requests),
+        false,
+        nr_hw_queues,
+        queue_depth,
+        drain_deadline_secs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pool_ublk_live_device<'a>(
     disk: Option<PoolUblkDisk<'a>>,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
+    export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     io_uring_enabled: bool,
     nr_hw_queues: u16,
     queue_depth: u16,
@@ -231,6 +299,7 @@ pub fn run_pool_ublk_live_device<'a>(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            export_requests,
             publish_disk,
             require_no_openers: false,
             initial_probe_blocks: None,
@@ -263,6 +332,7 @@ pub(crate) fn run_delegated_ublk_device(
         backend,
         UblkDataQueueIoLoopConfig {
             ready,
+            export_requests: None,
             publish_disk: None,
             require_no_openers: true,
             initial_probe_blocks: None,
@@ -333,6 +403,7 @@ pub(super) fn inspect_private_image<T: Send>(
             &mut image,
             UblkDataQueueIoLoopConfig {
                 ready: Some(&mut notify),
+                export_requests: None,
                 publish_disk: None,
                 require_no_openers: false,
                 initial_probe_blocks,
@@ -369,6 +440,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            export_requests: None,
             publish_disk: None,
             require_no_openers: false,
             initial_probe_blocks: None,
@@ -389,6 +461,7 @@ fn run_ublk_data_queue_io_loop_impl(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     let UblkDataQueueIoLoopConfig {
         mut ready,
+        export_requests,
         mut publish_disk,
         require_no_openers,
         initial_probe_blocks,
@@ -887,6 +960,8 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     }
                                                 }
                                                 let mut remaining = max_iterations;
+                                                let mut standalone_stop: Option<StandaloneStop> =
+                                                    None;
                                                 'io_loop: while unpublished_removed.is_none() {
                                                     if let Err(error) =
                                                         backend.maintain_writer_authority()
@@ -900,13 +975,47 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Some(error.to_string());
                                                         break 'io_loop;
                                                     }
+                                                    if standalone_stop.as_ref().is_some_and(|stop| stop.worker.is_finished()) {
+                                                        let (request, result) = standalone_stop.take().expect("finished stop").complete();
+                                                        match result {
+                                                            Err(error) => { let _ = request.send(Err(error)); }
+                                                            Ok(()) => {
+                                                                stop_dev_attempted = true;
+                                                                stop_dev_uring_cmd_completed = true;
+                                                                shutdown_graceful = true;
+                                                                if let Some(flag) = &shutdown {
+                                                                    flag.store(true, Ordering::Release);
+                                                                }
+                                                                let _ = request.send(Ok(()));
+                                                                break 'io_loop;
+                                                            }
+                                                        }
+                                                    }
                                                     if let Some(ref shutdown_flag) = shutdown {
-                                                        if shutdown_flag.load(Ordering::Relaxed) {
+                                                        if standalone_stop.is_none() && shutdown_flag.load(Ordering::Acquire) {
                                                             eprintln!("tidefs ublk-serve: shutdown signal received, draining I/O loop");
                                                             io_loop_failure_class =
                                                                 UblkDataQueueIoLoopFailureClass::None;
                                                             shutdown_graceful = true;
                                                             break 'io_loop;
+                                                        }
+                                                    }
+                                                    if standalone_stop.is_none() {
+                                                        if let Some(request) = export_requests
+                                                            .as_ref()
+                                                            .and_then(|inbox| inbox.try_recv().ok())
+                                                        {
+                                                            if feature_mask.is_some_and(|mask| mask & UblkFeatureFlags::SAFE_STOP_DEV.bits() != 0) {
+                                                                // Linux may wait on partition I/O. Keep serving the
+                                                                // queue while normal stop is still undecided.
+                                                                match StandaloneStop::start(&control_device, add_outcome.dev_info.dev_id, &request) {
+                                                                    Ok(stop) => standalone_stop = Some(stop),
+                                                                    Err(error) => { let _ = request.send(Err(error)); }
+                                                                }
+                                                            } else {
+                                                                let _ = request.send(Err(io::Error::new(io::ErrorKind::Unsupported,
+                                                                    "kernel does not support ublk TRY_STOP_DEV; ordinary export cannot safely exclude block openers")));
+                                                            }
                                                         }
                                                     }
                                                     if !poll_budget::take(&mut remaining) {
@@ -1178,7 +1287,6 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     .record_completion_submit_failed(
                                                                         q_id, tag, result,
                                                                     );
-                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                                 break 'io_loop;
                                                             }
                                                         }
@@ -1187,6 +1295,18 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                         break 'io_loop;
                                                     }
+                                                }
+
+                                                if let Some(stop) = standalone_stop {
+                                                    // Cancelling the data ring releases requests that may be
+                                                    // holding the kernel's stop. Never run a second STOP_DEV
+                                                    // or free Pool custody on this fatal serving error.
+                                                    drop(data_queue_runtime);
+                                                    let (request, _) = stop.complete();
+                                                    let _ = request.send(Err(io::Error::other(
+                                                        "ublk queue failed during normal export",
+                                                    )));
+                                                    return Err(AppError::new("ublk queue failed during normal export; Pool custody retained"));
                                                 }
 
                                                 // Stop before dropping the queue. Retire outstanding tags

@@ -685,7 +685,7 @@ fn handle_attach(
         PoolVolumeBackend, SharedPoolRuntime,
     };
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-        run_pool_ublk_live_device, PoolUblkDisk, PublishUblkDisk,
+        run_standalone_ublk_device, PoolUblkDisk, PublishUblkDisk,
     };
     use tidefs_pool_runtime::PoolRuntime;
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
@@ -776,11 +776,13 @@ fn handle_attach(
         read_only: false,
         rebuild_only: false,
     };
+    let (request_stop, export_requests) = std::sync::mpsc::channel();
     let live_owner = match start_block_owner(
         owner_config,
         Arc::clone(&runtime),
         target.dataset.clone(),
         Arc::clone(&shutdown),
+        request_stop,
     ) {
         Ok(owner) => owner,
         Err(error) => {
@@ -803,11 +805,11 @@ fn handle_attach(
             unpublished_removed: &mut unpublished_removed,
         }),
     };
-    let carrier_result = run_pool_ublk_live_device(
-        Some(disk),
+    let carrier_result = run_standalone_ublk_device(
+        disk,
         &mut backend,
         Arc::clone(&shutdown),
-        false,
+        export_requests,
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,

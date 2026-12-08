@@ -166,6 +166,15 @@ than claim that Pool. Named attach must recover the same disk sequence and
 return the exact two pages through the original descriptor. After that
 descriptor and the recovered owner close, FUSE must mount and export cleanly.
 
+Add `--standalone-export busy` on a kernel that advertises ublk
+`TRY_STOP_DEV`. Hold the disk open and require `pool export` to return busy
+without replacing the disk. Read through the original descriptor and sync a
+new direct write while it is still open. Then close the descriptor, export,
+reattach and verify the exact new bytes and unchanged guard. For a kernel
+without `TRY_STOP_DEV`, use `--standalone-export unsupported` instead: normal
+export must refuse without disrupting I/O, and a controlled shutdown after
+all users close must still release the disk.
+
 ## Pending host requests across owner loss
 
 ```sh
