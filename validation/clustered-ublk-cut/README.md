@@ -99,7 +99,12 @@ leaves, DNS names and incarnations in `quorum.peers`. Configure the source
 with `quorum`, `source`, `sink`, `local_gid`, and `listen`; configure the
 reader with `quorum`, `reader`, `source`, `source_address`, `source_name`,
 `local_gid`, and `socket`. The fixture's `run.py` emits the schema and example
-values. Each local `source`/`reader` credential specifies `id`, `incarnation`,
+values. The optional reader `cache_frames` sets the limit for retained peer
+payloads to 0–32 canonical frames (default 32). A 4 KiB block uses two
+frames. A zero limit leaves read verification in place but retains no payload
+for the next request. The limit excludes in-flight buffers and is per
+attachment, not a dataset-wide or node-wide quota. Each local
+`source`/`reader` credential specifies `id`, `incarnation`,
 `certificate`, `key`, and `state_dir`; a remote endpoint specifies `id`,
 `incarnation`, and `gid`. Keep local keys and state private and durable. Do
 not delete activation markers to retry or infer a return from process exit.
@@ -107,6 +112,12 @@ Control uses mutually authenticated TLS. Cold payloads require a working
 verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
 qualification. An eight-block run is a smoke test, not a package or performance
 acceptance result.
+
+With `--warm-minority-read --blocks 3`, add `--reader-cache-frames 2` to
+check that the last block hits, the first block requires a peer read, and
+the last block then requires a refill. Use `--reader-cache-frames 0` to
+check that all three probes use the peer. Both modes require voter contact
+on the same ublk device and refuse the final block in minority.
 
 With `--rxe-root`, add `--rxe-cut` to drop only peer RoCEv2 datagrams once
 the sink is live, just before an uncached read. The fixture still allows

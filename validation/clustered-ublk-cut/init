@@ -168,9 +168,21 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
         consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
-        [ "$action" = READ-WARM ] || fail 'invalid warm read command'
-        consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact warm sweep'; }
-        echo 'CUT-CACHE-WARM'
+        if [ "$action" = PROBE-CACHE ]; then
+            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact last block probe'; }
+            echo 'CUT-CACHE-LAST'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = READ-FIRST ] || fail 'missing evicted-block command'
+            consumer read-one "$socket" 1 || { cat /holder.log; fail 'exact first block refill'; }
+            echo 'CUT-CACHE-FIRST'
+            # The last block must be loaded again after the first displaces it.
+            IFS= read -r action </dev/ttyS0 && [ "$action" = READ-LAST ] || fail 'missing renewed last-block command'
+            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact last block refill'; }
+            echo 'CUT-CACHE-REFILLED'
+        else
+            [ "$action" = READ-WARM ] || fail 'invalid warm read command'
+            consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact warm sweep'; }
+            echo 'CUT-CACHE-WARM'
+        fi
     fi
     if [ "$mode" = read-leader-cut ] || [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
         if [ "$mode" != read-warm-minority ]; then

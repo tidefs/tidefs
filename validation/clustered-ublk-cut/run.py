@@ -141,6 +141,8 @@ def stage(opts, pool, dataset, genesis, tmp):
                 reader = {'quorum': quorum, 'reader': credentials(2), 'source': route(1, SOURCE_SLOT),
                           'source_address': f'192.0.2.{SOURCE_SLOT}:19203', 'source_name': 'r1',
                           'local_gid': gid(slot), 'socket': '/state/private/block.sock'}
+                if opts.reader_cache_frames is not None:
+                    reader['cache_frames'] = opts.reader_cache_frames
                 (role / f'reader-{SOURCE_SLOT}.json').write_text(json.dumps(reader))
         if slot <= 3:
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
@@ -491,14 +493,32 @@ def run(opts, tmp):
             require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
                     'no cross-kernel RoCEv2 delivered after election')
         if opts.warm_minority_read:
-            lab.wait('cold sweep filled the reader cache', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
+            lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
-            commands.write(b'READ-WARM\n')
-            commands.flush()
-            lab.wait('same blocks on the same live reader', lambda: lab.has(6, 'CUT-CACHE-WARM'), 90)
-            require(lab.roce == before, 'warm sweep sent RoCEv2 packets')
+            if opts.reader_cache_frames is None:
+                commands.write(b'READ-WARM\n')
+                commands.flush()
+                lab.wait('same blocks on the same live reader', lambda: lab.has(6, 'CUT-CACHE-WARM'), 90)
+                require(lab.roce == before, 'warm sweep sent RoCEv2 packets')
+            else:
+                for command, marker, hit in (
+                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', opts.reader_cache_frames == 2),
+                    (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
+                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
+                ):
+                    rx, control = lab.roce.copy(), lab.traffic.copy()
+                    commands.write(command)
+                    commands.flush()
+                    lab.wait(marker, lambda: lab.has(6, marker), 90)
+                    fwd = lab.roce[source, 6] - rx[source, 6]
+                    rev = lab.roce[6, source] - rx[6, source]
+                    require(lab.roce == rx if hit else (fwd > 0 and rev > 0),
+                            f'{marker}: unexpected RXE traffic {fwd}/{rev}')
+                    require(sum(lab.traffic[s, 6] - control[s, 6] for s in votes) > 0,
+                            f'{marker}: missing voter response')
+                    print(f'{marker}: {fwd} forward, {rev} reverse RoCEv2 datagrams', flush=True)
             require(sum(lab.traffic[6, s] - controls[6, s] for s in votes) > 0 and
                     sum(lab.traffic[s, 6] - controls[s, 6] for s in votes) > 0,
                     'warm sweep did not contact the voters')
@@ -637,7 +657,10 @@ def run(opts, tmp):
         elif opts.minority_read:
             print('PASS: live reader refused a cold read without RoCEv2 while one voter survived', flush=True)
         elif opts.warm_minority_read:
-            print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
+            if opts.reader_cache_frames is None:
+                print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
+            else:
+                print(f'PASS: reader with {opts.reader_cache_frames} cache frames routed exact reads and refused in minority', flush=True)
         elif opts.failed_drain:
             print('PASS: retained Linux opener refused reader drain and forced writer withdrawal', flush=True)
         elif opts.issue_cut:
@@ -666,6 +689,8 @@ def main():
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
+    parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
+                        help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
@@ -692,6 +717,8 @@ def main():
             '--write-cut requires --blocks 2 without a simultaneous return cut')
     require(not opts.reader_control_cut or opts.warm_minority_read,
             '--reader-control-cut requires --warm-minority-read')
+    require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
+            '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),

@@ -354,6 +354,21 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     );
     assert_eq!(dst, block);
 
+    cache.set_frame_limit(0).unwrap();
+    for _ in 0..2 {
+        let mut fetched = Vec::new();
+        let exact = cache
+            .prepare_witnessed_block(&h, o, refs, |r, dst| {
+                fetched.push(r.key.ordinal);
+                fill(r, dst)
+            })
+            .unwrap()
+            .publish_owned()
+            .unwrap();
+        assert_eq!(fetched, [8190, 8191]);
+        assert_eq!(exact, block);
+    }
+
     let cache = VolumeCache::default();
     let recall = Recall {
         scope,

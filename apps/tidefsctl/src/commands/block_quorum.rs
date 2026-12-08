@@ -225,6 +225,7 @@ struct ReaderConfig {
     source_name: String,
     local_gid: std::net::Ipv6Addr,
     socket: PathBuf,
+    cache_frames: Option<usize>,
 }
 
 pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
@@ -232,6 +233,12 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderConfig = serde_json::from_slice(&read_der(path, true)?)?;
+    let cache = VolumeCache::default();
+    if let Some(limit) = config.cache_frames {
+        cache.set_frame_limit(limit).map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("cache_frames: {error:?}"))
+        })?;
+    }
     check_address(config.source_address)?;
     rustls::pki_types::ServerName::try_from(config.source_name.as_str())
         .map_err(io::Error::other)?;
@@ -248,7 +255,6 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     let result = (|| {
         let (client, holder) = owner.start()?;
         let (first, offer) = rt.block_on(acquire(&client, &holder, Access::Read, 1))?;
-        let cache = VolumeCache::default();
         let mut sink = client.canonical_frame_sink(
             first,
             &holder,

@@ -84,7 +84,7 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
     let b = holder(dir.path(), scope(2), 8, &[rb]);
     let cache = VolumeCache::default();
     cache.set_frame_limit(1).unwrap();
-    for limit in [0, 33, usize::MAX] {
+    for limit in [33, usize::MAX] {
         assert!(matches!(
             cache.set_frame_limit(limit),
             Err(CacheReadError::Range)

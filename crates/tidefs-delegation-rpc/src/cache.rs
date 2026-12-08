@@ -63,7 +63,7 @@ impl CacheState {
             .map(|e| &e.data)
     }
     fn insert(&mut self, e: Entry) {
-        if self.payload(e.pool, &e.frame).is_some() {
+        if self.limit == 0 || self.payload(e.pool, &e.frame).is_some() {
             return;
         }
         if self.frames.len() == self.limit {
@@ -84,11 +84,12 @@ impl Default for VolumeCache {
     }
 }
 impl VolumeCache {
-    /// Set the retained payload budget (1..=32 frames). Shrinking drops the
-    /// oldest entries immediately. It never evicts the verified map or revokes
-    /// a grant, and does not bound private reads or device buffers in flight.
+    /// Set the retained payload budget (0..=32 frames). Zero retains no
+    /// payload; authenticated reads still publish their private results.
+    /// Shrinking drops the oldest entries immediately. This never evicts the
+    /// verified map or revokes a grant, and does not bound in-flight buffers.
     pub fn set_frame_limit(&self, limit: usize) -> Result<(), CacheReadError> {
-        if !(1..=CACHE_FRAMES).contains(&limit) {
+        if limit > CACHE_FRAMES {
             return Err(CacheReadError::Range);
         }
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
