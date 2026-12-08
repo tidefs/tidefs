@@ -1567,10 +1567,18 @@ charge left a second reader uncached, and that only exact committed return
 let a later grant acquire it. The runtime remains on the candidate branch:
 this is not competitive performance evidence or a live-resize mode.
 
-**Taken — Pool cache delivery, peer RAM contention:** exercise the ordered
-RAM candidate with two managed ublk readers on distinct Linux guests and a
-voter election while both are attached. Use separate configured RXE source
-routes; do not change production routing, quorum apply, or the inline cutover.
+The ordered RAM candidate also passed a live contention test with separate
+managed ublk readers and source routes (`0ba904b26`, branch
+`experiment/ordered-peer-ram-contention`). Both hosts had free local slots.
+With one cluster slot, the first reader's warm 4 KiB probe sent no RXE
+payload; the second reader fetched exact bytes over RXE. Both kept the
+same Linux device and socket through an elected voter kernel cut and a
+fresh majority. The first reader drained and committed its return. A new
+reader received its allowance and hit on the repeated probe, while the
+already attached second reader still fetched from its peer. The first
+test attempt timed out at source startup before any reader was attached.
+This is a live contention and election check, not a latency or availability
+estimate. The candidate runtime is not merged.
 
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
