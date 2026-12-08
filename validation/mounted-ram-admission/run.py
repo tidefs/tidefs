@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Exercise clean-cache RAM admission in two independent ordinary FUSE owners."""
+"""Exercise clean-cache RAM admission and replacement on ordinary FUSE mounts."""
 
 import argparse
 from contextlib import ExitStack
@@ -143,13 +143,81 @@ def assert_locked(slot, held):
             assert not held, slot
 
 
-def main(cli, scratch):
+def replacement(cli, scratch, expected):
+    # One short and 256 equal-sized whole files. The entry bound is reached
+    # before the byte bound. The total distinguishes the actual victim without
+    # probing (and potentially refilling) either of the eviction candidates.
+    short, regular, bound = 4096, 8192, 256
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-replacement-', dir=scratch)) / 'pool', b'x')
+    print('fixture:', pool.row, flush=True)
+    with ExitStack() as stack:
+        stack.callback(pool.close)
+        configure('one')
+        with pool.member.open('xb') as f:
+            f.truncate(256 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
+        pool.mount('seed')
+        paths = [pool.mnt / f'entry-{i}' for i in range(bound + 1)]
+        def contents(i):
+            return bytes((i % 251 + 1,)) * (short if i == 0 else regular)
+        for i, path in enumerate(paths):
+            data = contents(i)
+            with path.open('xb') as f:
+                assert f.write(data) == len(data)
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+
+        def retained(want):
+            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            assert status['mounted_cache_host_admission'] == 'reserved', status
+            data = status['mounted_read_cache']
+            assert data['limit_bytes'] == PAYLOAD_LIMIT and data['dataset_limit_bytes'] == PAYLOAD_LIMIT // 2, data
+            assert data['retained_bytes'] == want, (want, data)
+
+        pool.mount('replacement')
+        with ExitStack() as reads:
+            def read_file(i):
+                f = reads.enter_context(paths[i].open('rb', buffering=0))
+                want = contents(i)
+                assert f.read(len(want)) == want, i
+                return f
+
+            hot = read_file(0)
+            for i in range(1, bound):
+                read_file(i)
+            before = short + (bound - 1) * regular
+            retained(before)
+            # Keep the original FUSE handle and its userspace entry, but
+            # drop this file's clean Linux page before the reuse read.
+            os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
+            assert os.pread(hot.fileno(), short, 0) == contents(0)
+            retained(before)
+            read_file(bound)
+            retained(before if expected == 'protect' else bound * regular)
+            with paths[0].open('r+b', buffering=0) as writer:
+                changed = b'z' * short
+                assert writer.write(changed) == short
+                os.fsync(writer.fileno())
+            os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
+            assert os.pread(hot.fileno(), short, 0) == changed
+        pool.export()
+        pool.mount('reopen')
+        retained(0)
+        assert paths[0].read_bytes() == changed and paths[bound].read_bytes() == contents(bound)
+        pool.export()
+        print(f'{expected}: exact FUSE reads, refill at the same cap, write invalidation and reopen', flush=True)
+
+
+def main(cli, scratch, replacement_expected):
     if (os.geteuid() != 0
             or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
             or sp.check_output(['findmnt', '-rn', '-M', RUNTIME, '-o', 'FSTYPE'],
                                text=True, timeout=5).strip() != 'tmpfs'
             or any(RUNTIME.iterdir())):
         raise ValueError('run as root with a fresh private tmpfs at /run/tidefs')
+    if replacement_expected is not None:
+        replacement(cli, scratch, replacement_expected)
+        return
     work = Path(tempfile.mkdtemp(prefix='mounted-ram-', dir=scratch))
     print('fixture:', work, flush=True)
     with ExitStack() as stack:
@@ -218,5 +286,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--replacement', choices=['protect', 'insertion-order'],
+                        help='test for the selected eviction victim on a live mount')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.replacement)
