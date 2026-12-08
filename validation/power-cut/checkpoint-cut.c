@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static _Thread_local int root_fd = -1;
@@ -190,11 +191,17 @@ int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(43);
-    if (access("/fail-mixed-drain-sync", F_OK) == 0) {
+    const char *fault = "/fail-mixed-drain-sync";
+    if (access(fault, F_OK) != 0 && syscall(SYS_gettid) != getpid()) {
+        /* The main thread closes FUSE; only a carrier worker can consume
+         * the shutdown fault. The shell checks the actual final-flush error. */
+        fault = "/fail-mixed-shutdown-sync";
+    }
+    if (access(fault, F_OK) == 0) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
             S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev &&
-            unlink("/fail-mixed-drain-sync") == 0) {
+            unlink(fault) == 0) {
             mark("mixed-drain-member-sync-injected", 0, 0);
             errno = EIO;
             return -1;

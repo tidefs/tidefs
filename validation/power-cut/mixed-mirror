@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,9 +36,12 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
+if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
+    if [ "$mode" = shutdown-fail ]; then
+        tidefsctl filesystem create "$pool/secondary" --no-mount --devices "$@"
+    fi
     if [ "$mode" = owner-retire ]; then
         tidefsctl volume create "$pool/sibling" --size 8388608 --devices "$@"
     fi
@@ -78,7 +81,7 @@ attach() {
     id=${disk#/dev/ublkb}
     diskseq=/sys/block/ublkb$id/diskseq
 }
-if [ "$mode" = drain-fail ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
+case "$mode" in drain-fail|shutdown-fail) export LD_PRELOAD=/checkpoint-cut.so;; esac
 mount_owner "$@"
 unset LD_PRELOAD
 attach
@@ -164,6 +167,35 @@ elif [ "$mode" = drain-fail ]; then
     tidefsctl pool scan --devices "$@" > /layout.log
     $bb sed -n 's/^  pool_state=/M2:mixed-drain-label /p' /layout.log
     exit 0
+elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ]; then
+    # Use an independently placed secondary so holding it busy does not also
+    # pin the primary mountpoint. Keep the kernel reference through shutdown.
+    mkdir /secondary
+    tidefsctl pool mount "$pool/secondary" /secondary
+    printf 'secondary filesystem receipt\n' > /expected-secondary
+    if [ "$mode" = shutdown-fail ]; then
+        $bb cp /expected-secondary /secondary/receipt
+        $bb sync -f /secondary/receipt
+        m2-consumer busy-seed "$order"
+        exec 9</secondary/receipt
+        : > /fail-mixed-shutdown-sync
+        kill -TERM "$owner"
+        rc=0; wait "$owner" || rc=$?; [ "$rc" = 1 ]
+        exec 9<&-
+        wait "$client" || :
+        [ ! -e "$disk" ]; [ ! -e "/sys/class/ublk-char/ublkc$id" ]
+        $bb cat /owner.log
+        # Match the joined error from the CLI, not an earlier worker warning.
+        $bb grep -Eq '^tidefsctl pool mount: normal FUSE unmount at /secondary: .*busy.*; additionally block export failed for mirrorcut/v: .*unclean ublk close' /owner.log
+        [ ! -e /fail-mixed-shutdown-sync ]
+        echo 'M2:mixed-shutdown-both-errors'
+        tidefsctl pool scan --devices "$@" > /layout.log
+        $bb sed -n 's/^  pool_state=/M2:mixed-drain-label /p' /layout.log
+        exit 0
+    fi
+    $bb cmp /expected-secondary /secondary/receipt
+    echo 'M2:mixed-secondary-exact'
+    m2-consumer verify-seed "$order"
 elif [ "$mode" = drain-recover ]; then
     m2-consumer verify-seed "$order"
 elif [ "$mode" = busy-export ]; then
