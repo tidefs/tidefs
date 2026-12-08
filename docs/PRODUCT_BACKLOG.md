@@ -5291,10 +5291,14 @@ reopen both returned exact bytes on the candidate. Six normal refreshes
 still retired twelve superseded packs. Complete files left after a link are
 not adopted on restart; this is not a retained-byte quota or a power-cut test.
 
-**Taken — Pool cache delivery, canonical auxiliary follow detach:**
-reclaim this attachment's unpinned auxiliary copies after a clean ublk
-drain. Preserve one-shot output, earlier-session and remote objects, and
-the exact retirement guard. No named-volume or authoritative pack changes.
+Clean canonical ublk detach now joins the auxiliary follow worker and
+retires unpinned packs from that attachment. In the Linux test, the control
+left a new file alongside earlier one-shot output. Two candidate follow
+attachments read through their own packs, then each retired its pack and
+left the earlier output byte-for-byte unchanged. The member reopened with
+exact bytes. An uncertain unlink or directory sync stops cleanup without
+counting those bytes as retired. Owner loss still leaves unknown objects
+alone. This is not a cache quota or a performance result.
 
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
