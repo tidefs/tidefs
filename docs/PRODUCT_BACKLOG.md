@@ -358,6 +358,13 @@ Every run verified all 4,322 paths and 18,318,872 file bytes on two passes
 after the fsync/owner-kill boundary and again after clean export and reopen.
 Full-tree acceptance and one-barrier-per-close serialization remain open.
 
+The exact default package from `cfdf5af4` also passed the 16,384-file
+slice. Extract plus file and directory fsync took 117.40 s. After the
+immediate owner kill, the fresh mount listed and statted all 17,314 paths
+and returned all 88,510,127 file bytes and five symlink targets on both
+passes. The third pass matched after clean export and reopen. This is a
+larger recovery check, not a paired timing result or a power cut.
+
 **Taken — session eight, mounted reclaim-queue cost after paging:** measure
 queue reads, hashing and publication on the installed archive workload.
 The index avoids rewriting unchanged pages, but planning still scans the
