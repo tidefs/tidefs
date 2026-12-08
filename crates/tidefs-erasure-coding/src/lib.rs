@@ -454,13 +454,16 @@ fn compute_parity(
     multiply_rows(&mat[k..], data, config.shard_len, workers)
 }
 
+/// Independent byte positions packed in one parity worker job.
+pub const PARITY_WINDOW_BYTES: usize = 16 * 1024;
+
 fn multiply_rows(
     coefficients: &[Vec<u8>],
     input: &[Vec<u8>],
     len: usize,
     workers: Option<&rayon::ThreadPool>,
 ) -> Vec<Vec<u8>> {
-    const WINDOW: usize = 16 * 1024;
+    let window_size = PARITY_WINDOW_BYTES;
     let evaluate = |output: &mut [u8], row: &[u8], start: usize| {
         let end = start + output.len();
         for (&coefficient, column) in row.iter().zip(input) {
@@ -480,16 +483,16 @@ fn multiply_rows(
         }
     };
     let mut output = vec![vec![0; len]; coefficients.len()];
-    if let Some(workers) = workers.filter(|_| len >= 2 * WINDOW) {
+    if let Some(workers) = workers.filter(|_| len >= 2 * window_size) {
         workers.install(|| {
             output
                 .par_iter_mut()
                 .zip(coefficients)
                 .for_each(|(output, row)| {
                     output
-                        .par_chunks_mut(WINDOW)
+                        .par_chunks_mut(window_size)
                         .enumerate()
-                        .for_each(|(window, bytes)| evaluate(bytes, row, window * WINDOW));
+                        .for_each(|(window, bytes)| evaluate(bytes, row, window * window_size));
                 });
         });
     } else {

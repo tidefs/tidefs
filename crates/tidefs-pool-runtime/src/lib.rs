@@ -538,6 +538,7 @@ impl PoolRuntime {
             volume_read_pins: Arc::default(),
             pending_payload: Arc::default(),
         };
+        runtime.apply_parity_worker_policy();
         runtime.root.catalog.validate_published_lineage()?;
         runtime.validate_snapshot_roots()?;
         runtime.validate_volume_clones()?;
@@ -1018,7 +1019,21 @@ impl PoolRuntime {
             self.publish_root_with_required_dependencies(next, &encoded_updates)?;
         }
         self.pending_metadata = None;
+        self.apply_parity_worker_policy();
         Ok(())
+    }
+
+    fn apply_parity_worker_policy(&mut self) {
+        use tidefs_dataset_properties::{
+            PropertyKey, PropertyValue, DEFAULT_PARITY_WORKERS, PARITY_WORKERS_PROPERTY,
+        };
+        let key = PropertyKey::new(PARITY_WORKERS_PROPERTY);
+        let cap = match self.root.pool_properties.get(&key).map(|entry| &entry.value) {
+            Some(PropertyValue::U64(value)) => *value,
+            None => u64::from(DEFAULT_PARITY_WORKERS),
+            _ => 0,
+        };
+        self.pool.set_parity_worker_pool_cap(cap);
     }
 
     /// Atomically create a catalog entry and its initial typed semantic root.

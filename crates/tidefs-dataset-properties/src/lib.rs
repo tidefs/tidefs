@@ -82,6 +82,12 @@ pub const MAX_WRITE_WORKERS: u8 = 8;
 pub const DEFAULT_WRITE_WORKERS: u8 = 4;
 /// Durable Pool execution control, independent of placement and recovery.
 pub const WRITE_WORKERS_PROPERTY: &str = "perf.write-workers";
+/// Maximum extra workers on the local receipt-native parity lane.
+pub const MAX_PARITY_WORKERS: u8 = 8;
+/// Default Pool ceiling for local parity computation.
+pub const DEFAULT_PARITY_WORKERS: u8 = 2;
+/// Durable Pool execution control, independent of erasure geometry.
+pub const PARITY_WORKERS_PROPERTY: &str = "perf.parity-workers";
 
 // ---------------------------------------------------------------------------
 // PropertyType — wire-type discriminant
@@ -1546,17 +1552,22 @@ pub fn build_registry() -> Vec<PropertyDefinitionV1> {
 #[must_use]
 pub fn build_pool_registry() -> Vec<PropertyDefinitionV1> {
     let mut registry = build_registry();
-    let mut workers = PropertyDefinitionV1::new(
-        PropertyKey::new(WRITE_WORKERS_PROPERTY),
-        PropertyType::U64,
-        PropertyValue::U64(u64::from(DEFAULT_WRITE_WORKERS)),
-        InheritanceMode::None_,
-        ChangePolicy::Always,
-        PropertyScope::Pool,
-        PropertyFamily::Performance,
-    );
-    workers.range = Some((0, u64::from(MAX_WRITE_WORKERS)));
-    registry.push(workers);
+    for (name, default, limit) in [
+        (WRITE_WORKERS_PROPERTY, DEFAULT_WRITE_WORKERS, MAX_WRITE_WORKERS),
+        (PARITY_WORKERS_PROPERTY, DEFAULT_PARITY_WORKERS, MAX_PARITY_WORKERS),
+    ] {
+        let mut workers = PropertyDefinitionV1::new(
+            PropertyKey::new(name),
+            PropertyType::U64,
+            PropertyValue::U64(u64::from(default)),
+            InheritanceMode::None_,
+            ChangePolicy::Always,
+            PropertyScope::Pool,
+            PropertyFamily::Performance,
+        );
+        workers.range = Some((0, u64::from(limit)));
+        registry.push(workers);
+    }
     registry
 }
 

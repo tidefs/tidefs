@@ -72,6 +72,10 @@ pub struct PoolMountRuntimeArgs {
     #[arg(long = "node-write-workers", value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_dataset_properties::MAX_WRITE_WORKERS)))]
     pub node_write_workers: Option<u8>,
 
+    /// Node ceiling for parity threads (0..=8; 0 or 1 keeps parity inline)
+    #[arg(long = "node-parity-workers", value_parser = clap::value_parser!(u8).range(0..=i64::from(tidefs_dataset_properties::MAX_PARITY_WORKERS)))]
+    pub node_parity_workers: Option<u8>,
+
     /// Per-object compression algorithm: zstd, lz4, or off
     #[arg(long = "compress-algo")]
     pub compress_algo: Option<String>,
@@ -106,6 +110,7 @@ impl Default for PoolMountRuntimeArgs {
             background_scrub_interval_secs: None,
             coherency: None,
             node_write_workers: None,
+            node_parity_workers: None,
             compress_algo: None,
             enable_dedup: false,
             enable_reclaim: false,
@@ -398,6 +403,7 @@ fn build_mount_runtime(
     let mut runtime = tidefs_posix_filesystem_adapter_daemon::MountRuntimeOptions::default();
     runtime.fs_name = args.runtime.fs_name.clone();
     runtime.node_write_workers = args.runtime.node_write_workers;
+    runtime.node_parity_workers = args.runtime.node_parity_workers;
     if let Some(raw) = args.runtime.options.as_deref() {
         runtime.mount_options =
             tidefs_posix_filesystem_adapter_daemon::mount_options::MountOptions::parse(raw)

@@ -59,6 +59,8 @@ use tidefs_durability_layout::{
     DurabilityLayoutV1, DurabilityPolicy, FailureDomainLevel, FailureDomainV1,
 };
 #[cfg(any(feature = "distributed-repair", test))]
+mod parity_workers;
+#[cfg(any(feature = "distributed-repair", test))]
 use tidefs_erasure_coding::{
     encode_receipt_stripe_with_workers, reconstruct_receipt_stripe_with_workers, ErasureShard,
     ReceiptStripeError, ShardKind, StripeConfig,
@@ -1952,7 +1954,7 @@ impl PreparedMemberReads {
 pub struct Pool {
     config: PoolConfig,
     #[cfg(any(feature = "distributed-repair", test))]
-    parity_workers: std::sync::OnceLock<Option<rayon::ThreadPool>>,
+    parity_workers: parity_workers::ParityWorkers,
     properties: PoolProperties,
     /// Whether this Pool was imported for side-effect-free inspection.
     read_only: bool,
@@ -3758,7 +3760,7 @@ impl Pool {
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             #[cfg(any(feature = "distributed-repair", test))]
-            parity_workers: std::sync::OnceLock::new(),
+            parity_workers: parity_workers::ParityWorkers::default(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             device_removal_marker: None,
@@ -4493,7 +4495,7 @@ impl Pool {
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             #[cfg(any(feature = "distributed-repair", test))]
-            parity_workers: std::sync::OnceLock::new(),
+            parity_workers: parity_workers::ParityWorkers::default(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             device_removal_marker: None,
@@ -6902,25 +6904,16 @@ impl Pool {
         }))
     }
 
-    #[cfg(any(feature = "distributed-repair", test))]
-    fn parity_workers(&self, stripe: &StripeConfig) -> Option<&rayon::ThreadPool> {
-        // Bypass handoff for small metadata and narrow stripes. Ordinary
-        // 128 KiB file chunks on the 3+1 carrier qualify.
-        if stripe.shard_len < 32 * 1024 || stripe.data_capacity() < 128 * 1024 {
-            return None;
-        }
-        self.parity_workers
-            .get_or_init(|| {
-                if std::thread::available_parallelism().ok()?.get() < 2 {
-                    return None;
-                }
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(2)
-                    .thread_name(|id| format!("tidefs-parity-{id}"))
-                    .build()
-                    .ok()
-            })
-            .as_ref()
+    /// Apply the committed operator property to this Pool's parity lane.
+    pub fn set_parity_worker_pool_cap(&mut self, _cap: u64) {
+        #[cfg(any(feature = "distributed-repair", test))]
+        self.parity_workers.set_pool_cap(_cap);
+    }
+
+    /// Apply a local owner ceiling without changing persistent state.
+    pub fn set_parity_worker_node_cap(&mut self, _cap: Option<u8>) {
+        #[cfg(any(feature = "distributed-repair", test))]
+        self.parity_workers.set_node_cap(_cap);
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
@@ -6948,11 +6941,9 @@ impl Pool {
             parity_shards: parity_shards as usize,
             shard_len,
         };
-        let encoded = encode_receipt_stripe_with_workers(
-            &stripe_config,
-            payload,
-            self.parity_workers(&stripe_config),
-        )
+        let encoded = self.parity_workers.run(&stripe_config, usize::from(parity_shards), |workers| {
+            encode_receipt_stripe_with_workers(&stripe_config, payload, workers)
+        })
         .map_err(|_| StoreError::InvalidOptions {
             reason: "erasure encoder rejected pool placement payload",
         })?;
@@ -9605,26 +9596,27 @@ impl Pool {
             });
         }
 
-        let workers = if available.iter().any(Option::is_none) {
-            self.parity_workers(&config)
+        let reconstruct = |workers| reconstruct_receipt_stripe_with_workers(&config, &available, workers);
+        let missing = available.iter().filter(|row| row.is_none()).count();
+        let result = if (1..=config.parity_shards).contains(&missing) {
+            self.parity_workers.run(&config, config.data_shards, reconstruct)
         } else {
-            None
+            reconstruct(None)
         };
-        let mut reconstructed =
-            match reconstruct_receipt_stripe_with_workers(&config, &available, workers) {
-                Ok(reconstructed) => reconstructed,
-                Err(ReceiptStripeError::InsufficientShards { .. }) => return Ok(None),
-                Err(ReceiptStripeError::InvalidAvailableSet { .. }) => {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "invalid erasure placement receipt availability set",
-                    });
-                }
-                Err(ReceiptStripeError::EncodeRejected) => {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "erasure placement receipt reconstruction rejected payload",
-                    });
-                }
-            };
+        let mut reconstructed = match result {
+            Ok(reconstructed) => reconstructed,
+            Err(ReceiptStripeError::InsufficientShards { .. }) => return Ok(None),
+            Err(ReceiptStripeError::InvalidAvailableSet { .. }) => {
+                return Err(StoreError::InvalidOptions {
+                    reason: "invalid erasure placement receipt availability set",
+                });
+            }
+            Err(ReceiptStripeError::EncodeRejected) => {
+                return Err(StoreError::InvalidOptions {
+                    reason: "erasure placement receipt reconstruction rejected payload",
+                });
+            }
+        };
         reconstructed.payload.truncate(receipt.payload_len as usize);
         if digest32(&reconstructed.payload) != receipt.payload_digest {
             return Ok(None);

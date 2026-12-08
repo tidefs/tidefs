@@ -4145,6 +4145,11 @@ impl PoolDatasetOwner {
         self.apply_write_worker_policy();
     }
 
+    /// Set this mounted owner's local ceiling without changing media.
+    pub fn configure_parity_workers(&mut self, node_limit: Option<u8>) {
+        self.store.pool_mut().set_parity_worker_node_cap(node_limit);
+    }
+
     fn apply_write_worker_policy(&mut self) {
         use tidefs_dataset_properties::{
             PropertyKey, PropertyValue, DEFAULT_WRITE_WORKERS, WRITE_WORKERS_PROPERTY,
