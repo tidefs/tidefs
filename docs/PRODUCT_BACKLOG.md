@@ -324,10 +324,18 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
-**Taken — mounted codec execution (snajpagent):** give large independent
-Zstd encode and decode batches a shared Pool-local compute lane while
-leaving admission, receipt checks, and publication with the owner. Measure
-both directions on the mounted path before expanding scope.
+The shared Zstd prototype passed byte-exact mounted reads and writes but
+was not merged. In three alternating runs with the same binary and a node
+cap of zero vs. three, the build that overlapped receipt reads with decode
+increased the median of run p50s for a 1 MiB read from 5.0 to 17.4 ms
+(`3cf7c0674`). Using a separate positioned member-read lane still put p50 at
+8.5 vs. 17.2 ms (`e17765803`). Moving shared decode to live `pool scrub`
+kept ordinary reads unchanged, but handing verified bytes directly from
+scrub readers to codec workers raised the median scan time from 149 to
+309 ms (`b8f33dba8`, 12 MiB in seven scans per run). Run-to-run variance
+was high. These builds do not qualify a default codec lane. The next
+comparison needs per-stage CPU and wait time, rather than a larger batch
+alone. The existing write-preparation and scrub lanes remain enabled.
 
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
