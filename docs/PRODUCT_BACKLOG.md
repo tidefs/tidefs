@@ -4408,12 +4408,23 @@ The mixed busy-export, shared checkpoint cut and standalone fence/recovery
 checks also passed. Owner-loss log SHA-256:
 `58fd44ebedf45da32f0d612e4657aa657320777bddfcfe9277de9b2665e07596`.
 
-**Taken — session six, mounted ublk crash slot retirement.** Linux retained the old dead
-control slot in the owner-loss check. Repeated owner losses can therefore
-consume slots on the same boot. Verify bounded slot reuse under repeated
-owner loss without deleting a live, recoverable, or reassigned incarnation.
-The fresh attach does not touch the retained slot; do not treat numeric
-detach as a substitute for proving its custody and retirement.
+On mixed-owner restart, `770da9a21` left two ublk slots after one kill.
+`3e78dec20` retires only tagged, dead mounted slots whose former owner no
+longer holds the slot lock. The shared control lock excludes cooperating
+TideFS allocation and numeric detach during classification and submission;
+Linux retains custody of number reuse. Legacy slots lacking the mounted
+tag, standalone recovery and quorum attachments are excluded.
+
+The exact default Nix install from `73c2c4250ff3ab42af05140fb1b16ff756580a6f`
+(CLI SHA-256 `8452532e3a6784a7169658dc2fea867c64e070339445822eeeefc50ac606e927`)
+passed `--mixed-retire` on Linux `7.0.0-44-generic`: five same-boot owner
+kills with the old descriptor checked using direct I/O, one control slot
+after each reattach, a live sibling preserved during allocation, and exact
+file and volume bytes after a later reboot. The mixed busy-export, shared
+checkpoint cut and standalone fence/recovery checks also passed. The retire
+log SHA-256 is `9c69d462ee212722057edcdda0e1a1a1f6c7e3c7fe4a22556da9a8885d2c3bc3`.
+This verifies reuse after closing the old descriptor, not immediate reuse
+while another process holds it or serialization with raw kernel commands.
 
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
