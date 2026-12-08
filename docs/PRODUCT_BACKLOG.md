@@ -7759,11 +7759,30 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, raw clustered filesystem recovery scan:**
-Measure the installed first-write scan against device size and verify that
-abandoned writes beyond an empty gap are never reused. Bound recovery only
-if the bound can be derived from durable authority; do not change ordinary
-raw Pool allocation or the clustered block writer.
+A raw clustered filesystem voter now scans the append suffix under the
+held device claim after verifying the journal binding and applied cursor,
+before replay or service. The pending owner reuses that scan only while it
+holds the same device open and unmodified. Ordinary Pool takeover remains
+unchanged.
+
+The installed control read 6,189,056 and 132,018,176 raw bytes on the first
+mounted edit with 8 MiB and 128 MiB devices. Its 512 MiB run failed the
+mounted rename while voters were still scanning. With the new package,
+each 512 MiB voter read about 510 MiB before the edit and the leader's
+kernel counted no further raw read sectors in the first mutation window.
+The rename and fsync succeeded; all three voters cold-reopened exactly one
+committed rename after the VM cut. At 128 MiB with an unreferenced 4 KiB
+block after a zero gap, the entire prefix through that block was unchanged
+and new frames landed above it. The lost-reply VM cut and regular-file
+mounted regression also passed.
+
+The work moved off the first mutation; startup still scales with unused
+raw capacity. A durable, format-qualified bound and physical power-cut
+validation remain open.
+
+- Tested package source: `f8de2113c5597d29c059731f3fd97e2e66dd427e`.
+- Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
+- Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
 `cluster filesystem-install-seed` now installs a verified regular-file
 seed onto a dedicated blank Linux block device of the same capacity and
