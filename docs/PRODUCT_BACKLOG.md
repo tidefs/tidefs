@@ -120,6 +120,20 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+On `tidefs/tidefs@e82ba8d3`, the default install served two named 64 MiB
+volumes through one mounted FUSE owner on a disposable Linux loop member.
+A duplicate attachment and numeric detach with an open descriptor both
+refused. Two `BLKDISCARD` calls over the same middle 8 KiB zeroed only the
+requested range. The second volume retained its original disk incarnation
+and open descriptor, and acknowledged a further synced write while the first
+volume closed and reattached under a new disk incarnation. Normal Pool export
+joined both clients and the mount owner. A fresh mount attached the volumes
+in reverse order and verified all 128 MiB before a second clean export.
+This covers mounted-owner concurrency, not simultaneous standalone owners
+or a power cut. The [buffered truncate witness](../validation/fuse-truncate-recovery/README.md)
+still returned `EIO` on the in-range write with the FUSE owner alive on the
+same package. Log SHA-256: block `59a5fa1dc63b0942fd9abc16071cb8ac77c3e1fee037bef255c37af24dc620c8`, truncate `4cafd356e0989806ba3fbdeece2617623e8b20e98f56a73ee9647093efcc82a7`.
+
 On `tidefs/tidefs@598287a8`, an exact default installation on Linux
 `7.0.0-44-generic` passed the local explicit-member and mixed FUSE/ublk
 whole-VM cuts, with both mixed sync orders; ordinary FUSE recovered the
