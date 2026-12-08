@@ -4651,6 +4651,53 @@ mod tests {
         assert_eq!(live.read_blocks(&reopened, 1, 1).unwrap(), [0x35; 4096]);
     }
 
+    #[cfg(feature = "root-sync-fault")]
+    #[test]
+    fn uncertain_pool_publication_fences_clean_sibling_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "active", 101);
+        create_volume(&mut owner, "sibling", 102);
+        let mut active = owner.open_volume_export("active").unwrap();
+        let mut sibling = owner.open_volume_export("sibling").unwrap();
+        sibling.write_blocks(&owner, 0, &[0x35; 4096]).unwrap();
+        sibling.flush(&mut owner).unwrap();
+        active.write_blocks(&owner, 0, &[0x46; 4096]).unwrap();
+        owner.fail_next_root_sync_for_test(std::io::Error::other("injected root sync failure"));
+        assert!(matches!(
+            active.flush(&mut owner),
+            Err(PoolRuntimeError::PublicationOutcomeUncertain(_))
+        ));
+        let frontier = owner.pool.raw_member_next_records();
+        let reservations = owner.pending_payload.total();
+        assert!(matches!(
+            sibling.flush(&mut owner),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+        assert!(matches!(
+            sibling.write_blocks(&owner, 0, &[0x57; 4096]),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+        assert!(matches!(
+            sibling.zero_blocks(&owner, 0, 1),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.pending_payload.total(), reservations);
+        assert_eq!(sibling.read_blocks(&owner, 0, 1).unwrap(), [0x35; 4096]);
+        drop((active, sibling));
+
+        let mut owner = reopen(owner);
+        let mut sibling = owner.open_volume_export("sibling").unwrap();
+        assert_eq!(sibling.read_blocks(&owner, 0, 1).unwrap(), [0x35; 4096]);
+        sibling.write_blocks(&owner, 0, &[0x57; 4096]).unwrap();
+        sibling.flush(&mut owner).unwrap();
+        drop(sibling);
+        let owner = reopen(owner);
+        let sibling = owner.open_volume("sibling").unwrap();
+        assert_eq!(sibling.read_blocks(&owner, 0, 1).unwrap(), [0x57; 4096]);
+    }
+
     #[test]
     fn pool_capacity_tracks_volume_publication_and_reopen() {
         let dir = tempfile::tempdir().unwrap();
