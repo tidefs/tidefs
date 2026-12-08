@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
-`020`–`025`, `028`–`031`, `033`–`035`, and `486`. No mapping covers all filesystem behavior in its row.
+`020`–`025`, `028`–`031`, `033`–`035`, `037`, `039`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -47,7 +47,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **30 rows to observation models** and leaves **1,860 unmapped**.
+The TSV maps **32 rows to observation models** and leaves **1,858 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -142,6 +142,35 @@ writeback FUSE a companion also checked the new destination inode and the
 original identity on each held descriptor (regular file and empty
 directory), plus distinct old and new regular-file contents. This does
 not cover additional hard links or concurrent namespace changes.
+
+## Concurrent xattr replacement: generic/037
+
+The row accepts either complete value, `foobar` or `rabbit_hole`, in each
+of 1,000 observations. `Xattr.v` proves that admitted replacements with
+those values leave the key continuously present in the abstract table. The
+extracted checker rejects missing, truncated, and extra observations.
+It does not infer a linearization order from sampled syscalls.
+
+A companion on strict and writeback FUSE at `63bf9a7` used the pinned key
+and both values. Each profile returned both values across 1,000 exact
+gets. Each get was followed by an exact one-key list, and the writer
+acknowledged replacements during each read batch. The regular-file
+payload was unchanged. This is not a full scratch-harness run.
+
+## Hard-link deletion replay: generic/039
+
+`DirRecovery.v` distinguishes a logged deletion from an absent log entry.
+Applying the deletion twice does not decrement the reconstructed link
+count twice. `Links.v` checks the same two-name to one-name transition;
+replaying no deletion would instead leave a name blocking removal.
+
+On strict and writeback FUSE at `63bf9a7`, a companion first reopened and
+verified both durable aliases. It removed `bar`, synced only the surviving
+file `foo`, and killed the owner before closing that file handle. Recovery
+retained only `foo`, with the original inode, exact payload, and one link.
+`rmdir` refused before removing `foo`; both empty parent directories were
+then removable. This is not the pinned device-mapper write drop or a
+power-cut result. Neither row has native K7 conformance evidence.
 
 ## Extended attributes: generic/020 and generic/486
 

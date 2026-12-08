@@ -47,4 +47,5 @@ Extraction "mmap_image.ml" MmapTruncate.expected SparseTruncate.read.
 Require ByteRanges.
 Extraction "byte_range_image.ml" ByteRanges.expected SparseTruncate.read.
 Require DirRecovery.
-Extraction "namespace_oracle.ml" DirRecovery.accept Rename.accepts_held_replace.
+Extraction "namespace_oracle.ml" DirRecovery.accept Rename.accepts_held_replace
+  DirRecovery.accept_survivor Xattr.accept_reads.

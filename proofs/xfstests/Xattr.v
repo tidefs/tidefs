@@ -122,3 +122,49 @@ Definition replace_images size :=
 Theorem replace_images_exact size :
   replace_images size = ([(0, Some Digit0)], [(0, Some (Ones size))]).
 Proof. reflexivity. Qed.
+
+(* generic/037 permits either complete value at each observation. The
+   admitted update is one step, not a remove followed by a set. No global
+   order of overlapping read and write syscalls is inferred from this check. *)
+From Stdlib Require Import String.
+Local Open Scope string_scope.
+Definition value_a := "foobar".
+Definition value_b := "rabbit_hole".
+Definition permitted v := String.eqb v value_a || String.eqb v value_b.
+Definition complete v := match v with Some data => permitted data | None => false end.
+
+Theorem complete_exact v : complete v = true <-> v = Some value_a \/ v = Some value_b.
+Proof.
+  destruct v as [data|]; cbn [complete]; [|split; intuition discriminate].
+  unfold permitted; rewrite orb_true_iff, !String.eqb_eq; intuition congruence.
+Qed.
+
+Definition replace_history k (s : @table string) values :=
+  fold_left (fun state v => snd (change state (Some k) (SetValue Upsert v) true)) values s.
+
+Theorem admitted_history_keeps_complete k s values : complete (s k) = true ->
+  Forall (fun v => permitted v = true) values -> complete (replace_history k s values k) = true.
+Proof.
+  intros A H. revert s A; induction H as [|v rest V All IH]; intros s A; [exact A|].
+  cbn [replace_history fold_left]; fold (replace_history k).
+  apply IH. rewrite set_changes_only_one, Nat.eqb_refl. exact V.
+Qed.
+
+Corollary admitted_history_keeps_listed k s values keys : complete (s k) = true ->
+  Forall (fun v => permitted v = true) values -> In k keys ->
+  In k (select keys (replace_history k s values)).
+Proof.
+  intros A V I. apply list_exact; split; [exact I|].
+  pose proof (admitted_history_keeps_complete k s values A V) as E.
+  apply complete_exact in E.
+  destruct E; eauto.
+Qed.
+
+Definition accept_reads count values :=
+  (List.length values =? count)%nat && forallb complete values.
+Theorem accept_reads_exact count values : accept_reads count values = true <->
+  List.length values = count /\ Forall (fun v => v = Some value_a \/ v = Some value_b) values.
+Proof.
+  unfold accept_reads. rewrite andb_true_iff, Nat.eqb_eq, forallb_forall, Forall_forall.
+  setoid_rewrite complete_exact. reflexivity.
+Qed.

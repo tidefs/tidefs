@@ -43,6 +43,8 @@ MODELS = {
     "generic/033": "ByteRanges.v",
     "generic/034": "DirRecovery.v",
     "generic/035": "Rename.v",
+    "generic/037": "Xattr.v",
+    "generic/039": "DirRecovery.v,Links.v",
     "generic/486": "Xattr.v",
 }
 

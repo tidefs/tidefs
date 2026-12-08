@@ -26,8 +26,27 @@ let selftest () =
   assert (not (renamed true 91 91 0));
   assert (not (renamed true 42 42 0));
   assert (not (renamed true 42 91 1));
-  print_endline "namespace: duplicate replay, removal and held overwritten identity controls passed";
+  let survivor = accept_survivor 42 in
+  assert (survivor (Some 42, None) 1 1 true);
+  assert (not (survivor (Some 42, Some 42) 2 2 true));
+  assert (not (survivor (Some 42, None) 2 1 true));
+  assert (not (survivor (Some 42, None) 1 2 true));
+  assert (not (survivor (Some 42, None) 1 1 false));
+  let reads = accept_reads 2 in
+  assert (reads [Some "foobar"; Some "rabbit_hole"]);
+  assert (not (reads [Some "foobar"]));
+  assert (not (reads [Some "foobar"; None]));
+  assert (not (reads [Some "foobar"; Some "rabbit"]));
+  print_endline "namespace: replay, held targets, complete xattr values and link-count controls passed";
   true
+
+let read_values () =
+  let rec loop n acc = match input_line stdin with
+    | _ when n >= 4096 -> failwith "too many observations"
+    | "-" -> loop (n + 1) (None :: acc)
+    | value -> loop (n + 1) (Some value :: acc)
+    | exception End_of_file -> List.rev acc
+  in loop 0 []
 
 let () =
   let ok = match Array.to_list Sys.argv with
@@ -38,6 +57,10 @@ let () =
     | [_; "rename"; src; dst; gone; named; held; links] ->
         accepts_held_replace (inode src) (inode dst) (flag gone)
           (inode named) (inode held) (count links)
-    | _ -> failwith "expected reopen or rename receipt"
+    | [_; "unlink-reopen"; before; foo; bar; seen; links; gone] ->
+        accept_survivor (inode before) (optional_inode foo, optional_inode bar)
+          (count seen) (count links) (flag gone)
+    | [_; "xattr-reads"; n] -> accept_reads (count n) (read_values ())
+    | _ -> failwith "unknown namespace observation"
   in
   if not ok then (prerr_endline "namespace receipt disagrees with model"; exit 1)

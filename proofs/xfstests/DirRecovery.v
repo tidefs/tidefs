@@ -72,3 +72,52 @@ Proof.
   - intros [[[-> ->] ->] ->]; auto.
   - intros [H [-> ->]]; inversion H; auto.
 Qed.
+
+(* generic/039: a replayed deletion is not the absence of a log entry.
+   Replaying the same deletion twice must not subtract a link twice. *)
+Require Links.
+Definition unlink_bar base := unlink base Bar.
+Definition hardlink_base (inode : nat) : entries := (Some inode, Some inode).
+Definition hardlink_expected inode := unlink_bar (hardlink_base inode).
+Definition to_links (e : entries) : Links.dir :=
+  let binding_at key binding := match binding with Some inode => [(key, inode)] | None => [] end in
+  binding_at 0 (fst e) ++ binding_at 1 (snd e).
+
+Theorem replay_unlink_idempotent base : unlink_bar (unlink_bar base) = unlink_bar base.
+Proof. now destruct base. Qed.
+
+Theorem unlink_replay_agrees_with_live_unlink inode :
+  Links.step (to_links (hardlink_base inode)) (Links.Unlink 1) =
+  (Links.OK, to_links (hardlink_expected inode)).
+Proof. reflexivity. Qed.
+
+Theorem replay_unlink_decrements_once inode :
+  Links.links inode (to_links (hardlink_base inode)) = 2 /\
+  Links.links inode (to_links (hardlink_expected inode)) = 1 /\
+  Links.lookup 0 (to_links (hardlink_expected inode)) = Some inode /\
+  Links.lookup 1 (to_links (hardlink_expected inode)) = None.
+Proof. unfold hardlink_expected, unlink_bar, unlink, set, to_links, Links.links; simpl.
+  now destruct (Nat.eq_dec inode inode).
+Qed.
+
+Theorem dropped_tombstone_leaves_a_ghost inode :
+  may_rmdir (unlink (hardlink_base inode) Foo) = false /\
+  may_rmdir (unlink (hardlink_expected inode) Foo) = true.
+Proof. split; reflexivity. Qed.
+
+Definition accept_survivor inode (actual : entries) seen links gone :=
+  match actual with
+  | (Some found, None) => (inode =? found) && (seen =? 1) && (links =? 1) && gone
+  | _ => false
+  end.
+
+Theorem accept_survivor_exact inode actual seen links gone :
+  accept_survivor inode actual seen links gone = true <->
+  actual = hardlink_expected inode /\ seen = 1 /\ links = 1 /\ gone = true.
+Proof.
+  destruct actual as [[i|] [j|]]; cbn [accept_survivor hardlink_expected unlink_bar snd hardlink_base unlink set fst];
+    try (split; intuition discriminate).
+  rewrite !andb_true_iff, !Nat.eqb_eq. split.
+  - intros [[[-> ->] ->] ->]; auto.
+  - intros [H [-> [-> ->]]]; inversion H; auto.
+Qed.
