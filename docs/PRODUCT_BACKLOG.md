@@ -847,12 +847,25 @@ performance remain separate work.
 
 ### Shared Pool read cost
 
-**Taken — Pool cache delivery, volume read prefix:** measure and remove
-repeated immutable map-prefix reads inside one ordinary named ublk request
-that crosses a leaf boundary. Keep a fresh, complete verification of the
-selected path on every request, including holes; do not retain metadata or
-payload between requests. This does not change write publication, raw
-receipt decoding, retirement, or canonical pack routing.
+An ordinary named ublk read can repeat the entire immutable map walk when
+it crosses a 1 MiB leaf boundary. A candidate at `5a36d713f` reused a checked
+node only within one read and keyed it by level, object key and digest. On
+Linux `7.0.0-44-generic`, matched block-enabled builds at `eeccc6421` served
+one real 128 KiB ublk request per probe. Member preads went from 60 to 36
+across two populated leaves and from 54 to 30 across a data-to-hole boundary.
+Both probes avoided 7,071 requested bytes; an in-leaf read stayed at 33
+preads. Both builds refused damage to the shared root map and to a later
+leaf's data outside the requested sector and returned exact bytes on the
+same attachment after restoration.
+
+Do not ship that candidate. Three alternating pairs of 512 direct 128 KiB
+cross-boundary reads reached 12.67, 20.40 and 5.97 MiB/s on the control and
+12.99, 17.49 and 9.18 MiB/s on the candidate. Their run p95 values were
+39.9, 16.0 and 83.8 ms versus 55.1, 30.1 and 55.7 ms. Median owner CPU time
+fell from 1.99 to 1.70 seconds, but median p95 rose from 39.9 to 55.1 ms.
+The guest showed 29–37% steal across the timed workloads, and the unchanged
+in-leaf control varied substantially. These runs show duplicate member
+work, not a reliable latency improvement or OpenZFS qualification.
 
 Ordinary FUSE mounts of one live Pool share a 32 MiB retained read-payload
 ceiling, with 16 MiB per dataset. `tidefsctl pool status` reports the total
