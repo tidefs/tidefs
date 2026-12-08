@@ -359,12 +359,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — retain cold-read admission across capacity observation (snajpagent):**
-ordinary FUSE `statvfs` and live `pool status` refresh accounting but do not
-change the namespace or retire raw records. Verify that making either
-observation after opening a cold reader does not force that reader to wait
-behind a later unrelated member barrier. Keep quota and capacity reporting,
-busy refusal and invalidation on actual mutations unchanged.
+**Capacity observation preserves cold-read admission:** ordinary FUSE
+`statvfs` and live `pool status` refresh accounting without withdrawing an
+admitted read. The [Linux FUSE regression](../validation/local-read-progress/README.md)
+returned exact bytes at offset 1 MiB during a later unrelated member barrier
+after either capacity query; `b1df7eb0c` waited after both. Quota and capacity
+reporting, busy refusal, and withdrawal on actual mutations are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
