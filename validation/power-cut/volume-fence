@@ -19,7 +19,8 @@ attach() {
     unset LD_PRELOAD
     tries=0
     until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log 2>/dev/null && [ -b /dev/ublkb0 ]; do
-        kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+        if ! kill -0 "$owner"; then wait "$owner"; fi
+        tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
     done
 }
 mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
@@ -28,6 +29,67 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+pid-reuse-*)
+    arm=${phase#pid-reuse-}
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    mount_fs() {
+        tidefsctl pool mount "$pool" /mnt --devices /dev/vda "$@" >/mount.log 2>&1 & owner=$!
+        tries=0
+        until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+            if ! kill -0 "$owner"; then wait "$owner"; fi
+            tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+        done
+    }
+    export_fs() {
+        tidefsctl pool export "$pool"
+        wait "$owner"
+        ! mounted
+    }
+    if [ "$arm" = fuse ]; then
+        mount_fs
+        m2-consumer fuse-seed /mnt
+    else
+        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+        attach
+        m2-consumer volume-sibling-write /dev/ublkb0 A
+        seq=$($bb cat /sys/class/block/ublkb0/diskseq)
+    fi
+    dead=$owner
+    kill -KILL "$dead"; wait "$dead" || [ "$?" = 137 ]
+    if [ "$arm" = fuse ]; then $bb umount -l /mnt; fi
+    # Only this disposable guest's PID allocator is changed. The new
+    # process never opens the Pool. Keep it alive through export.
+    $bb sleep 0.1
+    for try in 1 2 3 4; do
+        echo "$((dead-1))" > /proc/sys/kernel/ns_last_pid
+        $bb sleep 60 & reused=$!
+        if [ "$dead" = "$reused" ]; then break; fi
+        kill -TERM "$reused"; wait "$reused" || :
+    done
+    [ "$dead" = "$reused" ]; kill -0 "$reused"
+    echo "M2:import-pid-reused $arm $reused"
+    if [ "$arm" = fuse ]; then
+        mount_fs --read-only
+        m2-consumer fuse-first-readonly /mnt
+        export_fs
+    else
+        if tidefsctl pool mount "$pool" /mnt --read-only --devices /dev/vda >/mount.log 2>&1; then exit 1; fi
+        custody=0
+        if $bb grep -q 'retains same-boot carrier custody' /mount.log; then custody=1; fi
+        attach
+        [ "$custody" = 1 ]
+        [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
+        m2-consumer volume-sibling-check /dev/ublkb0 A
+        close_disk
+        attach
+        m2-consumer volume-sibling-check /dev/ublkb0 A
+        close_disk
+    fi
+    kill -0 "$reused"
+    kill -TERM "$reused"; wait "$reused" || :
+    echo "M2:import-pid-reopened $arm"
+    exit 0
+    ;;
 snapshot-scrub-*)
     arm=${phase#snapshot-scrub-}
     target="$volume@before"

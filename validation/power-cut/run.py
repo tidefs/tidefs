@@ -60,7 +60,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub:
+        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
@@ -98,7 +98,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub
+    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -393,6 +393,8 @@ def main():
                        help='test export with FUSE and a delegated block disk still open')
     modes.add_argument('--volume-snapshot-scrub', action='store_true',
                        help='scrub a retained volume before and after damaging its old-only payload')
+    modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
+                       help='recover a real local Pool owner after Linux reuses its PID')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked'),
                        help='kill a standalone named ublk owner before disk publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error'),
@@ -455,6 +457,14 @@ def main():
             raise RuntimeError(f'member pair stranded space: accepted only {admitted} MiB')
         if admitted != count(fill, 'M2:fuse-pressure-exact ') or admitted != count(reopen, 'M2:fuse-pressure-exact '):
             raise RuntimeError('the acknowledged prefix changed on reopen')
+        return
+    if opts.import_pid_reuse:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        arm = opts.import_pid_reuse
+        boot(opts, f'volume-fence-pid-reuse-{arm}', disk,
+             expect=(f'M2:import-pid-reused {arm} ', f'M2:import-pid-reopened {arm}'))
         return
     if opts.ordinary_ublk_prefix:
         ordinary_ublk_prefix(opts)

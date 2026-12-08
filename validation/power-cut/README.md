@@ -271,6 +271,17 @@ report for the damaged capture, unchanged member hashes across scrub, exact
 live block bytes without replacing the Linux disk, and a passing filesystem
 snapshot on the same Pool. No repair is attempted.
 
+## Local import after PID reuse
+
+Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged
+CLI and matching Linux ublk module. The disposable guest kills the actual
+owner after sync, then respawns an unrelated process at that exact PID. FUSE
+must reopen the acknowledged files and export. A dead standalone ublk claim
+must still refuse FUSE takeover; named ublk must recover the same disk
+sequence, verify the synced page and guard, close, and reopen cleanly. The
+unrelated process stays alive through recovery. No host PID allocator or
+physical disk is changed.
+
 ## Interrupted standalone ublk startup
 
 ```sh
