@@ -154,6 +154,7 @@ impl Domain {
             root,
             filesystem: false,
             volume_bytes: VOLUME_BYTES,
+            peer_cache_slots: None,
         }
     }
     pub(super) fn inline_volume(&self) -> bool {

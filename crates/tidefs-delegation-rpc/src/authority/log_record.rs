@@ -12,8 +12,9 @@ impl ReservationCommand {
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
-            Action::Try(_, Access::Read, _) => 7,
-            Action::Try(_, Access::Write, _) => 8,
+            Action::Try(_, _, _, true) => 11,
+            Action::Try(_, Access::Read, _, false) => 7,
+            Action::Try(_, Access::Write, _, false) => 8,
             Action::Queue(..) => 9,
             Action::Withdraw(..) => 10,
             Action::Read(_) => 1,
@@ -33,7 +34,7 @@ impl ReservationCommand {
             b.extend(s.incarnation.get().to_le_bytes());
         };
         match &self.action {
-            Action::Try(c, _, seq) | Action::Queue(c, seq) | Action::Withdraw(c, seq) => {
+            Action::Try(c, _, seq, _) | Action::Queue(c, seq) | Action::Withdraw(c, seq) => {
                 owner(&mut b, c.scope);
                 b.extend(seq.get().to_le_bytes());
                 b.extend(c.leaf.as_ref());
@@ -115,7 +116,7 @@ impl ReservationCommand {
                     Action::Withdraw(c, seq)
                 }
             }
-            7 | 8 if base == 0 => {
+            7 | 8 | 11 if base == 0 => {
                 let scope = owner(&mut b)?;
                 let seq = nz(&mut b)?;
                 Action::Try(
@@ -123,12 +124,13 @@ impl ReservationCommand {
                         scope,
                         leaf: leaf(&mut b)?,
                     },
-                    if kind == 7 {
+                    if kind != 8 {
                         Access::Read
                     } else {
                         Access::Write
                     },
                     seq,
+                    kind == 11,
                 )
             }
             3 => Action::Cancel(nz(&mut b)?),
