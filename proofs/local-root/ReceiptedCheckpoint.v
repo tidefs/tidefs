@@ -266,3 +266,23 @@ Proof. reflexivity. Qed.
 Theorem no_selector_cannot_be_interpreted_as_empty verify :
   read_selected_receipt verify None None = RefuseCheckpoint.
 Proof. reflexivity. Qed.
+
+(* Inventory addresses are not selection. A stable birth may move to any
+   verified address. Staging another birth cannot alter the chosen one. *)
+Definition exact_inventory_lookup (digest expected : nat) (at_birth : option nat) :=
+  match at_birth with
+  | Some address => if Nat.eqb digest expected then Some address else None
+  | None => None
+  end.
+
+Theorem unselected_inventory_birth_does_not_change_the_selected_address
+    selected_birth (address : nat) digest
+    (lookup : nat -> option nat) other_birth other_address :
+  selected_birth <> other_birth -> lookup selected_birth = Some address ->
+  exact_inventory_lookup digest digest
+    ((fun birth => if Nat.eqb birth other_birth then Some other_address else lookup birth)
+       selected_birth) = Some address.
+Proof.
+  intros H Located. unfold exact_inventory_lookup.
+  apply Nat.eqb_neq in H. rewrite H, Located, Nat.eqb_refl. reflexivity.
+Qed.
