@@ -9,7 +9,8 @@ initrd space. The cold boot uses the same two images without reformatting.
 Build `canonical_block` (`cargo test --locked -p tidefsctl --features
 block-volume --test canonical_block --no-run`) and use its matching
 `tidefsctl` binary. The CLI must be passed by the absolute path recorded at
-compile time. Use a matching Linux kernel and `ublk_drv` module, with built-in
+compile time. Use a matching Linux kernel and `ublk_drv` module, or pass `builtin` in
+place of the module for a kernel with `CONFIG_BLK_DEV_UBLK=y`. Either needs
 virtio-pci, virtio-blk, ext4, fs-verity, devtmpfs and fanotify permission
 events. Build the initrd with a static BusyBox, static C compiler runtime,
 `cpio`, `gzip` and (for compressed modules) `zstd`:
@@ -48,3 +49,7 @@ immediately after a real ublk write is acknowledged. Pass the matching
 member must refuse native attachment with `EUCLEAN` before userspace recovery.
 After ublk replay and detach, native must refuse the stale digest and read the
 recovered bytes and hole using the new digest without changing the member.
+
+Use `--native-replay-write` for cuts after the first native write
+acknowledgment and after a full intent window rotates. Both cold boots check
+native refusal before ublk replay, then exact native read-only admission.

@@ -8,7 +8,13 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t ext4 /dev/vda /member
 mount -t ext4 /dev/vdb /tier
-insmod /ublk_drv.ko
+if [ -f /ublk_drv.ko ]; then
+    insmod /ublk_drv.ko
+    echo PACK-POWER:ublk-driver=module
+else
+    echo PACK-POWER:ublk-driver=builtin
+fi
+[ -c /dev/ublk-control ]
 export TIDEFS_TEST_ISOLATED_UBLK=1
 for word in $(cat /proc/cmdline); do case "$word" in
     point=*) export TIDEFS_TEST_PACK_POWER=${word#point=};;

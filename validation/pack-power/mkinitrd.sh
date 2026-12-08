@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # CLI must retain its compile-time absolute path for the integration test.
 set -eu
-{ [ "$#" = 5 ] || [ "$#" = 6 ]; } || { echo 'usage: mkinitrd.sh ABSOLUTE_CLI SUITE STATIC_BUSYBOX UBLK_MODULE.ko[.zst] NEW_INITRD [BLOCK_MODULE.ko]' >&2; exit 2; }
+{ [ "$#" = 5 ] || [ "$#" = 6 ]; } || { echo 'usage: mkinitrd.sh ABSOLUTE_CLI SUITE STATIC_BUSYBOX UBLK_MODULE.ko[.zst]|builtin NEW_INITRD [BLOCK_MODULE.ko]' >&2; exit 2; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case "$1" in /*) ;; *) exit 2;; esac
 out=$(realpath -m "$5"); test ! -e "$out";tmp=$(mktemp -d);trap 'rm -rf "$tmp"' EXIT
@@ -13,7 +13,7 @@ for exe in "$1" "$2";do
     ldd "$exe" >"$tmp/deps"; ! grep -q 'not found' "$tmp/deps" || exit 1
     for lib in $(awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' "$tmp/deps");do install -D "$lib" "$D$lib";done
 done
-case "$4" in *.zst) zstd -dq -c "$4" >"$D/ublk_drv.ko";; *) cp "$4" "$D/ublk_drv.ko";; esac
+case "$4" in builtin) :;; *.zst) zstd -dq -c "$4" >"$D/ublk_drv.ko";; *) cp "$4" "$D/ublk_drv.ko";; esac
 if [ "$#" = 6 ]; then install "$6" "$D/block.ko"; fi
 cc -O2 -Wall -Wextra -Werror -static "$here/gate.c" -o "$D/gate"
 cc -O2 -Wall -Wextra -Werror -fPIC -shared "$here/cut-before-seal.c" -o "$D/cut-before-seal.so"
