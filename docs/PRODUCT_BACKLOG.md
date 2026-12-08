@@ -2732,10 +2732,15 @@ after a clean reopen. The Rocq model checks charge preservation and that
 eviction still progresses when every entry was referenced. This verifies
 replacement and invalidation, not a latency or OpenZFS parity result.
 
-**Taken — Pool cache delivery, disabled mounted payload path:** bypass
-whole-file residency probes and the fill-only inode lookup when ordinary
-FUSE gets no RAM allowance. Preserve the authoritative read, atime and
-dirty-state handling; no changes to Pool reads, limits, or retained hits.
+Ordinary mounted FUSE skips the whole-file cache probe and the fill-only
+inode lookup when the mount has no payload allowance. The authoritative
+read and access-time handling are unchanged. The two-mount Linux check
+verified exact reads with no retention on the denied mount, normal
+retention on the admitted mount, and slot release on export and owner
+death. Missing, malformed and zero-slot policies also served exact bytes
+without retention. The model checks that a zero allowance leaves the
+authoritative result unchanged. This removes cache work on bypass; it
+does not quantify a latency improvement.
 
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
