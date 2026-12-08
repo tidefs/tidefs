@@ -1828,6 +1828,24 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local filesystem: data, durability and speed
 
+The installed `fbb129d4` default package passed the fixed Linux 7.0 selftests
+slice on the replacement QA guest. All 5,198 paths and 25,128,021 file bytes
+matched the archive oracle after a clean export and reopen on TideFS and both
+OpenZFS runs. All cases used fresh, thick two-member mirrors, no atime updates,
+and the same per-file and deepest-first directory `fsync` after extraction.
+
+| Order | Filesystem | Extract + sync | First export | Reopen | First exact content read | Warm exact content read |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | OpenZFS | 1.582 s | 0.130 s | 0.171 s | 2.594 s | 1.630 s |
+| 2 | TideFS | 35.575 s | 2.789 s | 5.939 s | 5.351 s | 5.463 s |
+| 3 | OpenZFS | 1.504 s | 0.145 s | 0.180 s | 2.640 s | 1.669 s |
+
+TideFS sustained 0.674 MiB/s versus 15.151–15.938 MiB/s for OpenZFS. This
+three-case comparison is diagnostic, not the matched release series or the
+full 99,132-path tree. It does not compare revisions across guests. Retest a
+combined revision once local write, sync, and close fixes are ready. Keep the
+full-tree run gated. Session four owns the installed comparison.
+
 On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
 byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE
 owner, before either mapping or descriptor closed. An independently mapped
@@ -1843,7 +1861,7 @@ power-loss or full mmap coherency qualification.
 | #2644 | Batch durable content receipts; verify the ordinary mounted sparse writeback path and unchanged generic/074 deadline. |
 | #2646 | Missing CLI in mounted crash tests must fail setup, never report a pass. |
 | #2647 | Ordinary Linux FUSE on `70438129` opened an unnamed file and published it with `linkat`. The mounted crash regression verifies that a separate, fsynced unnamed file returns its inode charge after owner loss without publishing a name, and that previously committed data remains readable. |
-| #2686 | **Taken — session four, operator verification:** repeat the fixed Linux 7.0 selftests slice on an installed default package and the same-host OpenZFS mirror. Measure extract and explicit sync, then separately measure reopen and first/warm exact readback. Do not retry the full tree until slice results make the 600-second limit credible. This does not claim healthy close batching or independent read-path implementation. Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. Earlier archive/read times are not current-master results. |
+| #2686 | **Taken — session four, operator verification:** repeat the fixed Linux 7.0 selftests slice on an installed default package and the same-host OpenZFS mirror. Measure extract and explicit sync, then separately measure reopen and first/warm exact readback. Do not retry the full tree until slice results make the 600-second limit credible. This does not claim healthy close batching or independent read-path implementation. Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. The `fbb129d4` replacement-guest bracket above is diagnostic, not a release pass. |
 | #2693 | Use the documented FUSE capability boundary and per-file or directory fsync as appropriate; a Linux syncfs return alone does not establish a barrier without negotiation. |
 | #2695 | Preserve warm data pages across read-only opens on the exclusive local noatime mount |
 | #2697 | Remove per-file close serialization without losing mounted write errors or durability |
