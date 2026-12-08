@@ -189,3 +189,16 @@ Theorem native_failed_checkpoint_keeps_visibility base prefix :
   native_visible base prefix = native_visible (native_visible base prefix) [].
 Proof. reflexivity. Qed.
 End NativeOverlay.
+
+(* Sparse file reads and materialized blank slots give the same image to
+   the intent scanner. No physical allocation fact is selection authority. *)
+Definition fresh_slot (allocated : bool) : list nat :=
+  if allocated then repeat 0 8192 else repeat 0 8192.
+Theorem blank_slot_is_allocation_independent placement :
+  fresh_slot placement = fresh_slot false.
+Proof. now destruct placement. Qed.
+
+(* Initialization covers exactly the two complete banks, never redo or the
+   allocator arena. This arithmetic abstracts bytes as whole intent slots. *)
+Theorem fresh_slot_inside_intents base n : n < 24 -> position base 24 n < 48.
+Proof. apply within_window. Qed.

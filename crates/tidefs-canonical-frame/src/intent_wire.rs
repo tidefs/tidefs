@@ -16,6 +16,12 @@ const PAYLOAD: usize = 128;
 const CHECKSUM: usize = PAYLOAD + WRITE_BYTES;
 const _: () = assert!(START + 2 * LIMIT as u64 * SLOT as u64 <= LABEL_AREA_BYTES);
 
+/// Relative byte bounds of both complete intent banks in one label area.
+/// A fresh regular-file member may materialize these logically blank bytes
+/// without moving or authenticating any on-disk records.
+#[allow(dead_code)] // Not needed by adapters that never create members.
+pub const BLANK_BANKS: core::ops::Range<u64> = START..START + 2 * LIMIT as u64 * SLOT as u64;
+
 pub type Image = [u8; SLOT];
 
 #[derive(Clone, Copy)]

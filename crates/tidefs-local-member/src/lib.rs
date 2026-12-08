@@ -722,6 +722,17 @@ impl FreshMember {
         import::local_backing(&file)?;
         import::lock(&file, true)?;
         file.set_len(size)?;
+        if layout.format == MemberFormat::Replayable {
+            // Materialize the zero-valued intent bytes while the new file is
+            // private to this owner and before either identity is published.
+            // Merely reserving unwritten extents still leaves conversions for
+            // the first hot-path receipts. Existing members are never changed.
+            let range = tidefs_canonical_frame::intent_wire::BLANK_BANKS;
+            let zero = vec![0; (range.end - range.start) as usize];
+            for label_start in [layout.backup(), 0] {
+                file.write_all_at(&zero, label_start + range.start)?;
+            }
+        }
         let label = identity_label(id, layout);
         file.write_all_at(&label, layout.backup())?;
         file.write_all_at(&label, 0)?;
