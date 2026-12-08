@@ -11244,7 +11244,16 @@ impl LocalObjectStore {
                 return Ok((payload, record.compression_algorithm));
             }
             if self.pool_bound_block_member {
-                return Self::read_bound_raw_record(&self.host_io(), &self.current_file, path, data_end, location);
+                // The generation high-water read is a publication/control
+                // dependency, not a foreground data read. A full data lane
+                // must not stall this check. Read the same exact framed bytes
+                // from the already-open member, without caching authority.
+                let host_io = if location.key == crate::pool_receipt_generation_high_water_key() {
+                    HostIo::default()
+                } else {
+                    self.host_io()
+                };
+                return Self::read_bound_raw_record(&host_io, &self.current_file, path, data_end, location);
             }
             return Self::read_raw_record(&HostIo::default(), &self.current_file, path, data_end, location);
         }
