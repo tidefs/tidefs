@@ -62,7 +62,7 @@ impl VerifiedJoin {
     }
 }
 
-/// Private construction scope for the graphs of one volume operation.
+/// Private construction scope for the dependencies of one root publication.
 /// `stage` returns only a proposed reference, for encoding dependent leaves.
 /// The borrowing scope cannot publish a root until every Join has completed.
 pub(crate) struct SoftwareBatch<'a> {

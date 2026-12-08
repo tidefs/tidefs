@@ -156,12 +156,25 @@ fn descriptor_cuts_select_old_namespace_and_cursor_or_new_pair() {
     let newer = &end[primary..primary + b];
     let mut torn = newer.to_vec();
     torn[b - 32..].copy_from_slice(&older[b - 32..]);
-    for (n, (front, back, applied)) in [
-        (older, older, false),
-        (older, torn.as_slice(), false),
-        (older, newer, true),
-        (torn.as_slice(), newer, true),
-        (newer, newer, true),
+    let body = LABEL_AREA_BYTES as usize..end.len() - LABEL_AREA_BYTES as usize;
+    let edited: Vec<_> = body
+        .step_by(b)
+        .filter(|&at| prior[at..at + b] != end[at..at + b])
+        .collect();
+    assert_eq!(
+        edited.len(),
+        6,
+        "replacement lost an append-only dependency"
+    );
+    for (n, (front, back, keep, applied)) in [
+        (older, older, 0, false),
+        (older, older, 1, false),
+        (older, older, 5, false),
+        (older, older, 6, false),
+        (older, torn.as_slice(), 6, false),
+        (older, newer, 6, true),
+        (torn.as_slice(), newer, 6, true),
+        (newer, newer, 6, true),
     ]
     .into_iter()
     .enumerate()
@@ -171,6 +184,16 @@ fn descriptor_cuts_select_old_namespace_and_cursor_or_new_pair() {
         let f = fs::OpenOptions::new().write(true).open(&branch).unwrap();
         f.write_all_at(front, primary as u64).unwrap();
         f.write_all_at(back, backup as u64).unwrap();
+        // Before either descriptor is written, a cut may leave an arbitrary
+        // subset of new leaves, including a torn leaf at the next free slot.
+        for (i, &at) in edited.iter().enumerate().skip(keep) {
+            if i == keep {
+                f.write_all_at(&prior[at + b / 2..at + b], (at + b / 2) as u64)
+                    .unwrap();
+            } else {
+                f.write_all_at(&prior[at..at + b], at as u64).unwrap();
+            }
+        }
         f.sync_all().unwrap();
         drop(f);
         let untouched = fs::read(&branch).unwrap();

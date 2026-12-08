@@ -137,3 +137,31 @@ Theorem resize_grow_adds_only_zeroes bytes size :
   length bytes <= size -> resize bytes size = bytes ++ repeat 0 (size - length bytes).
 Proof. intro H. unfold resize. apply firstn_all2.
   rewrite length_app, repeat_length. lia. Qed.
+
+(* Staged append-only dependencies are not selected roots. A bulk data
+   barrier and exact Join confirmations precede writing either witness. *)
+Inductive rename_cut := Preparing | DataStable | JoinsConfirmed | BackupStable | BothStable.
+Definition visible_batch (p : rename_cut) (prior next : nat * nat) :=
+  match p with BackupStable | BothStable => next | _ => prior end.
+Definition batch_credits (changes_inode_table : bool) :=
+  if changes_inode_table then 6 else 5.
+Definition batch_stage (credits : nat) table_change committed exact :=
+  committed && exact && (batch_credits table_change <=? credits).
+Definition batch_ack (p : rename_cut) :=
+  match p with BothStable => true | _ => false end.
+
+Theorem unconfirmed_dependencies_do_not_select_rename p prior next :
+  (p = Preparing \/ p = DataStable \/ p = JoinsConfirmed) ->
+  visible_batch p prior next = prior.
+Proof. intros [-> | [-> | ->]]; reflexivity. Qed.
+
+Theorem rename_batch_selects_exact_root_and_cursor p prior root cursor :
+  batch_ack p = true -> p = BothStable /\ visible_batch p prior (root, cursor) = (root, cursor).
+Proof. destruct p; simpl; try discriminate; auto. Qed.
+
+Theorem rename_batch_reserves_frame_and_join_credits credits table_change committed exact :
+  batch_stage credits table_change committed exact = true ->
+  committed = true /\ exact = true /\ batch_credits table_change <= credits.
+Proof.
+  unfold batch_stage. rewrite !andb_true_iff, Nat.leb_le. tauto.
+Qed.

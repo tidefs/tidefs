@@ -775,39 +775,17 @@ impl LocalPool {
     ) -> Result<RootStamp, Error> {
         let s = edit.filesystem(id)?;
         let changed = prune_last_link(&s.names, &mut s.inodes, displaced);
-        self.publish_namespace_edit(id, edit, changed, None)
-    }
-    fn publish_namespace_edit(
-        &mut self,
-        id: DatasetId,
-        mut edit: PoolEdit,
-        table_changed: bool,
-        enrollment: Option<Enrollment>,
-    ) -> Result<RootStamp, Error> {
         let g = edit.generation;
         let retained = edit.retained.take();
         let s = edit.filesystem(id)?;
         let names = encode_names(&s.names)?;
-        let inodes = table_changed
-            .then(|| encode_inodes(&s.inodes))
-            .transpose()?;
-        let leaf = enrollment.map(Enrollment::encode).transpose()?;
-        self.reserve_marked(
-            4 + u64::from(table_changed) + u64::from(leaf.is_some()),
-            retained,
-        )?;
+        let inodes = changed.then(|| encode_inodes(&s.inodes)).transpose()?;
+        self.reserve_marked(4 + u64::from(changed), retained)?;
         s.dir = self.stage_fs(id, g, Tree::Names, &names)?;
         if let Some(inodes) = inodes {
             s.table = self.stage_fs(id, g, Tree::Inodes, &inodes)?;
         }
-        let pool = self.member.member.identity.pool;
-        let lifecycle = leaf
-            .map(|bytes| {
-                self.member
-                    .persist_frame(PoolTree::Lifecycle.key(pool, g), &bytes)
-            })
-            .transpose()?;
-        self.finish_fs_with_lifecycle(id, edit, lifecycle)
+        self.finish_fs(id, edit)
     }
 
     fn begin_bound_filesystem_edit(&self, current: Enrollment) -> Result<PoolEdit, Error> {
@@ -869,7 +847,38 @@ impl LocalPool {
         if logical_root(self.member.reader(), id, &s.names, &s.inodes)? != stamp.after {
             return Err(Error::FilesystemBindingMismatch);
         }
-        self.publish_namespace_edit(id, edit, changed, Some(current.advance(stamp)?))
+        let names = encode_names(&s.names)?;
+        let inodes = changed.then(|| encode_inodes(&s.inodes)).transpose()?;
+        let leaf = current.advance(stamp)?.encode()?;
+        // Bound filesystem voters have a software-owned append-only member.
+        // Stage the exact dependencies and applied cursor before the existing
+        // backup/primary publication; never acknowledge a staged reference.
+        let frames = 5 + usize::from(changed);
+        self.reserve(frames as u64)?;
+        if !self.member.can_batch(frames) {
+            return Err(Error::ReceiptSlotsFull);
+        }
+        let pool = self.member.member.identity.pool;
+        let layout = self.member.member.layout;
+        let g = edit.generation;
+        let mut batch = self.member.software_batch(frames);
+        let s = edit.filesystem(id)?;
+        s.dir = batch.stage(meta_key(id, Tree::Names, g), &names)?;
+        if let Some(inodes) = inodes {
+            s.table = batch.stage(meta_key(id, Tree::Inodes, g), &inodes)?;
+        }
+        let lifecycle = batch.stage(PoolTree::Lifecycle.key(pool, g), &leaf)?;
+        s.manifest = batch.stage(meta_key(id, Tree::FsRoot, g), &encode_fsroot(s.dir, s.table)?)?;
+        let catalog = batch.stage(PoolTree::Catalog.key(pool, g), &encode_catalog(&edit.catalog)?)?;
+        let free = encode_allocator(batch.allocator_frontier(), layout)?;
+        let allocator = batch.stage(PoolTree::Allocator.key(pool, g), &free)?;
+        let result = batch.publish(RootSet {
+            catalog,
+            allocator,
+            lifecycle,
+        })?;
+        self.catalog = edit.catalog;
+        Ok(result)
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
