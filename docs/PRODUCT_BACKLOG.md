@@ -2301,6 +2301,20 @@ window above the current tail. Work on moving only the retained records
 that obstruct a useful successor interval. Named-retirement authority and
 mounted reclaim scheduling remain with their current owners.
 
+A disposable probe on `d4e590f23` saw one idle planning slice and no file
+protection walk complete before the 632-write refusal. At refusal, 479
+file entries were queued; the named-only attempt had zero file candidates.
+The unmerged `3121b83a6` build gave the existing mounted worker bounded
+turns before consuming a low raw append tail. The same unpaced 16 MiB
+workload reached 4,096 block and 512 file overwrites, with exact cold
+recovery. A longer run still refused after 7,840 block and 980 file
+writes; the selected inventory retained 4.56 MB and the tail had no data
+credit. Cold recovery remained exact. This does not establish bounded
+steady-state reuse. Matched 4 KiB durable writes reached 134 ops/s and
+10.14–11.17 ms p95 on `3121b83a6`, versus 432–445 ops/s and 4.31–4.81 ms
+p95 on OpenZFS. TideFS still used 640 member flushes to OpenZFS's 160 for
+160 writes. The performance gate remains unmet.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
