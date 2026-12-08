@@ -788,6 +788,13 @@ candidate runs verified paths, metadata and file bytes after export and
 read-only reopen. This is a smaller workload, not a Linux-tree or OpenZFS
 comparison. Readback and recovery time still need separate measurements.
 
+**Taken — session eight: Index evictable mounted pages.** On the
+32,768-file archive slice, capacity eviction spent 4.5% of owner CPU
+searching past ineligible pages. Bound that search in `tidefs-cache-core` and
+preserve least-recently-used selection among clean pages, dirty and poisoned
+page retention, and budget accounting. Measure cache saturation and a matched
+mounted archive slice; this does not change content placement, FLUSH, or fsync.
+
 On the same Linux `7.0.0-44-generic` QA guest, an OpenZFS mirror of two
 4 GiB loop members extracted the pinned Linux 7.0 archive in 72.24 s.
 Explicit file and directory fsync took another 6.39 s. Three readbacks
