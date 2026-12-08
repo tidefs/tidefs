@@ -2323,6 +2323,15 @@ Still below the performance gate; this is neither a packaged result nor
 physical-power evidence. The matched clean run still needs to fold and
 verify the final outstanding window without redefining a block flush.
 
+### M3/M7: measure clean handoff of the final native intent window
+
+**Taken — release integration agent:** time the native replayable arm's
+actual final-window fold separately from the original synchronized write
+interval. Use a clean native-to-userspace handoff of the same volume and
+prove that the resulting member is readable without replay. Keep the
+existing VM-cut comparison and OpenZFS transaction-group checkpoint.
+Scope: `validation/ublk-to-native`, no new storage or flush semantics.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
