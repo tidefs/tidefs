@@ -2025,10 +2025,19 @@ retention, and committed source return. This tests colocated clean read
 caches, not latency, minority handling in the mixed run, or a cluster-wide
 budget. The runtime budget and quorum policy are unchanged.
 
-**Taken — Pool cache delivery, ordered RAM compatibility retest:** port the
-fixed canonical volume reader allowance to current voters and check replay,
-domain identity, and live contention. Do not change filesystem enrollment,
-frame-source routing, the carrier protocol, or production defaults.
+The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
+passed the delegation proof audit, replay tests, and a journal compatibility
+test. Uncapped volume and filesystem domains kept their existing wire
+identity; changing the fixed allowance refused journal reopen. In two live
+direct ublk runs, the first reader retained the sole allowance through the
+voter election and the second stayed uncached. After the first committed
+its return, the third reader received the allowance but failed its
+pre-device source lookup with a TLS EOF in both runs. It drained and
+committed its idle grant return without serving a device. Separate tests
+with zero and one slot also did not qualify: the zero-slot run returned EIO
+during the cold sweep, and the one-slot run stopped at the lone-voter
+probe before any reader attached. Leave the runtime unmerged; the port
+does not validate successful live reuse or competitive performance.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
