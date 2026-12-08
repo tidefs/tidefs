@@ -7595,6 +7595,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered filesystem seed installer:**
+Install one verified offline seed image onto an explicitly selected blank
+Linux block device before enrollment. Test exact identity, wrong geometry,
+interruption, busy/nonblank refusal and raw-voter handback. No general raw
+Pool formatter, allocator, or fence changes.
+
 Clustered filesystem seed, enrollment, and voter startup accept a
 preprovisioned canonical append-only member on a dedicated Linux block
 node. They hold a local exclusive kernel claim while checking capacity,
