@@ -434,6 +434,11 @@ vs. 2.45 s. The runs varied too much to claim a speedup. This does not
 establish foreground progress during repair. The separate writer-first
 stall during idle reclaim planning is tracked under locking and concurrency.
 
+**Taken — mounted removal recovery (snajpagent):** let startup inspect the
+exact committed catalog for a fully present pending removal without granting
+mutating authority to the probe or to read-only mounts. Verify recovery
+through ordinary `pool mount`; relocation workers stay out of this fix.
+
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
 alternating Linux trials (`e15c48d68` vs. `d79370d07`), the serial and
