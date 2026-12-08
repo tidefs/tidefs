@@ -10,7 +10,6 @@ trap 'rc=$?; echo "M3B:exit=$rc"; $bb poweroff -f' EXIT
 $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
 [ "$($bb cat /sys/block/vda/serial)" = tidefs-m3b-test ]
-$bb mount -t ext4 /dev/vda /work
 driver=builtin
 if [ -f /ublk.ko ]; then
     $bb insmod /ublk.ko
@@ -23,8 +22,25 @@ fi
 echo "M3B:ublk-driver=$driver"
 mode=flat
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
+lower=/dev/vda
+if [ "$mode" = native-flush-error ]; then
+    $bb insmod /dm-flakey.ko
+    $bb mkdir -p /dev/mapper
+    if [ ! -c /dev/mapper/control ]; then $bb mknod /dev/mapper/control c 10 236; fi
+    dm_sectors=$($bb cat /sys/block/vda/size)
+    dm() { dmsetup --noudevsync --noudevrules "$@"; }
+    dm create tidefs-test --table "0 $dm_sectors linear /dev/vda 0"
+    dm info tidefs-test
+    # Without udev use the sole kernel-created dm node, not its alias.
+    set -- /sys/block/dm-*
+    [ "$#" -eq 1 ] && [ "$($bb cat "$1/dm/name")" = tidefs-test ]
+    lower=/dev/${1##*/}
+    [ -b "$lower" ]
+    echo M3B:dm-linear-ready
+fi
+$bb mount -t ext4 "$lower" /work
 case "$mode" in
-    flat|native-rw|native-cut|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
+    flat|native-rw|native-cut|native-flush-error|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
     native-flush-trace|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
@@ -95,6 +111,7 @@ trace_native_flush() {
     echo 1 > "$t/tracing_on"
     measure_lower write-cost indexed-cost measure /dev/tidefs "$cost" "$t/trace_marker"
     echo 0 > "$t/tracing_on"
+    echo "M3B:trace-devices backing=$($bb cat /sys/block/vda/dev) export=$($bb cat /sys/block/tidefs/dev)"
     echo M3B:trace-begin
     $bb cat "$t/trace"
     echo M3B:trace-end
@@ -167,7 +184,7 @@ umask 077
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
-if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
+if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flush-error ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
     spec="${pool}/${member}/${dataset}/${old}"
     # The caller only supplies an identifying read descriptor, not the
     # writable descriptor or lock that the controller must own itself.
@@ -237,6 +254,23 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
         check_volume verify /dev/tidefs
     fi
     echo M3B:native-write-flush-acked
+    if [ "$mode" = native-flush-error ]; then
+        # Complete all earlier native writes, then fail only the backing
+        # virtual device for the standalone flush. Restore it before
+        # checking that the in-memory writer is still fenced.
+        dm suspend --nolockfs --noflush tidefs-test
+        dm reload tidefs-test --table "0 $dm_sectors flakey /dev/vda 0 1 300 1 error_writes"
+        dm resume tidefs-test
+        $bb sleep 2
+        indexed-cost reject-flush /dev/tidefs
+        echo M3B:lower-flush-failed
+        dm suspend --nolockfs --noflush tidefs-test
+        dm reload tidefs-test --table "0 $dm_sectors linear /dev/vda 0"
+        dm resume tidefs-test
+        indexed-cost reject-read /dev/tidefs
+        indexed-cost reject-flush /dev/tidefs
+        echo M3B:fenced-after-lower-restored
+    fi
     if [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ -n "$cost" ]; then
         # No clean export, unmount or lower sync after the consumer's flush.
         while :; do $bb sleep 10; done
@@ -250,6 +284,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
     kill -TERM "$srv"
     wait "$srv"
     $bb umount /work
+    if [ "$mode" = native-flush-error ]; then dm remove tidefs-test; fi
     exit 0
 fi
 run_block & srv=$!

@@ -84,9 +84,22 @@ static void trace_mark(int fd, const char *label)
     if (fd >= 0 && write(fd, label, n) != (ssize_t)n) fail("trace marker");
 }
 
+static int expect_io_error(const char *mode, const char *path)
+{
+    int fd = open(path, O_RDWR | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("fault open");
+    ssize_t result = !strcmp(mode, "reject-flush") ? fdatasync(fd) :
+        pread(fd, actual, BLOCK, 0);
+    if (result != -1 || errno != EIO) fail("expected EIO");
+    if (close(fd)) fail("fault close");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
+    if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read")))
+        return expect_io_error(argv[1], argv[2]);
     int trace = -1;
     if (argc == 5 && !strcmp(argv[1], "measure")) {
         trace = open(argv[4], O_WRONLY | O_CLOEXEC);

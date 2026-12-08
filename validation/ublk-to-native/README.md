@@ -49,3 +49,20 @@ force the transaction group, then both arms sync the ext4 mount. This
 interval is timed and counted separately. The runner checks the volume
 again and shuts down without a simulated cut. Use the default comparison
 for independent VM-cut recovery evidence.
+
+For barrier attribution on the same large native workload, use
+`--profile native-flush-trace` instead of `--compare-zvol` and omit the
+ZFS flags. The scratch kernel needs tracefs, the function tracer, and the
+`block_rq_issue` tracepoint. The runner separates the 48 writes and the
+explicit final `fdatasync`, checks the publication and standalone call
+counts, and reconciles the backing requests with diskstats. It verifies
+every byte and hole; do not use traced latency as a performance result.
+
+For a standalone lower-I/O error, use `--profile native-flush-error`
+with `--dmsetup /usr/sbin/dmsetup` and `--dm-flakey` pointing to an
+uncompressed module built for the guest kernel. This profile needs
+built-in device mapper. It temporarily fails writes/flushes **inside the
+nested guest only**, below an ext4 member whose native writes already
+completed. It requires `EIO` at `fdatasync`, then verifies that native
+reads and flushes stay fenced after the lower device is restored. ublk
+reopens the same member and checks the acknowledged bytes and holes.

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Verify both directions of same-member ublk and native block handoff in disposable Linux."""
 import argparse
+from collections import Counter
 import hashlib
 import os
 import re
@@ -39,6 +40,12 @@ def stage(opts, dst):
                     dest = str(src.relative_to(opts.zfs_userspace)) if src.is_relative_to(opts.zfs_userspace) else str(src.relative_to('/'))
                     (out / dest).parent.mkdir(parents=True, exist_ok=True)
                     files.append((src, dest))
+        if opts.dmsetup:
+            files.extend(((opts.dmsetup, 'bin/dmsetup'), (opts.dm_flakey, 'dm-flakey.ko')))
+            for src in system_runtime(opts.dmsetup, Path('/')):
+                dest = src.relative_to('/')
+                (out / dest).parent.mkdir(parents=True, exist_ok=True)
+                files.append((src, dest))
         for candidate, name in files:
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
@@ -90,12 +97,17 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-flush-error'))
+    p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
+    p.add_argument('--dm-flakey', type=lambda s: Path(s).resolve())
     opts = p.parse_args()
     if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
         p.error('--checkpoint-after-ack requires --compare-zvol')
+    fault = 'native-flush-error' in (opts.profile or ())
+    if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
+        p.error('supply --dmsetup and --dm-flakey exactly when testing native-flush-error')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
@@ -201,6 +213,9 @@ def boot(opts, dst, disk, profile):
                    'M3B-host: SIGKILL QEMU after block flush']
         if any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
+    if profile == 'native-flush-error':
+        markers = ['M3B:lower-flush-failed', 'M3B:fenced-after-lower-restored',
+                   'M3B:ublk-reopened-native-write', 'M3B:exit=0']
     if profile == 'native-flush-trace':
         markers = ['M3B:trace-begin', 'M3B:trace-end', 'M3B:write-cost-exact seeds=240 blocks=2048',
                    'M3B:native-writer-excludes-alternate-name', 'M3B:exit=0']
@@ -232,6 +247,8 @@ def boot(opts, dst, disk, profile):
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
         raise SystemExit(f'native handoff did not pass; see {console}')
+    if profile == 'native-flush-trace':
+        attribute_trace(lines, console)
     print(f'{profile}: fixture boot through stop: {time.monotonic() - start:.3f}s')
     for line in lines:
         if line.startswith('M3B:') or line.startswith('M3B-host:'):
@@ -242,9 +259,64 @@ def boot(opts, dst, disk, profile):
             inputs.append(opts.ublk)
         if opts.compare_zvol:
             inputs.extend((opts.spl, opts.zfs, opts.zfs_userspace / 'sbin/zpool', opts.zfs_userspace / 'sbin/zfs'))
+        if profile == 'native-flush-error':
+            inputs.extend((opts.dmsetup, opts.dm_flakey))
         for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
+
+
+def attribute_trace(lines, console):
+    start = lines.index('M3B:trace-begin')
+    end = lines.index('M3B:trace-end')
+    trace = lines[start + 1:end]
+    text = '\n'.join(trace)
+    headers = re.findall(r'entries-in-buffer/entries-written: (\d+)/(\d+)', text)
+    devices = [line for line in lines if line.startswith('M3B:trace-devices ')]
+    match = re.fullmatch(r'M3B:trace-devices backing=(\d+:\d+) export=(\d+:\d+)', devices[0]) if len(devices) == 1 else None
+    if len(headers) != 1 or headers[0][0] != headers[0][1] or not match:
+        raise SystemExit(f'incomplete native attribution trace; see {console}')
+    where = []
+    for mark in ('tidefs-timed-writes', 'tidefs-final-fdatasync', 'tidefs-ack'):
+        marker = [i for i, line in enumerate(trace) if line.endswith(f'tracing_mark_write: {mark}')]
+        if len(marker) != 1:
+            raise SystemExit(f'missing or duplicate {mark} marker; see {console}')
+        where.append(marker[0])
+    if where != sorted(where):
+        raise SystemExit(f'out-of-order trace markers; see {console}')
+    backing, export = (dev.replace(':', ',') for dev in match.groups())
+    total = 0
+    for phase, lo, hi, expected in (('writes', *where[:2], (48, 96, 48)),
+                                    ('final-fdatasync', *where[1:], (0, 0, 1))):
+        counts = Counter()
+        for line in trace[lo + 1:hi]:
+            if 'tidefs_rw_sync <-' in line:
+                # Rust mangling varies, but these exact function names are retained.
+                caller = line.rsplit(' <-', 1)[-1]
+                for name in ('write_sector', 'confirm', 'tidefs_rw_operate'):
+                    if name in caller:
+                        counts[name] += 1
+                        break
+                else:
+                    raise SystemExit(f'unknown native barrier caller: {caller}')
+            elif 'ext4_sync_file <-' in line:
+                counts['ext4'] += 1
+            elif 'jbd2_journal_commit_transaction <-' in line:
+                counts['journal'] += 1
+            elif f'block_rq_issue: {backing} FF ' in line:
+                counts['backing'] += 1
+            elif f'block_rq_issue: {export} FF ' in line:
+                counts['export'] += 1
+        if (tuple(counts[name] for name in ('write_sector', 'confirm', 'tidefs_rw_operate')) != expected
+                or counts['ext4'] != sum(expected) or counts['export'] != expected[2]):
+            raise SystemExit(f'unexpected {phase} native sync counts {counts}; see {console}')
+        total += counts['backing']
+        print(f'{phase}: readback-publication syncs={counts["write_sector"]}+{counts["confirm"]} '
+              f'standalone={counts["tidefs_rw_operate"]} ext4={counts["ext4"]} '
+              f'journal={counts["journal"]} backing-flushes={counts["backing"]}')
+    lower = [line for line in lines if line.startswith('M3B:write-cost-lower ')]
+    if len(lower) != 1 or not lower[0].endswith(f' flushes={total}'):
+        raise SystemExit(f'backing request trace did not reconcile with diskstat; see {console}')
 
 
 def cut_at_ack(argv, console, marker):
