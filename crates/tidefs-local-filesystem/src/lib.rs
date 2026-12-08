@@ -2534,9 +2534,10 @@ impl SharedPoolDatasetOwner {
         inode: InodeId,
         offset: u64,
         len: usize,
+        host_request: bool,
     ) -> Result<Option<MemberReadPlan>> {
         let Some(record) = Self::member_read_record(owner, inode)? else { return Ok(None); };
-        MemberReadPlan::prepare(&owner.mounted_content_reader(), inode, &record, offset, len)
+        MemberReadPlan::prepare(&owner.mounted_content_reader(), inode, &record, offset, len, host_request)
     }
 
     // Remember one inode's admission, not a byte range, chunk location or
@@ -2727,7 +2728,7 @@ impl SharedPoolDatasetOwner {
         }
         let prepared = {
             let owner = self.borrow();
-            match Self::plan_member_read(&owner, inode_id, offset, len)? {
+            match Self::plan_member_read(&owner, inode_id, offset, len, false)? {
                 Some(plan) => plan,
                 None => return owner.read_file_range_by_inode(inode_id, offset, len),
             }

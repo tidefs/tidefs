@@ -999,9 +999,11 @@ impl MemberReadPlan {
         record: &InodeRecord,
         offset: u64,
         len: usize,
+        host_request: bool,
     ) -> Result<Option<Self>> {
         let len = record.size.saturating_sub(offset).min(len as u64) as usize;
-        if !(256 * 1024..=1024 * 1024).contains(&len) {
+        let minimum = if host_request { 1 } else { 256 * 1024 };
+        if !(minimum..=1024 * 1024).contains(&len) {
             return Ok(None);
         }
         Self::prepare_layout(
@@ -1077,7 +1079,7 @@ impl MemberReadPlan {
                 (keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
             })
             .collect();
-        if keys.len() < 2 {
+        if keys.is_empty() || (!host_request && keys.len() < 2) {
             return Ok(None);
         }
         let Some(read) = prepare(&keys)? else {

@@ -8454,11 +8454,11 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         if !open_flags_allow_read(live.open_flags) {
             return Err(Errno::EBADF);
         }
-        if self.timestamp_policy != TimestampPolicy::Noatime || !self.fs.attached {
+        if self.timestamp_policy != TimestampPolicy::Noatime {
             return Ok(None);
         }
         let plan = SharedPoolDatasetOwner::plan_member_read(&self.fs.borrow(), handle.inode_id,
-            offset, len as usize).map_err(|error| map_errno(&error))?;
+            offset, len as usize, true).map_err(|error| map_errno(&error))?;
         match plan {
             Some(plan) => plan.begin_deferred().map_err(|error| map_errno(&error)),
             None => Ok(None),

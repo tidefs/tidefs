@@ -5658,7 +5658,7 @@ impl FuseVfsAdapter {
         lock_owner: Option<u64>) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>, Errno>
     {
         if !self.host_foreground_reads || self.timestamp_policy != TimestampPolicy::NoAtime
-            || !(256 * 1024..=1024 * 1024).contains(&size)
+            || !(1..=1024 * 1024).contains(&size)
             || self.block_volume.lock().unwrap().is_some()
         {
             return Ok(None);
