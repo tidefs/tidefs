@@ -1024,6 +1024,11 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
+**Taken — post-checkpoint trim geometry (snajpagent):** measure aligned
+ranges outside the mounted single raw member's selected inventory, checkpoint
+metadata, and entire append window. No discard, allocation, or checkpoint
+selection changes. This excludes the mixed checkpoint geometry claim.
+
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
