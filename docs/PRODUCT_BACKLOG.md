@@ -377,6 +377,11 @@ was high. These builds do not qualify a default codec lane. The next
 comparison needs per-stage CPU and wait time, rather than a larger batch
 alone. The existing write-preparation and scrub lanes remain enabled.
 
+**Taken — mounted repair comparison (snajpagent):** use the dedicated
+scrub/repair lane for the two exact receipted payloads on ordinary raw
+mirrors. Keep final validation, repair writeback and reconciliation with
+the live owner. Do not change erasure receipt observation or offline repair.
+
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
 disjoint byte windows without owning placement or publication. Healthy
