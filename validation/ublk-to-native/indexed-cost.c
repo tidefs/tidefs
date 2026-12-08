@@ -3,11 +3,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/aio_abi.h>
 #include <linux/fs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,6 +44,32 @@ static void put(int fd, unsigned block, unsigned char pattern)
 {
     memset(expected, pattern, sizeof(expected));
     if (pwrite(fd, expected, BLOCK, (off_t)block * BLOCK) != BLOCK) fail("pwrite");
+}
+
+static void put_dsync_aio(aio_context_t ctx, int fd, unsigned block, unsigned char pattern)
+{
+    memset(expected, pattern, sizeof(expected));
+    struct iocb cmd = {
+        .aio_lio_opcode = IOCB_CMD_PWRITE,
+        .aio_fildes = fd,
+        .aio_buf = (uintptr_t)expected,
+        .aio_nbytes = BLOCK,
+        .aio_offset = (off_t)block * BLOCK,
+        .aio_data = pattern,
+    };
+    struct iocb *request = &cmd;
+    if (syscall(SYS_io_submit, ctx, 1L, &request) != 1) fail("io_submit");
+    struct io_event event;
+    long rc;
+    do {
+        rc = syscall(SYS_io_getevents, ctx, 1L, 1L, &event, NULL);
+    } while (rc < 0 && errno == EINTR);
+    if (rc != 1) fail("io_getevents");
+    if (event.obj != (uintptr_t)&cmd || event.data != pattern || event.res != BLOCK || event.res2) {
+        fprintf(stderr, "invalid AIO write completion: %lld %lld\n",
+                (long long)event.res, (long long)event.res2);
+        exit(1);
+    }
 }
 
 static void verify(int fd, unsigned blocks, unsigned char cross)
@@ -109,8 +137,10 @@ int main(int argc, char **argv)
         puts("M3B:checkpoint-nonexclusive-refused");
         return 0;
     }
+    const int aio = argc > 1 && !strcmp(argv[1], "measure-aio");
+    const int measure = aio || (argc > 1 && !strcmp(argv[1], "measure"));
     int trace = -1;
-    if (argc == 5 && !strcmp(argv[1], "measure")) {
+    if (argc == 5 && measure) {
         trace = open(argv[4], O_WRONLY | O_CLOEXEC);
         if (trace < 0) fail("open trace marker");
     } else if (argc != 4) {
@@ -118,7 +148,7 @@ int main(int argc, char **argv)
     }
     unsigned blocks = !strcmp(argv[3], "small") ? 80 : !strcmp(argv[3], "large") ? 240 : 0;
     if (!blocks) return 2;
-    int seed = !strcmp(argv[1], "seed"), measure = !strcmp(argv[1], "measure");
+    int seed = !strcmp(argv[1], "seed");
     if (!seed && !measure && strcmp(argv[1], "verify")) return 2;
     int fd = open(argv[2], (seed || measure ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC |
                            (measure ? O_DSYNC : 0));
@@ -133,18 +163,24 @@ int main(int argc, char **argv)
         if (fdatasync(fd)) fail("seed fdatasync");
         verify(fd, blocks, 0x80);
     } else if (measure) {
+        aio_context_t ctx = 0;
+        if (aio && syscall(SYS_io_setup, 1U, &ctx)) fail("io_setup");
         trace_mark(trace, "tidefs-timed-writes");
         uint64_t latency[TRIALS], start = stamp();
         for (unsigned i = 0; i < TRIALS; ++i) {
             uint64_t before = stamp();
             // Same two existing chunks on every iteration, never an idempotent write.
-            put(fd, CROSS, (unsigned char)(0x81 + i));
+            unsigned char pattern = (unsigned char)(0x81 + i);
+            if (aio) put_dsync_aio(ctx, fd, CROSS, pattern);
+            else put(fd, CROSS, pattern);
             latency[i] = stamp() - before;
         }
         trace_mark(trace, "tidefs-final-fdatasync");
         if (fdatasync(fd)) fail("timed fdatasync");
         trace_mark(trace, "tidefs-ack");
         uint64_t elapsed = stamp() - start;
+        if (aio && syscall(SYS_io_destroy, ctx)) fail("io_destroy");
+        printf("M3B:write-submit=%s\n", aio ? "aio-dsync" : "pwrite-dsync");
         qsort(latency, TRIALS, sizeof(*latency), cmp);
         printf("M3B:write-cost seeds=%u operations=%d elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
                blocks, TRIALS, elapsed, latency[(95 * TRIALS + 99) / 100 - 1]);

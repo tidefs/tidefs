@@ -23,9 +23,11 @@ echo "M3B:ublk-driver=$driver"
 mode=flat
 replayable=
 checkpoint_digest=
+submit=measure
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
+    tidefs_m3b_aio=1) submit=measure-aio;;
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
 lower=/dev/vda
@@ -108,6 +110,8 @@ measure_lower() {
 }
 trace_native_flush() {
     t=/sys/kernel/tracing
+    # Do not let asynchronous kernel messages split the serial trace.
+    echo 1 > /proc/sys/kernel/printk
     $bb mount -t tracefs tracefs "$t"
     echo 0 > "$t/tracing_on"
     echo mono > "$t/trace_clock"
@@ -120,7 +124,7 @@ trace_native_flush() {
     echo 1 > "$t/events/block/block_rq_issue/enable"
     : > "$t/trace"
     echo 1 > "$t/tracing_on"
-    measure_lower write-cost indexed-cost measure /dev/tidefs "$cost" "$t/trace_marker"
+    measure_lower write-cost indexed-cost "$submit" /dev/tidefs "$cost" "$t/trace_marker"
     echo 0 > "$t/tracing_on"
     echo "M3B:trace-devices backing=$($bb cat /sys/block/vda/dev) export=$($bb cat /sys/block/tidefs/dev)"
     echo M3B:trace-begin
@@ -129,6 +133,7 @@ trace_native_flush() {
     echo 0 > "$t/events/block/block_rq_issue/enable"
     echo nop > "$t/current_tracer"
     $bb umount "$t"
+    $bb dmesg
 }
 if [ "${mode#compare-zvol-}" != "$mode" ]; then
     # Only the disposable ext4 member is visible to either runner.
@@ -169,7 +174,7 @@ if [ "${mode#compare-zvol-}" != "$mode" ]; then
     indexed-cost seed "$zvol" "$cost"
     # Finish seed TXG work before starting the timer.
     zpool sync "$zp"
-    measure_lower write-cost indexed-cost measure "$zvol" "$cost"
+    measure_lower write-cost indexed-cost "$submit" "$zvol" "$cost"
     if [ "${mode##*-}" = checkpoint ]; then
         measure_lower checkpoint indexed-cost checkpoint /bin/sh -eu -c 'zpool sync tidefsbench; busybox sync -f /work'
         indexed-cost verify "$zvol" "$cost"
@@ -283,7 +288,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
         exit 0
     fi
     if [ -n "$cost" ]; then
-        measure_lower write-cost indexed-cost measure /dev/tidefs "$cost"
+        measure_lower write-cost indexed-cost "$submit" /dev/tidefs "$cost"
         if [ "$mode" = native-checkpoint-error-cut ]; then
             # The 48 writes and final standalone flush have already completed.
             # Lose only the lower writes initiated by the final fold.

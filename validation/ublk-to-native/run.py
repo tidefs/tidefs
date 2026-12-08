@@ -95,6 +95,8 @@ def main():
                    help='use a replayable member in the native arm (requires --compare-zvol)')
     p.add_argument('--checkpoint-after-ack', action='store_true',
                    help='measure a clean checkpoint instead of cutting QEMU (requires --compare-zvol)')
+    p.add_argument('--aio-dsync', action='store_true',
+                   help='submit one O_DIRECT|O_DSYNC native AIO write at a time')
     p.add_argument('--spl', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
@@ -109,6 +111,8 @@ def main():
         p.error('--replayable requires --compare-zvol')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
         p.error('--checkpoint-after-ack requires --compare-zvol')
+    if opts.aio_dsync and not (opts.compare_zvol or opts.profile == ['native-replay-trace']):
+        p.error('--aio-dsync needs --compare-zvol or --profile native-replay-trace')
     fault = bool({'native-flush-error', 'native-checkpoint-error-cut'}.intersection(opts.profile or ()))
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
         p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
@@ -213,6 +217,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
+            + (' tidefs_m3b_aio=1' if opts.aio_dsync else '')
             + (f' tidefs_m3b_digest={expected_root}' if expected_root else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
@@ -288,13 +293,16 @@ def boot(opts, dst, disk, profile, expected_root=None):
         markers = ['M3B:zvol-recovered-after-cut', 'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
     if profile == 'indexed':
         markers.append('M3B:reachable-indexed-data-corruption-refused')
+    if profile in ('native-flush-trace', 'native-replay-trace') or (
+            profile.startswith('compare-') and profile.endswith(('-cut', '-checkpoint'))):
+        markers.append('M3B:write-submit=' + ('aio-dsync' if opts.aio_dsync else 'pwrite-dsync'))
     markers.append('M3B:ublk-driver=' + ('module' if opts.ublk is not None else 'builtin'))
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
         raise SystemExit(f'native handoff did not pass; see {console}')
     if profile in ('native-flush-trace', 'native-replay-trace'):
-        attribute_trace(lines, console, profile == 'native-replay-trace')
+        attribute_trace(lines, console, profile == 'native-replay-trace', opts.aio_dsync)
     print(f'{profile}: fixture boot through stop: {time.monotonic() - start:.3f}s')
     for line in lines:
         if line.startswith('M3B:') or line.startswith('M3B-host:'):
@@ -314,7 +322,7 @@ def boot(opts, dst, disk, profile, expected_root=None):
     return root
 
 
-def attribute_trace(lines, console, replayable):
+def attribute_trace(lines, console, replayable, aio):
     start = lines.index('M3B:trace-begin')
     end = lines.index('M3B:trace-end')
     trace = lines[start + 1:end]
@@ -336,7 +344,7 @@ def attribute_trace(lines, console, replayable):
     total = 0
     publication = ('Pair', 'seal') if replayable else ('write_sector', 'confirm')
     roles = (*publication, 'tidefs_rw_operate')
-    writes = (48, 1, 48) if replayable else (48, 96, 48)
+    writes = (48, 1, 0 if aio else 48) if replayable else (48, 96, 48)
     for phase, lo, hi, expected in (('writes', *where[:2], writes),
                                     ('final-fdatasync', *where[1:], (0, 0, 1))):
         counts = Counter()
@@ -362,13 +370,17 @@ def attribute_trace(lines, console, replayable):
                     by_role[caller_role]['backing'] += 1
             elif f'block_rq_issue: {export} FF ' in line:
                 counts['export'] += 1
+            elif f'block_rq_issue: {export} WF' in line:
+                counts['fua'] += 1
+        if counts['fua'] != (48 if phase == 'writes' else 0):
+            raise SystemExit(f'unexpected {phase} native FUA request count {counts}; see {console}')
         if (tuple(counts[name] for name in roles) != expected
                 or counts['ext4'] != sum(expected) or counts['export'] != expected[2]):
             raise SystemExit(f'unexpected {phase} native sync counts {counts}; see {console}')
         total += counts['backing']
         detail = ', '.join(f'{name}={counts[name]}' for name in roles)
         print(f'{phase}: {detail}, ext4={counts["ext4"]}, journal={counts["journal"]}, '
-              f'backing-flushes={counts["backing"]}')
+              f'export-fua={counts["fua"]}, backing-flushes={counts["backing"]}')
         if replayable:
             # This workload has one synchronous submitter and an ordered worker.
             # A request outside a barrier interval could still be ext4 background

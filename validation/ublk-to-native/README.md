@@ -68,6 +68,14 @@ explicit final `fdatasync`, checks the publication and standalone call
 counts, and reconciles the backing requests with diskstats. It verifies
 every byte and hole; do not use traced latency as a performance result.
 
+Add `--aio-dsync` to the matched zvol comparison or to `native-replay-trace`
+to compare native Linux AIO with `pwrite` on the same kernel. The open flags
+are unchanged; each write waits for its own full completion before sending
+the next write. Both consumers still issue the final standalone `fdatasync`.
+The replay trace counts payload requests with FUA and reconciles flushes;
+the untraced comparison verifies the whole volume after a VM cut. This
+isolates the Linux submission path without changing TideFS durability.
+
 For a standalone lower-I/O error, use `--profile native-flush-error`
 with `--dmsetup /usr/sbin/dmsetup` and `--dm-flakey` pointing to an
 uncompressed module built for the guest kernel. This profile needs
