@@ -2836,11 +2836,15 @@ during the cold sweep, and the one-slot run stopped at the lone-voter
 probe before any reader attached. Leave the runtime unmerged; the port
 does not validate successful live reuse or competitive performance.
 
-**Taken — Pool cache delivery, ordered reader RAM replay:** bring the
-experimental fixed allowance onto the current canonical cluster baseline
-and test replay and bounded grants independently of provider transport.
-No changes to source pairing, RDMA, or filesystem authority; no runtime
-promotion without the existing carrier and performance gates.
+The updated ordered-reader RAM prototype (`9fdb7d61c`) passed the delegation
+proof audit, allowance replay and journal compatibility checks. With a free
+host reservation, direct 4 KiB Linux ublk probes used RXE for all three reads
+with zero cluster slots. With one slot, the warm probe used no RXE payload
+and the two refills did. Each successful probe contacted the voters. Both
+arms recovered the writes after restarting all voters and refused the final
+direct read with EIO and an unchanged buffer in minority. These two smoke
+runs used one sink at a time; they do not qualify contention, installed
+packages, physical RNICs, or performance. The prototype remains unmerged.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
