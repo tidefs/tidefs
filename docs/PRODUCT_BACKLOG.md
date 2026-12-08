@@ -2293,6 +2293,13 @@ recover its exact committed position without it.
 
 ## xfstests formal verification
 
+**Taken — session five, preserve metadata on zero truncate:** remove the
+unconditional xattr clear in the local filesystem truncate path. Check that
+inherited ACLs and user xattrs survive `truncate(0)` and `O_TRUNC`, including
+at space pressure and after reopening. The `generic/077` companion also
+exposes a separate repeat-copy space-reuse failure, which is not the scope
+of this metadata fix.
+
 **Taken — session five, xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
