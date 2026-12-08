@@ -42,6 +42,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, FileTypeExt};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 // already imported above
@@ -259,7 +260,7 @@ use crate::constants::{
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, Weak};
 
 /// Tracks free-segment count with a low-watermark signal for downstream
 /// services (write throttling, statfs, cleaner scheduling).
@@ -963,6 +964,7 @@ pub struct LocalObjectStore {
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<(u64, u64)>,
+    raw_body_holds: Vec<Weak<Range<u64>>>,
     raw_read_generation: Arc<AtomicU64>,
 }
 pub trait ObjectStore {
@@ -2948,6 +2950,7 @@ impl LocalObjectStore {
             raw_receipt_selection: Some(receipt_selection),
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
+            raw_body_holds: Vec::new(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
 
@@ -3312,6 +3315,7 @@ impl LocalObjectStore {
             raw_receipt_selection: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
+            raw_body_holds: Vec::new(),
             raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
@@ -9384,6 +9388,46 @@ impl LocalObjectStore {
         self.install_raw_checkpoint(plan, &mut Vec::new())
     }
 
+    fn raw_body_holds(&self) -> impl Iterator<Item = Arc<Range<u64>>> + '_ {
+        self.raw_body_holds.iter().filter_map(Weak::upgrade)
+    }
+
+    /// Admit at most two synchronous positioned writes outside the whole
+    /// selected control window. Borrowing the owner here is also required to
+    /// change geometry; a worker only gets the exact open member and range.
+    fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
+        self.ensure_writable("reserve raw body")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let Some(active) = self.raw_span.filter(|_| self.supports_raw_retirement()) else {
+            return Ok(None);
+        };
+        if payload_len > self.options.max_object_bytes() {
+            return Err(StoreError::PayloadTooLarge {
+                len: payload_len, max: self.options.max_object_bytes(),
+            });
+        }
+        self.raw_body_holds.retain(|hold| hold.strong_count() != 0);
+        if self.raw_body_holds.len() == 2 {
+            return Ok(None);
+        }
+        let limit = self.capacity_bytes();
+        let mut held = self.raw_checkpoint_locations(&self.history)?;
+        held.extend(self.raw_body_holds().map(|hold| (*hold).clone()));
+        let bytes = Self::checked_record_total_len_u64(payload_len);
+        let Some(range) = active.body_gaps(self.current_offset, limit, held)?
+            .into_iter().find(|range| range.end - range.start >= bytes)
+            .map(|range| Arc::new(range.start..range.start + bytes))
+        else {
+            return Ok(None);
+        };
+        let file = self.current_file.try_clone()
+            .map_err(|source| io_error("retain raw body member", &self.root, source))?;
+        self.raw_body_holds.push(Arc::downgrade(&range));
+        Ok(Some(RawBodyReservation {
+            file, range, path: self.root.clone(), limit, payload_len,
+        }))
+    }
+
     pub(crate) fn plan_raw_checkpoint(
         &self,
         protected_exact_locations: &[ObjectLocation],
@@ -9501,10 +9545,14 @@ impl LocalObjectStore {
             return Ok(None);
         };
         let limit = self.capacity_bytes();
+        let held: Vec<_> = self.raw_body_holds().collect();
+        let protected_ranges = |history: &StoreHistory| -> Result<Vec<_>> {
+            let mut locations = self.raw_checkpoint_locations(history)?;
+            locations.extend(held.iter().map(|range| (**range).clone()));
+            Ok(locations)
+        };
         let staging = active.checkpoint_staging_gaps(
-            self.current_offset,
-            limit,
-            self.raw_checkpoint_locations(&self.history)?,
+            self.current_offset, limit, protected_ranges(&self.history)?,
         )?;
         let payload_len = payload.len() as u64;
         let Some(descriptor) = raw_span::largest_gap(&staging)
@@ -9517,7 +9565,7 @@ impl LocalObjectStore {
             limit,
             payload,
             descriptor,
-            self.raw_checkpoint_locations(&projected)?,
+            protected_ranges(&projected)?,
         )?;
         let direct = transition.as_ref().map_or(0, |t| t.next.end - t.next.start);
         let mut copies = Vec::new();
@@ -9529,7 +9577,7 @@ impl LocalObjectStore {
                     let len = Self::checked_record_total_len_u64(record.payload_len);
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
-            }).collect();
+            }).chain(held.iter().map(|range| ((**range).clone(), false))).collect();
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
                 raw_span::plan_relocation(limit, &staging, retained, bytes, minimum, direct, empty)
             });
@@ -9573,7 +9621,7 @@ impl LocalObjectStore {
                     limit,
                     payload,
                     descriptor,
-                    self.raw_checkpoint_locations(&projected)?,
+                    protected_ranges(&projected)?,
                 )?;
             }
         }
@@ -9600,6 +9648,16 @@ impl LocalObjectStore {
             .filter(|_| (self.current_offset, self.next_sequence) == plan.frontier)
             .ok_or(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" })?;
         self.ensure_writable("checkpoint raw member inventory")?;
+        // A plan may predate a reservation made without advancing the
+        // control frontier. Replan before any media write if they intersect.
+        if self.raw_body_holds().any(|range| {
+            !plan.transition.avoids(&range) || plan.copies.iter().any(|(_, target)| {
+                let end = target.record_offset + Self::checked_record_total_len_u64(target.payload_len);
+                target.record_offset < range.end && range.start < end
+            })
+        }) {
+            return Ok((0, 0));
+        }
         // A live lease and a new append window may never overlap. Parked
         // plans from the predecessor cannot reacquire after the advance.
         if self.raw_read_generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
@@ -12135,6 +12193,61 @@ struct CheckedRecordRange {
     end_offset: u64,
 }
 
+/// A held destination for synchronous work. The provider cannot select the
+/// frame or extend its address. An asynchronously posted operation would
+/// need to keep this token until its original completion, not just cancel.
+struct RawBodyReservation {
+    file: File,
+    range: Arc<Range<u64>>,
+    path: PathBuf,
+    limit: u64,
+    payload_len: u64,
+}
+
+impl RawBodyReservation {
+    fn install(self, key: ObjectKey, birth: u64, payload: &[u8]) -> Result<InstalledRawBody> {
+        let destination = ObjectLocation {
+            key,
+            segment_id: 0,
+            record_offset: self.range.start,
+            payload_offset: self.range.start + RECORD_HEADER_LEN_U64,
+            payload_len: self.payload_len,
+            sequence: birth,
+            payload_checksum: checksum64(payload),
+        };
+        let record = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Put,
+            sequence: birth,
+            key,
+            payload_len: destination.payload_len,
+            payload_checksum: destination.payload_checksum,
+            compression_algorithm: 0,
+        };
+        let witness = LocalObjectStore::write_inventory_only_put(
+            &self.file, &self.path, destination, record, payload,
+        )?;
+        Ok(InstalledRawBody { reservation: self, witness })
+    }
+}
+
+struct InstalledRawBody {
+    reservation: RawBodyReservation,
+    witness: InventoryInstall,
+}
+
+impl InstalledRawBody {
+    fn sync_and_verify(&self) -> Result<ObjectLocation> {
+        let r = &self.reservation;
+        r.file.sync_data().map_err(|source| io_error("sync raw body", &r.path, source))?;
+        self.witness.verify_readback(&r.file, &r.path, r.limit)?;
+        Ok(self.witness.destination)
+    }
+}
+
 /// Evidence captured from the verified source's encoded destination, not
 /// from the destination readback. The publisher must join and sync the
 /// exact write before comparing this witness with stable member bytes.
@@ -12144,7 +12257,7 @@ struct InventoryInstall {
 }
 
 impl InventoryInstall {
-    fn verify_readback(self, file: &File, path: &Path, data_end: u64) -> Result<()> {
+    fn verify_readback(&self, file: &File, path: &Path, data_end: u64) -> Result<()> {
         let observed = LocalObjectStore::read_raw_record_with_header(
             file, path, data_end, self.destination,
         )?;
@@ -14538,33 +14651,53 @@ mod block_device_open_tests {
         let open = || Pool::open(config.clone(), props.clone(), &options).unwrap();
         let mut pool = open();
 
+        let guard = ObjectKey::from_name(b"ordinary write beside reserved bodies");
+        pool.put(IoClass::Data, guard, b"guard").unwrap();
+        pool.sync_all().unwrap();
         let payload = b"independent fresh data";
-        let frame = ObjectLocation {
-            key: ObjectKey::from_name(b"detached body B"), segment_id: 0,
-            record_offset: body_start + raw_span::ALIGN,
-            payload_offset: body_start + raw_span::ALIGN + RECORD_HEADER_LEN_U64,
-            payload_len: payload.len() as u64, sequence: 1 << 60,
-            payload_checksum: checksum64(payload),
-        };
-        let header = RecordHeader {
-            format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
-            raw_receipt_parent: None, raw_receipt_prepared: false,
-            kind: RecordKind::Put, sequence: frame.sequence, key: frame.key,
-            payload_len: frame.payload_len, payload_checksum: frame.payload_checksum,
-            compression_algorithm: 0,
-        };
-        LocalObjectStore::write_inventory_only_put(&disk, &image, frame, header, payload).unwrap();
-        disk.sync_data().unwrap();
+        let store = pool.raw_primary_store_mut();
+        let reserved_a = store.reserve_raw_body(payload.len() as u64).unwrap().unwrap();
+        let reserved_b = store.reserve_raw_body(payload.len() as u64).unwrap().unwrap();
+        assert!(reserved_a.range.end <= reserved_b.range.start
+            || reserved_b.range.end <= reserved_a.range.start);
+        assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_none());
+        let active = store.raw_span.unwrap();
+        for held in [&reserved_a.range, &reserved_b.range] {
+            assert!(held.end <= active.start || active.end <= held.start);
+        }
+        let key = ObjectKey::from_name(b"detached body B");
+        let installed = std::thread::spawn(move || reserved_b.install(key, 1 << 60, payload))
+            .join().unwrap().unwrap();
+        let frame = installed.sync_and_verify().unwrap();
+        assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_none());
+        // Force a stale checkpoint to target the already held destination for
+        // its metadata. Rejection must occur before selector or body I/O.
+        let mut stale = store.plan_raw_checkpoint(&[], false, &[], &[]).unwrap().unwrap();
+        assert!(stale.transition.avoids(&reserved_a.range));
+        assert!(stale.transition.avoids(&installed.reservation.range));
+        let inventory = raw_inventory::encode(
+            &store.index.read().unwrap(), &store.history,
+            &store.retired_raw_births, store.next_sequence,
+        ).unwrap().unwrap();
+        let held = store.raw_checkpoint_locations(&store.history).unwrap();
+        stale.transition = active.prepare_checkpoint(
+            limit, inventory, reserved_a.range.start, held,
+        ).unwrap().unwrap();
+        assert_eq!(store.install_raw_checkpoint(stale, &mut Vec::new()).unwrap(), (0, 0));
+        assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
+        assert_eq!(installed.sync_and_verify().unwrap(), frame);
+        drop(reserved_a);
+        assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_some());
         let expected = *blake3::hash(payload).as_bytes();
         let read_body = |frame| LocalObjectStore::read_raw_record_with_header(&disk, &image, limit, frame);
-        let installed = read_body(frame).unwrap();
-        assert_eq!(blake3::hash(&installed.payload).as_bytes(), &expected);
+        assert_eq!(blake3::hash(&read_body(frame).unwrap().payload).as_bytes(), &expected);
         let floor = pool.raw_primary_store().next_sequence;
         assert_eq!(pool.get(IoClass::Data, frame.key).unwrap(), None);
-        drop(pool);
-        pool = open();
-        assert_eq!(pool.raw_primary_store().next_sequence, floor);
-        assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
+        let unselected = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        assert_eq!(unselected.raw_primary_store().next_sequence, floor);
+        assert_eq!(unselected.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
+        assert_eq!(unselected.get(IoClass::Data, frame.key).unwrap(), None);
+        drop(unselected);
 
         // A bounded ordinary dependency carries the exact detached reference.
         // The preexisting Pool selector owns visibility. Lookup by raw key
@@ -14584,8 +14717,12 @@ mod block_device_open_tests {
         assert!(started);
         pool.sync_all().unwrap();
         assert_eq!(pool.raw_primary_store().raw_span.unwrap().epoch(), member.epoch());
+        // This fixture does not install persistent allocation ownership.
+        // No other mutation is allowed after dropping this live reservation.
+        drop(installed);
         drop(pool);
         let pool = open();
+        assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(b"guard".as_slice()));
         let selected = pool.get(IoClass::Data, root).unwrap().unwrap();
         let key = ObjectKey::from_bytes32(selected.try_into().unwrap());
         let selected = pool.get(IoClass::Data, key).unwrap().unwrap();

@@ -343,6 +343,22 @@ impl Active {
         Ok(free_gaps(limit, held))
     }
 
+    pub(super) fn body_gaps(
+        self,
+        cursor: u64,
+        limit: u64,
+        mut held: Vec<Range<u64>>,
+    ) -> Result<Vec<Range<u64>>> {
+        // Both copies must select the inventory before its predecessor's
+        // geometry can be reused. Reserve against the whole current window,
+        // not just the portion already filled by serial append.
+        if self.checkpoint_metadata_end.is_none() || self.repair_copy.is_some() {
+            return Ok(Vec::new());
+        }
+        held.push(self.start..self.end);
+        self.checkpoint_staging_gaps(cursor, limit, held)
+    }
+
     pub(super) fn checkpoint_metadata_start(staging: &Range<u64>, payload_len: u64) -> Option<u64> {
         staging
             .end
@@ -617,6 +633,14 @@ pub(super) struct Transition {
 }
 
 impl Transition {
+    pub(super) fn avoids(&self, range: &Range<u64>) -> bool {
+        let metadata = self.next.selection.tip.offset;
+        self.next.checkpoint_metadata_end.is_some_and(|end| {
+            (end <= range.start || range.end <= metadata)
+                && (self.next.end <= range.start || range.end <= self.next.start)
+        })
+    }
+
     pub(super) fn checkpoint_bytes(&self) -> u64 {
         self.payload.len() as u64
     }
