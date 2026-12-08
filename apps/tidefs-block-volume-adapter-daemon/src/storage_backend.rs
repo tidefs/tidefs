@@ -943,28 +943,36 @@ fn validate_clustered_lease(
 }
 
 fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> BackendError {
+    use tidefs_pool_runtime::PoolRuntimeError;
     match error {
-        tidefs_pool_runtime::PoolRuntimeError::Bounds => BackendError::OutOfBounds,
-        tidefs_pool_runtime::PoolRuntimeError::VolumeAlreadyExported(_)
+        PoolRuntimeError::Bounds => BackendError::OutOfBounds,
+        PoolRuntimeError::VolumeAlreadyExported(_)
         | tidefs_pool_runtime::PoolRuntimeError::VolumeExportActive { .. } => {
             BackendError::AlreadyExported
         }
-        tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. } => BackendError::NoSpace,
-        tidefs_pool_runtime::PoolRuntimeError::Store(
+        PoolRuntimeError::PhysicalNoSpace { .. } => BackendError::NoSpace,
+        PoolRuntimeError::Store(
             tidefs_local_object_store::StoreError::NoSpace,
         ) => BackendError::NoSpace,
-        tidefs_pool_runtime::PoolRuntimeError::ExternalMutationAuthorityExpired { .. } => {
+        PoolRuntimeError::ExternalMutationAuthorityExpired { .. } => {
             BackendError::ClusterAuthorityExpired
+        }
+        error @ (PoolRuntimeError::PublicationOutcomeUncertain(_) | PoolRuntimeError::PublicationRequiresReopen) => {
+            BackendError::Io(std::io::Error::other(error))
         }
         other => BackendError::Other(other.to_string()),
     }
 }
 
 fn map_filesystem_error(error: tidefs_local_filesystem::FileSystemError) -> BackendError {
+    use tidefs_local_filesystem::FileSystemError;
     match error {
-        tidefs_local_filesystem::FileSystemError::NoSpace { .. } => BackendError::NoSpace,
-        tidefs_local_filesystem::FileSystemError::PoolRuntime(error) => {
+        FileSystemError::NoSpace { .. } => BackendError::NoSpace,
+        FileSystemError::PoolRuntime(error) => {
             map_pool_runtime_error(error)
+        }
+        error @ (FileSystemError::PublishOutcomeUncertain { .. } | FileSystemError::MutationRequiresReopen { .. }) => {
+            BackendError::Io(std::io::Error::other(error))
         }
         other => BackendError::Other(other.to_string()),
     }
