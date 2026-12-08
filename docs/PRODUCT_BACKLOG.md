@@ -1123,6 +1123,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, mounted preallocation refusal:** verify that a failed
+space reservation, with or without `FALLOC_FL_KEEP_SIZE`, leaves earlier
+accepted writes and names in the same commit group intact. Cover an ordinary
+Linux mount, file and directory sync, and recovery after owner loss. This
+is not the sustained fill/reclaim or capacity-query optimization work.
+
 On release build `21360834`, a sparse mounted file and a named 8 MiB ublk
 volume survived whole-guest loss on four present `3+1` members in either
 sync order. A second cut after the root-header shard reached disk but before
