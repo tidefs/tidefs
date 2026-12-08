@@ -1804,6 +1804,12 @@ longer updates the private raw commit group. The shared Pool still persists
 and verifies the exact payload before writing its selecting receipt. Neither
 carrier selects a root.
 
+Session six is checking whether the singleton canonical checkpoint itself
+needs per-replacement reclaim rows. Its raw inventory already keeps history
+until it verifies the current root and receipt, then selects their exact
+retention set. This work concerns only the checkpoint/receipt pair; named
+volume object retirement, allocator policy, and scheduling remain separate.
+
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
