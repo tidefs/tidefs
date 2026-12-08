@@ -12,7 +12,7 @@ use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant, READ_ALPN};
 use tidefs_pool_runtime::{CommittedVolumeWrite, PoolRuntime};
 
-fn owner(dir: &Path, file: &Path) -> PoolRuntime {
+pub(super) fn owner(dir: &Path, file: &Path) -> PoolRuntime {
     PoolRuntime::open_block_devices(
         dir,
         &[file.to_owned()],
@@ -24,7 +24,7 @@ fn owner(dir: &Path, file: &Path) -> PoolRuntime {
 }
 
 // Keep unused space in the regular-file members sparse, as on a fresh device.
-fn copy_member(src: &Path, dst: &Path) {
+pub(super) fn copy_member(src: &Path, dst: &Path) {
     let mut input = fs::File::open(src).unwrap();
     let mut output = fs::File::create(dst).unwrap();
     let len = input.metadata().unwrap().len();
@@ -39,6 +39,32 @@ fn copy_member(src: &Path, dst: &Path) {
         }
     }
     output.sync_all().unwrap();
+}
+
+pub(super) fn seed(dir: &Path, dataset: [u8; 16]) -> (Domain, PathBuf) {
+    let id = DatasetId::from_bytes(dataset);
+    let seed = dir.join("seed");
+    fs::File::create(&seed).unwrap().set_len(96 << 20).unwrap();
+    let mut pool = owner(dir, &seed);
+    pool.create_volume(
+        "vol",
+        id,
+        64 << 20,
+        vec![],
+        DatasetFlags::NONE,
+        SyncGuarantee::Local,
+    )
+    .unwrap();
+    let (root, geometry) = pool.verified_cluster_seed("vol").unwrap();
+    (
+        Domain {
+            pool: pool.pool().pool_guid(),
+            dataset: *root.dataset_id.as_bytes(),
+            root: root.digest,
+            volume_bytes: geometry.capacity_bytes,
+        },
+        seed,
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
@@ -57,29 +83,13 @@ async fn canonical_block_crosses_native_rdma() {
     canonical_journey(true).await;
 }
 
-async fn canonical_journey(native: bool) {
+async fn canonical_journey(_native: bool) {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let id = DatasetId::from_bytes([32; 16]);
-    let seed = dir.join("seed");
-    fs::File::create(&seed).unwrap().set_len(96 << 20).unwrap();
+    let (d, seed) = seed(dir, [32; 16]);
+    let id = DatasetId::from_bytes(d.dataset);
     let mut pool = owner(dir, &seed);
-    pool.create_volume(
-        "vol",
-        id,
-        64 << 20,
-        vec![],
-        DatasetFlags::NONE,
-        SyncGuarantee::Local,
-    )
-    .unwrap();
-    let d = Domain {
-        pool: pool.pool().pool_guid(),
-        dataset: *id.as_bytes(),
-        root: pool.dataset_root(id).unwrap().digest,
-        volume_bytes: 64 << 20,
-    };
     pool.bind_replicated_volume("vol", d.dataset, d.root)
         .unwrap();
     drop(pool);
@@ -422,7 +432,7 @@ async fn canonical_journey(native: bool) {
         feature = "delegated-frame-source",
         feature = "delegated-frame-sink"
     ))]
-    if native {
+    if _native {
         // Both readers have independent keys and grants. The source is on
         // the surviving follower, using its own applied Pool under its owner.
         // Metadata authority is still routed through the elected leader.

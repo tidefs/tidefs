@@ -1159,11 +1159,16 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
 
 #[tokio::test]
 async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publish() {
-    use tidefs_delegation_rpc::{BoundView, GrantOffer, Recall};
+    use tidefs_delegation_rpc::{BoundView, GrantOffer, Recall, INLINE_BLOCK_BYTES as BLOCK};
     use tidefs_pool_log::write_rpc::{Client, WRITER_READ_ALPN};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let dir = tempfile::tempdir().unwrap();
-    let d = Domain::empty_volume([61; 16], [62; 16]);
+    let d = Domain {
+        pool: [61; 16],
+        dataset: [62; 16],
+        root: [63; 32],
+        volume_bytes: 64 << 20,
+    };
     let (roots, c, _) = credentials();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peers = std::array::from_fn(|i| Peer {
@@ -1209,7 +1214,7 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         },
     };
     h.offer(offer).unwrap();
-    let mut dst = [0x55; 4];
+    let mut dst = [0x55; BLOCK];
     for cancel in [true, false] {
         let mut op = Box::pin(client.read_writer(1, &h, Nz::MIN, d.root, 0, &mut dst));
         let accepted = async {
@@ -1222,10 +1227,11 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         let (mut s, req) = tokio::select! {r=accepted=>r,r=&mut op=>panic!("reader finished before a reply: {r:?}")};
         assert_eq!(req.len(), 168);
         assert_eq!(&req[8..10], &0x0307u16.to_le_bytes());
+        assert_eq!(&req[164..], &(BLOCK as u32).to_le_bytes());
         assert!(h.begin(Nz::MIN, Access::Write).is_err());
         if cancel {
             drop(op);
-            assert_eq!(dst, [0x55; 4]);
+            assert_eq!(dst, [0x55; BLOCK]);
             assert!(
                 client.attach_block_queue(&h, offer).is_err(),
                 "cancelled admitted read restored an unused grant"
@@ -1246,17 +1252,17 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         digest.update(&req);
         let mut reply = req[..84].to_vec();
         reply[8..10].copy_from_slice(&0x0308u16.to_le_bytes());
-        reply[16..20].copy_from_slice(&36u32.to_le_bytes());
+        reply[16..20].copy_from_slice(&((32 + BLOCK) as u32).to_le_bytes());
         reply[36..52].copy_from_slice(&1u128.to_le_bytes());
         reply.extend(digest.finalize().as_bytes());
-        reply.extend(b"data");
+        reply.extend([0x42; BLOCK]);
         s.write_all(&reply).await.unwrap();
         s.shutdown().await.unwrap();
         assert_eq!(
             op.await.unwrap_err().kind(),
             std::io::ErrorKind::PermissionDenied
         );
-        assert_eq!(dst, [0x55; 4]);
+        assert_eq!(dst, [0x55; BLOCK]);
         assert!(h.recall(&recall).unwrap().is_some());
     }
 }
