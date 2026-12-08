@@ -74,6 +74,8 @@ MODELS = {
     "generic/066": "NestedReplay.v",
     "generic/067": "MountControl.v",
     "generic/068": "MountControl.v",
+    "generic/069": "AppendReserve.v",
+    "generic/071": "AppendReserve.v",
     "generic/486": "Xattr.v",
 }
 

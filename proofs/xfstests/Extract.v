@@ -75,3 +75,7 @@ Extraction "nested_replay.ml" NestedReplay.images_065 NestedReplay.payload_065 N
 Require MountControl.
 Extraction "mount_control.ml" MountControl.classify_lookup MountControl.mount_control
   MountControl.cycles MountControl.observe.
+From Stdlib Require Import ExtrOcamlZInt.
+Require AppendReserve.
+Extraction "append_reserve.ml" AppendReserve.writer_counts AppendReserve.sequence_from
+  AppendReserve.eof_stages AppendReserve.bytes_071.

@@ -1,9 +1,9 @@
 # xfstests observation models
 
-This directory models selected observations for the thirteen default upstream
-rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
-`020`–`025`, `028`–`031`, `033`–`035`, `037`, `039`–`041`, and `486`. No mapping covers all filesystem behavior in its row.
-`RowRun.v` checks which single upstream attempt a guest can credit.
+This directory models selected operations and observations from the pinned
+xfstests corpus. The inventory identifies each mapped row and its model. A
+mapping does not cover all filesystem behavior in that row. `RowRun.v`
+checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
 
@@ -53,7 +53,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **61 rows to observation models** and leaves **1,829 unmapped**.
+The TSV maps **63 rows to observation models** and leaves **1,827 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1428,3 +1428,30 @@ writeback companion ran shared writable mmap load; strict direct I/O
 refused that mapping with `ENODEV`, so its companion used ordinary writes
 instead. The tests do not establish native K7 behavior, a general liveness
 proof, or a full pinned-row pass.
+
+## Append records and overlapping reservation: generic/069 and generic/071
+
+`AppendReserve.v` models one inode per writer. A successful append ignores
+its supplied position, preserves the old prefix, and extends EOF by the
+acknowledged count. Joining two acknowledged batches gives the same record
+sequence; a refusal leaves the image unchanged. The extracted checker
+requires the expected record count, every integer in order, and EOF with
+no trailing bytes. The upstream reader instead accepts early EOF. This
+model does not cover two writers appending to the same inode.
+
+The reservation model separates reserved coverage from the readable image.
+`KEEP_SIZE` preserves EOF and bytes. A successful allocation inside the
+existing reservation can grow EOF without losing the written prefix; the
+newly visible interval is zero. For `generic/071` the model checks EOF at 0,
+256 KiB and 512 KiB, and the final 256 KiB of `0xaa` followed by 256 KiB of
+zeros. This logical model makes no claim about physical block placement
+or whether a future write is guaranteed space under exhaustion.
+
+Mounted companions on `tidefs@e852b46` passed on strict and writeback FUSE.
+The append companion ran all six upstream writers concurrently with the
+pinned counts, verified successful exits and distinct inodes, and checked
+every record and exact EOF. The reservation companion used the pinned
+allocation and write lengths, exported and mounted the same member again
+without a file `fsync`, and checked inode identity, EOF and every byte.
+This verifies a clean mount cycle, not power-loss recovery. Native K7 and
+the full xfstests row-runner verdicts remain open.
