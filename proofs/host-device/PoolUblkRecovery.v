@@ -225,3 +225,37 @@ Print Assumptions unsupported_close_preserves_disk.
 Print Assumptions successful_close_excludes_openers.
 Print Assumptions export_requires_disk_deletion.
 Print Assumptions deletion_requires_final_barrier.
+
+(* Evidence is kernel control completion for the recorded ID in this boot,
+   not a missing /dev node. This decision never deletes or starts that ID. *)
+Inductive SlotObservation := ExactDisk | NoSlot | OtherOrUnknown.
+Inductive ResumeAction := ResumeDisk | AllocateFresh | RefuseResume.
+
+Definition recover_attachment (matching_record : bool) (view : SlotObservation) :=
+  if matching_record then
+    match view with
+    | ExactDisk => ResumeDisk
+    | NoSlot => AllocateFresh
+    | OtherOrUnknown => RefuseResume
+    end
+  else RefuseResume.
+
+Theorem new_disk_requires_retired_slot record view :
+  recover_attachment record view = AllocateFresh -> record = true /\ view = NoSlot.
+Proof. destruct record, view; simpl; intuition discriminate. Qed.
+
+Theorem exact_disk_retains_incarnation : recover_attachment true ExactDisk = ResumeDisk.
+Proof. reflexivity. Qed.
+
+Theorem uncertain_slot_refuses record : recover_attachment record OtherOrUnknown = RefuseResume.
+Proof. now destruct record. Qed.
+
+Theorem retired_disk_still_excludes_ordinary_import old new replaced :
+  recover_attachment true NoSlot = AllocateFresh /\
+  claim_permitted OrdinaryImport (crash_during_carrier_takeover replaced old new) = false.
+Proof. split; [reflexivity | apply ordinary_import_never_interposes_during_recovery]. Qed.
+
+Print Assumptions new_disk_requires_retired_slot.
+Print Assumptions exact_disk_retains_incarnation.
+Print Assumptions uncertain_slot_refuses.
+Print Assumptions retired_disk_still_excludes_ordinary_import.
