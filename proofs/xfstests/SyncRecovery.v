@@ -140,3 +140,27 @@ Proof.
   replace (start+j <? size) with true by (symmetry; apply Nat.ltb_lt; lia).
   now rewrite <- Scan.
 Qed.
+
+(* One Linux INIT reply. Only the matching major and a complete extended
+   request may offer the high-word sync bit. A filesystem must opt in;
+   preserving the low-word flags does not require opting in. *)
+Definition syncfs_offer same_major init_ext complete high_bit :=
+  same_major && init_ext && complete && high_bit.
+Definition syncfs_reply offered requested := offered && requested.
+
+Theorem syncfs_reply_exact same_major init_ext complete high_bit requested :
+  syncfs_reply (syncfs_offer same_major init_ext complete high_bit) requested = true <->
+  same_major = true /\ init_ext = true /\ complete = true /\ high_bit = true /\ requested = true.
+Proof. unfold syncfs_reply, syncfs_offer. rewrite !andb_true_iff. tauto. Qed.
+
+Definition linux_syncfs_admitted caller_allowed negotiated is_syncfs :=
+  caller_allowed || (negotiated && is_syncfs).
+
+Theorem syncfs_only_adds_its_kernel_operation caller_allowed negotiated is_syncfs :
+  linux_syncfs_admitted caller_allowed negotiated is_syncfs = true <->
+  caller_allowed = true \/ (negotiated = true /\ is_syncfs = true).
+Proof. unfold linux_syncfs_admitted. now rewrite orb_true_iff, andb_true_iff. Qed.
+
+Theorem negotiated_syncfs_not_a_durable_receipt live durable :
+  after_kernel_sync false true live durable = durable.
+Proof. exact (kernel_sync_missing_delivery live durable). Qed.

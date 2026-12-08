@@ -245,6 +245,11 @@ pub mod consts {
     #[cfg(target_os = "macos")]
     pub const FUSE_XTIMES: u32 = 1 << 31;
 
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub(crate) const FUSE_INIT_EXT: u32 = 1 << 30;
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub(crate) const FUSE_HAS_SYNCFS_FLAGS2: u32 = 1 << (44 - 32);
+
     // Release flags
     pub const FUSE_RELEASE_FLUSH: u32 = 1 << 0;
     #[cfg(feature = "abi-7-17")]
@@ -846,6 +851,14 @@ pub struct fuse_init_in {
     pub flags: u32,
 }
 
+#[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+#[repr(C)]
+#[derive(Debug, FromBytes, FromZeroes)]
+pub struct fuse_init_in_ext {
+    pub flags2: u32,
+    pub reserved: [u32; 11],
+}
+
 #[repr(C)]
 #[derive(Debug, AsBytes)]
 pub struct fuse_init_out {
@@ -868,7 +881,14 @@ pub struct fuse_init_out {
     pub max_pages: u16,
     #[cfg(feature = "abi-7-28")]
     pub unused2: u16,
-    #[cfg(feature = "abi-7-28")]
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub flags2: u32,
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub reserved: [u32; 7],
+    #[cfg(all(
+        feature = "abi-7-28",
+        not(all(target_os = "linux", feature = "abi-7-31"))
+    ))]
     pub reserved: [u32; 8],
 }
 

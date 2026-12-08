@@ -425,6 +425,10 @@ impl<'a> Request<'a> {
                     | ll::Operation::FSyncDir(_)
                     | ll::Operation::Release(_)
                     | ll::Operation::ReleaseDir(_) => {}
+                    // Global sync originates in the kernel and may carry a
+                    // UID that cannot access this mount's paths.
+                    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                    ll::Operation::SyncFs(_) if se.syncfs_requested => {}
                     _ => {
                         return Err(Errno::EACCES);
                     }
@@ -484,6 +488,10 @@ impl<'a> Request<'a> {
                 se.proto_minor = v.minor();
 
                 let mut config = KernelConfig::new(x.capabilities(), x.max_readahead());
+                #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                {
+                    config.syncfs_offered = x.offers_syncfs();
+                }
                 // Enable writeback cache if the mount option was set
                 #[cfg(feature = "abi-7-23")]
                 if se.wants_writeback_cache {
@@ -505,6 +513,10 @@ impl<'a> Request<'a> {
                     config.max_readahead,
                     config.max_write
                 );
+                #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                {
+                    se.syncfs_requested = config.syncfs_requested;
+                }
                 se.initialized = true;
                 se.mark_initialized();
                 return Ok(Some(x.reply(&config)));

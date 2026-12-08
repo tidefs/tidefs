@@ -961,12 +961,20 @@ mod op {
     pub struct Init<'a> {
         header: &'a fuse_in_header,
         arg: &'a fuse_init_in,
+        #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+        offers_syncfs: bool,
     }
     impl_request!(Init<'a>);
     impl<'a> Init<'a> {
         pub fn capabilities(&self) -> u32 {
             self.arg.flags
         }
+
+        #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+        pub fn offers_syncfs(&self) -> bool {
+            self.offers_syncfs
+        }
+
         pub fn max_readahead(&self) -> u32 {
             self.arg.max_readahead
         }
@@ -979,7 +987,16 @@ mod op {
                 major: FUSE_KERNEL_VERSION,
                 minor: FUSE_KERNEL_MINOR_VERSION,
                 max_readahead: config.max_readahead,
-                flags: self.capabilities() & config.requested, // use requested features and reported as capable
+                flags: {
+                    let flags = self.capabilities() & config.requested;
+                    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                    let flags = if config.syncfs_requested {
+                        flags | FUSE_INIT_EXT
+                    } else {
+                        flags
+                    };
+                    flags
+                },
                 #[cfg(not(feature = "abi-7-13"))]
                 unused: 0,
                 #[cfg(feature = "abi-7-13")]
@@ -995,7 +1012,18 @@ mod op {
                 max_pages: config.max_pages(),
                 #[cfg(feature = "abi-7-28")]
                 unused2: 0,
-                #[cfg(feature = "abi-7-28")]
+                #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                flags2: if config.syncfs_requested {
+                    FUSE_HAS_SYNCFS_FLAGS2
+                } else {
+                    0
+                },
+                #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                reserved: [0; 7],
+                #[cfg(all(
+                    feature = "abi-7-28",
+                    not(all(target_os = "linux", feature = "abi-7-31"))
+                ))]
                 reserved: [0; 8],
             };
             Response::new_data(init.as_bytes())
@@ -1840,10 +1868,24 @@ mod op {
                 header,
                 arg: data.fetch()?,
             }),
-            fuse_opcode::FUSE_INIT => Operation::Init(Init {
-                header,
-                arg: data.fetch()?,
-            }),
+            fuse_opcode::FUSE_INIT => {
+                let arg: &fuse_init_in = data.fetch()?;
+                #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                let offers_syncfs =
+                    if arg.major == FUSE_KERNEL_VERSION && arg.flags & FUSE_INIT_EXT != 0 {
+                        // A short extension cannot offer high capability bits.
+                        let ext: &fuse_init_in_ext = data.fetch()?;
+                        ext.flags2 & FUSE_HAS_SYNCFS_FLAGS2 != 0
+                    } else {
+                        false
+                    };
+                Operation::Init(Init {
+                    header,
+                    arg,
+                    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+                    offers_syncfs,
+                })
+            }
             fuse_opcode::FUSE_OPENDIR => Operation::OpenDir(OpenDir {
                 header,
                 arg: data.fetch()?,
@@ -2419,6 +2461,66 @@ mod tests {
             }
             _ => panic!("Unexpected request operation"),
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    #[test]
+    fn init_syncfs_opt_in() {
+        use abi::consts::{FUSE_HAS_SYNCFS_FLAGS2, FUSE_INIT_EXT, FUSE_POSIX_LOCKS};
+        use std::convert::TryInto;
+        let flags = FUSE_POSIX_LOCKS;
+        let make_request = |major: u32, low: u32, high: u32, size: usize| {
+            let mut data = AlignedData([0u8; 104]);
+            for (offset, value) in [
+                (0, size as u32),
+                (4, 26),
+                (40, major),
+                (44, 47),
+                (48, 4096),
+                (52, low),
+                (56, high),
+            ] {
+                data.0[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+            }
+            data
+        };
+        for (major, ext, high, size, requested, accepted) in [
+            (7, 0, 0, 56, true, false),
+            (7, 0, FUSE_HAS_SYNCFS_FLAGS2, 104, true, false),
+            (7, FUSE_INIT_EXT, 0, 104, true, false),
+            (8, FUSE_INIT_EXT, FUSE_HAS_SYNCFS_FLAGS2, 104, true, false),
+            (7, FUSE_INIT_EXT, FUSE_HAS_SYNCFS_FLAGS2, 104, false, false),
+            (7, FUSE_INIT_EXT, FUSE_HAS_SYNCFS_FLAGS2, 104, true, true),
+        ] {
+            let data = make_request(major, flags | ext, high, size);
+            let req = AnyRequest::try_from(&data[..size]).unwrap();
+            let Operation::Init(init) = req.operation().unwrap() else {
+                panic!("expected INIT");
+            };
+            let mut config = crate::KernelConfig::new(init.capabilities(), init.max_readahead());
+            config.syncfs_offered = init.offers_syncfs();
+            config.add_capabilities(flags).unwrap();
+            if requested {
+                assert_eq!(config.request_syncfs(), accepted);
+            }
+            init.reply(&config).with_iovec(req.unique(), |iov| {
+                assert_eq!(iov[1].len(), 64);
+                assert_eq!(
+                    u32::from_ne_bytes(iov[1][12..16].try_into().unwrap()),
+                    flags | if accepted { FUSE_INIT_EXT } else { 0 }
+                );
+                assert_eq!(
+                    u32::from_ne_bytes(iov[1][32..36].try_into().unwrap()),
+                    if accepted { FUSE_HAS_SYNCFS_FLAGS2 } else { 0 }
+                );
+                assert_eq!(&iov[1][36..], &[0; 28]);
+            });
+        }
+        let short = make_request(7, flags | FUSE_INIT_EXT, FUSE_HAS_SYNCFS_FLAGS2, 60);
+        assert!(matches!(
+            AnyRequest::try_from(&short[..60]).unwrap().operation(),
+            Err(RequestError::InsufficientData)
+        ));
     }
 
     #[test]

@@ -1621,12 +1621,12 @@ and `SEEK_HOLE` observations do not qualify FIEMAP.
 
 The [sparse growth and sync model](../proofs/xfstests/README.md#sparse-growth-and-durable-sync-generic046-through-generic049)
 adds `generic/046`–`049`. Writeback FUSE recovered the exact sparse-growth
-images and the 999 file-only `fsync` images. Plain `syncfs` on the tested
-Linux carrier returned zero without dispatching the daemon barrier, and
-neither batch survived owner loss. This is an open durability gap, not an
-end-to-end pass. Session five owns the privileged `FUSE_HAS_SYNCFS`
-negotiation and mounted qualification on a kernel that advertises it;
-unsupported mounts must not be reported as durable `syncfs` carriers.
+images and the 999 file-only `fsync` images. The mounted FUSE owner now
+requests `FUSE_HAS_SYNCFS` when offered. On Linux `7.4.0-070400rc6-generic`,
+mounted `syncfs` and global `sync` reached the owner and the exact batch
+survived owner loss. Linux `7.0.0-44-generic` still returned zero without
+forwarding the barrier; this fallback is not a durable `syncfs` carrier.
+The full pinned `048` workload, forced shutdown, and native K7 stay open.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
@@ -1720,7 +1720,7 @@ power-loss or full mmap coherency qualification.
 | #2646 | Missing CLI in mounted crash tests must fail setup, never report a pass. |
 | #2647 | Ordinary Linux FUSE on `70438129` opened an unnamed file and published it with `linkat`. The mounted crash regression verifies that a separate, fsynced unnamed file returns its inode charge after owner loss without publishing a name, and that previously committed data remains readable. |
 | #2686 | **Taken — session four, operator verification:** repeat the fixed Linux 7.0 selftests slice on an installed default package and the same-host OpenZFS mirror. Measure extract and explicit sync, then separately measure reopen and first/warm exact readback. Do not retry the full tree until slice results make the 600-second limit credible. This does not claim healthy close batching or independent read-path implementation. Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. Earlier archive/read times are not current-master results. |
-| #2693 | Document actual per-file fsync, directory fsync and explicit pool barriers; do not promise Linux syncfs dispatch on plain FUSE. |
+| #2693 | Use the documented FUSE capability boundary and per-file or directory fsync as appropriate; a Linux syncfs return alone does not establish a barrier without negotiation. |
 | #2695 | Preserve warm data pages across read-only opens on the exclusive local noatime mount |
 | #2697 | Remove per-file close serialization without losing mounted write errors or durability |
 | #2703 | Ordinary mounted `getattr` now resolves the inode once before projecting live allocation. The Linux FUSE check preserved sparse block counts, a beyond-EOF reservation, hard-link identity, rename and bytes across clean export and reopen. No throughput gain is claimed. |

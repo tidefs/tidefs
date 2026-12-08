@@ -198,6 +198,10 @@ pub struct FileAttr {
 pub struct KernelConfig {
     capabilities: u32,
     requested: u32,
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    syncfs_offered: bool,
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    syncfs_requested: bool,
     max_readahead: u32,
     max_max_readahead: u32,
     #[cfg(feature = "abi-7-13")]
@@ -216,6 +220,10 @@ impl KernelConfig {
         Self {
             capabilities,
             requested: default_init_flags(capabilities),
+            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+            syncfs_offered: false,
+            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+            syncfs_requested: false,
             max_readahead,
             max_max_readahead: max_readahead,
             #[cfg(feature = "abi-7-13")]
@@ -297,6 +305,15 @@ impl KernelConfig {
         }
         self.requested |= capabilities_to_add;
         Ok(())
+    }
+
+    /// Request mount-wide sync callbacks if the Linux kernel offers them.
+    /// Call only when `Filesystem::syncfs` implements a durable barrier.
+    /// The kernel controls whether this privileged capability is available.
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub fn request_syncfs(&mut self) -> bool {
+        self.syncfs_requested = self.syncfs_offered;
+        self.syncfs_requested
     }
 
     /// Enable the kernel writeback cache.

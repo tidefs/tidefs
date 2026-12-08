@@ -90,6 +90,8 @@ pub struct Session<FS: Filesystem> {
     pub(crate) proto_minor: u32,
     /// True if the filesystem is initialized (init operation done)
     pub(crate) initialized: bool,
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    pub(crate) syncfs_requested: bool,
     /// Completion boundary for a background session's successful FUSE INIT.
     readiness: Arc<SessionReadiness>,
     /// True if the filesystem was destroyed (destroy operation done)
@@ -152,6 +154,8 @@ impl<FS: Filesystem> Session<FS> {
             proto_major: 0,
             proto_minor: 0,
             initialized: false,
+            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+            syncfs_requested: false,
             readiness: Arc::new(SessionReadiness::default()),
             destroyed: false,
         })

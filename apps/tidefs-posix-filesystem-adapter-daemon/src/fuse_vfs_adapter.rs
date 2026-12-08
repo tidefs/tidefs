@@ -9416,6 +9416,10 @@ impl Filesystem for FuseVfsAdapter {
             }
         }
         let _ = config.add_capabilities(perf);
+        #[cfg(target_os = "linux")]
+        if config.request_syncfs() {
+            eprintln!("tidefs-vfs: requested mount-wide FUSE sync");
+        }
         Ok(())
     }
 

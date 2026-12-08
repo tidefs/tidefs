@@ -265,6 +265,17 @@ Writeback FUSE companions at `63bf9a7` on Linux `7.0.0-44-generic`:
   Explicit file and directory `fsync` preserved all names, identities and
   bytes in separate controls. These controls do not qualify `syncfs`.
 
+The mount now requests the sync capability only when Linux supplies a
+complete extended INIT offer. The Rocq model also distinguishes that offer
+and the kernel's sync request from an actual successful barrier. On Linux
+`7.4.0-070400rc6-generic`, the patched mount received opcode 50 for `syncfs`
+on strict and writeback FUSE, and for global `sync` called by an unprivileged
+process. After killing the owner, fresh mounts recovered every name, inode
+identity, byte and EOF: 12 files of 10 MiB on writeback, 32 files of 32 KiB
+on strict, and 999 files of 32 KiB on writeback. The old binary on the
+same kernel and the patched binary on Linux `7.0.0-44-generic` did not
+receive opcode 50 or recover the unsynced names.
+
 The full `048` batch, pinned shutdown, FIEMAP, filesystem checker, power
 cut, and native K7 remain unverified. See the [FUSE capability matrix](../../docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md#3-opcode-coverage-matrix)
 for the mount-wide sync qualification requirement.
