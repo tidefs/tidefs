@@ -23,16 +23,18 @@ reduce the durability contract or change deployed Pools.
   gap. This is not a safe independent allocation interface. Splitting one
   buffer into parallel positioned writes also leaves the next file waiting
   for the same owner. Do not ship either as the fix.
-- **The read path checks data at the wrong granularity.** Strict reads
-  consult live placement receipts and then verify the payload, with more
-  checks on multi-member and changing-topology paths. A read of an exact
-  immutable reference from an authenticated root should not need a fresh
-  placement-authority transaction per chunk. Keep exact target identity,
-  live-view invalidation, and end-to-end verification; stop rediscovering
-  what the published root already established. The installed sequential
-  comparison was 53.42 MiB/s versus 1,109.05 MiB/s OpenZFS on the first
-  pass after reopen, and 71.35 versus 2,241.26 MiB/s on the repeat pass.
-  Host cache was not dropped. It demonstrates a gap, not its attribution.
+- **The read path repeats work at the wrong granularity.** The installed
+  sequential comparison was 53.42 MiB/s versus 1,109.05 MiB/s OpenZFS on
+  the first pass after reopen, and 71.35 versus 2,241.26 MiB/s on the
+  repeat pass. Host cache was not dropped. The follow-up at `96c0374f4`
+  traced 512 FUSE requests per pass; every request read and validated the
+  same 20,532-byte manifest. Payload fetch and verification consumed
+  423–493 ms summed per pass, the two surrounding receipt checks 21–24 ms,
+  and acquiring the Pool owner less than one millisecond. These times are
+  nested and instrumented; they do not split backing I/O from verification.
+  Remove repeated manifest work under an exact live view and investigate
+  payload costs first. This does not justify removing checks or moving the
+  same work to a host executor unchanged.
 - **Space can be logically free yet unallocatable.** Foreground reclaim
   on an earlier mixed source-tree run spent 152.24 of 153.58 measured
   seconds in protection walks. That is not a current-head profile. It is
@@ -109,8 +111,8 @@ required predecessor. Unrelated requests may continue to prepare and read.
    bytes may be returned; it does not transfer custody of the physical
    address. Cheap authoritative cache hits can avoid media jobs; normal
    I/O does not compete with a per-mount executor. Resolve current
-   sequential-read attribution before choosing which checks move, combine,
-   or disappear. An unknown reference, incorrect checksum, wrong target,
+   payload-stage attribution before changing verification or selecting the
+   new data transport. An unknown reference, incorrect checksum, wrong target,
    or stale generation cannot be turned into a successful cache hit.
 5. **Account reachability at commit; audit it in scrub.** Persist protection
    changes with the roots they describe, including retained predecessors
@@ -160,6 +162,14 @@ quorum rule or physical power-loss model beyond the existing product
 contracts. Qualify those separately.
 
 ## First implementation and tests that can reject it
+
+[IndependentPlacementCommit.v](../../proofs/local-root/IndependentPlacementCommit.v)
+models a deliberately small part of this seam: recovery ignores complete
+unselected writes, a selected but unverified successor refuses, and the
+publisher requires the current predecessor and the exact durable births it
+names. It distinguishes physically out-of-order independent work from a
+missing logical dependency. Allocator exclusion, retirement, provider
+release, media barriers, and carrier behavior are outside that model.
 
 - **Prove the reservation/publication seam first.** Use the current Pool
   allocator, Runtime capability and selector where their semantics fit.

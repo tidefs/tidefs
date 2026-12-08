@@ -1456,7 +1456,8 @@ executor carrier code. The current prototype's handoff cost and serialized
 singleton write path do not qualify it to land. The design separates physical
 placement, read verification and ordered durability; it does not claim their
 implementation or take over adjacent allocator/reclaim work.
-route mounted foreground I/O through separate host-scoped queues shared across
+
+Route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.
 No per-mount executor or local executor fallback for admitted work. The
 [completion custody model](design/local-fuse-concurrency.md#host-executor-completion-custody)
