@@ -19,6 +19,18 @@ unbound Pool with a verified reachable closure. The model assumes import
 custody and closure verification supplied by the existing implementations.
 It does not prove hash properties, disk copying, voter bootstrap or grants.
 
+`FilesystemApply.v` composes the existing one-directory rename rule with
+committed writer admission and exact reply recovery. A new success requires
+an open grant and the exact logical predecessor. A repeated operation digest
+returns the saved decision without changing the root. A reply is allowed only
+when the same apply stamp occurs in both the committed projection and the
+member's verified applied prefix. A live mount pin retains the reservation
+across recall and excludes a successor. This is the model for the first
+quorum-backed canonical FUSE mutation, not implementation evidence. The
+adapter must prove teardown before ending the pin. The model assumes an
+exact authenticated command and a verified selected member; it does not
+establish deterministic allocation, FUSE cache drain, TLS or Raft behavior.
+
 `Reservations.v` models a single dataset's committed reservation table. The
 issue sequence is dataset-wide (stronger than per-holder freshness). Acquire
 refuses incompatible holders. A recalling row remains incompatible until

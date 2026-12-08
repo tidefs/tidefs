@@ -1,0 +1,102 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool.
+Require Import Holder Reservations CommittedWrite PoolApply Rename.
+
+(* One canonical root directory, addressed by the already bound filesystem
+   dataset. A rename command presents its exact committed prefix position,
+   digest and logical predecessor. The root/command hashes abstract exact
+   identities; the model does not check the TLS or receipt encodings. *)
+Definition decide committed book who grant pos digest base next image :=
+  if committed : bool then
+    let '(state, result) := apply_write book who grant pos digest base next image in
+    (state, Some result)
+  else (image, None).
+
+Theorem no_rename_from_uncommitted_suffix book who grant pos digest base next image :
+  decide false book who grant pos digest base next image = (image, None).
+Proof. reflexivity. Qed.
+
+Theorem committed_rename_decision_exact book who grant pos digest base next image state result :
+  saved image = None ->
+  decide true book who grant pos digest base next image = (state, Some result) ->
+  code result = Written <->
+    writer_open book who grant = true /\ base = current image /\ current state = next.
+Proof.
+  intros S H. unfold decide, apply_write in H. rewrite S in H.
+  destruct (writer_open book who grant) eqn:W;
+    destruct (Nat.eqb_spec base (current image)); inversion H; simpl; intuition congruence.
+Qed.
+
+Theorem remembered_rename_never_applies_twice book who grant newpos digest base next image old :
+  saved image = Some (digest, old) ->
+  decide true book who grant newpos digest base next image = (image, Some old).
+Proof. intros H. unfold decide. now rewrite (saved_result_survives_retry _ _ _ _ _ _ _ _ _ H). Qed.
+
+(* A root-changing plain rename uses the existing local planner. Kernel
+   handles track inode identities, not the directory binding that moved.
+   Publication must bind the directory and any inode edits to the same
+   applied stamp; readers do not observe the staged map. *)
+Theorem decided_rename_moves_only_the_named_binding
+    (d : nat -> option nat) src dst ino book who grant pos digest base next image state result :
+  saved image = None ->
+  decide true book who grant pos digest base next image = (state, Some result) ->
+  code result = Written ->
+  d src = Some ino ->
+  plan Replace (classify Nat.eq_dec ino (d dst)) = Move ->
+  let after := stage Nat.eq_dec Move d src dst in
+  writer_open book who grant = true /\ base = current image /\ current state = next /\
+  after src = None /\ after dst = Some ino /\
+  (forall other, other <> src -> other <> dst -> after other = d other).
+Proof.
+  intros S D R Src MovePlan.
+  apply (committed_rename_decision_exact _ _ _ _ _ _ _ _ _ _ S D) in R.
+  exact (conj (proj1 R) (conj (proj1 (proj2 R)) (conj (proj2 (proj2 R))
+    (move_observations Nat.eq_dec Nat.eq_dec Replace d src dst ino Src MovePlan)))).
+Qed.
+
+(* A kernel cache-domain pin is discharged only after verified teardown.
+   Model cooperative return; an external fencer would have to provide the
+   same pin-discharge guarantee, not change this predicate on timeout. *)
+Definition retire_mount h b who grant :=
+  if can_return h grant then returned b who grant else b.
+
+Theorem live_mount_pin_retains_reservation h b who grant pin events :
+  pinned h grant pin -> Forall (fun e => ~ discharges e grant pin) events ->
+  retire_mount (run events h) b who grant = b.
+Proof. intros P L. unfold retire_mount. now rewrite (cannot_return_undrained _ _ _ _ P L). Qed.
+
+Theorem live_mount_pin_excludes_successor h book who old_grant pin events old successor :
+  pinned h old_grant pin -> Forall (fun e => ~ discharges e old_grant pin) events ->
+  In old (rows book) -> right (issued old) = Write ->
+  acquire (retire_mount (run events h) book who old_grant) successor Write = None.
+Proof.
+  intros P L I W. rewrite (live_mount_pin_retains_reservation _ _ _ _ _ _ P L).
+  unfold acquire. destruct (forallb _ _) eqn:E; [|reflexivity].
+  apply (proj1 (forallb_forall _ _) E old) in I.
+  unfold pair_ok in I; rewrite W, andb_false_r in I; discriminate.
+Qed.
+
+(* Publish only after a successful mutation occupies the same exact stamp
+   in the replay projection and in the member's selected applied chain.
+   Reopen has to verify that chain; an unverified root hash alone is not
+   evidence. Here the index is a position in the successful projection,
+   not a Raft log index; the latter is inside the stamp. *)
+Definition may_reply base selected stored committed ordinal expected :=
+  match recover base selected stored committed, nth_error stored ordinal with
+  | Some _, Some observed => stamp_eq observed expected
+  | _, _ => false
+  end.
+
+Theorem rename_ack_has_exact_applied_stamp base selected stored committed ordinal expected :
+  may_reply base selected stored committed ordinal expected = true ->
+  selected = root_of base stored /\
+  nth_error stored ordinal = Some expected /\
+  nth_error committed ordinal = Some expected.
+Proof.
+  unfold may_reply. destruct (recover base selected stored committed) as [suffix|] eqn:C;
+    [|discriminate]. destruct (nth_error stored ordinal) as [s|] eqn:M; [|discriminate].
+  intros E. apply stamp_eq_exact in E; subst s. apply replay_suffix_only in C as [R ->].
+  split; [exact R|]. split; [reflexivity|].
+  rewrite nth_error_app1; [exact M|].
+  apply nth_error_Some; rewrite M; discriminate.
+Qed.
