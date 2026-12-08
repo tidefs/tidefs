@@ -3630,6 +3630,15 @@ on the half-live geometry, with exact recovery and export on a new boot.
 The rebased installed owner-cut test passed at 256 MiB, and the focused
 and manifest tests passed. This is not a parity or physical-power result.
 
+The exact landed `50591b0dd` CLI (SHA-256
+`5fc6c00b633130fbf6130b6a391e617f8e128d67e84161a3b4b9d395ac282cf9`)
+repeated the 512 MiB comparison in three fresh alternating rounds. Every
+arm recovered all exact bytes. TideFS reached 6.845, 6.855 and 6.838 MiB/s
+at p95 223.489, 219.917 and 224.241 ms. OpenZFS reached 486.561, 549.686
+and 552.582 MiB/s at p95 5.160, 4.688 and 4.497 ms. The performance gate
+remains open (roughly 80 times lower throughput and 48 times higher p95
+on the medians).
+
 **Taken — session three, obsolete plain filesystem data at raw selection:**
 The remaining mounted tail clusters in reclaim. Separate repeated per-object
 logical deletion from authenticated root walks and the raw checkpoint itself.
