@@ -64,3 +64,24 @@ Proof. destruct verified, durable; simpl; intuition discriminate. Qed.
 
 Theorem no_ordinary_writer_on_uncertain_selection current : ordinary false current = false.
 Proof. reflexivity. Qed.
+
+(* The block claim is on the descriptor supplying geometry and bytes, not
+   on the spelling of a device node. Kernel exclusivity excludes competing
+   claims on this host; foreign initiators and non-cooperating I/O are excluded
+   by deployment, not by this decision. *)
+Definition claimed_raw_member exclusive block same_device aligned_size label_pair append_only :=
+  exclusive && block && same_device && aligned_size && label_pair && append_only.
+Definition open_raw_voter exclusive block same_device aligned_size label_pair append_only verified current journal :=
+  claimed_raw_member exclusive block same_device aligned_size label_pair append_only &&
+  open_voter verified current journal.
+
+Theorem raw_voter_requires_claim_geometry_labels_and_exact_enrollment exclusive block same_device aligned_size label_pair append_only verified current journal :
+  open_raw_voter exclusive block same_device aligned_size label_pair append_only verified current journal = true ->
+  exclusive = true /\ block = true /\ same_device = true /\ aligned_size = true /\
+  label_pair = true /\ append_only = true /\ verified = true /\
+  exists e, current = Bound e /\ journal = Some e.
+Proof.
+  unfold open_raw_voter, claimed_raw_member. rewrite andb_true_iff.
+  intros (H & J). repeat rewrite andb_true_iff in H.
+  apply no_missing_or_wrong_journal in J. tauto.
+Qed.

@@ -2,8 +2,9 @@
 #![forbid(unsafe_code)]
 #![cfg(unix)]
 
-//! Local member I/O on regular files. Requires exclusive operator custody of the
-//! file and its containing directory: the label checks identity, not ownership.
+//! Local member I/O on regular files and dedicated Linux filesystem voter
+//! devices. Requires operator custody of the path and backing storage: the
+//! label checks identity, not ownership.
 //! Labels record whether member slots can be reused and how many external pack
 //! slots are configured. These settings are independent of the label version.
 
@@ -15,6 +16,8 @@ mod pack_header;
 mod pack_prepare;
 pub use command::JoinCommand;
 pub use completion::{CompletionRecord, JoinCompletion, JoinStatus};
+#[cfg(target_os = "linux")]
+mod filesystem_block;
 mod import;
 mod pack;
 mod pack_s3;
@@ -539,6 +542,16 @@ impl MemberReader {
         pack: Option<&Path>,
     ) -> Result<Self, Error> {
         let (file, layout) = Self::lock_file(path, writer)?;
+        Self::from_open_description(file, layout, expected, writer, pack)
+    }
+
+    fn from_open_description(
+        file: File,
+        layout: Layout,
+        expected: MemberIdentity,
+        writer: bool,
+        pack: Option<&Path>,
+    ) -> Result<Self, Error> {
         let (_, layout) = read_labels(&file, layout, Some(expected))?;
         let authority = match (layout.pack_slots(), pack) {
             (slots, Some(dir)) if slots > 0 => Some(authority_pack::AuthorityPack::open(

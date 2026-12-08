@@ -86,6 +86,17 @@ refuses further mutation because Linux still has the old inode size; a clean
 remount obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
+## Dedicated Linux block members
+
+`cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`
+can open a dedicated Linux block device containing an existing canonical
+append-only member. Pass the device node itself, not a symlink. Both labels
+must match the device capacity, and the logical sector size must divide
+4 KiB. Seed and offline verification also take an exclusive local block
+claim. This claim excludes other kernel claimants on that host; it is not a
+controller fence, and the deployment must exclude all other access to the
+storage. The commands do not format devices or convert an existing Pool.
+
 ## Separate Linux VM recovery
 
 Run `machine.py` in private mount and network namespaces on a Linux test
@@ -93,7 +104,12 @@ host with `/dev/fuse`, KVM, static BusyBox, QEMU, GNU cpio and gzip, OpenSSL,
 e2fsprogs, and a C compiler with static libc. The kernel needs built-in
 virtio PCI, block and network, ext4, devtmpfs, and FUSE. No guest has a
 network connection outside the test switch. Supply a fresh output directory
-for each run:
+for each run. Add `--raw-members` to enroll through a private 4 KiB-sector
+loop mapping and then boot each voter with a separate 4 KiB-sector virtio
+block member. The journal stays on the ext4 state disk. This variant needs
+`losetup` and permission to allocate test loop devices and a block alias.
+It checks wrong-capacity and competing-claim refusal before boot and verifies
+the final raw member against its original journal after the cut.
 
 ```sh
 python3 validation/clustered-filesystem/machine.py \

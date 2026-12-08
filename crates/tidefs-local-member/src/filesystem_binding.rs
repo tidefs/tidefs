@@ -215,6 +215,27 @@ pub(super) fn verify_root(
 }
 
 impl MemberReader {
+    /// Offline access for filesystem seed and enrollment inspection. Linux
+    /// block members require a local exclusive kernel claim even for reads.
+    pub fn open_filesystem_member(path: &Path, member: MemberIdentity) -> Result<Self, Error> {
+        Self::open_filesystem_custody(path, member, false)
+    }
+
+    fn open_filesystem_custody(
+        path: &Path,
+        member: MemberIdentity,
+        writer: bool,
+    ) -> Result<Self, Error> {
+        #[cfg(target_os = "linux")]
+        let reader = crate::filesystem_block::open(path, member, writer)?;
+        #[cfg(not(target_os = "linux"))]
+        let reader = Self::open_locked(path, member, writer)?;
+        if writer {
+            reader.file.sync_all()?;
+        }
+        Ok(reader)
+    }
+
     /// Verify the selected binding and logical root without granting access to
     /// contents. The returned cursor is a claim to compare with the journal.
     pub fn inspect_filesystem_binding(
@@ -259,7 +280,8 @@ impl LocalPool {
         if !(1..=3).contains(&slot) || seed == [0; 32] {
             return Err(Error::FilesystemBindingMismatch);
         }
-        let (pending, ()) = PendingTakeover::inspect(path, member, 0.into(), |v| {
+        let reader = MemberReader::open_filesystem_custody(path, member, true)?;
+        let (pending, ()) = PendingTakeover::inspect_member(reader, 0.into(), |v| {
             if v.verified_filesystem_seed(dataset)? != seed {
                 return Err(Error::FilesystemBindingMismatch);
             }
@@ -318,7 +340,7 @@ impl FilesystemVoterMember {
         expected: FilesystemBinding,
         prefix: impl FnOnce(u64) -> Result<FilesystemApplyCursor, Error>,
     ) -> Result<Self, Error> {
-        let reader = MemberReader::open_exclusive_synced(path, member)?;
+        let reader = MemberReader::open_filesystem_custody(path, member, true)?;
         let (pending, selected) = PendingTakeover::inspect_using(
             reader,
             0.into(),

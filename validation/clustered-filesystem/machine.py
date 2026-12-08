@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Run the packaged canonical filesystem through separate Linux voter and FUSE VMs."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import errno
 import json
 import os
@@ -11,6 +11,7 @@ import runpy
 import selectors
 import shutil
 import socket
+import stat
 import subprocess as sp
 import time
 
@@ -19,6 +20,19 @@ from seed import DATA, FS, POOL, Lab as Seed, durable, fingerprint, require
 
 HERE = Path(__file__).resolve().parent
 VOTERS = (1, 2, 3)
+
+
+@contextmanager
+def block_view(image, *, read_only=False, size=None):
+    flags = ['--read-only'] if read_only else []
+    if size is not None:
+        flags += ['--sizelimit', str(size)]
+    loop = sp.check_output(['losetup', '--find', '--show', '--sector-size', '4096',
+                            *flags, image], text=True, timeout=5).strip()
+    try:
+        yield Path(loop)
+    finally:
+        sp.run(['losetup', '--detach', loop], check=True, timeout=5)
 
 
 def stage(opts):
@@ -36,15 +50,52 @@ def stage(opts):
             durable(mount / 'source', DATA)
         root = seed.seed(i)
         roots.add(root)
-        _, common = seed.member(i)
+        image, common = seed.member(i)
         directory = out / f'build-state-{i}'
         directory.mkdir(mode=0o700)
-        seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
-                 '--slot', str(i), '--state-dir', directory / 'journal', '--create')
-        # The filesystem voter currently admits a regular canonical file,
-        # not a raw block path. Persist that file and the matching journal on
-        # this VM's dedicated raw ext4 disk, not in the boot archive.
-        shutil.copyfile(seed.member(i)[0], directory / 'member')
+        journal = directory / 'journal'
+        enroll = ('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
+                  '--canonical-member', f'{i:02x}' * 16)
+        if opts.raw_members:
+            seed_cmd = ('cluster', 'filesystem-seed', f'{POOL}/{FS}',
+                        '--canonical-member', f'{i:02x}' * 16, '--devices')
+            before = fingerprint(image)
+            if i == 1:
+                with block_view(image, read_only=True, size=image.stat().st_size - 4096) as short:
+                    refused = seed.run(*seed_cmd, short, check=False)
+                    require(refused.returncode == 1 and not refused.stdout
+                            and b'LabelMismatch' in refused.stderr, 'accepted different block capacity')
+            with block_view(image) as device:
+                args = (*enroll, '--devices', device, '--root', root,
+                        '--slot', str(i), '--state-dir', journal)
+                if i == 1:
+                    node = device.stat()
+                    alias = out / 'alias-block'
+                    os.mknod(alias, 0o600 | stat.S_IFBLK, node.st_rdev)
+                    try:
+                        claim = os.open(device, os.O_RDONLY | os.O_EXCL)
+                        try:
+                            refused = seed.run(*seed_cmd, alias, check=False)
+                            require(refused.returncode == 1 and not refused.stdout
+                                    and b'MemberBusy' in refused.stderr, 'seed bypassed an exclusive device claim')
+                            rejected = seed.run(*args, '--create', check=False)
+                            require(rejected.returncode == 1 and not rejected.stdout
+                                    and b'MemberBusy' in rejected.stderr and not journal.exists(),
+                                    'enrollment bypassed a device claim or created a journal')
+                        finally:
+                            os.close(claim)
+                    finally:
+                        alias.unlink()
+                seen = json.loads(seed.run(*seed_cmd, device).stdout)
+                require(seen['root'] == root and fingerprint(image) == before,
+                        'block seed differs from the verified file seed or changed the media')
+                seed.run(*args, '--create')
+                seed.run(*args)
+            image.rename(out / f'member-{i}.raw')
+        else:
+            seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
+                     '--slot', str(i), '--state-dir', journal, '--create')
+            shutil.copyfile(image, directory / 'member')
     require(len(roots) == 1, 'independent members do not share the logical seed')
     root = roots.pop()
     inputs = out / 'inputs.txt'
@@ -123,7 +174,7 @@ class Machines:
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(out / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
-                    f'tfs_operation={self.opts.operation}',
+                    f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -131,6 +182,12 @@ class Machines:
             require((st.st_dev, st.st_ino) == self.media[path], f'disk replaced: {path}')
             args += ['-drive', f'if=none,id=d,file={path},format=raw,cache=none',
                      '-device', 'virtio-blk-pci,drive=d,serial=fs-state']
+            if self.opts.raw_members and slot in VOTERS:
+                member = out / f'member-{slot}.raw'
+                st = member.stat()
+                require((st.st_dev, st.st_ino) == self.media[member], f'member replaced: {member}')
+                args += ['-drive', f'if=none,id=m,file={member},format=raw,cache=none',
+                         '-device', 'virtio-blk-pci,drive=m,serial=fs-member,logical_block_size=4096,physical_block_size=4096']
             proc = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE,
                             stdout=sp.PIPE, stderr=sp.STDOUT)
         log = (out / f'{round_name}-{slot}.log').open('xb')
@@ -267,13 +324,24 @@ def check_sealed_records(opts, root):
         shutil.copyfile(opts.output / f'state-{i}.raw', state)
         proc = sp.run(['e2fsck', '-p', state], capture_output=True)
         require(proc.returncode in (0, 1, 2), f'ext4 recovery for {i}: {proc.stderr!r}')
-        for operation in ('rdump /journal .', 'dump /member member'):
+        operations = ['rdump /journal .']
+        if not opts.raw_members:
+            operations.append('dump /member member')
+        for operation in operations:
             sp.run(['debugfs', '-R', operation, state], cwd=scratch,
                    stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True)
         verify = Seed(opts.cli, scratch)
-        verify.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
-                   '--canonical-member', f'{i:02x}' * 16, '--devices', scratch / 'member',
-                   '--root', root, '--slot', str(i), '--state-dir', scratch / 'journal')
+
+        def closed_member(device):
+            verify.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}',
+                       '--canonical-member', f'{i:02x}' * 16, '--devices', device,
+                       '--root', root, '--slot', str(i), '--state-dir', scratch / 'journal')
+
+        if opts.raw_members:
+            with block_view(opts.output / f'member-{i}.raw', read_only=True) as device:
+                closed_member(device)
+        else:
+            closed_member(scratch / 'member')
         # The installed verifier checks the journal's hashes/binding and the
         # exact member apply cursor. Count only normal records marked committed.
         image = (scratch / 'journal/image').read_bytes()
@@ -364,6 +432,8 @@ def main():
     p.set_defaults(operation='rename')
     p.add_argument('--reply-cut', action='store_true',
                    help='drop the protected edit reply and kill that voter before its delivery')
+    p.add_argument('--raw-members', action='store_true',
+                   help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),

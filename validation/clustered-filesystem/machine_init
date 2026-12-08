@@ -14,8 +14,9 @@ read -r dataset </dataset
 read -r seed </seed
 mode=voter
 operation=rename
+raw=0
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -26,11 +27,17 @@ read -r boot </proc/sys/kernel/random/boot_id
 echo "FS-BOOT $slot $boot"
 set -- --pool-id "$pool" --dataset-id "$dataset" --root "$seed" --ca /cert/ca.der
 if [ "$slot" -le 3 ]; then
+    member_path=/state/member
+    if [ "$raw" = 1 ]; then
+        [ -b /dev/vdb ] || fail 'missing raw member'
+        [ "$(cat /sys/block/vdb/serial)" = fs-member ] || fail 'wrong raw member identity'
+        member_path=/dev/vdb
+    fi
     set -- "$@" --slot "$slot" --state-dir /state/journal --private-key "/cert/v$slot.key" \
         --peer-address 192.0.2.1:17650 192.0.2.2:17650 192.0.2.3:17650 \
         --peer-name v1 v2 v3 --peer-incarnation 1 1 1 \
         --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
-        --filesystem-member /state/member --filesystem-member-id "$(cat /member)" \
+        --filesystem-member "$member_path" --filesystem-member-id "$(cat /member)" \
         --holder-service-address "192.0.2.$slot:17660" --holder-service-incarnation 1 \
         --holder-service-certificate "/cert/s$slot.der" --holder-service-key "/cert/s$slot.key" \
         --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \

@@ -88,7 +88,7 @@ pub struct FilesystemSeedArgs {
     /// The canonical member identity (32 hexadecimal digits)
     #[arg(long, value_parser = identity)]
     canonical_member: [u8; 16],
-    /// The offline canonical member file, opened under shared read custody
+    /// Offline canonical member file or dedicated Linux block device
     #[arg(long, required = true)]
     devices: PathBuf,
 }
@@ -110,7 +110,7 @@ pub(super) fn report_filesystem_seed(args: FilesystemSeedArgs) -> io::Result<()>
     use tidefs_local_member::MemberReader;
 
     let (member, dataset) = args.identity()?;
-    let reader = MemberReader::open(&args.devices, member).map_err(io::Error::other)?;
+    let reader = MemberReader::open_filesystem_member(&args.devices, member).map_err(io::Error::other)?;
     let view = reader.recover_pool(0).map_err(io::Error::other)?;
     let root = view.verified_filesystem_seed(dataset).map_err(io::Error::other)?;
     println!("{}", serde_json::json!({

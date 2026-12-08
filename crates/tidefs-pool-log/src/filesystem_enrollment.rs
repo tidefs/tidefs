@@ -58,7 +58,7 @@ impl FilesystemEnrollment {
             volume_bytes: 0,
         };
         let (store, binding) = open_journal(member, dir, &domain, slot)?;
-        let reader = MemberReader::open(path, member).map_err(io::Error::other)?;
+        let reader = MemberReader::open_filesystem_member(path, member).map_err(io::Error::other)?;
         let (stamp, selected) = reader
             .inspect_filesystem_binding(binding)
             .map_err(io::Error::other)?;
