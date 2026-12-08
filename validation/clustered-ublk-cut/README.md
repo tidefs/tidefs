@@ -197,3 +197,29 @@ leader and suppresses only the second response stream. Both writes and the
 flush must succeed, with two data submissions total and a separate receipt
 lookup. After all voters restart, both the guard block and the block whose
 reply was lost must match. Add `--rxe-root` to verify those bytes over RDMA.
+
+## Qualify one package across the matrix
+
+On the pinned source revision, build `nix build -L .#packages.x86_64-linux.default`.
+Use the resulting `result/bin/tidefsctl` on the Linux validation host, with
+its runtime dependencies available. Keep the revision and the executable
+checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
+`--rxe-root` to every run, using a fresh output directory for each row.
+
+| Case | Additional flags |
+| --- | --- |
+| Full restart | None (1,024 blocks and 1,536 MiB members) |
+| Elected voter loss | `--blocks 8 --member-mib 192 --leader-cut` |
+| Cold read in minority | `--blocks 8 --member-mib 192 --minority-read` |
+| Warm read and control-route recovery | `--blocks 8 --member-mib 192 --warm-minority-read --reader-control-cut` |
+| RXE partition and queued withdrawal | `--blocks 8 --member-mib 192 --rxe-cut --withdraw` |
+| Orderly handoff | `--blocks 8 --member-mib 192 --handoff` |
+| Retained Linux opener | `--blocks 8 --member-mib 192 --failed-drain` |
+| Lost issuance reply | `--blocks 8 --member-mib 192 --issue-cut` |
+| Lost drained return replies | `--blocks 8 --member-mib 192 --return-cut` |
+| Lost write reply | `--blocks 2 --member-mib 192 --write-cut` |
+
+Run the cases serially. Keep each exit status and console, including any
+failure before the scheduled cut. A passing rerun does not explain an
+earlier healthy failure. Neither this matrix nor the software RXE transport
+qualifies the matched OpenZFS gate or physical RNICs.
