@@ -14,6 +14,11 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — adaptive storage, sparse seek across FUSE recovery:** add real
+`SEEK_DATA` and `SEEK_HOLE` checks to the file-backed sparse extent reopen
+companion. Verify filled and retained holes on the same fixtures, without
+claiming FIEMAP, trim or a runtime change.
+
 **Optional S3 mirror and local pack installation.** On isolated Linux
 ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full
 verification GET after both local pack files existed. In three runs, each
