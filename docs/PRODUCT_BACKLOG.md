@@ -616,6 +616,12 @@ change Pool leases, import exclusion, or publication order. Verify this
 through two configured owners competing for the same slots and test the
 clustered carrier separately.
 
+**Taken — clustered FUSE owner startup witness (snajpagent):** exercise
+`pool mount --cluster` through the CLI against an authenticated lease
+service and a disposable member. This is a prerequisite for measuring
+worker admission across clustered owner processes; it does not change
+leases, storage fencing, or worker policy.
+
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
