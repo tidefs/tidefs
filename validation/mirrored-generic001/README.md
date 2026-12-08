@@ -24,9 +24,15 @@ Each invocation prints its case directory. In `result.log`, require both
 pinned row and its independent copy verdict. It mounts each filesystem on a
 fresh pair of fully allocated 1 GiB loop members. The xfstests mount namespace
 allows the row to unmount its copy without consuming the operator mount.
-Report separately the row time (`ROW_WALL_NS`), live drain (`FSDRAIN_NS`),
-and clean export or unmount (`CLEAN_CLOSE_NS`). For each backend, take the
-median of the per-case sum of row and drain. Compare the TideFS median to
-the ext4 RAID1 median against the 1.25× limit. A missing, incomplete, or
-nonquiet case does not count. This comparison does not establish parity with
-OpenZFS or qualify other rows.
+Report separately the row time (`ROW_WALL_NS`), live `sync -f`
+(`FSDRAIN_NS`), and clean export or unmount (`CLEAN_CLOSE_NS`). To count
+`FSDRAIN_NS` as a drain, first verify on the same TideFS build and kernel that
+the mount negotiates `FUSE_HAS_SYNCFS` and that `sync -f` delivers the owner
+barrier. A successful syscall on a kernel that does not forward `syncfs`
+only times the syscall. Do not qualify performance from those cases, even
+if the later clean export succeeds.
+
+For each backend, take the median of the per-case sum of row and verified
+drain. Compare the TideFS median to the ext4 RAID1 median against the 1.25×
+limit. A missing, incomplete, or nonquiet case does not count. This comparison
+does not establish parity with OpenZFS or qualify other rows.

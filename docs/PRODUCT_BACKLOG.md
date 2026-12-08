@@ -635,6 +635,13 @@ pressure varied on the shared machine. This rejects the row on this package;
 it does not establish a regression against the series on the previous guest,
 or qualify newer source or the OpenZFS workload.
 
+On these Linux `7.0.0-44-generic` runs, `sync -f` was timed as a live mount
+syscall, not as a verified durable FUSE barrier. This kernel does not forward
+TideFS `syncfs`. The row's copy check and subsequent clean export still count,
+and even the runner alone misses the 1.25× limit. Before accepting performance,
+repeat with a kernel that forwards `syncfs` and verify the actual owner
+barrier separately. Do not compare the short syscall with a working drain.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
