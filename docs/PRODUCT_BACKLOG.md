@@ -7233,6 +7233,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered rename member apply:** Group
+only the immutable dependencies of the bound rename before publishing its
+exact root and applied cursor. Preserve separate backup/primary publication
+and readback. Own the filesystem voter caller in `tidefs-local-member`,
+not ordinary rename, clustered block apply, or the voter journal.
+
 Clustered rename latency attribution: three installed diagnostic runs on
 Linux `7.0.0-44-generic`, each with 96 measured pairs and eight warmups.
 All three voters applied each of the 104 renames per run; each completed a
