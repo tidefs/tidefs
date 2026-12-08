@@ -4053,6 +4053,16 @@ recovered exact bytes. TideFS median was 20.733 MiB/s and 109.512 ms p95,
 versus 508.589 MiB/s and 4.960 ms p95 for OpenZFS. The performance
 baseline still fails.
 
+**Taken — session three, fully covered mounted chunks.** The installed geometry
+fix at `04c4d6f1a` reproduced 20.811 MiB/s and 110.876 ms p95, versus OpenZFS
+476.886 MiB/s and 4.952 ms. On ordinary writes without reclaim, a separate
+trace found eight strict old payload reads per aligned 1 MiB patch, totaling
+4.201 ms median inside writeback. None of those old bytes can enter the new
+chunk if one accepted patch covers it completely. Use that patch's exact slice
+without reading the predecessor payload; keep the authenticated predecessor
+layout, partial-chunk reads, and successor placement/checkpoint verification.
+This does not take preallocation or retained partial-chunk work.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
