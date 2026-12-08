@@ -1508,6 +1508,10 @@ These are medians. Repeat-pass owner CPU time and p95 also changed direction
 between batches. Keep the existing path. This trial neither changes the
 format or integrity checks nor establishes an OpenZFS comparison.
 
+**Taken — adaptive storage, authenticated extent read design:** model
+one stored-payload digest composed with exact placement and selected view.
+Design only; no change to the existing raw format, topology, or receipt checks.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
