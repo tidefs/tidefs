@@ -1858,6 +1858,8 @@ pub struct ReadOnlyVolume {
     root: RecoveredRoot,
     catalog_bytes: Vec<u8>,
     volume: Volume,
+    #[cfg(target_os = "linux")]
+    cache: Option<crate::read_cache::ReadCache>,
 }
 impl ReadOnlyVolume {
     pub fn open(
@@ -1882,7 +1884,19 @@ impl ReadOnlyVolume {
             root,
             volume,
             catalog_bytes,
+            #[cfg(target_os = "linux")]
+            cache: None,
         })
+    }
+
+    /// Accelerate selected local data frames without changing root admission.
+    #[cfg(target_os = "linux")]
+    pub fn enable_read_cache(&mut self, directory: &Path) -> Result<(), Error> {
+        if self.reader.authority.is_some() {
+            return Err(Error::UnsupportedBacking);
+        }
+        self.cache = Some(crate::read_cache::ReadCache::open(directory)?);
+        Ok(())
     }
     pub fn capacity(&self) -> u64 {
         self.volume.capacity
@@ -1898,14 +1912,20 @@ impl ReadOnlyVolume {
         if scanned.roots.last() != Some(&self.root) {
             return Err(Error::AmbiguousRoots);
         }
-        read_bound_range(
-            &self.reader,
-            self.root,
-            &self.catalog_bytes,
-            &self.volume,
-            offset,
-            len,
-        )
+        let reader = &self.reader;
+        let volume = &self.volume;
+        let end = range(volume.capacity, offset, len)?;
+        verify_read_binding(reader, self.root, &self.catalog_bytes, volume, offset, end)?;
+        read_data(volume.capacity, offset, len, |q| {
+            let Some(place) = volume.chunks.get(&q) else {
+                return Ok(None);
+            };
+            #[cfg(target_os = "linux")]
+            if let Some(cache) = &self.cache {
+                return cache.read(reader, place).map(Some);
+            }
+            reader.read_frame(place).map(Some)
+        })
     }
 }
 

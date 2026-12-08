@@ -41,6 +41,10 @@ pub struct CanonicalAttachOptions {
     /// Expose a read-only canonical device without repairing roots or taking writer ownership.
     #[arg(long, requires = "canonical_member")]
     read_only: bool,
+    /// Experiment: cache verified data frames in a private local directory.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "read_only")]
+    read_cache_dir: Option<PathBuf>,
     /// Serve reclaim controls at a fresh socket in an operator-owned private directory.
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
@@ -507,6 +511,13 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = &canonical.read_cache_dir {
+        match backend.enable_read_cache(directory) {
+            Ok(()) => eprintln!("canonical block attach: disposable read cache enabled"),
+            Err(error) => eprintln!("canonical block attach: disposable read cache bypassed: {error}"),
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Some(j) = jobs.as_mut() {
         if let Err(e) = backend

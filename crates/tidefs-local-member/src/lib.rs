@@ -29,6 +29,8 @@ pub use mount_space::MountSpace;
 mod pool;
 mod pool_join;
 pub use pool_join::{FileJoinPort, JoinEdge};
+#[cfg(target_os = "linux")]
+mod read_cache;
 mod receipt;
 mod receipt_queue;
 pub use receipt_queue::{ReceiptOffer, ReceiptPositions};

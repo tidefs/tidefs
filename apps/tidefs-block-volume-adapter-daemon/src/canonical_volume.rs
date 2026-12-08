@@ -69,6 +69,14 @@ impl CanonicalVolumeBackend {
         let count = block_count(v.capacity()).map_err(map)?;
         Ok(Self::new(Volume::Reader(Box::new(v)), count))
     }
+
+    #[cfg(target_os = "linux")]
+    pub fn enable_read_cache(&mut self, directory: &Path) -> Result<(), BackendError> {
+        match &mut self.volume {
+            Volume::Reader(reader) => reader.enable_read_cache(directory).map_err(map),
+            Volume::Writer(_) => Err(BackendError::ReadOnly),
+        }
+    }
     fn new(volume: Volume, count: usize) -> Self {
         Self {
             geometry: BlockDeviceGeometry {
