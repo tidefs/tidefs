@@ -5047,6 +5047,19 @@ The pinned upstream row on the rebased prototype matched stdout in both
 lab-adapted profiles, but the second copy still logged 982 `ENOSPC` lines
 in strict mode and 751 in writeback. Neither is a passing copy verdict.
 
+The first writer fence came from a symlink inode reservation: placement
+fit the eight-byte floor, but the Pool could not append the retirement
+entry for the old floor. `5941878` budgets the replacement before changing
+Pool state and keeps the fence for a failed append or barrier. The exact
+landed CLI exported the scratch Pool cleanly in both profiles; the upstream
+row still reported copy errors. With the workspace prototype, the strict
+run stopped fencing but still returned `ESTALE`. The trace recorded a
+successful `mkdir` for inode 1120, then a later `force_commit` rollback
+removed that same inode. The [live-prefix model](../proofs/local-root/MountedAcknowledgedPrefix.v)
+separates preserving earlier acknowledgements during live refusal from
+what the durable selector permits after owner loss. Neither this model nor
+the floor preflight resolves repeated copying.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
