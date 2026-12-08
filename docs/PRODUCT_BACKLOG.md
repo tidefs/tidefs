@@ -349,13 +349,29 @@ record reader accounted for 21% and 22% versus 3% and 4% for open dispatch.
 These inclusive samples overlap; do not sum them or treat them as elapsed
 wait. Do not retry the full archive on this evidence.
 
-**Taken — session eight, raw split-read payload ownership.** The ordinary raw
-reader reads an exact tail including payload, footer and trailer, then copies
-the payload into a second allocation. Check whether returning that same
-verified tail allocation with the framing removed improves the mounted read
-path. Preserve the small-window path, exact location checks, format handling,
-receipt observations and error precedence. This does not change retained
-chunk policy, I/O scheduling, raw append/replay, or byte layout.
+**Not shipped — reading raw split tails into the final buffer.** A Linux
+`preadv` candidate (`7bb7202`) removed one heap allocation and one payload
+copy from each nonempty split-tail read. It preserved the small-window path,
+checksum, framing, exact location, receipt observations and EOF handling.
+Four raw-store tests passed; the Rocq model checked that verified exact
+slices reconstruct the same bytes, not the kernel or storage behavior.
+
+Four installed runs on the 16,384-file slice recovered all 17,314 paths,
+88,510,127 file bytes and five symlink targets on both passes after the last
+file and directory fsync and immediate owner kill, and again after clean
+export and reopen. In baseline/candidate/candidate/baseline order:
+
+| CLI | Extract + fsync (s) | First byte pass (s) | Second byte pass (s) |
+| --- | ---: | ---: | ---: |
+| `2a49da9` | 77.89 | 15.79 | 16.46 |
+| Candidate | 110.71 | 17.14 | 16.70 |
+| Candidate | 82.61 | 15.21 | 15.44 |
+| `2a49da9` | 82.52 | 13.33 | 13.71 |
+
+The allocation reduction did not improve either mounted byte pass in either
+pair. The timing spread does not isolate a syscall cost. Keep the existing
+reader and prioritize the larger extract-through-fsync gap. No full-archive
+or OpenZFS result follows from these runs.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
