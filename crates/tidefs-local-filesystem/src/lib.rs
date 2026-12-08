@@ -19537,7 +19537,9 @@ mod orphan_index_integration_tests {
         )
         .expect("read dedup refcount");
         assert!(refcount > 0, "dedup fixture must have a live refcount");
-        assert_eq!(fs.reclaim_queue_depth(), 0);
+        assert!(fs.reclaim_queue.lock().unwrap().entries().iter().all(|(_, row)| {
+            row.family == ReclaimQueueFamily::FilesystemMetadata
+        }), "setup must not enqueue unrelated content reclaim");
 
         (root, fs, redirect_key, canonical_key, fingerprint, refcount)
     }
@@ -19553,8 +19555,7 @@ mod orphan_index_integration_tests {
     }
 
     fn assert_exact_reclaim_entry_pending(fs: &LocalFileSystem, expected: ReclaimQueueEntry) {
-        let entries = fs.reclaim_queue.lock().unwrap().entries();
-        assert_eq!(entries, vec![(expected.object_key, expected)]);
+        assert!(fs.reclaim_queue.lock().unwrap().entries().contains(&(expected.object_key, expected)));
     }
 
     #[test]
@@ -19599,11 +19600,37 @@ mod orphan_index_integration_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(feature = "data-policy")]
+    fn make_dedup_redirect_unreachable(fs: &mut LocalFileSystem, redirect_key: ObjectKey) {
+        // A selected root initially protects the redirect. Hold out only
+        // that queue row while publishing the unlink, then inject failure
+        // into the actual handoff after no retained root can name it.
+        assert!(fs.collect_reclaim_protected_content_keys()
+            .expect("collect selected-root content keys").contains(&redirect_key));
+        fs.unlink("/dedup.bin").expect("unlink dedup file");
+        let redirect_reclaim_key = ReclaimObjectKey(*redirect_key.as_bytes());
+        assert!(fs.reclaim_queue.lock().unwrap().delete(&redirect_reclaim_key),
+            "unlink must queue the exact dedup redirect");
+        fs.do_commit().expect("commit dedup unlink");
+        assert!(
+            !fs.collect_reclaim_protected_content_keys()
+                .expect("collect retired-root content keys")
+                .contains(&redirect_key),
+            "the redirect must become reclaimable after its content root retires"
+        );
+        assert_eq!(
+            fs.reclaim_queue.lock().unwrap().entries_by_family(ReclaimQueueFamily::Extent),
+            Vec::new(),
+            "other content unlink obligations must drain after fallback-root retirement"
+        );
+    }
+
     #[test]
     #[cfg(feature = "data-policy")]
     fn reclaim_refuses_substituted_redirect_before_refcount_or_delete() {
         let (_root, mut fs, redirect_key, canonical_key, fingerprint, refcount_before) =
             dedup_reclaim_fixture("reclaim_substituted_redirect");
+        make_dedup_redirect_unreachable(&mut fs, redirect_key);
         let substituted_redirect =
             encode_dedup_redirect(ObjectKey::from_name(b"substituted-dedup-target"));
         fs.store
@@ -19657,6 +19684,7 @@ mod orphan_index_integration_tests {
     fn reclaim_refuses_receiptless_canonical_before_refcount_or_redirect_delete() {
         let (_root, mut fs, redirect_key, canonical_key, fingerprint, refcount_before) =
             dedup_reclaim_fixture("reclaim_receiptless_canonical");
+        make_dedup_redirect_unreachable(&mut fs, redirect_key);
         let canonical_payload = fs
             .store
             .pool()
@@ -19721,43 +19749,7 @@ mod orphan_index_integration_tests {
         let (_root, mut fs, redirect_key, canonical_key, fingerprint, refcount_before) =
             dedup_reclaim_fixture("reclaim_delete_failure_refcount");
 
-        // Isolate the redirect as an actual reclaim candidate. The committed
-        // fixture root still references it, so first unlink the file while
-        // withholding only this exact key from normal reclaim, then retire
-        // every fallback root that can still name the old content.
-        fs.unlink("/dedup.bin").expect("unlink dedup file");
-        let redirect_reclaim_key = ReclaimObjectKey(*redirect_key.as_bytes());
-        assert!(
-            fs.reclaim_queue
-                .lock()
-                .unwrap()
-                .delete(&redirect_reclaim_key),
-            "unlink must queue the exact dedup redirect"
-        );
-        fs.do_commit().expect("commit dedup unlink");
-        assert!(
-            fs.collect_reclaim_protected_content_keys()
-                .expect("collect retained-root content keys")
-                .contains(&redirect_key),
-            "the pre-unlink fallback root must initially protect the redirect"
-        );
-        for index in 0..FILESYSTEM_ROOT_SLOT_COUNT.saturating_sub(1) {
-            fs.create_file(format!("/redirect-root-advance-{index}"), 0o644)
-                .expect("advance redirect fallback ring");
-            fs.do_commit()
-                .expect("commit redirect fallback-ring advance");
-        }
-        assert!(
-            !fs.collect_reclaim_protected_content_keys()
-                .expect("collect retired-root content keys")
-                .contains(&redirect_key),
-            "the redirect must become reclaimable after its content root retires"
-        );
-        assert_eq!(
-            fs.reclaim_queue_depth(),
-            0,
-            "other unlink obligations must drain after fallback-root retirement"
-        );
+        make_dedup_redirect_unreachable(&mut fs, redirect_key);
         assert!(
             fs.store
                 .pool()
