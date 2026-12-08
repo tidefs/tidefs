@@ -2921,6 +2921,13 @@ changed. The minority drill does not inspect the failed range after recovery.
 
 ### M5: recover a lost clustered guest block write reply
 
+**Taken — release integration agent:** cut the elected voter after its
+second-write response reaches the isolated fixture relay but before the
+relay lets the guest observe the reply loss. Require receipt settlement
+through a surviving majority, no duplicate write submission, and exact
+cold readback through host ublk and a fresh guest. This covers the
+combined guest-block failure, not RDMA or minority grant recovery.
+
 `validation/guest-block/cluster-nodes.py --receipt-cut` passed twice using the
 installed Nix package from `57d2f544dc00c94ee8e364d41990e5743b9894c7`
 (CLI SHA-256 `43b4499b4fc6963bededb78b5e084dbd07109c7eb5c783108b98f824e581b989`).
