@@ -243,7 +243,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
                 READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN)
-                    consumer read-one "$socket" "$count" || { cat /holder.log; fail "exact $action"; }
+                    consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail "exact $action"; }
                     kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
                         [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'reader attachment changed'
                     echo "CUT-RAM-EXACT $action";;

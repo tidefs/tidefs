@@ -152,16 +152,17 @@ def stage(opts, pool, dataset, genesis, tmp):
                 return {'id': readers[i-1], 'incarnation': 1, 'gid': gid(slot)}
             routes = RAM_ROUTES if opts.ram_contention else ((SOURCE_SLOT, 6, 1, 2),)
             for src, dst, a, b in routes:
+                address = source_ip if src == SOURCE_SLOT else f'192.0.2.{src}'
                 if slot == src:
                     remote = dst
                     shutil.copyfile(certs / f'r{a}.key', role / f'cert/r{a}.key')
                     source = {'quorum': quorum, 'source': credentials(a), 'sink': route(b, dst),
-                              'local_gid': gid(slot), 'listen': f'{source_ip if src == SOURCE_SLOT else f"192.0.2.{src}"}:19203'}
+                              'local_gid': gid(slot), 'listen': f'{address}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                 if slot == dst:
                     shutil.copyfile(certs / f'r{b}.key', role / f'cert/r{b}.key')
                     reader = {'quorum': quorum, 'reader': credentials(b), 'source': route(a, src),
-                              'source_address': f'{source_ip if src == SOURCE_SLOT else f"192.0.2.{src}"}:19203', 'source_name': f'r{a}',
+                              'source_address': f'{address}:19203', 'source_name': f'r{a}',
                               'local_gid': gid(slot), 'socket': '/state/private/block.sock'}
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
