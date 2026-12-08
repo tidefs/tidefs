@@ -1653,6 +1653,11 @@ and an older snapshot keeps its bytes. At most one plain chunk straddles
 the cut. The future carrier must select the changed mapping and size together.
 No format, raw install, read pin, or runtime behavior changed.
 
+**Taken — adaptive storage, full mapping leaf receipt pilot:** check one
+full-size test leaf under the existing canonical Pool receipt on disposable
+raw media. Uses ordinary dependencies only; no detached installer, mounted
+read pins, format, or runtime changes.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
