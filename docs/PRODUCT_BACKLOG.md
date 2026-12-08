@@ -699,6 +699,11 @@ Reproduce with `validation/guest-block/reset.py`. Reset console SHA-256:
 This check does not exercise a completion held across reset, host handback
 after that reset, virtiofs, or the pinned release package.
 
+**Taken — release integration agent:** use the canonical guest block
+reset fixture to pause a second Linux block request inside the synchronous
+backend, then observe stop, detach and fresh attachment boundaries. This
+covers the in-flight block queue, not virtiofs or clustered ownership.
+
 ### M3: exact-package native handoff gate
 
 **Taken — release integration agent:** make the same-member FUSE/native VFS
