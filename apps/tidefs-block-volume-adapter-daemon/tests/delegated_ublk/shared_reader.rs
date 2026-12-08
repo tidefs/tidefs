@@ -53,7 +53,7 @@ async fn closing_one_device_cannot_return_the_other() {
     let launch = |stop: Arc<AtomicBool>| {
         let (client, holder, cache) = (rc.clone(), r.clone(), cache.clone());
         let source = seed.scope;
-        let identity = group.reader_identity();
+        let identity = group.peer_identity(0);
         let (deleted, removed) = mpsc::channel();
         let (confirm, wait) = mpsc::channel();
         let srv = thread::spawn(move || {

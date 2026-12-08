@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use std::{
-    io::Write,
+    io::{Read, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
 };
 use tidefs_block_volume_adapter_daemon::delegated_device::ManagedEndpoint;

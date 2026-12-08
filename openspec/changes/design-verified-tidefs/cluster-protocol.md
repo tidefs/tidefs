@@ -813,8 +813,8 @@ flush, reset, multi-block atomicity or a storage power-loss boundary.
 The Linux adapter owns the ublk queue, device lifetime and consumer shutdown.
 `serve_canonical_peer_reader` pins the installed grant for that lifetime.
 It stages blocks against the committed canonical witness and uses only the
-configured RDMA peer for missing payload. The remaining inline peer fixture
-uses `run_peer_read_device`. Neither path owns a second grant table.
+configured RDMA peer for missing payload. The adapter does not own a second
+grant table.
 
 | Layer | Responsibility on a peer-backed read |
 | --- | --- |

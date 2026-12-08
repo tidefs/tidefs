@@ -67,29 +67,16 @@ async fn source() {
     run_source(Mode::Scheduled).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "source for remote read-only Linux block device"]
-async fn block_source() {
-    run_source(Mode::Block).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests: refuse empty and recalled source loads before reply"]
 async fn cold_source() {
     run_source(Mode::Refuse).await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "two private guests: withhold the SEND after authenticated receive-ready"]
-async fn unsent_frame_source() {
-    run_source(Mode::Unsent).await;
-}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
-    Block,
-    Unsent,
     Refuse,
 }
 async fn run_source(mode: Mode) {
-    let wait_for_block = matches!(mode, Mode::Block | Mode::Unsent);
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -113,35 +100,7 @@ async fn run_source(mode: Mode) {
     let wh = holder(dir.path(), scope(), &roots, w);
     let wc = trio.client(&roots, w);
     let (_, wo) = trio.writer(&wc, &wh).await;
-    let mut reversed = block.clone();
-    reversed.reverse();
-    let root = if wait_for_block {
-        let mut op = domain()
-            .prepare_write(
-                &wh,
-                wo.serial,
-                Nz::MIN,
-                wo.view.root_digest,
-                4096,
-                &reversed,
-            )
-            .unwrap();
-        let (_, ack) = retry(async |id| wc.write(id, op.request()).await).await;
-        let first = op.resolve(&ack).unwrap();
-        assert_eq!(first.status, WriteStatus::Written);
-        let mut op = domain()
-            .prepare_write(&wh, wo.serial, inc(2), first.root, 5 * 4096, &block)
-            .unwrap();
-        let (_, ack) = retry(async |id| wc.write(id, op.request()).await).await;
-        let next = op.resolve(&ack).unwrap();
-        assert_eq!(next.status, WriteStatus::Written);
-        let (_, p) = retry(async |id| wc.prepare_return(id, &wh, wo.serial).await).await;
-        let p = p.unwrap();
-        retry(async |id| wc.finish_return(id, &p).await).await;
-        next.root
-    } else {
-        write_then_return(&domain(), &wc, &wh, wo, 0, &block).await
-    };
+    let root = write_then_return(&domain(), &wc, &wh, wo, 0, &block).await;
     let h = holder(dir.path(), second_scope(), &roots, me);
     let c = trio.client(&roots, me);
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
@@ -162,134 +121,12 @@ async fn run_source(mode: Mode) {
             .unwrap();
         assert_eq!(&data[..], block.as_slice());
     }
-    let mut loads = vec![];
-    let mut preferred = id;
-    // A fixture signal schedules the writer, either after consumer exit or
-    // between frame demands. It cannot grant access or complete a return.
-    let done = if wait_for_block {
-        Some(TcpListener::bind("192.0.2.1:19102").await.unwrap())
-    } else {
-        None
-    };
     let l = TcpListener::bind(ADDR).await.unwrap();
-    let mut observed = vec![];
-    let mut scheduled = 0;
-    let mut dropped_demands = None;
-    let mut sent_before_failure = 0;
-    // Keep the source QP live and idle until B has finished the failed read.
-    let mut unsent = None;
-    loop {
-        let next = async {
-            if let Some(done) = &done {
-                tokio::select! {
-                    data=l.accept()=>Some((true,data.unwrap())),
-                    ctrl=done.accept()=>Some((false,ctrl.unwrap())),
-                }
-            } else if scheduled < 2 {
-                Some((true, l.accept().await.unwrap()))
-            } else {
-                None
-            }
-        };
-        let Some((data, (sock, from))) = timeout(Duration::from_secs(30), next).await.unwrap()
-        else {
-            break;
-        };
-        if !data {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
-            let mut ctl = sock;
-            match ctl.read_u8().await.unwrap() {
-                0 => ctl.write_u8(0).await.unwrap(), // Fixture is ready; not a pair or a payload.
-                1 => break,
-                5 if mode == Mode::Unsent
-                    && dropped_demands.is_none() =>
-                {
-                    assert!(observed.ends_with(&[5, 6]));
-                    sent_before_failure = observed.len();
-                    dropped_demands = Some(0);
-                    ctl.write_u8(5).await.unwrap();
-                }
-                6 if mode == Mode::Unsent => {
-                    let (ord, _) = unsent.as_ref().expect("no confirmed remote receive");
-                    ctl.write_u8(u8::try_from(*ord).unwrap()).await.unwrap();
-                }
-                _ => panic!("unexpected fixture control"),
-            }
-            continue;
-        }
+    for scheduled in 0..2 {
+        let (sock, from) = timeout(Duration::from_secs(30), l.accept()).await.unwrap().unwrap();
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
         sock.set_nonblocking(false).unwrap();
-        if let Some(count) = &mut dropped_demands {
-            assert_eq!(*count, 0, "unexpected second peer connection after failure");
-            let req = tokio::task::block_in_place(|| {
-                tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf).unwrap()
-            });
-            let (voter, pair) = retry(async |i| {
-                c.read_pair(
-                    i,
-                    Lookup {
-                        own: o,
-                        other: reader_scope(),
-                        side: Role::Source,
-                    },
-                )
-                .await
-            })
-            .await;
-            let peer = tidefs_rdma_stage::peer::DemandPeer {
-                holder: &h,
-                pair: &pair,
-                identity: &idn,
-                gids: gates(),
-                cache: &cache,
-            };
-            // Preparation reads B's transcript-bound READY after the RX post.
-            // Do not call post(), drop the connected QP, or request recall.
-            let (ord, prepared) = tokio::task::block_in_place(|| {
-                req.prepare_send_with(&peer, |r| {
-                    tokio::runtime::Handle::current()
-                        .block_on(c.warm_inline_frame(voter, &cache, &h, o.serial, r))
-                })
-            })
-            .unwrap();
-            // It may have been sent during initial disk probing, before eviction.
-            // No SEND for this demand: retain the prepared (unposted) source QP.
-            assert!([1, 2].contains(&ord));
-            unsent = Some((ord, prepared));
-            *count += 1;
-            continue;
-        }
-        if wait_for_block {
-            let service = tidefs_pool_log::write_rpc::FrameSource {
-                client: &c,
-                holder: &h,
-                offer: o,
-                sink: reader_scope(),
-                cache: &cache,
-                identity: &idn,
-                gids: gates(),
-            };
-            let posted = tokio::task::block_in_place(|| {
-                let req = tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf)
-                    .unwrap();
-                let mut posted = service
-                    .start_send(&tokio::runtime::Handle::current(), preferred, req)
-                    .unwrap();
-                posted
-                    .flight
-                    .wait_send_until(std::time::Instant::now() + Duration::from_secs(3))
-                    .unwrap();
-                posted
-            });
-            preferred = posted.voter;
-            if posted.loaded_from_voter {
-                loads.push(posted.ordinal);
-            }
-            observed.push(posted.ordinal);
-            continue;
-        }
         let (_, pair) = retry(async |id| {
             c.read_pair(
                 id,
@@ -350,34 +187,13 @@ async fn run_source(mode: Mode) {
             });
             assert!(called);
             assert!(result.is_err());
-            scheduled += 1;
-            continue;
         } else {
             let ep =
                 Endpoint::open_inline(&h, &pair, Role::Source, gates(), &cache, scheduled).unwrap();
-            scheduled += 1;
             let mut tx = ep.send_cached(&idn, sock).unwrap();
             assert_eq!(poll(&mut tx, &mut []).unwrap(), Progress::Sent);
         }
     }
-    if wait_for_block {
-        assert_eq!(loads, observed);
-        println!(
-            "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
-        );
-        if mode != Mode::Unsent {
-            assert!(observed.windows(2).any(|w| w[0] > w[1]));
-        }
-        if mode == Mode::Unsent {
-            assert!(unsent.is_some());
-            assert_eq!(dropped_demands, Some(1));
-            assert_eq!(observed.len(), sent_before_failure);
-        } else {
-            observed.sort_unstable();
-            assert_eq!(observed, [1, 2, 5, 6]);
-        }
-    }
-    drop(unsent); // Release only the idle source pin, never B's posted receive.
     let (_, QueueResult::Waiting(t)) =
         retry(async |id| wc.queue_writer(id, &wh, inc(2)).await).await
     else {

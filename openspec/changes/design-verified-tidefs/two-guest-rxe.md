@@ -70,45 +70,10 @@ power failure, automatic peer selection, or a mounted volume read.
 
 ### Read through a Linux block device
 
-The block variant starts a fresh, read-only ublk export on B. Provision the
-same way, but give B `block-sink.bundle` **instead of** `sink.bundle`: its
-two expected digests cover two complete 4 KiB logical blocks. Use a disposable guest
-with `/dev/ublk-control`, io_uring, devtmpfs, sysfs and **no existing ublk
-exports**. Keep the same trusted GIDs, private addresses and role-specific
-`TIDEFS_TEST_GUEST_BUNDLE`. Run these two tests concurrently:
-
-```sh
-# A: three voters, source reader and queued writer
-cargo test --locked -p tidefs-pool-log --features native-peer-tests \
-  --test socket_quorum -- --ignored --exact --nocapture \
-  process_trio::two_guest::transfer::block_source
-
-# B: isolated RXE/ublk guest only
-TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked \
-  -p tidefs-block-volume-adapter-daemon --features native-reader-tests \
-  --test delegated_ublk -- --ignored --exact --nocapture remote_reader::block_sink
-```
-
-The authority stores two different blocks at logical block numbers 1 and 5. A
-separate consumer on B opens the read-only device and reads blocks 5, 1, 5
-and a hole with `O_DIRECT`. On six fresh guest pairs, the first frame request
-was ordinal 1 during Linux's block-zero probe: a 4 KiB read also touches the
-next 4,032-byte frame. A then served ordinals 5, 6 and 2. B verified both
-block digests. The repeated read and the hole needed no additional transfers.
-The source records these ordinals **after** matching send completions; it is
-not told which block the consumer is reading. TCP port 19102 schedules fixture
-events; those messages cannot issue or release a grant.
-
-When a writer queued on A, the sink remained `Draining` after device deletion
-until the owner confirmed consumer quiescence. It then returned the read grant
-and A committed a write. The caller provisions the source scope, identity,
-fabric and listener. The block adapter obtains the current pair on each miss.
-
-In three fresh guest pairs the same block test began with **both reader
-caches empty**. Each reader first obtained just the complete map. A loads the
-four requested frames from a voter under its own grant and sends them over
-RXE. B still fetches no payload from a voter. This is a cold *reader cache*
-check, not a physical disk cache or storage power-cycle test.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with RXE. Separate Linux kernels serve the source and direct reader, and
+both read grants return through quorum. Use `--fragment-recall` to test a
+successor waiting for a retained Linux opener before handoff.
 
 ### Read with no free sink endpoints
 
@@ -203,16 +168,20 @@ failure or an uncertain receive is not a recoverable cache miss.
 
 ### Resume teardown of a stopped peer reader
 
-Pair `process_trio::two_guest::transfer::unsent_frame_source` on A with
-`remote_reader::resumed_frame_sink` on B. In this separate component test, A
-receives READY and holds the prepared SEND without submitting it. The direct read fails without copying bytes.
-After kernel teardown, `serve_peer_read_device` returns a `StoppedPeerReader`.
-The owner lets two `finish_until` deadlines expire before polling the discard.
-Even if the completion is already queued, neither expired wait confirms
-external consumers or releases the device pin. The writer requests recall;
-the reader still reports `Draining`. The owner resumes the same discard, then
-confirms consumers separately. Only the committed return permits the writer.
+In an isolated Linux test kernel with no existing ublk exports and local
+software RXE, set `TIDEFS_TEST_ISOLATED_UBLK=1` and
+`TIDEFS_TEST_LOCAL_RC_GID` to the port's GID. Run
+`cluster::receive_drain::expired_discard_does_not_return_the_reader` from
+the `delegated_ublk` test binary built with `native-reader-tests`.
 
-This handle does not reopen the block device, retry I/O, or survive process
-exit. Dropping it unfinished is not a fence. The one-shot `run_peer_read_device`
-remains available to callers that accept stranding a pin on teardown failure.
+The source accepts authenticated READY and holds its prepared SEND without
+submitting it. The canonical device returns `EIO` without changing the
+direct-read buffer. After Linux teardown, two expired `StoppedPeerReader`
+waits leave the same discard pending and do not confirm consumers. The
+writer remains queued after the source returns. Once a later wait observes
+the discard, the reader still must confirm consumers and commit its return
+before the writer gets a grant.
+
+The stopped handle does not reopen the device, retry I/O, or survive process
+exit. Dropping it unfinished is not a fence. This component test runs on one
+kernel; the installed RXE tests cover separate kernels.

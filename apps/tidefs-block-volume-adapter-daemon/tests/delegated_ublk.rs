@@ -5,7 +5,7 @@
 //! expected service PID both before and after opening the block device.
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read},
+    io,
     num::NonZeroU64 as Nz,
     os::{
         fd::AsFd,
@@ -62,16 +62,6 @@ fn owns(n: u32, pid: u32) -> bool {
             && i.max_io_buf_bytes == 4096
             && i.flags & TIDEFS_UBLK_FIXED_FEATURES.bits() == TIDEFS_UBLK_FIXED_FEATURES.bits()
     })
-}
-#[cfg(feature = "native-reader-tests")]
-fn get(f: &mut fs::File) -> Vec<u8> {
-    let mut n = [0; 4];
-    f.read_exact(&mut n).unwrap();
-    let n = u32::from_le_bytes(n) as usize;
-    assert!(n <= 16384);
-    let mut b = vec![0; n];
-    f.read_exact(&mut b).unwrap();
-    b
 }
 #[repr(align(4096))]
 struct Aligned([u8; 4096]);
@@ -517,7 +507,3 @@ async fn flush_and_recall_through_two_fresh_devices() {
         v.stop().await.unwrap()
     }
 }
-
-#[cfg(feature = "native-reader-tests")]
-#[path = "delegated_ublk/remote_reader.rs"]
-mod remote_reader;

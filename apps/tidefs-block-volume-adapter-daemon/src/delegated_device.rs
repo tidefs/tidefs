@@ -233,10 +233,7 @@ pub use reader::ReaderDevice;
 #[cfg(feature = "delegated-peer-reader")]
 mod peer_reader;
 #[cfg(feature = "delegated-peer-reader")]
-pub use peer_reader::{
-    run_peer_read_device, serve_canonical_peer_reader, serve_peer_read_device, PeerSource,
-    StoppedPeerReader,
-};
+pub use peer_reader::{serve_canonical_peer_reader, PeerSource, StoppedPeerReader};
 
 mod managed;
 pub use managed::ManagedEndpoint;

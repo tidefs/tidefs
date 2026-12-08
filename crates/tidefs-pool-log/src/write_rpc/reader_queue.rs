@@ -63,16 +63,6 @@ impl ReaderQueue<'_> {
             .map_err(read::cache_err)
     }
     /// As `read_if_available`, but return the assembled block without copying it.
-    pub fn read_owned_if_available(
-        &self,
-        block: usize,
-        fetch: impl FnMut(FrameRef) -> io::Result<()>,
-    ) -> io::Result<Option<Vec<u8>>> {
-        self.prepare_if_available(block, fetch)?
-            .map(PreparedRead::publish_owned)
-            .transpose()
-            .map_err(read::cache_err)
-    }
     fn prepare_if_available(
         &self,
         block: usize,

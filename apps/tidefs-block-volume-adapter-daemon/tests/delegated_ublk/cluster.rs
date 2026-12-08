@@ -39,7 +39,7 @@ pub(super) struct Group {
     roots: RootCertStore,
     data: [Peer; 3],
     recall: [std::net::SocketAddr; 3],
-    creds: [Cred; 8],
+    creds: [Cred; 9],
 }
 fn owner(dir: &Path, path: &Path) -> PoolRuntime {
     PoolRuntime::open_block_devices(
@@ -84,7 +84,7 @@ impl Group {
         let ca = cp.self_signed(&ca_key).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(ca.der().clone()).unwrap();
-        let creds: [Cred; 8] = std::array::from_fn(|_| {
+        let creds: [Cred; 9] = std::array::from_fn(|_| {
             let k = KeyPair::generate().unwrap();
             let mut p = CertificateParams::new(vec!["localhost".into()]).unwrap();
             p.extended_key_usages = vec![
@@ -110,16 +110,10 @@ impl Group {
         let np = peers(&net, 0);
         let dp = peers(&data, 3);
         let rp = std::array::from_fn(|i| recalls[i].local_addr().unwrap());
-        let scope = |i: usize| Scope {
-            pool: d.pool,
-            dataset: d.dataset,
-            holder: [(1 + i) as u8; 16],
-            incarnation: Nz::MIN,
-        };
-        let enrollment = (0..2)
+        let enrollment = (0..3)
             .map(|i| Enrollment {
                 holder: EnrolledHolder {
-                    scope: scope(i),
+                    scope: owner_scope(&d, i),
                     leaf: creds[6 + i].cert.clone(),
                 },
                 maximum: Access::Write,
@@ -170,28 +164,7 @@ impl Group {
             voters.push(v)
         }
         voters[0].bootstrap().await.unwrap();
-        let owners = std::array::from_fn(|i| {
-            let cred = &creds[6 + i];
-            let h = Holder::start(
-                dir,
-                scope(i),
-                roots.clone(),
-                vec![cred.cert.clone()],
-                cred.key.clone_key(),
-            )
-            .unwrap();
-            let c = Client::new(
-                d.clone(),
-                dp.clone(),
-                roots.clone(),
-                vec![cred.cert.clone()],
-                cred.key.clone_key(),
-            )
-            .unwrap()
-            .with_recall_addresses(rp)
-            .unwrap();
-            (Arc::new(c), Arc::new(h))
-        });
+        let owners = std::array::from_fn(|i| make_holder(dir, &d, &roots, &dp, rp, &creds, i));
         Self {
             owners,
             voters,
@@ -203,15 +176,40 @@ impl Group {
         }
     }
     #[cfg(feature = "native-reader-tests")]
-    fn reader_identity(&self) -> tidefs_rdma_stage::peer::Identity {
-        let reader = &self.creds[6];
+    fn frame_source(&self, dir: &Path) -> (Arc<Client>, Arc<Holder>) {
+        make_holder(dir, &self.domain, &self.roots, &self.data, self.recall, &self.creds, 2)
+    }
+    #[cfg(feature = "native-reader-tests")]
+    fn peer_identity(&self, i: usize) -> tidefs_rdma_stage::peer::Identity {
+        let peer = &self.creds[6 + i];
         tidefs_rdma_stage::peer::Identity::new(
             self.roots.clone(),
-            vec![reader.cert.clone()],
-            reader.key.clone_key(),
+            vec![peer.cert.clone()],
+            peer.key.clone_key(),
         )
         .unwrap()
     }
+}
+
+fn owner_scope(d: &Domain, i: usize) -> Scope {
+    Scope { pool: d.pool, dataset: d.dataset, holder: [(1 + i) as u8; 16], incarnation: Nz::MIN }
+}
+
+fn make_holder(
+    dir: &Path,
+    d: &Domain,
+    roots: &RootCertStore,
+    data: &[Peer; 3],
+    recall: [SocketAddr; 3],
+    creds: &[Cred; 9],
+    i: usize,
+) -> (Arc<Client>, Arc<Holder>) {
+    let cred = &creds[6 + i];
+    let chain = || vec![cred.cert.clone()];
+    let h = Holder::start(dir, owner_scope(d, i), roots.clone(), chain(), cred.key.clone_key()).unwrap();
+    let c = Client::new(d.clone(), data.clone(), roots.clone(), chain(), cred.key.clone_key())
+        .unwrap().with_recall_addresses(recall).unwrap();
+    (Arc::new(c), Arc::new(h))
 }
 
 // Keep the address occupied and count attempts. Accept and drop before TLS;
@@ -411,3 +409,7 @@ mod lost_ack;
 #[cfg(feature = "native-reader-tests")]
 #[path = "shared_reader.rs"]
 mod shared_reader;
+
+#[cfg(feature = "native-reader-tests")]
+#[path = "receive_drain.rs"]
+mod receive_drain;

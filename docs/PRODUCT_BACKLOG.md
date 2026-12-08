@@ -8094,8 +8094,11 @@ retained failure assertions on the carrier that now owns them.
 The installed `--attach-leader-cut` and `--fragment-leader-cut` cases replace
 the inline five-guest Linux source and sink. Both recovered exact direct
 reads and committed returns after voter loss. The retained opener and
-consumer checks now use canonical volume fixtures. The two-guest peer
-fixture and the inline pool-log authority are still part of the cutover.
+consumer checks now use canonical volume fixtures. The inline Linux peer
+adapter and its two-guest block cases are gone. The canonical stopped-reader
+check observes a real RXE flush after two expired waits and keeps the writer
+queued until both grants return. Non-block inline pool-log fixtures and their
+authority still need migration.
 
 **Taken — session nine (within #2719):** bind one aligned canonical block's
 RDMA frame references to the exact live read grant and applied Pool root.

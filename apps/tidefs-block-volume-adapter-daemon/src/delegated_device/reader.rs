@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use tidefs_canonical_frame::FrameRef;
 use tidefs_delegation_rpc::VolumeCache;
 use tidefs_pool_log::write_rpc::ReaderQueue;
-use tidefs_pool_log::VOLUME_BYTES;
 /// Owner inputs for an installed read grant. `first` is a voter routing hint.
 pub struct ReaderDevice<'a> {
     pub client: &'a Client,
@@ -78,18 +76,6 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
 }
 fn ro() -> BackendError {
     io::Error::from_raw_os_error(libc::EROFS).into()
-}
-// Return the still-pinned queue only after successful kernel teardown.
-// A kernel error must not reach consumer confirmation or release this pin.
-pub(super) fn serve_reader_queue<'a>(
-    spec: ReaderDevice<'a>,
-    stop: Arc<AtomicBool>,
-    ready: Option<Ready<'_>>,
-    fetch: impl Fn(FrameRef) -> io::Result<()>,
-) -> io::Result<ReaderQueue<'a>> {
-    serve_reads(spec, VOLUME_BYTES, stop, ready, |q, block| {
-        q.read_owned_if_available(block, &fetch)
-    })
 }
 pub(super) fn serve_reads<'a>(
     spec: ReaderDevice<'a>,
