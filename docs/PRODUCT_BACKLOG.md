@@ -474,11 +474,33 @@ preflight and writable open each scanned the physical record stream and
 validated the placement receipts. After the cut they spent 3.87, 3.37 and
 3.39 s in framing scans and 4.24, 4.10 and 4.16 s in receipt inventory
 validation, respectively. Each validation checked 417,523 receipts; roughly
-half its time was fetching those receipts. Inside this scope, test a
-streaming ceiling check for one plain raw member with exactly one physical
-slot per derived receipt key. Keep exact record and receipt decoding, key
-binding and generation checks; keep the existing inventory for every
-multi-slot case and every caller that needs the complete placement map.
+half its time was fetching those receipts.
+
+The ceiling check now streams selected receipts when validation is over one
+plain raw slot. Each open still rereads and verifies the raw record, decodes
+the receipt, checks its derived key and nonzero generation, rejects repeated
+generations, and compares the maximum with the persisted reservation.
+Other topologies and callers needing the full placement map keep the
+existing inventory. The Rocq model checks unique bound row identity and
+generation-set acceptance, not Rust or I/O.
+
+With fresh 12 GiB file-backed members and the same warmed 32,768-file
+archive, the installed baseline (`1d9e3af9`), candidate (`8e36d043`),
+candidate, baseline runs measured:
+
+| Build | Through final fsync (s) | Owner-cut reopen (s) | Clean reopen (s) |
+| --- | ---: | ---: | ---: |
+| Baseline | 188.22 | 34.35 | 36.48 |
+| Candidate | 190.62 | 30.30 | 30.32 |
+| Candidate | 199.06 | 30.88 | 31.34 |
+| Baseline | 188.25 | 35.15 | 35.72 |
+
+All four matched the complete oracle twice after immediate owner kill and
+again after clean export and reopen. This is a repeatable reduction in
+loaded reopen time, not an extraction improvement, a full archive pass,
+or a power-loss comparison. A QA build briefly overlapped the second
+candidate’s warm byte pass and export, but stopped before its measured
+clean reopen; use neither that read nor that export as a timing result.
 
 **Not shipped — reading raw split tails into the final buffer.** A Linux
 `preadv` candidate (`7bb7202`) removed one heap allocation and one payload

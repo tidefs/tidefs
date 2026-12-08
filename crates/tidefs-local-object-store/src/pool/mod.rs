@@ -16,7 +16,7 @@
 
 pub mod commit_group;
 pub mod transform_pipeline;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -1530,24 +1530,29 @@ struct PlacementReceiptInventory {
     max_generation: u64,
 }
 
+fn decode_inventory_receipt(receipt_key: ObjectKey, raw: &[u8]) -> Result<PlacementReceipt> {
+    let receipt = PlacementReceipt::decode(raw).ok_or(StoreError::InvalidOptions {
+        reason: "physical placement receipt is corrupt or unverifiable",
+    })?;
+    if placement_receipt_object_key(receipt.object_key) != receipt_key {
+        return Err(StoreError::InvalidOptions {
+            reason: "physical placement receipt is stored under the wrong key",
+        });
+    }
+    if receipt.epoch == 0 || receipt.generation == 0 {
+        return Err(StoreError::InvalidOptions {
+            reason: "physical placement receipt has a zero epoch or generation",
+        });
+    }
+    Ok(receipt)
+}
+
 fn discover_placement_receipt_inventory(devices: &[Device]) -> Result<PlacementReceiptInventory> {
     let mut inventory = PlacementReceiptInventory::default();
     let mut receipts_by_generation = BTreeMap::new();
     for device in devices {
         for (receipt_key, raw) in device.placement_receipt_candidates()? {
-            let receipt = PlacementReceipt::decode(&raw).ok_or(StoreError::InvalidOptions {
-                reason: "physical placement receipt is corrupt or unverifiable",
-            })?;
-            if placement_receipt_object_key(receipt.object_key) != receipt_key {
-                return Err(StoreError::InvalidOptions {
-                    reason: "physical placement receipt is stored under the wrong key",
-                });
-            }
-            if receipt.epoch == 0 || receipt.generation == 0 {
-                return Err(StoreError::InvalidOptions {
-                    reason: "physical placement receipt has a zero epoch or generation",
-                });
-            }
+            let receipt = decode_inventory_receipt(receipt_key, &raw)?;
             if let Some(existing) = receipts_by_generation.get(&receipt.generation) {
                 if existing != &receipt {
                     return Err(StoreError::InvalidOptions {
@@ -2995,7 +3000,29 @@ fn receipt_generation_high_water_for_devices(
 }
 
 fn max_valid_placement_receipt_generation(devices: &[Device]) -> Result<u64> {
-    Ok(discover_placement_receipt_inventory(devices)?.max_generation)
+    let [device] = devices else {
+        return Ok(discover_placement_receipt_inventory(devices)?.max_generation);
+    };
+    let Some(store) = device.single_raw_receipt_store() else {
+        return Ok(discover_placement_receipt_inventory(devices)?.max_generation);
+    };
+
+    // Successful key binding gives each object at most one row in the sole
+    // physical slot. There are no versions to order or identical copies to
+    // reconcile. A repeated generation therefore always conflicts.
+    let mut generations = HashSet::new();
+    let mut max_generation = 0;
+    store.visit_single_raw_receipt_slots(|key, raw| {
+        let receipt = decode_inventory_receipt(key, raw)?;
+        if !generations.insert(receipt.generation) {
+            return Err(StoreError::InvalidOptions {
+                reason: "physical placement receipts reuse one pool generation",
+            });
+        }
+        max_generation = max_generation.max(receipt.generation);
+        Ok(())
+    })?;
+    Ok(max_generation)
 }
 
 fn validate_receipts_within_generation_high_water(
@@ -21147,6 +21174,100 @@ mod tests {
             "markers conflict",
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_raw_receipt_ceiling_refuses_conflicts_on_every_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (first_key, second_key) = (
+            ObjectKey::from_name(b"streamed-ceiling-first"),
+            ObjectKey::from_name(b"streamed-ceiling-second"),
+        );
+        let (_, first) = pool.put_with_receipt(IoClass::Data, first_key, b"first").unwrap();
+        let (_, second) = pool.put_with_receipt(IoClass::Data, second_key, b"second").unwrap();
+        assert!(pool.devices[0].has_single_raw_receipt_slot());
+        assert_eq!(
+            max_valid_placement_receipt_generation(&pool.devices).unwrap(),
+            discover_placement_receipt_inventory(&pool.devices).unwrap().max_generation,
+        );
+        pool.sync_all().unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(
+            pool.get(IoClass::Data, first_key).unwrap().as_deref(),
+            Some(&b"first"[..]),
+        );
+        let stored_key = placement_receipt_object_key(second_key);
+        let mut conflicting = second;
+        conflicting.generation = first.generation;
+        pool.devices[0]
+            .put_pool_internal(stored_key, &conflicting.encode().unwrap())
+            .unwrap();
+        pool.raw_primary_store_mut().sync_all().unwrap();
+        drop(pool);
+
+        for open in [
+            Pool::open_for_mount_access_probe,
+            Pool::open_read_only_existing,
+            Pool::open,
+        ] {
+            assert_invalid_options_reason_contains(
+                open(config.clone(), properties.clone(), &options),
+                "physical placement receipts reuse one pool generation",
+            );
+        }
+    }
+
+    #[test]
+    fn single_raw_receipt_ceiling_keeps_key_and_generation_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            single_regular_file_pool_config(dir.path()),
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let key = ObjectKey::from_name(b"streamed-ceiling-identity");
+        let (_, mut receipt) = pool.put_with_receipt(IoClass::Data, key, b"value").unwrap();
+        let stored_key = placement_receipt_object_key(key);
+        let unrelated = placement_receipt_object_key(ObjectKey::from_name(b"unrelated"));
+        pool.devices[0]
+            .put_pool_internal(unrelated, &receipt.encode().unwrap())
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            max_valid_placement_receipt_generation(&pool.devices),
+            "stored under the wrong key",
+        );
+        pool.devices[0].delete_pool_internal(unrelated).unwrap();
+        let reserved = pool.reserved_placement_receipt_generation_through;
+        receipt.generation = reserved + 1;
+        pool.devices[0]
+            .put_pool_internal(stored_key, &receipt.encode().unwrap())
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            validate_receipts_within_generation_high_water(&pool.devices, reserved),
+            "receipt generation exceeds durable high-water authority",
+        );
+        receipt.generation = 0;
+        pool.devices[0]
+            .put_pool_internal(stored_key, &receipt.encode().unwrap())
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            max_valid_placement_receipt_generation(&pool.devices),
+            "zero epoch or generation",
+        );
+        pool.devices[0]
+            .put_pool_internal(stored_key, b"invalid receipt")
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            max_valid_placement_receipt_generation(&pool.devices),
+            "corrupt or unverifiable",
+        );
     }
 
     #[test]

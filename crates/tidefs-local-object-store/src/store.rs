@@ -8052,6 +8052,28 @@ impl LocalObjectStore {
             && self.options.replica_count() == 0
     }
 
+    /// Read each current placement receipt in receipt-key order from the
+    /// sole slot. Do not retain decoded payloads or discover other keys.
+    pub(crate) fn visit_single_raw_receipt_slots(
+        &self,
+        mut visit: impl FnMut(ObjectKey, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        if !self.supports_raw_retirement() {
+            return Err(StoreError::InvalidOptions {
+                reason: "receipt slot traversal requires a standalone bound raw member",
+            });
+        }
+        let mut first = [0; 32];
+        first[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
+        for (&key, &location) in self.index.range(ObjectKey::from_bytes32(first)..) {
+            if !crate::is_pool_placement_receipt_key(key) {
+                break;
+            }
+            visit(key, &self.read_location(location)?)?;
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "distributed-repair", test))]
     pub(crate) fn ec_cleanup_key_is_absent(&self, key: ObjectKey) -> bool {
         self.supports_raw_retirement()

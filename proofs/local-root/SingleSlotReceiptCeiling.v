@@ -1,0 +1,66 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith List Lia.
+
+Section SingleSlot.
+  Context {receipt physical_key object_key : Type}.
+  Variable location : receipt -> physical_key.
+  Variable object : receipt -> object_key.
+  Variable bound_key : object_key -> physical_key.
+  Variable generation : receipt -> nat.
+
+  (* Each row has passed the same strict record read and receipt decoder.
+     Key binding is deterministic, not assumed collision-free. The raw
+     index visits each selected physical key once, with no sibling slot. *)
+  Definition single_slot (rows : list receipt) := NoDup (map location rows).
+  Definition correctly_bound (rows : list receipt) :=
+    Forall (fun r => location r = bound_key (object r)) rows.
+
+  Lemma unique_mapped_pair {A B : Type} (f : A -> B) rows x y :
+    NoDup (map f rows) -> In x rows -> In y rows -> f x = f y -> x = y.
+  Proof.
+    induction rows as [|a rest IH]; simpl; [tauto|].
+    intros Unique X Y Eq; inversion Unique as [| ? ? Absent Tail]; subst.
+    destruct X as [<-|X], Y as [<-|Y]; [reflexivity| | |].
+    - exfalso; apply Absent; rewrite Eq; now apply in_map.
+    - exfalso; apply Absent; rewrite <- Eq; now apply in_map.
+    - now apply IH.
+  Qed.
+
+  Lemma repeated_generation_must_be_conflicting first second rest :
+    single_slot (first :: second :: rest) ->
+    generation first = generation second -> first <> second.
+  Proof.
+    unfold single_slot; simpl. intros Unique _ E.
+    inversion Unique as [| ? ? Absent Tail]; subst.
+    apply Absent. now left.
+  Qed.
+
+  Theorem distinct_single_slot_rows_cannot_claim_one_object rows x y :
+    single_slot rows -> correctly_bound rows ->
+    In x rows -> In y rows -> object x = object y -> x = y.
+  Proof.
+    unfold single_slot, correctly_bound. rewrite Forall_forall.
+    intros Unique Bound X Y Eq.
+    apply (unique_mapped_pair location rows x y Unique X Y).
+    rewrite (Bound _ X), (Bound _ Y), Eq. reflexivity.
+  Qed.
+
+  Definition full_generation_consistency rows :=
+    forall a b, In a rows -> In b rows -> generation a = generation b -> a = b.
+
+  Theorem generation_set_preserves_full_check rows :
+    single_slot rows -> NoDup (map generation rows) <-> full_generation_consistency rows.
+  Proof.
+    intros Unique; split.
+    - intros NoRepeat a b A B Same.
+      exact (unique_mapped_pair generation rows a b NoRepeat A B Same).
+    - induction rows as [|a rest IH]; [constructor|].
+      intros Check. simpl in *. inversion Unique as [| ? ? Absent Tail]; subst.
+      constructor.
+      + intros Seen. apply in_map_iff in Seen as [b [Same InTail]].
+        assert (b = a) by (apply Check; [now right|now left|exact Same]).
+        subst b. apply Absent. now apply in_map.
+      + apply IH; [exact Tail|]. unfold full_generation_consistency in *.
+        intros x y X Y. apply Check; now right.
+  Qed.
+End SingleSlot.
