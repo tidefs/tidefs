@@ -42,3 +42,5 @@ Extraction "xattr_oracle.ml" Xattr.snapshots Xattr.replace_images.
 From Stdlib Require Import ExtrOcamlNativeString.
 Require CwdStable.
 Extraction "cwd_oracle.ml" CwdStable.accepts.
+Require MmapTruncate.
+Extraction "mmap_image.ml" MmapTruncate.expected SparseTruncate.read.

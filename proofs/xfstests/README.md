@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
-`020`–`025`, `028`, and `486`. No mapping covers all filesystem behavior in its row.
+`020`–`025`, `028`–`030`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -45,7 +45,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **24 rows to observation models** and leaves **1,866 unmapped**.
+The TSV maps **26 rows to observation models** and leaves **1,864 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -71,6 +71,30 @@ identity, bytes, and final name. It rejects missing receipts, zero rounds,
 wrong paths, and an incorrect final name. On strict FUSE at `63bf9a7`, the
 unmodified pinned row passed without skips; a separate fresh mount passed
 129 companion rounds and exported cleanly. Native K7 remains unverified.
+
+## Mapped writes and truncate: generic/029 and generic/030
+
+Each row observes three histories before and after a clean scratch remount.
+The model tracks logical EOF and the mapped length separately: remapping
+leaves file bytes unchanged, shrinking does not shorten the mapping, and
+growth cannot expose discarded bytes. An admitted mapped write changes only
+its range without changing EOF. The model rejects a write that exceeds
+EOF or the mapping, rather than predicting page-rounded access or a signal.
+
+The proof gate runs positive and negative controls for the extracted
+model. To check the pin itself, run `python3 test_mmap_image.py ORACLE
+--pinned-suite CHECKOUT` with `ORACLE` built from `mmap_image.ml` and
+`check_mmap_image.ml` (`check.sh` shows the build). The parser reads the
+three `xfs_io` histories in each pinned script and expands the twelve
+pinned hexdumps to compare every byte and EOF with the model.
+
+On installed FUSE at `63bf9a7` with `--coherency writeback` (the guest's
+configured profile), those exact `xfs_io` histories matched all twelve
+images on a private file-backed Pool. Each remount used a clean export
+and a fresh owner. A strict-profile probe returned `ENODEV` on the first
+shared mapping; that profile uses direct I/O. These are companion runs,
+not full upstream scratch-harness passes. Crash recovery and native K7
+are unqualified by this result.
 
 ## Extended attributes: generic/020 and generic/486
 

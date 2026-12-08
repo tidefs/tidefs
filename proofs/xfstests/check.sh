@@ -29,6 +29,7 @@ cp "$src/FillSpace.v" "$src/SparseTruncate.v" "$src/observe_truncate.ml" "$work/
 cp "$src/Rename.v" "$src/observe_rename.ml" "$src/rename_syscall.c" "$work/"
 cp "$src/Xattr.v" "$src/observe_xattr.ml" "$src/xattr_syscall.c" "$work/"
 cp "$src/CwdStable.v" "$src/observe_cwd.ml" "$work/"
+cp "$src/MmapTruncate.v" "$src/check_mmap_image.ml" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -50,9 +51,12 @@ rocq c -q FillSpace.v
 rocq c -q Rename.v
 rocq c -q Xattr.v
 rocq c -q CwdStable.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q MmapTruncate.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
+ocamlopt -o check-mmap-image mmap_image.mli mmap_image.ml check_mmap_image.ml
+python3 "$src/test_mmap_image.py" ./check-mmap-image
 cp "$src/compare_extraction.ml" .
 ocamlc -I +compiler-libs -o compare-extraction ocamlcommon.cma compare_extraction.ml
 sh "$src/test_extraction_comparison.sh" ./compare-extraction

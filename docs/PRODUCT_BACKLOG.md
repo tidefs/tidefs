@@ -1255,7 +1255,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-24 current model mappings cover selected observations; the remaining rows
+26 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
@@ -1263,6 +1263,14 @@ adds `generic/028`. The pinned row and a separate 129-round companion
 passed on strict FUSE at `63bf9a7`; the companion requires successful
 child renames and verifies that the working-directory path does not change.
 It does not cover renaming the working directory or its ancestors.
+
+The [mapped write and truncate model](../proofs/xfstests/README.md#mapped-writes-and-truncate-generic029-and-generic030)
+adds `generic/029` and `030`. The extracted images matched all twelve
+pinned before/after hexdumps. The exact I/O histories also matched on
+writeback FUSE at `63bf9a7`, using clean export and fresh import between
+the two observations in each history. Strict FUSE rejected the shared
+mapping; the full scratch harness, crash recovery, and native K7 are not
+qualified by the companion.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
