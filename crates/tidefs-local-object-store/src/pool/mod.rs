@@ -26745,6 +26745,77 @@ mod tests {
     }
 
     #[test]
+    fn raw_batch_deletion_replays_every_persisted_prefix_of_the_handoff() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let member = &config.devices[0].path;
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let first = ObjectKey::from_name(b"obsolete-a");
+        let second = ObjectKey::from_name(b"obsolete-b");
+        let guard = ObjectKey::from_name(b"retained");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        for (key, bytes) in [(first, &b"old-a"[..]), (second, &b"old-b"[..]), (guard, &b"guard"[..])] {
+            pool.put(IoClass::Data, key, bytes).unwrap();
+        }
+        pool.sync_all().unwrap();
+        let first_receipt = pool.get_with_current_receipt(IoClass::Data, first).unwrap().unwrap().1;
+        let second_receipt = pool.get_with_current_receipt(IoClass::Data, second).unwrap().unwrap().1;
+        let first_handoff = pool_pending_deletion_object_key(IoClass::Data, first, first_receipt.generation);
+        let second_handoff = pool_pending_deletion_object_key(IoClass::Data, second, second_receipt.generation);
+        let frontier = pool.raw_primary_store().raw_member_next_record();
+        assert!(!pool.try_delete_unreachable_raw_batch(&[first, first]).unwrap());
+        assert!(!pool.try_delete_unreachable_raw_batch(&[first, Pool::canonical_root_key()]).unwrap());
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier);
+        assert!(pool.try_delete_unreachable_raw_batch(&[first, second]).unwrap());
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier.map(|next| next + 10));
+        let a = pool.raw_primary_store().version_locations_of(first_handoff);
+        let b = pool.raw_primary_store().version_locations_of(second_handoff);
+        assert_eq!(a.len(), 2);
+        assert_eq!(b.len(), 2);
+        let retire = b[1].record_offset + LocalObjectStore::checked_record_total_len_u64(b[1].payload_len);
+        let tombstone = LocalObjectStore::checked_record_total_len_u64(0);
+        drop(pool);
+        let finished = std::fs::read(member).unwrap();
+
+        // Keep real production record bytes. A zero successor header models
+        // each exact replayable prefix; this is not a physical-power test.
+        for (offset, absent) in [
+            (a[0].record_offset, 0), (b[0].record_offset, 0),
+            (a[1].record_offset, 0), (b[1].record_offset, 1),
+            (retire, 2),
+            (retire + tombstone, 2), (retire + 2 * tombstone, 2),
+            (retire + 3 * tombstone, 2), (retire + 4 * tombstone, 2),
+            (retire + 5 * tombstone, 2), (retire + 6 * tombstone, 2),
+        ] {
+            std::fs::write(member, &finished).unwrap();
+            let media = fs::OpenOptions::new().write(true).open(member).unwrap();
+            media.write_all_at(&[0; crate::RECORD_HEADER_LEN], offset).unwrap();
+            media.sync_all().unwrap();
+            drop(media);
+            let verify = |pool: &Pool| {
+                for (i, (key, bytes)) in [(first, &b"old-a"[..]), (second, &b"old-b"[..])].into_iter().enumerate() {
+                    let current = pool.get_with_current_receipt(IoClass::Data, key).unwrap().map(|(bytes, _)| bytes);
+                    assert_eq!(current.as_deref(), (i >= absent).then_some(bytes), "prefix at {offset}");
+                }
+                assert_eq!(pool.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"guard", "prefix at {offset}");
+            };
+            let probe = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            verify(&probe);
+            drop(probe);
+            let recovered = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            verify(&recovered);
+            assert!(recovered.pending_deletions.is_empty(), "prefix at {offset}");
+            for key in [first, second].into_iter().take(absent) {
+                assert!(!recovered.raw_primary_store().contains_key(key), "prefix at {offset}");
+                assert!(!recovered.raw_primary_store().contains_key(placement_receipt_object_key(key)), "prefix at {offset}");
+            }
+        }
+    }
+
+    #[test]
     fn single_raw_checkpoint_shared_prefix_uses_exact_births_and_reopens() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
