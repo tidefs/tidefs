@@ -286,3 +286,45 @@ Proof.
   intros H Located. unfold exact_inventory_lookup.
   apply Nat.eqb_neq in H. rewrite H, Located, Nat.eqb_refl. reflexivity.
 Qed.
+
+(* The member emits a link only to its previously selected receipt, not its
+   latest append. A complete staged record cannot enter that selected chain.
+   Reclamation can forget a prefix; it may never substitute a different link. *)
+Definition stage_birth (birth parent : nat) (parents : nat -> option nat) :=
+  fun query => if Nat.eqb query birth then Some parent else parents query.
+
+Fixpoint selected_chain (fuel selected : nat) (parents : nat -> option nat) : list nat :=
+  match fuel with
+  | 0 => nil
+  | S remaining =>
+      match parents selected with
+      | Some parent =>
+          if parent <? selected then cons selected (selected_chain remaining parent parents)
+          else nil
+      | None => nil
+      end
+  end.
+
+Theorem newer_staged_birth_cannot_change_selection_history fuel selected parents birth parent :
+  selected < birth ->
+  selected_chain fuel selected (stage_birth birth parent parents) =
+  selected_chain fuel selected parents.
+Proof.
+  revert selected. induction fuel as [|fuel IH]; intros selected Ordered; simpl; auto.
+  unfold stage_birth at 1.
+  assert (Ne : (selected =? birth) = false) by (apply Nat.eqb_neq; lia).
+  rewrite Ne. destruct (parents selected) as [previous|]; auto.
+  destruct (previous <? selected) eqn:Step; auto.
+  f_equal. apply IH. apply Nat.ltb_lt in Step. lia.
+Qed.
+
+Theorem selected_successor_skips_an_intervening_staged_birth
+    fuel old staged new parents : old < staged -> staged < new ->
+  selected_chain (S fuel) new (stage_birth new old (stage_birth staged old parents)) =
+    cons new (selected_chain fuel old parents).
+Proof.
+  intros Old New. simpl. unfold stage_birth at 1. rewrite Nat.eqb_refl.
+  assert (Link : (old <? new) = true) by (apply Nat.ltb_lt; lia). rewrite Link.
+  f_equal. rewrite newer_staged_birth_cannot_change_selection_history by lia.
+  rewrite newer_staged_birth_cannot_change_selection_history by lia. reflexivity.
+Qed.

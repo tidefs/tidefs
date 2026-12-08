@@ -1521,12 +1521,27 @@ impl LocalObjectStore {
         Ok((index, history, retired_raw_births, next_sequence, cursor))
     }
 
+    fn raw_receipt_birth(
+        file: &File,
+        path: &Path,
+        end: u64,
+        location: ObjectLocation,
+    ) -> Result<(DecodedStoredRecord, raw_receipt_selection::ReceiptBirth)> {
+        let decoded = Self::read_raw_record_with_header(file, path, end, location)?;
+        let parent = decoded.header.raw_receipt_parent.ok_or(StoreError::InvalidOptions {
+            reason: "canonical raw receipt lacks its selection ancestry link",
+        })?;
+        let birth = raw_receipt_selection::ReceiptBirth::from_record(location.sequence, parent, &decoded.payload);
+        Ok((decoded, birth))
+    }
+
     fn apply_raw_receipt_selection(
         file: &File,
         path: &Path,
         end: u64,
         selection: raw_receipt_selection::Selection,
         history: &StoreHistory,
+        retired: &BTreeSet<u64>,
         index: &mut StoreIndex,
     ) -> Result<()> {
         let key = crate::pool::canonical_root_receipt_key();
@@ -1538,8 +1553,13 @@ impl LocalObjectStore {
                 .copied().ok_or(StoreError::InvalidOptions {
                     reason: "selected raw canonical receipt birth is absent",
                 })?;
-            let (bytes, compression) = Self::read_raw_record(file, path, end, location)?;
-            if compression != 0 || *blake3::hash(&bytes).as_bytes() != birth.digest {
+            if retired.contains(&birth.sequence) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "selected raw canonical receipt birth is retired",
+                });
+            }
+            let (_, observed) = Self::raw_receipt_birth(file, path, end, location)?;
+            if observed != birth {
                 return Err(StoreError::InvalidOptions {
                     reason: "selected raw canonical receipt digest differs",
                 });
@@ -2618,7 +2638,7 @@ impl LocalObjectStore {
                 expected_identity.is_some(),
             )?;
         Self::apply_raw_receipt_selection(
-            &file, &device_path, device_end, receipt_selection, &history, &mut index,
+            &file, &device_path, device_end, receipt_selection, &history, &retired_raw_births, &mut index,
         )?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
@@ -6075,6 +6095,51 @@ impl LocalObjectStore {
         self.history.get(&key).cloned().unwrap_or_default()
     }
 
+    /// Receipt births admissible as historical Pool evidence on this member.
+    /// A staged canonical receipt is not evidence, even with a durable frame.
+    /// Stop at a reclaimed or corrupt ancestor rather than interpreting an
+    /// unrelated receipt as evidence. Ordinary receipts keep existing rules.
+    pub(crate) fn receipt_evidence_locations(&self, key: ObjectKey) -> Result<Vec<ObjectLocation>> {
+        let Some(selection) = self.raw_receipt_selection
+            .filter(|_| key == crate::pool::canonical_root_receipt_key()) else {
+            return Ok(self.version_locations_of(key));
+        };
+        let Some(chosen) = selection.receipt() else { return Ok(Vec::new()); };
+        let history = self.history.get(&key).map_or(&[][..], Vec::as_slice);
+        let mut sequence = chosen.sequence;
+        let mut locations = Vec::new();
+        while sequence != 0 {
+            let Ok(i) = history.binary_search_by_key(&sequence, |location| location.sequence) else {
+                break;
+            };
+            let location = history[i];
+            let (decoded, observed) = match Self::raw_receipt_birth(
+                &self.current_file, &self.root, self.capacity_bytes(), location,
+            ) {
+                Ok(read) => read,
+                Err(error) if sequence == chosen.sequence => return Err(error),
+                Err(error @ StoreError::Io { .. }) => return Err(error),
+                Err(_) => break,
+            };
+            if sequence == chosen.sequence && observed != chosen {
+                return Err(StoreError::InvalidOptions {
+                    reason: "selected raw canonical receipt digest differs",
+                });
+            }
+            if !self.retired_raw_births.contains(&sequence) {
+                locations.push(location);
+            }
+            sequence = decoded.header.raw_receipt_parent.expect("verified raw receipt link");
+        }
+        if locations.first().map(|location| location.sequence) != Some(chosen.sequence) {
+            return Err(StoreError::InvalidOptions {
+                reason: "selected raw canonical receipt birth is absent or retired",
+            });
+        }
+        locations.reverse();
+        Ok(locations)
+    }
+
     /// Read a specific put-record location returned by [`LocalObjectStore::version_locations_of`].
     pub fn get_at_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
         self.read_location(location)
@@ -6382,16 +6447,17 @@ impl LocalObjectStore {
                     io_error("sync staged raw canonical receipt", &self.root, source)
                 })?;
             }
-            let (observed, encoding) = self.read_location_stored_payload(location)?;
-            if observed != payload || encoding != 0 {
+            let (observed, birth) = Self::raw_receipt_birth(
+                &self.current_file, &self.root, self.capacity_bytes(), location,
+            )?;
+            let parent = self.raw_receipt_selection.and_then(|selection| selection.receipt())
+                .map_or(0, |previous| previous.sequence);
+            if observed.payload != payload || observed.header.raw_receipt_parent != Some(parent) {
                 return Err(StoreError::InvalidOptions {
                     reason: "staged raw canonical receipt failed exact readback",
                 });
             }
-            self.set_raw_receipt_selection(Some(raw_receipt_selection::ReceiptBirth {
-                sequence,
-                digest: *blake3::hash(payload).as_bytes(),
-            }))?;
+            self.set_raw_receipt_selection(Some(birth))?;
             self.raw_span_transition_uncertain = false;
         }
         if self.index.contains_key(&key) {
@@ -9027,7 +9093,7 @@ impl LocalObjectStore {
         Self::apply_raw_receipt_selection(
             &self.current_file, &self.root, self.capacity_bytes(),
             self.raw_receipt_selection.expect("bound raw receipt selector"),
-            &history, &mut index,
+            &history, &retired, &mut index,
         )?;
         if end != self.current_offset
             || index != self.index
@@ -9047,8 +9113,15 @@ impl LocalObjectStore {
                 io_error("sync relocated checkpoint records", &self.root, source)
             })?;
             for &(from, to) in &copies {
-                let expected = self.read_location_stored_payload(from)?;
-                if self.read_location_stored_payload(to)? != expected {
+                let read = |location| Self::read_raw_record_with_header(
+                    &self.current_file, &self.root, self.capacity_bytes(), location,
+                );
+                let expected = read(from)?;
+                let copied = read(to)?;
+                if expected.payload != copied.payload
+                    || expected.header.compression_algorithm != copied.header.compression_algorithm
+                    || expected.header.raw_receipt_parent != copied.header.raw_receipt_parent
+                {
                     return Err(StoreError::InvalidOptions {
                         reason: "relocated checkpoint record differs after sync",
                     });
@@ -9146,11 +9219,16 @@ impl LocalObjectStore {
     }
 
     fn copy_raw_checkpoint_put(&self, from: ObjectLocation, to: ObjectLocation) -> Result<()> {
-        let (payload, compression_algorithm) = self.read_location_stored_payload(from)?;
+        let decoded = Self::read_raw_record_with_header(
+            &self.current_file, &self.root, self.capacity_bytes(), from,
+        )?;
+        let payload = decoded.payload;
+        let compression_algorithm = decoded.header.compression_algorithm;
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             // A copied PUT is selected by the inventory, never tail replay.
             raw_window_epoch: 0,
+            raw_receipt_parent: decoded.header.raw_receipt_parent,
             kind: RecordKind::Put,
             sequence: from.sequence,
             key: from.key,
@@ -9534,6 +9612,9 @@ impl LocalObjectStore {
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: self.raw_span.map_or(0, raw_span::Active::epoch),
+            raw_receipt_parent: self.raw_receipt_selection
+                .filter(|_| kind == RecordKind::Put && key == crate::pool::canonical_root_receipt_key())
+                .map(|selection| selection.receipt().map_or(0, |birth| birth.sequence)),
             kind,
             sequence,
             key,
@@ -10561,6 +10642,16 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
+        let decoded = Self::read_raw_record_with_header(file, path, data_end, location)?;
+        Ok((decoded.payload, decoded.header.compression_algorithm))
+    }
+
+    fn read_raw_record_with_header(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<DecodedStoredRecord> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
         file
             .read_exact_at(&mut header, location.record_offset)
@@ -10602,7 +10693,8 @@ impl LocalObjectStore {
             data_end,
             header,
         )?;
-        validate_location_record(location, decoded)
+        validate_location_header(location, decoded.header)?;
+        Ok(decoded)
     }
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
@@ -10901,6 +10993,8 @@ impl StoreOpenMode {
 pub(crate) struct RecordHeader {
     pub(crate) format_version: u16,
     pub(crate) raw_window_epoch: u64,
+    // Raw canonical receipts link to the previous independently selected birth.
+    pub(crate) raw_receipt_parent: Option<u64>,
     pub(crate) kind: RecordKind,
     pub(crate) sequence: u64,
     pub(crate) key: ObjectKey,
@@ -11292,20 +11386,22 @@ pub(crate) fn encode_header(dst: &mut [u8; RECORD_HEADER_LEN], record: RecordHea
         u16::try_from(RECORD_HEADER_LEN).expect("RECORD_HEADER_LEN fits in u16"),
     );
     dst[14] = record.compression_algorithm;
-    dst[15] = 0;
+    dst[15] = u8::from(record.raw_receipt_parent.is_some());
     write_u64(&mut dst[16..24], record.sequence);
     write_u64(&mut dst[24..32], record.payload_len);
     write_u64(&mut dst[32..40], record.payload_checksum.get());
     write_u64(&mut dst[40..48], 0);
     write_u64(
         &mut dst[48..56],
-        commit_marker(
+        // The raw receipt is already framed by its header checksum, footer,
+        // and production-integrity trailer. Use this word for its parent.
+        record.raw_receipt_parent.unwrap_or_else(|| commit_marker(
             record.kind,
             record.sequence,
             record.payload_len,
             record.payload_checksum,
             record.key,
-        ),
+        )),
     );
     dst[56..88].copy_from_slice(&record.key.as_bytes32());
     write_u64(&mut dst[88..96], record.raw_window_epoch);
@@ -11352,7 +11448,7 @@ pub(crate) fn decode_header(
     }
     let compression_algorithm = src[14];
     let raw_window_epoch = read_u64(&src[88..96]);
-    if src[15] != 0 || (version != RECORD_FORMAT_VERSION && raw_window_epoch != 0) {
+    if src[15] > 1 || (version != RECORD_FORMAT_VERSION && (src[15] != 0 || raw_window_epoch != 0)) {
         return Err(StoreError::CorruptHeader {
             segment_id,
             offset,
@@ -11366,8 +11462,15 @@ pub(crate) fn decode_header(
     let mut key = [0_u8; 32];
     key.copy_from_slice(&src[56..88]);
     let key = ObjectKey::from_bytes32(key);
-    let expected_commit_marker = commit_marker(kind, sequence, payload_len, payload_checksum, key);
-    if read_u64(&src[48..56]) != expected_commit_marker {
+    let word = read_u64(&src[48..56]);
+    let raw_receipt_parent = (src[15] == 1).then_some(word);
+    let valid_marker = if let Some(parent) = raw_receipt_parent {
+        segment_id == 0 && kind == RecordKind::Put && compression_algorithm == 0
+            && key == crate::pool::canonical_root_receipt_key() && parent < sequence
+    } else {
+        word == commit_marker(kind, sequence, payload_len, payload_checksum, key)
+    };
+    if !valid_marker {
         return Err(StoreError::CorruptHeader {
             segment_id,
             offset,
@@ -11385,6 +11488,7 @@ pub(crate) fn decode_header(
     Ok(RecordHeader {
         format_version: version,
         raw_window_epoch,
+        raw_receipt_parent,
         kind,
         sequence,
         key,
@@ -11587,7 +11691,11 @@ fn validate_location_record(
     location: ObjectLocation,
     decoded: DecodedStoredRecord,
 ) -> Result<(Vec<u8>, u8)> {
-    let record = decoded.header;
+    validate_location_header(location, decoded.header)?;
+    Ok((decoded.payload, decoded.header.compression_algorithm))
+}
+
+fn validate_location_header(location: ObjectLocation, record: RecordHeader) -> Result<()> {
     if record.kind != RecordKind::Put
         || record.key != location.key
         || record.sequence != location.sequence
@@ -11600,7 +11708,7 @@ fn validate_location_record(
             reason: "header no longer matches the in-memory location index",
         });
     }
-    Ok((decoded.payload, record.compression_algorithm))
+    Ok(())
 }
 
 pub(crate) fn encode_footer(record: RecordHeader) -> [u8; RECORD_FOOTER_LEN] {
@@ -11680,6 +11788,7 @@ fn footer_marker(record: RecordHeader) -> u64 {
         ^ record.sequence.rotate_left(17)
         ^ record.payload_len.rotate_left(31)
         ^ record.payload_checksum.get().rotate_left(47)
+        ^ record.raw_receipt_parent.map_or(0, |parent| !parent).rotate_left(59)
 }
 
 fn commit_marker(
@@ -13067,6 +13176,7 @@ mod block_device_open_tests {
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: 0,
+            raw_receipt_parent: None,
             kind,
             sequence: 0,
             key,
@@ -13604,14 +13714,19 @@ mod block_device_open_tests {
         let staged = writer.append_record(
             RecordKind::Put, key, newer, checksum64(newer), sequence, 0,
         ).unwrap();
-        // Simulate a cut after writing the frame but before choosing the birth.
-        disk.write_all_at(b"x", staged.payload_offset).unwrap();
+        // Simulate a cut before selection, with a fully valid staged birth.
+        // Both that case and body damage before selection preserve the same
+        // predecessor, including after an inventory transition.
         disk.sync_all().unwrap();
         drop(writer);
         let mut recovered = reopen();
         assert_eq!(recovered.index[&key], chosen);
         assert_eq!(recovered.history[&key], [chosen, staged]);
+        assert_eq!(recovered.get_at_location(staged).unwrap(), newer);
+        assert_eq!(recovered.receipt_evidence_locations(key).unwrap(), [chosen]);
         assert_eq!(recovered.get(key).unwrap().as_deref(), Some(&b"selected"[..]));
+        disk.write_all_at(b"x", staged.payload_offset).unwrap();
+        disk.sync_all().unwrap();
         assert_ne!(
             recovered
                 .checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new())
@@ -13624,8 +13739,21 @@ mod block_device_open_tests {
         assert_eq!(recovered.index[&key], chosen);
         assert_eq!(recovered.history[&key], [chosen, staged]);
         recovered.put_pool_internal(key, b"successor").unwrap();
+        let successor = recovered.index[&key];
         drop(recovered);
-        assert_eq!(reopen().get(key).unwrap().as_deref(), Some(&b"successor"[..]));
+        let mut recovered = reopen();
+        assert_eq!(recovered.get(key).unwrap().as_deref(), Some(&b"successor"[..]));
+        // Repair the staged body to prove that even usable bytes never enter
+        // the authority chain in the gap between two selected births.
+        disk.write_all_at(newer, staged.payload_offset).unwrap();
+        disk.sync_all().unwrap();
+        assert_eq!(recovered.get_at_location(staged).unwrap(), newer);
+        assert_eq!(recovered.receipt_evidence_locations(key).unwrap(), [chosen, successor]);
+        assert!(recovered.delete_pool_internal(key).unwrap());
+        recovered.put_pool_internal(key, b"after empty").unwrap();
+        let after_empty = recovered.index[&key];
+        drop(recovered);
+        assert_eq!(reopen().receipt_evidence_locations(key).unwrap(), [after_empty]);
     }
 
     #[test]
@@ -13975,6 +14103,7 @@ mod block_device_open_tests {
         let payload = b"must not be replayed";
         let record = RecordHeader {
             raw_window_epoch: owner.raw_span.unwrap().epoch() - 1,
+            raw_receipt_parent: None,
             format_version: RECORD_FORMAT_VERSION,
             kind: RecordKind::Put,
             sequence: required,
@@ -14486,6 +14615,7 @@ mod block_device_open_tests {
         let stale_record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
             raw_window_epoch: 0,
+            raw_receipt_parent: None,
             kind: RecordKind::Put,
             sequence: store.next_sequence + 100,
             key: stale_key,
