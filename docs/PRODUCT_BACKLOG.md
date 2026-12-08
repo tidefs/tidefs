@@ -1259,12 +1259,21 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, host RAM reservations:** let ordinary Linux
-FUSE Pool owners opt into a shared host limit for the two existing derived
-RAM caches. Reserve their bounded envelopes for the owner lifetime, preserve
-dataset limits and exact uncached reads when denied, and prove that another
-Pool can claim the reservation after clean export or owner death. This does
-not replace the worker-slot policy or cover other carriers or tiers.
+Ordinary Linux FUSE can reserve one 40 MiB clean-cache envelope per Pool
+from an administrator's shared [host policy](../validation/mounted-ram-admission/README.md).
+The host slot is held until the last reference to the Pool governor is
+gone; dataset and category limits still apply. Exhaustion or an invalid
+policy skips retention without changing authoritative reads. Owners denied
+a slot retry on remount rather than resizing a live cache.
+
+Two simultaneous independent FUSE owners sharing one slot read exact data:
+one retained both kinds of cache entries, while the other retained neither.
+The second owner acquired the slot after clean export and remount. Killing
+it with payload still resident released the same slot; both members reopened
+with exact committed bytes. Absent, zero, malformed and incomplete policies
+produced the documented owner-local or bypass behavior. This is a fixed
+reservation for participating local FUSE Pools, not a node RSS limit, block
+or clustered admission, or a performance result.
 
 Ordinary mounted FUSE now gives its inode ARC a separate reservation in the
 same Pool governor as retained file payloads. `pool status --json` reports
