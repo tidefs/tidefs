@@ -350,6 +350,11 @@ was high. These builds do not qualify a default codec lane. The next
 comparison needs per-stage CPU and wait time, rather than a larger batch
 alone. The existing write-preparation and scrub lanes remain enabled.
 
+**Taken — local parity worker limits (snajpagent):** apply committed Pool
+and local mount ceilings to the dedicated parity lane. Grow from admitted
+stripe work and join retired threads before replacement. Do not change
+receipt, shard availability, or repair authority.
+
 The ordinary local erasure Pool uses two dedicated parity workers for
 eligible receipt stripes. Encoding and the reconstruction helper calculate
 disjoint byte windows without owning placement or publication. Healthy
