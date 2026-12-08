@@ -45,6 +45,7 @@ struct UblkDataQueueIoLoopConfig<'a> {
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
     no_reissue: bool,
+    native_fua: bool,
     initial_probe_blocks: Option<usize>,
     reconnect_device: Option<&'a UblkDiskIncarnation>,
     max_iterations: Option<u32>,
@@ -250,6 +251,7 @@ pub fn run_ublk_live_device(
     run_pool_ublk_live_device(
         reconnect_device.map(PoolUblkDisk::Recover),
         false,
+        false,
         backend,
         shutdown,
         None,
@@ -270,6 +272,7 @@ pub fn run_mounted_ublk_device(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_pool_ublk_live_device(
         None,
+        true,
         true,
         backend,
         shutdown,
@@ -293,6 +296,7 @@ pub fn run_standalone_ublk_device(
     run_pool_ublk_live_device(
         Some(disk),
         false,
+        true,
         backend,
         shutdown,
         Some(export_requests),
@@ -307,6 +311,7 @@ pub fn run_standalone_ublk_device(
 fn run_pool_ublk_live_device<'a>(
     disk: Option<PoolUblkDisk<'a>>,
     no_reissue: bool,
+    native_fua: bool,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
@@ -328,6 +333,7 @@ fn run_pool_ublk_live_device<'a>(
             publish_disk,
             require_no_openers: false,
             no_reissue,
+            native_fua,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
@@ -362,6 +368,7 @@ pub(crate) fn run_delegated_ublk_device(
             publish_disk: None,
             require_no_openers: true,
             no_reissue: false,
+            native_fua: false,
             initial_probe_blocks: None,
             reconnect_device: None,
             max_iterations: None,
@@ -434,6 +441,7 @@ pub(super) fn inspect_private_image<T: Send>(
                 publish_disk: None,
                 require_no_openers: false,
                 no_reissue: false,
+                native_fua: false,
                 initial_probe_blocks,
                 reconnect_device: None,
                 max_iterations: None,
@@ -472,6 +480,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
             publish_disk: None,
             require_no_openers: false,
             no_reissue: false,
+            native_fua: false,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
@@ -494,6 +503,7 @@ fn run_ublk_data_queue_io_loop_impl(
         mut publish_disk,
         require_no_openers,
         no_reissue,
+        native_fua,
         initial_probe_blocks,
         reconnect_device,
         max_iterations,
@@ -800,6 +810,10 @@ fn run_ublk_data_queue_io_loop_impl(
                         {
                             if backend.writes_through() {
                                 parameter_report.params.basic.attrs &= !tidefs_ublk_abi::UBLK_ATTR_VOLATILE_CACHE;
+                            } else if native_fua && !backend.is_read_only() {
+                                // The local queue completes writes and write-zeroes
+                                // with FUA only after the backend's durability barrier.
+                                parameter_report.params.basic.attrs |= tidefs_ublk_abi::UBLK_ATTR_FUA;
                             }
                             // Keep request geometry distinct from recovery mode. An ordinary
                             // Pool accepts a whole edit under one capacity check; splitting
