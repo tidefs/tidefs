@@ -8106,10 +8106,30 @@ that an external fence can retire a dead holder.
 | Exact-retry gate | `af09fa8b6e61887da3233bb49101ce938cd8516b9a1f1a002b9269939dec4c07` |
 | Old-package control | `d5cc2d1427274048b52c4b92f970b406502a156670b7e47de5737631f7de075a` |
 
-**Taken — release integration agent, clustered filesystem second crash:**
-Cut a raw-member voter with a committed filesystem mutation not yet published
-on that member, then cut it again during cold replay. Verify exact journal
-and member recovery and fresh mounted handback without injecting a fallback.
+The offline Nix install from `c63a06332d62b08734ef4bdfcdeafc0db5af658b` passed
+[the raw clustered filesystem second-crash gate](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
+with Linux `7.0.0-44-generic`. For both rename and an extending `ftruncate`,
+a follower's durable journal contained the committed edit while its member
+still selected the old catalog. The surviving pair acknowledged sync. The
+follower then stopped again during cold replay, with the new catalog in
+backup generation 11 and an old primary, before either service listened.
+The final boot retained the exact backup descriptor and mirrored it. All
+three original journal/member pairs verified one edit at index 3, and a
+fresh FUSE attachment read the expected bytes after committed handback.
+The existing raw lost-reply and file-member acknowledged-cut arms passed too.
+
+The delegation proof suite rechecked committed-prefix persistence and exact
+cursor replay, and the focused voter test still ignored an uncommitted
+suffix. The VM test changed no production code and is not a physical power
+cut or a permanently lost holder takeover.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `5960bad64acd8c71ff28c96254925642d5349eaa7d40151b98ba0edbc839c35d` |
+| Replay cut: rename | `9bfe6dbeae982922ed63131e0b63a5622880b15ed02bb666576b16f443bfd5d4` |
+| Replay cut: extending truncate | `9aea0abb57cf13513c0fde17b0520911bea219c86b09bfdc5fd610f9a60f695d` |
+| Raw lost-reply cut | `d459506d19e3e48a140f332865cc06e083cff74a1dc8a4217ecfa0ec9d6259f1` |
+| File-member acknowledged cut | `9d9e02d6a0e54048823f14ac26abfbd7e6288f9b57673b59513a85e04212d00a` |
 
 A raw clustered filesystem voter now scans the append suffix under the
 held device claim after verifying the journal binding and applied cursor,
