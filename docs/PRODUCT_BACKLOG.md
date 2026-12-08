@@ -3691,6 +3691,17 @@ pair and block-witness lookups, so this does not distinguish the two or
 explain the original writer EIO. Console archive SHA-256
 `7a9196f88c0755c01b916edbb5d19bf3e011ebca83428d8b521ffa9e326ff767`.
 
+A second diagnostics-only build of `8b9e0b456` ran four 1,024-block
+cold-read rows without an issuance cut. Three recovered every block; the
+fourth got Linux EIO at sector 22480 (block 2810). This time the sink's
+next pair lookup failed after it had already attempted the first fragment.
+Voter 1 reported `QuorumNotEnough` with only itself confirming that check;
+voters 2 and 3 deferred to voter 1. All three kernels were still running.
+The switch reported no forwarding errors. This identifies a failed
+fresh-majority check, not why the voter confirmations failed, and not the
+cause of the earlier source-side EOF. Console archive SHA-256
+`68abe556553ff952dd8ece7387a3fdd19ff831f77f294a38fa42a5610e9075c0`.
+
 The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
 passed all ten rows of the clustered ublk matrix in one serial run on
 Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the
