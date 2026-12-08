@@ -6,6 +6,8 @@ use core::num::NonZeroU64;
 const BLOCK: u64 = FRAME_BYTES as u64;
 const START_BLOCK: u64 = 3;
 pub const SLOTS: u64 = include!("redo_slots.inc");
+// A full 128 KiB ublk write may exceed the old 28-credit limit and
+// otherwise force one storage barrier per frame through the Join path.
 pub const MAX_ROWS: usize = 50;
 const SLOT_BLOCKS: u64 = 1 + MAX_ROWS as u64;
 pub const LABEL_END: u64 = (START_BLOCK + SLOTS * SLOT_BLOCKS) * BLOCK;

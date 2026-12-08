@@ -295,14 +295,28 @@ fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: R
 }
 
 fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result<Slot, Error> {
-    let (descriptor, digest) = match root_wire::decode(s, id, parity, descriptor_hash)
-        .map_err(|_| Error::InvalidRoot)?
-    {
-        Decoded::Blank => return Ok(Slot::Blank),
-        Decoded::BadChecksum => return Ok(Slot::Damaged),
-        Decoded::Present { descriptor, digest } => (descriptor, digest),
-    };
-    let Descriptor { generation, parent, refs } = descriptor;
+    let (descriptor, digest) =
+        match root_wire::decode(s, id, parity, descriptor_hash).map_err(|_| Error::InvalidRoot)? {
+            Decoded::Blank => return Ok(Slot::Blank),
+            Decoded::BadChecksum => return Ok(Slot::Damaged),
+            Decoded::Present { descriptor, digest } => (descriptor, digest),
+        };
+    Ok(Slot::Valid(record_from_descriptor(
+        id, layout, descriptor, digest,
+    )?))
+}
+
+fn record_from_descriptor(
+    id: MemberIdentity,
+    layout: Layout,
+    descriptor: Descriptor,
+    digest: [u8; 32],
+) -> Result<Record, Error> {
+    let Descriptor {
+        generation,
+        parent,
+        refs,
+    } = descriptor;
     let placement = |role: PoolTree, r: Reference| FramePlacement {
         identity: id,
         offset: r.offset,
@@ -319,13 +333,13 @@ fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result
         lifecycle: placement(ROLES[2], refs[2]),
     };
     check_refs(id, layout, generation, roots)?;
-    Ok(Slot::Valid(Record {
+    Ok(Record {
         root: RecoveredRoot {
             stamp: RootStamp { generation, digest },
             roots,
         },
         parent,
-    }))
+    })
 }
 
 fn store_copy(file: &File, offset: u64, bytes: &Sector) -> Result<(), Error> {

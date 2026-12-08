@@ -13,6 +13,7 @@ pub mod namespace_wire;
 mod pack_count;
 pub use pack_count::pack_frame_count;
 pub mod redo_layout;
+pub mod redo_wire;
 pub mod root_history;
 pub mod root_wire;
 pub mod volume_wire;

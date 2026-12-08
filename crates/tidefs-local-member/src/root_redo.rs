@@ -8,14 +8,11 @@ use std::io;
 
 // Two protected roots plus the one candidate. A failed candidate is
 // replaced in its own slot; it never consumes another generation.
-use tidefs_canonical_frame::redo_layout::{relative, slot_start, SLOTS};
 pub(crate) use tidefs_canonical_frame::redo_layout::MAX_ROWS;
-// A full 128 KiB ublk write may exceed the old 28-credit limit and
-// otherwise force one storage barrier per frame through the Join path.
-const START: usize = root_wire::RESERVED_START;
-const ROWS: usize = START + 8;
-const END: usize = ROWS + MAX_ROWS * 40;
-const _: () = assert!(END < CHECKSUM);
+use tidefs_canonical_frame::{
+    redo_layout::{relative, slot_start, SLOTS},
+    redo_wire,
+};
 
 pub(crate) struct Seal {
     pub(super) bytes: Sector,
@@ -35,18 +32,17 @@ impl Seal {
         assert!(count <= MAX_ROWS);
         let mut bytes = vec![0; (1 + count) * FRAME_BYTES];
         bytes[..FRAME_BYTES].copy_from_slice(&self.bytes);
-        bytes[START] = count as u8;
         let (header, data) = bytes.split_at_mut(FRAME_BYTES);
-        for ((row, output), (p, sector)) in header[ROWS..END]
-            .chunks_exact_mut(40)
-            .zip(data.chunks_exact_mut(FRAME_BYTES))
-            .zip(frames)
-        {
-            row[..8].copy_from_slice(&p.offset.to_le_bytes());
-            row[8..].copy_from_slice(&p.frame.digest);
-            output.copy_from_slice(sector);
-        }
-        sign(header.try_into().unwrap());
+        let mut frames = frames;
+        redo_wire::bind(
+            header.try_into().unwrap(),
+            data.chunks_exact_mut(FRAME_BYTES).map(|output| {
+                let (p, sector) = frames.next().expect("batch length counted");
+                output.copy_from_slice(sector);
+                (p.offset, p.frame.digest)
+            }),
+            descriptor_hash,
+        );
         Encoded {
             bytes,
             rel: relative(self.stamp().generation),
@@ -84,11 +80,6 @@ impl Encoded {
         Ok(())
     }
 }
-fn sign(bytes: &mut Sector) {
-    let hash = blake3::hash(&bytes[..CHECKSUM]);
-    bytes[CHECKSUM..].copy_from_slice(hash.as_bytes());
-}
-
 struct Copy {
     record: Record,
     image: Sector,
@@ -119,9 +110,7 @@ impl Copy {
 }
 
 fn rows(header: &Sector) -> impl ExactSizeIterator<Item = (u64, &[u8])> {
-    header[ROWS..ROWS + usize::from(header[START]) * 40]
-        .chunks_exact(40)
-        .map(|row| (le_u64(row, 0), &row[8..]))
+    redo_wire::rows(header).expect("owned redo has a bounded batch")
 }
 
 fn payload(file: &File, header: &Sector, at: u64) -> Result<Option<Vec<u8>>, Error> {
@@ -179,46 +168,24 @@ fn read_copy_header(
 ) -> Result<Option<(Record, Sector)>, Error> {
     let mut header = [0; FRAME_BYTES];
     reader.file.read_exact_at(&mut header, off)?;
-    Ok(decode_copy(&header, reader, rel)?.map(|record| (record, header)))
-}
-
-fn decode_copy(
-    bytes: &Sector,
-    reader: &MemberReader,
-    offset: u64,
-) -> Result<Option<Record>, Error> {
-    if bytes.iter().all(|b| *b == 0)
-        || blake3::hash(&bytes[..CHECKSUM]).as_bytes() != &bytes[CHECKSUM..]
-    {
-        return Ok(None);
-    }
-    let n = usize::from(bytes[START]);
-    if n > MAX_ROWS
-        || bytes[START + 1..START + 8].iter().any(|b| *b != 0)
-        || bytes[ROWS + n * 40..CHECKSUM].iter().any(|b| *b != 0)
-    {
-        return Err(Error::InvalidRoot);
-    }
-    let rows = &bytes[ROWS..ROWS + n * 40];
-    for (i, row) in rows.chunks_exact(40).enumerate() {
-        let off = le_u64(row, 0);
-        if !reader.layout.contains_frame(off)
-            || rows[..i * 40].chunks_exact(40).any(|p| le_u64(p, 0) == off)
-        {
-            return Err(Error::InvalidRoot);
-        }
-    }
-    let mut body = *bytes;
-    body[START..END].fill(0);
-    sign(&mut body);
-    let generation = NonZeroU64::new(le_u64(&body, 56)).ok_or(Error::InvalidRoot)?;
-    if relative(generation) != offset {
-        return Err(Error::InvalidRoot);
-    }
-    match decode(&body, reader.identity, reader.layout, generation.get() % 2)? {
-        Slot::Valid(r) => Ok(Some(r)),
-        _ => Err(Error::InvalidRoot),
-    }
+    let mut body = [0; FRAME_BYTES];
+    let decoded = redo_wire::decode(
+        &header,
+        &mut body,
+        reader.identity,
+        reader.layout.backup(),
+        rel,
+        descriptor_hash,
+    )
+    .map_err(|_| Error::InvalidRoot)?;
+    decoded
+        .map(|(descriptor, digest)| {
+            Ok((
+                record_from_descriptor(reader.identity, reader.layout, descriptor, digest)?,
+                header,
+            ))
+        })
+        .transpose()
 }
 
 pub(super) struct Scan {
@@ -473,9 +440,9 @@ mod tests {
         let redo: &Sector = sector(rel).try_into().unwrap();
         assert_eq!(g(redo), attempt.generation.get());
         assert_eq!(sector(backup), redo);
-        let count = usize::from(redo[START]);
+        let count = rows(&redo).len();
         assert!(count >= 4);
-        let rows: Vec<_> = (0..count).map(|i| le_u64(redo, ROWS + i * 40)).collect();
+        let rows: Vec<_> = rows(redo).map(|(offset, _)| offset).collect();
 
         let full = (1 << count) - 1;
         let cuts = [(false, 0), (true, 0), (true, full), (false, full)];
