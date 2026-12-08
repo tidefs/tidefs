@@ -8641,6 +8641,21 @@ impl LocalObjectStore {
         })
     }
 
+    pub(crate) fn lease_published_repair_record(
+        &self,
+        key: ObjectKey,
+        expected_len: u64,
+    ) -> Option<(RawReadLease, LeasedRawRecord)> {
+        let record = self.leased_raw_record(key)?;
+        if record.stored_len() != expected_len
+            || self.prepublication_tail_verification_deferred
+            || self.prepublication_readback_record(record.location).is_some()
+        {
+            return None;
+        }
+        Some((self.lease_raw_read().ok()??, record))
+    }
+
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {

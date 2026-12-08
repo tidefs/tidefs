@@ -425,10 +425,12 @@ pub(crate) fn compare_mounted_replicated_repair(
             }
         };
 
-    let receipt_evidence = pool
-        .replicated_receipt_evidence_with_workers(DeviceIoClass::Data, object_key, || {
-            workers.and_then(scrub_repair_pool)
-        })
+    let receipt_evidence = match workers {
+        Some(workers) => pool.replicated_receipt_evidence_with_workers(
+            DeviceIoClass::Data, object_key, || scrub_repair_pool(workers),
+        ),
+        None => pool.replicated_receipt_evidence(DeviceIoClass::Data, object_key),
+    }
         .map_err(|error| {
             MountedRepairPlanningError::new(
                 "receipt-evidence-refused",

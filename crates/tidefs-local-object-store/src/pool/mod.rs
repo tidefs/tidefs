@@ -27897,7 +27897,7 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
     ) -> Result<Option<ReplicatedReceiptEvidence>> {
-        self.replicated_receipt_evidence_with_workers(class, key, || None)
+        self.replicated_receipt_evidence_inner(class, key, None::<fn() -> Option<&rayon::ThreadPool>>)
     }
 
     /// Run the two exact raw payload reads on the mounted scrub/repair lane
@@ -27907,6 +27907,15 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
         workers: impl FnOnce() -> Option<&'a rayon::ThreadPool>,
+    ) -> Result<Option<ReplicatedReceiptEvidence>> {
+        self.replicated_receipt_evidence_inner(class, key, Some(workers))
+    }
+
+    fn replicated_receipt_evidence_inner<'a>(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+        workers: Option<impl FnOnce() -> Option<&'a rayon::ThreadPool>>,
     ) -> Result<Option<ReplicatedReceiptEvidence>> {
         if self.locked {
             return Err(StoreError::InvalidOptions {
@@ -27940,10 +27949,13 @@ impl Pool {
         }
         self.verify_strict_receipt_target_copies(&receipt)?;
 
-        if let Some(targets) = self.read_repair_target_pair(&indices, &receipt, workers) {
-            return Ok(Some(ReplicatedReceiptEvidence { receipt, targets }));
+        if let Some(workers) = workers {
+            if let Some(targets) = self.read_repair_target_pair(&indices, &receipt, workers) {
+                return Ok(Some(ReplicatedReceiptEvidence { receipt, targets }));
+            }
         }
-        self.replicated_receipt_evidence_for_exact_receipt(class, receipt).map(Some)
+        self.replicated_receipt_evidence_for_exact_receipt(class, receipt)
+            .map(Some)
     }
 
     fn read_repair_target_pair<'a>(
@@ -27952,24 +27964,36 @@ impl Pool {
         receipt: &PlacementReceipt,
         workers: impl FnOnce() -> Option<&'a rayon::ThreadPool>,
     ) -> Option<Vec<ReplicatedTargetEvidence>> {
-        if !(64 * 1024..=256 * 1024).contains(&receipt.payload_len) {
+        if !(64 * 1024..=256 * 1024).contains(&receipt.payload_len)
+            || crate::store::is_strict_pool_authority_key(receipt.object_key)
+        {
             return None;
         }
-        let [left, right] = receipt.targets.as_slice() else { return None };
-        let lease = |target: &PlacementReceiptTarget| {
-            let idx = self.resolve_receipt_target(target)?;
-            if !indices.contains(&idx) { return None; }
-            let device @ Device::Single(single) = &self.devices[idx] else { return None };
-            if !device.has_single_raw_receipt_slot() { return None; }
-            let record = device.store().leased_raw_record(receipt.object_key)?;
-            if record.stored_len() != receipt.payload_len { return None; }
-            Some((device.store().lease_raw_read().ok()??, record, single.read_accounting()))
+        let [left, right] = receipt.targets.as_slice() else {
+            return None;
         };
-        let (left_plan, right_plan) = (lease(left)?, lease(right)?);
-        let read = |(lease, record, accounting): (
-            &crate::store::RawReadLease,
-            &crate::store::LeasedRawRecord,
-            &crate::device::SingleReadAccounting,
+        let plan = |target: &PlacementReceiptTarget| {
+            let idx = self.resolve_receipt_target(target)?;
+            if !indices.contains(&idx) {
+                return None;
+            }
+            let device @ Device::Single(single) = &self.devices[idx] else {
+                return None;
+            };
+            if !device.has_single_raw_receipt_slot() {
+                return None;
+            }
+            let (lease, record) = device
+                .store()
+                .lease_published_repair_record(receipt.object_key, receipt.payload_len)?;
+            Some((lease, record, single.read_accounting()))
+        };
+        let left_plan = plan(left)?;
+        let right_plan = plan(right)?;
+        let read = |(lease, record, accounting): &(
+            crate::store::RawReadLease,
+            crate::store::LeasedRawRecord,
+            Arc<crate::device::SingleReadAccounting>,
         ), target| {
             match accounting.observe(lease.read(record)) {
                 // A historical transform still needs Device::get. Do not
@@ -27978,10 +28002,9 @@ impl Pool {
                 result => Some(Self::repair_target_evidence(receipt, target, result)),
             }
         };
-        let (left_read, right_read) = workers()?.install(|| rayon::join(
-            || read((&left_plan.0, &left_plan.1, &left_plan.2), left),
-            || read((&right_plan.0, &right_plan.1, &right_plan.2), right),
-        ));
+        let (left_read, right_read) = workers()?.install(|| {
+            rayon::join(|| read(&left_plan, left), || read(&right_plan, right))
+        });
         let mut targets = vec![left_read?, right_read?];
         targets.sort_by_key(|target| target.target.device_index);
         Some(targets)
