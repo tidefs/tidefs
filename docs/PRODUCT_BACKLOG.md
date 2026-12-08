@@ -383,6 +383,12 @@ and returned replacement bytes, and the other child still overlapped. There
 is at most one view per dataset; the single active raw read pin and global
 withdrawal on reclaim and other unscoped mutations are unchanged.
 
+**Taken — two detached raw read pins on local FUSE (snajpagent):** let a
+second admitted child read return exact bytes while the first child's member
+read and the primary writer's member barrier are both held. Keep normal
+owner-selected reads exclusive and require the last detached pin to leave
+before checkpoint/reuse. No append, format, or clustered authority change.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
