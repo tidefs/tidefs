@@ -3987,6 +3987,20 @@ bytes. TideFS reached 17.388, 17.439 and 17.965 MiB/s at p95 178.525,
 at p95 5.058, 4.952 and 5.183 ms. The candidate improved over the prior
 13.925 MiB/s and 223.948 ms medians, but still missed the required baseline.
 
+On the exact landed `82d96cb15`, three fresh pairs recovered exact guard,
+live and snapshot bytes. TideFS median was 17.377 MiB/s and 179.082 ms
+p95; OpenZFS median was 477.260 MiB/s and 5.198 ms p95. Performance
+still fails the release gate.
+
+**Taken — session three, raw checkpoint decision before deletion verification:**
+The traced landed build spent a median 75.8 ms checking nominated pairs
+on writes over 150 ms. In the same sample the inventory step took 5.9 ms
+median. Make the append-window decision before reading hundreds of
+proposed deletions; require exact Pool receipt checks for every omission
+actually selected and keep the predecessor authoritative on refusal. The
+filesystem still nominates only unheld pairs; this change does not take
+mounted admission, queue publication or device evacuation.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
