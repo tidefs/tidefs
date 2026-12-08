@@ -13660,37 +13660,50 @@ impl Pool {
                 if let Some(key) = latest.filter(|&key| key != root) {
                     retained_latest.extend(self.plan_raw_pool_checkpoint_projection(key)?);
                 }
-                let mut retire = Vec::new();
-                for &key in unreachable_immutable {
-                    // Do not consume a separate deletion protocol's state
-                    // or weaken unrelated Pool authority.
-                    if key == root
-                        || Some(key) == latest
-                        || crate::is_pool_placement_scan_internal_key(key)
-                        || crate::store::is_pool_pending_deletion_key(key)
-                        || self
-                            .pending_deletions
-                            .values()
-                            .any(|d| d.receipt.object_key == key)
+                let mut candidates: Vec<_> = unreachable_immutable.iter().copied()
+                    .filter(|&key| key != root && Some(key) != latest
+                        && !crate::is_pool_placement_scan_internal_key(key)
+                        && !crate::store::is_pool_pending_deletion_key(key)
+                        && !self.pending_deletions.values().any(|d| d.receipt.object_key == key))
+                    .map(|key| (key, placement_receipt_object_key(key)))
+                    .collect();
+                candidates.sort_unstable();
+                candidates.dedup();
+                if !self.devices[0].store_mut().begin_raw_online_checkpoint() {
+                    return Ok((0, Vec::new()));
+                }
+                let Some(mut plan) = self.devices[0].store().plan_raw_checkpoint(
+                    &[], true, &retained_latest, &candidates,
+                )? else {
+                    return Ok((0, Vec::new()));
+                };
+                let mut verified = Vec::new();
+                for &key in plan.omitted_keys() {
+                    // The durable queue can be ahead of its acknowledgement
+                    // after reopen. Certify full absence or the exact pair.
+                    let receipt = placement_receipt_object_key(key);
+                    let store = self.devices[0].store();
+                    if (store.location_of(key).is_none() && store.location_of(receipt).is_none())
+                        || self.plan_raw_pool_checkpoint_projection(key)?.is_some()
                     {
-                        continue;
-                    }
-                    if let Some(pair) = self.plan_raw_pool_checkpoint_projection(key)? {
-                        retire.push((key, pair.receipt));
-                    } else {
-                        let receipt = placement_receipt_object_key(key);
-                        if self.devices[0].store().location_of(key).is_none()
-                            && self.devices[0].store().location_of(receipt).is_none()
-                        {
-                            // Reopen after checkpoint but before queue ack.
-                            // The store still checks histories and holds.
-                            retire.push((key, receipt));
-                        }
+                        verified.push((key, receipt));
                     }
                 }
-                return self.devices[0]
-                    .store_mut()
-                    .checkpoint_raw_online_with_projection(&retained_latest, &retire);
+                if verified.len() != plan.omitted_keys().len() {
+                    // A tentative omission was not authorized. Keep it and
+                    // replan using only the verified subset, under this same
+                    // exclusive Pool borrow. The store can only remove keys
+                    // from that list, never add a new omission.
+                    let Some(retry) = self.devices[0].store().plan_raw_checkpoint(
+                        &[], true, &retained_latest, &verified,
+                    )? else {
+                        return Ok((0, Vec::new()));
+                    };
+                    plan = retry;
+                }
+                let mut retired = Vec::new();
+                let (bytes, _) = self.devices[0].store_mut().install_raw_checkpoint(plan, &mut retired)?;
+                return Ok((bytes, retired));
             }
         }
         for device in &mut self.devices {

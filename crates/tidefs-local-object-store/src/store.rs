@@ -97,6 +97,28 @@ pub(crate) struct RawPoolCheckpointProjection {
     pub(crate) generation: u64,
 }
 
+/// A tentative inventory under the caller's exclusive Pool ownership.
+/// Geometry alone never authorizes omission. The Pool checks the exact
+/// pairs listed here before installing; offline callers nominate none.
+pub(crate) struct RawCheckpointPlan {
+    transition: raw_span::Transition,
+    projected: StoreHistory,
+    index: StoreIndex,
+    retained_retirements: BTreeSet<u64>,
+    completed: Vec<ReclaimObjectKey>,
+    omitted_keys: Vec<ObjectKey>,
+    omitted: usize,
+    copies: Vec<(ObjectLocation, ObjectLocation)>,
+    epoch: u64,
+    frontier: (u64, u64),
+}
+
+impl RawCheckpointPlan {
+    pub(crate) fn omitted_keys(&self) -> &[ObjectKey] {
+        &self.omitted_keys
+    }
+}
+
 impl RawPoolCheckpointProjection {
     fn covers_retirement(&self, entry: DeadObjectEntry) -> bool {
         entry.eligible
@@ -8435,7 +8457,7 @@ impl LocalObjectStore {
                 self.read_location(*location)?;
             }
             let (raw_checkpoint_bytes, raw_omitted_reclaim_rows) =
-                self.checkpoint_raw_inventory(protected_exact_locations, false, &[], &[], &mut Vec::new())?;
+                self.checkpoint_raw_inventory(protected_exact_locations, false)?;
             return Ok(StoreRetentionCompactionReport {
                 raw_checkpoint_bytes,
                 raw_omitted_reclaim_rows,
@@ -9106,38 +9128,43 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
-        self.checkpoint_raw_online_with_projection(&[], &[])
-            .map(|report| report.0)
+        if !self.begin_raw_online_checkpoint() {
+            return Ok(0);
+        }
+        self.checkpoint_raw_inventory(&[], true).map(|report| report.0)
     }
 
-    pub(crate) fn checkpoint_raw_online_with_projection(
-        &mut self,
-        latest: &[RawPoolCheckpointProjection],
-        unreachable: &[(ObjectKey, ObjectKey)],
-    ) -> Result<(u64, Vec<ObjectKey>)> {
+    pub(crate) fn begin_raw_online_checkpoint(&mut self) -> bool {
         if !self.raw_online_checkpoint_due() {
-            return Ok((0, Vec::new()));
+            return false;
         }
         self.raw_checkpoint_attempt = self
             .raw_span
             .map(|active| (self.next_sequence, active.epoch()));
-        let mut retired = Vec::new();
-        let (bytes, _) =
-            self.checkpoint_raw_inventory(&[], true, latest, unreachable, &mut retired)?;
-        Ok((bytes, retired))
+        true
     }
 
     fn checkpoint_raw_inventory(
         &mut self,
         protected_exact_locations: &[ObjectLocation],
         online: bool,
+    ) -> Result<(u64, usize)> {
+        let Some(plan) = self.plan_raw_checkpoint(protected_exact_locations, online, &[], &[])? else {
+            return Ok((0, 0));
+        };
+        self.install_raw_checkpoint(plan, &mut Vec::new())
+    }
+
+    pub(crate) fn plan_raw_checkpoint(
+        &self,
+        protected_exact_locations: &[ObjectLocation],
+        online: bool,
         latest: &[RawPoolCheckpointProjection],
         unreachable: &[(ObjectKey, ObjectKey)],
-        retired_keys: &mut Vec<ObjectKey>,
-    ) -> Result<(u64, usize)> {
-        self.ensure_writable("checkpoint raw member inventory")?;
+    ) -> Result<Option<RawCheckpointPlan>> {
+        self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
-            return Ok((0, 0));
+            return Ok(None);
         };
         if self.prepublication_append_start.is_some()
             || self.prepublication_tail_verification_deferred
@@ -9145,26 +9172,11 @@ impl LocalObjectStore {
             || self.reclaim_receipts_dirty
             || self.snapshot_extent_pin_set_dirty
         {
-            return Ok((0, 0));
+            return Ok(None);
         }
         let empty = active.has_empty_checkpoint(self.current_offset);
         if empty && !online {
-            return Ok((0, 0));
-        }
-        // A live lease and a new append window may never overlap. Parked
-        // plans from the predecessor cannot reacquire after the advance.
-        if self
-            .raw_read_generation
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                if state & RawReadLease::HELD != 0 {
-                    None
-                } else {
-                    state.checked_add(2)
-                }
-            })
-            .is_err()
-        {
-            return Ok((0, 0));
+            return Ok(None);
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
         let mut projected = self.history.clone();
@@ -9257,7 +9269,7 @@ impl LocalObjectStore {
             self.next_sequence,
         )?
         else {
-            return Ok((0, 0));
+            return Ok(None);
         };
         let limit = self.capacity_bytes();
         let staging = active.checkpoint_staging_gaps(
@@ -9269,7 +9281,7 @@ impl LocalObjectStore {
         let Some(descriptor) = raw_span::largest_gap(&staging)
             .and_then(|gap| raw_span::Active::checkpoint_metadata_start(&gap, payload_len))
         else {
-            return Ok((0, 0));
+            return Ok(None);
         };
         let minimum = active.end.saturating_sub(self.current_offset);
         let mut transition = active.prepare_checkpoint(
@@ -9326,7 +9338,7 @@ impl LocalObjectStore {
                     &retained_retirements,
                     self.next_sequence,
                 )? else {
-                    return Ok((0, 0));
+                    return Ok(None);
                 };
                 transition = active.prepare_checkpoint(
                     limit,
@@ -9337,12 +9349,40 @@ impl LocalObjectStore {
             }
         }
         let Some(transition) = transition else {
-            return Ok((0, 0));
+            return Ok(None);
         };
         let successor = transition.next.end - transition.next.start;
         if online && (successor < minimum || (empty && successor == minimum)) {
+            return Ok(None);
+        }
+        Ok(Some(RawCheckpointPlan {
+            transition, projected, index: projected_index, retained_retirements,
+            completed, omitted_keys, omitted, copies, epoch: active.epoch(),
+            frontier: (self.current_offset, self.next_sequence),
+        }))
+    }
+
+    pub(crate) fn install_raw_checkpoint(
+        &mut self,
+        plan: RawCheckpointPlan,
+        retired_keys: &mut Vec<ObjectKey>,
+    ) -> Result<(u64, usize)> {
+        let active = self.raw_span.filter(|span| span.epoch() == plan.epoch)
+            .filter(|_| (self.current_offset, self.next_sequence) == plan.frontier)
+            .ok_or(StoreError::InvalidOptions { reason: "raw checkpoint plan lost its exact append frontier" })?;
+        self.ensure_writable("checkpoint raw member inventory")?;
+        // A live lease and a new append window may never overlap. Parked
+        // plans from the predecessor cannot reacquire after the advance.
+        if self.raw_read_generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            if state & RawReadLease::HELD != 0 { None } else { state.checked_add(2) }
+        }).is_err() {
             return Ok((0, 0));
         }
+        let RawCheckpointPlan {
+            transition, projected, index: projected_index, retained_retirements,
+            completed, omitted_keys, omitted, copies, ..
+        } = plan;
+        let empty = active.has_empty_checkpoint(self.current_offset);
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
         self.repair_raw_selectors()?;
@@ -14059,7 +14099,7 @@ mod block_device_open_tests {
         disk.sync_all().unwrap();
         assert_ne!(
             recovered
-                .checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new())
+                .checkpoint_raw_inventory(&[], false)
                 .unwrap()
                 .0,
             0
@@ -14108,7 +14148,7 @@ mod block_device_open_tests {
         owner.sync_data().unwrap();
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
         let epoch = owner.raw_span.unwrap().epoch();
-        assert_eq!(owner.checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new()).unwrap(), (0, 0));
+        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
         assert_eq!(lease.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
         disk.write_all_at(b"X", held.location.payload_offset).unwrap();
@@ -14118,7 +14158,7 @@ mod block_device_open_tests {
         lease.park();
         assert!(lease.resume());
         lease.park();
-        assert!(owner.checkpoint_raw_inventory(&[], false, &[], &[], &mut Vec::new()).unwrap().0 > 0);
+        assert!(owner.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
         assert!(owner.raw_span.unwrap().epoch() > epoch);
         assert!(!lease.resume(), "a parked predecessor cannot resume across a checkpoint");
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
