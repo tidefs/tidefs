@@ -167,6 +167,17 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+The exact default package from `e8fc6187991841b59d020c6224a3ac0321587ce2`
+(CLI SHA-256 `687fb76e70f9c2519f0f8f487d95f1d722728eb1dfcb60d465c92a70a0bdee00`)
+passed four local [installed Linux gates](../validation/power-cut/README.md)
+on `7.0.0-44-generic`. Ordinary FUSE and mixed FUSE/ublk recovered the
+acknowledged bytes after cuts during the next checkpoint, accepted a new
+sync, exported, and reopened byte-exact. Mixed busy export refused and both
+carriers reopened after clean export. On 64+96 MiB members, FUSE synced
+143 MiB, refused the next write with `ENOSPC`, passed live integrity, exported,
+and reopened all 143 MiB exactly. These runs do not establish sustained
+physical reuse, power-loss behavior on physical drives, or OpenZFS parity.
+
 A standalone ublk owner now serves additional named volumes without FUSE.
 The prior installed `7a034cb7a` refused the second volume. The exact
 installed `c961f58540209180b9d8a63deb602658459f3771` (CLI SHA-256
