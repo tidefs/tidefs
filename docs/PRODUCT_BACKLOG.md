@@ -6213,6 +6213,25 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+Filesystem voters now replay the committed rename projection before
+listening. They reconstruct the exact member cursor from committed
+reservations and rename stamps, then apply only the missing suffix. An
+uncommitted but durable log entry did not change media. After commit,
+reopen published it once; an exact retry returned the original result,
+and altered bytes under the same operation identity were refused. The
+first result was not written again during cold reopen. The replay check
+used real journal/member files and an injected durable commit position;
+it did not submit the mutation through a running network voter.
+
+The locked package from `0e29e4db03648ef37062a48b9cc086d015ffdb55` passed the installed three-voter startup
+and cold-election check on Linux `7.0.0-44-generic`. The Rocq and pool-log
+suites also passed. No filesystem holder RPC is enabled. Next qualify the
+real TLS-authenticated holder path and use it for the first mounted rename.
+
+- Installed CLI SHA-256: `f9da510181535f59ca88bff8ec6c9e3340b3ea664328baab31cceeea736f7eb8`.
+- Installed voter test log SHA-256: `255c91c6a947a2af952c07ebd2d807da6d91edde77d3c99a2522052d14a05a45`.
+- Committed-prefix replay test log SHA-256: `85f8538521720e71f4ad707b56546ec3adbc4de2c3362847abc5124c27ef679e`.
+
 The voter-local member now stages a rename with the canonical directory
 planner and selects its namespace and replay cursor in the same root.
 The caller must match the cursor to its committed journal before repair
@@ -6225,10 +6244,8 @@ states, not observed machine or power cuts.
 The locked Nix package from `c8a1c14beb7711fd67bcff0c421fb46d464a86d2` passed
 `validation/clustered-filesystem/voter.py` on Linux `7.0.0-44-generic`
 with the expanded lifecycle leaf. The leaf is unreleased; recreate older
-filesystem enrollment fixtures. No legacy layout is accepted. The voter
-still starts only membership and election entries. Next connect the
-committed rename records and their replay to this member mutation port;
-do not expose a holder or mount before that boundary is checked.
+filesystem enrollment fixtures. No legacy layout is accepted. At this earlier check the voter accepted only membership and election
+entries.
 
 - Installed CLI SHA-256: `1157c200fc645fdd9bfe90f53a919e224f2ae1f2f1f798544e3b7bae9a2b08a6`.
 - Installed voter test log SHA-256: `58ff2bfb33bbcd46b3e85522f4f4f62368926b6bc59b8739ab4bf614b2904572`.
