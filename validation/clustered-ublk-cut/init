@@ -273,12 +273,12 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                     echo 'CUT-RAM-BATCH-DONE';;
                 START-NOISE)
                     [ "$slot" = 7 ] && [ -z "$noise_pid" ] || fail 'wrong noise reader'
-                    rm -f /ram-noise-stop
+                    busybox rm -f /ram-noise-stop || fail 'reset noise stop'
                     (consumer ram-noise /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact noise reads'; }) &
                     noise_pid=$!;;
                 STOP-NOISE)
                     [ -n "$noise_pid" ] || fail 'noise not running'
-                    touch /ram-noise-stop
+                    : > /ram-noise-stop || fail 'signal noise stop'
                     wait "$noise_pid" || fail 'noise reader did not drain'
                     kill -0 "$pid" && [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
                         [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'noise reader attachment changed'
