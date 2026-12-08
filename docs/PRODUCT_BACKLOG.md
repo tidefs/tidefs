@@ -1461,13 +1461,46 @@ run log `4e938c3d86caaace230da905672077f8bfa89b83be462abfc1fa1e8a5e7c1c6f`.
 
 ### M3/M7: native block versus OpenZFS on the same Linux kernel
 
-**Taken — release integration agent:** qualify a disposable same-kernel
-OpenZFS zvol baseline for the native indexed-block overwrite workload.
-Stage the distro dependencies without changing the dev guest's system
-storage; use the installed TideFS CLI and a module built for that kernel.
-Alternate matched runs and verify exact data after each QEMU cut. This
-claim does not cover ordinary or clustered ublk or mounted filesystem
-performance, and does not qualify the pinned release kernel by itself.
+Native block missed the OpenZFS target on a same-kernel QD1 direct,
+flush-acknowledged overwrite of an 8 MiB indexed volume. Both arms used
+Ubuntu `7.0.0-44-generic` in the same nested KVM guest configuration and
+fresh 64 MiB regular member files on ext4. Each seeded 240 spaced 4 KiB
+pages and the same page crossing TideFS chunks 31 and 32. The timed
+interval included 48 `O_DIRECT|O_DSYNC` writes to that page and the final
+`fdatasync`, not seeding or boot. OpenZFS used a single file vdev with 4 KiB
+`ashift` and a sparse 4 KiB zvol (`sync=standard`, compression and dedup off).
+The [runner](../validation/ublk-to-native/README.md) alternated the arms
+and cold booted after every QEMU cut. The zvol import and TideFS ublk
+reopen both checked every byte of the volume, including holes, in all six
+runs. Flat and indexed native block and injected-corruption regressions
+also passed on this distro build.
+
+| Arm | MiB/s by run | p95 ms by run | Median MiB/s | Median p95 ms |
+| --- | --- | --- | ---: | ---: |
+| TideFS native | 0.2599 / 0.2633 / 0.2682 | 15.324 / 15.355 / 14.984 | 0.2633 | 15.324 |
+| OpenZFS zvol | 5.6487 / 5.7428 / 5.5882 | 0.734 / 0.878 / 0.750 | 5.6487 | 0.750 |
+
+TideFS delivered 1/21.5 of the median throughput; median p95 was 20.4×
+higher. Throughput spreads (range divided by median) were 3.16% and
+2.74%; OpenZFS p95 spread was 19.15%, above the 5% noise limit. Even the
+fastest TideFS run missed both targets by a wide margin. During the timed
+interval the lower virtio disk reported no read sectors on either arm;
+TideFS issued 8,840 sectors written and 385 flushes per run, versus
+1,240–1,280 sectors and 51–52 flushes on the zvol. These counters do not
+include OpenZFS TXG work after the interval. The next comparison needs to
+account for that deferred work separately; don't reduce required barriers
+or carry authentication across publication just to improve the timed row.
+
+TideFS archive/install source `be462c9345111adb8027bff8e797db5a611a1017`.
+The native module used the distro headers, GCC 13 and Rust 1.91.1, not the
+pinned release kernel. OpenZFS userspace `2.2.2-0ubuntu9.5`, module
+`2.4.1-1ubuntu5.1`. SHA-256: installed CLI `4e67dda26471f4d8b575b00b9e31c9c8f67f69da16dfc676243e06fee221818a`,
+Ubuntu boot image `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9`,
+native module `15fa8cf1250e3894afe41e777ab6b6f029f8727ce16dc58ad945f399471d87d9`,
+OpenZFS module `7a5c7cd83080df26a7a32f78d850286234ba58ff1e63c7483583b1fb406043ee`,
+run log `1b14222166374eee81d853fd75bb2ad2c6b654843ce3fefc95aea2eed02ae43d`.
+This is a demonstrated diagnostic failure, not representative release
+performance, pinned-kernel qualification, or physical-power evidence.
 
 ### M5: integrate clustered vhost-user-blk on master
 

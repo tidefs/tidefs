@@ -1,0 +1,43 @@
+# Native block handoff and durable overwrite comparison
+
+`run.py --compare-zvol` alternates three native TideFS and three OpenZFS
+zvol runs. It verifies the whole 8 MiB volume on a fresh boot after each
+QEMU kill. It prints each arm's throughput and p95 write latency, plus
+lower disk counters sampled around the write interval. The counters exclude
+work deferred past the final `fdatasync`. This is a focused single-member
+overwrite test, not a steady-state or physical-power test.
+
+Use a disposable Linux KVM guest with a kernel that supports all three
+modules: TideFS native block, ublk, and OpenZFS (including SPL). Pass
+uncompressed module files built for the guest kernel. For Ubuntu's
+`7.0.0-44-generic` this run used the distro's `ublk_drv`, `spl`, and `zfs`
+modules and an external TideFS build against the installed headers:
+
+```sh
+release=7.0.0-44-generic
+make -C "/lib/modules/$release/build" \
+    M="$PWD/crates/tidefs-block-kmod" MO="$scratch/kmod" \
+    CC=/usr/bin/x86_64-linux-gnu-gcc-13 RUSTC=/usr/bin/rustc-1.91 \
+    RUSTC_BOOTSTRAP=1 KRUSTFLAGS="-L/usr/src/linux-lib-rust-$release/rust" modules
+```
+
+On an amd64 Ubuntu build guest, extract `zfsutils-linux`, `libzfs4linux`,
+`libzpool5linux`, `libnvpair3linux`, and `libuutil3linux` packages into one
+scratch directory and pass it as `--zfs-userspace`. No host pool or loaded
+ZFS module is needed; the runner stages the tools and modules into the
+initramfs. Supply the actual guest boot image, installed CLI, and a new
+artifact directory:
+
+```sh
+python3 validation/ublk-to-native/run.py \
+    "$cli" "$kernel" "$busybox" "$scratch/kmod/tidefs_block_kmod.ko" \
+    "$modules/ublk_drv.ko" "$artifacts" --accel kvm --compare-zvol \
+    --spl "$modules/spl.ko" --zfs "$modules/zfs.ko" \
+    --zfs-userspace "$zfs_root"
+```
+
+Both arms use fresh, separate scratch images, the same guest limits, the
+same 64 MiB file vdev or member size, and the same seeded pages. Each
+consumer issues 48 aligned `O_DIRECT|O_DSYNC` overwrites followed by
+`fdatasync`. The zvol uses `sync=standard`, a 4 KiB volblocksize, and no
+compression or deduplication. No clean export occurs before the cut.

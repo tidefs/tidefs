@@ -28,6 +28,17 @@ def stage(opts, dst):
                  (opts.module, 'block.ko'), (HERE / 'init', 'init')]
         if opts.ublk is not None:
             files.append((opts.ublk, 'ublk.ko'))
+        if opts.compare_zvol:
+            files.extend(((opts.spl, 'spl.ko'), (opts.zfs, 'zfs.ko')))
+            (out / 'etc/mtab').symlink_to('/proc/self/mounts')
+            for name in ('zpool', 'zfs'):
+                exe = opts.zfs_userspace / 'sbin' / name
+                files.append((exe, f'bin/{name}'))
+                paths = system_runtime(exe, opts.zfs_userspace)
+                for src in paths:
+                    dest = str(src.relative_to(opts.zfs_userspace)) if src.is_relative_to(opts.zfs_userspace) else str(src.relative_to('/'))
+                    (out / dest).parent.mkdir(parents=True, exist_ok=True)
+                    files.append((src, dest))
         for candidate, name in files:
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
@@ -48,6 +59,21 @@ def stage(opts, dst):
         sp.run(['gzip', '-1', dst / 'boot.cpio'], check=True)
 
 
+def system_runtime(exe, root):
+    # Use distro tools and their matched package libraries, not the Nix CLI's loader.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('LD_')}
+    env['LC_ALL'] = 'C'
+    loader = Path('/lib64/ld-linux-x86-64.so.2')
+    paths = {loader}
+    listing = sp.check_output([loader, '--library-path', root / 'lib/x86_64-linux-gnu',
+                               '--list', exe], text=True, env=env)
+    for line in listing.splitlines():
+        value = line.rsplit('=>', 1)[-1].strip().rsplit(' (', 1)[0]
+        if value.startswith('/'):
+            paths.add(Path(value))
+    return sorted(paths)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('cli', 'kernel', 'busybox', 'module'):
@@ -57,9 +83,15 @@ def main():
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
+    p.add_argument('--spl', type=lambda s: Path(s).resolve())
+    p.add_argument('--zfs', type=lambda s: Path(s).resolve())
+    p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
     mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt'))
     opts = p.parse_args()
+    if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
+        p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
@@ -67,11 +99,37 @@ def main():
     dst.mkdir(mode=0o700)
     stage(opts, dst)
     opts.boot_image = dst / 'boot.cpio.gz'
+    if opts.compare_zvol:
+        compare_zvol(opts, dst)
+        return
     if opts.measure_indexed:
         measure_indexed(opts, dst)
         return
     for profile in opts.profile or ('flat', 'indexed', 'native-rw', 'native-cut'):
         exercise(opts, dst, profile)
+
+
+def compare_zvol(opts, dst):
+    data = {'native': [], 'zvol': []}
+    for trial in range(1, 4):
+        for arm in ('native', 'zvol'):
+            out = dst / f'{trial}-{arm}'
+            out.mkdir()
+            profile = f'compare-{arm}-cut'
+            exercise(opts, out, profile)
+            log = (out / f'{profile}.console').read_text()
+            match = re.findall(r'^M3B:write-cost seeds=240 operations=48 elapsed_ns=(\d+) p95_ns=(\d+)$',
+                               log, re.M)
+            if len(match) != 1:
+                raise SystemExit(f'bad measurement in {out}')
+            ns, p95 = map(int, match[0])
+            data[arm].append((48 * 4096 * 1e9 / (ns * 2**20), p95 / 1e6))
+    for arm, trials in data.items():
+        throughput, tail = map(statistics.median, zip(*trials))
+        print(f'{arm}: median {throughput:.4f} MiB/s, p95 {tail:.3f} ms, trials {trials}')
+        rates, tails = zip(*trials)
+        print(f'{arm}: throughput spread {(max(rates) - min(rates)) / throughput:.2%}, '
+              f'p95 spread {(max(tails) - min(tails)) / tail:.2%}')
 
 
 def measure_indexed(opts, dst):
@@ -98,15 +156,16 @@ def measure_indexed(opts, dst):
 
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
+    disk_mib = 128 if profile.startswith('compare-') else 96 if profile.startswith('cost-') else 64
     with disk.open('xb') as image:
-        image.truncate((96 if profile.startswith('cost-') else 64) * 1024 * 1024)
+        image.truncate(disk_mib * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     boot(opts, dst, disk, profile)
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
     if profile == 'native-indexed-cut':
         boot(opts, dst, disk, 'indexed-recovery')
-    if profile.startswith('cost-'):
+    if profile.startswith(('cost-', 'compare-')):
         boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
 
 
@@ -121,7 +180,8 @@ def boot(opts, dst, disk, profile):
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
     if profile.endswith('-cut'):
-        cut_at_ack(argv, console)
+        cut_at_ack(argv, console, b'M3B:zvol-write-flush-acked' if profile == 'compare-zvol-cut'
+                   else b'M3B:native-write-flush-acked')
     else:
         with console.open('xb') as log:
             sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
@@ -143,10 +203,14 @@ def boot(opts, dst, disk, profile):
         markers.append('M3B:ublk-seeded-indexed-volume')
     if profile in ('ublk-recovery', 'indexed-recovery'):
         markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0']
-    if profile.startswith('cost-') and profile.endswith('-recovery'):
+    if profile.startswith(('cost-', 'compare-native-')) and profile.endswith('-recovery'):
         seeds = 80 if profile.startswith('cost-small-') else 240
         markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0',
                    f'M3B:write-cost-exact seeds={seeds} blocks=2048']
+    if profile == 'compare-zvol-cut':
+        markers = ['M3B:zvol-write-flush-acked', 'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'compare-zvol-recovery':
+        markers = ['M3B:zvol-recovered-after-cut', 'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
     if profile == 'indexed':
         markers.append('M3B:reachable-indexed-data-corruption-refused')
     markers.append('M3B:ublk-driver=' + ('module' if opts.ublk is not None else 'builtin'))
@@ -162,13 +226,14 @@ def boot(opts, dst, disk, profile):
         inputs = [opts.cli, opts.kernel, opts.module, console]
         if opts.ublk is not None:
             inputs.append(opts.ublk)
+        if opts.compare_zvol:
+            inputs.extend((opts.spl, opts.zfs, opts.zfs_userspace / 'sbin/zpool', opts.zfs_userspace / 'sbin/zfs'))
         for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
 
 
-def cut_at_ack(argv, console):
-    marker = b'M3B:native-write-flush-acked'
+def cut_at_ack(argv, console, marker):
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             console.open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)

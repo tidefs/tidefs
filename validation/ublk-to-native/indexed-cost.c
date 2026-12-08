@@ -72,7 +72,7 @@ int main(int argc, char **argv)
     uint64_t bytes;
     int logical;
     if (ioctl(fd, BLKGETSIZE64, &bytes) || ioctl(fd, BLKSSZGET, &logical)) fail("geometry");
-    if (bytes != CAPACITY || logical != BLOCK) return 2;
+    if (bytes != CAPACITY || logical <= 0 || BLOCK % logical) return 2;
     if (seed) {
         put(fd, CROSS, 0x80);
         for (unsigned i = 0; i < blocks; ++i) put(fd, i * 4, 1 + i % 253);

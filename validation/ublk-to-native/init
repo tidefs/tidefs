@@ -25,13 +25,14 @@ mode=flat
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
 case "$mode" in
     flat|native-rw|native-cut|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
+    compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
 esac
 case "$mode" in
     cost-small-*) cost=small ;;
-    cost-large-*) cost=large ;;
+    cost-large-*|compare-*) cost=large ;;
     *) cost= ;;
 esac
 pool=07070707070707070707070707070707
@@ -69,6 +70,50 @@ block_exists() {
     $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /block-carrier.log &&
         [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = "$sectors" ]
 }
+measure_write_cost() {
+    set -- "$1" $($bb cat /sys/class/block/vda/stat)
+    [ "$#" -ge 18 ]; disk=$1 reads=$4 writes=$8 flushes=${17}
+    indexed-cost measure "$disk" "$cost"
+    set -- $($bb cat /sys/class/block/vda/stat)
+    printf 'M3B:write-cost-lower sectors_read=%s sectors_written=%s flushes=%s\n'         "$(( $3 - reads ))" "$(( $7 - writes ))" "$(( ${16} - flushes ))"
+}
+if [ "${mode#compare-zvol-}" != "$mode" ]; then
+    # Only the disposable ext4 member is visible to either runner.
+    $bb insmod /spl.ko
+    $bb insmod /zfs.ko
+    [ -c /dev/zfs ]
+    zfs --version
+    zp=tidefsbench
+    if [ "${mode##*-}" = recovery ]; then
+        [ -f "$v" ]
+        zpool import -d "$v" -N "$zp"
+    else
+        $bb truncate -s "$space" "$v"
+        zpool create -m none -o cachefile=none -o ashift=12 "$zp" "$v"
+        zfs create -s -V 8M -b 4K -o compression=off -o dedup=off -o sync=standard "$zp/data"
+        for setting in volsize:8388608 volblocksize:4096 sync:standard compression:off dedup:off; do
+            [ "$(zfs get -Hp -o value "${setting%:*}" "$zp/data")" = "${setting#*:}" ]
+        done
+    fi
+    # devtmpfs creates /dev/zd* without the optional udev zvol symlinks.
+    set -- /sys/block/zd*
+    [ "$#" -eq 1 ] && [ -f "$1/size" ] && [ "$($bb cat "$1/size")" = "$sectors" ]
+    zvol=/dev/${1##*/}
+    [ -b "$zvol" ]
+    if [ "${mode##*-}" = recovery ]; then
+        indexed-cost verify "$zvol" "$cost"
+        echo M3B:zvol-recovered-after-cut
+        zpool export "$zp"
+        $bb umount /work
+        exit 0
+    fi
+    indexed-cost seed "$zvol" "$cost"
+    # Finish seed TXG work before starting the timer.
+    zpool sync "$zp"
+    measure_write_cost "$zvol"
+    echo M3B:zvol-write-flush-acked
+    while :; do $bb sleep 10; done
+fi
 if [ "${mode##*-}" = recovery ]; then
     [ -f "$v" ]
     run_block & srv=$!
@@ -136,11 +181,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
         exit 0
     fi
     if [ -n "$cost" ]; then
-        set -- $($bb cat /sys/class/block/vda/stat)
-        [ "$#" -ge 17 ]; reads=$3 writes=$7 flushes=${16}
-        indexed-cost measure /dev/tidefs "$cost"
-        set -- $($bb cat /sys/class/block/vda/stat)
-        printf 'M3B:write-cost-lower sectors_read=%s sectors_written=%s flushes=%s\n'             "$(( $3 - reads ))" "$(( $7 - writes ))" "$(( ${16} - flushes ))"
+        measure_write_cost /dev/tidefs
     elif [ "$mode" = native-indexed-cut ]; then
         check_volume verify /dev/tidefs
         check_volume overwrite /dev/tidefs
