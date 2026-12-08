@@ -80,10 +80,15 @@ the root digest is 64. Use the original local regular member, not a loop
 alias. A valid attachment exposes `/dev/tidefs` with 4 KiB logical sectors.
 The module denies writes and keeps the lower inode fenced against normal
 Linux writers until unload. It pins the admitted pages; this bounded path
-supports only the append-only, snapshot-free profile and does not support
-clustered membership. It never falls back to raw export if
-canonical attachment fails. See `validation/ublk-to-native/run.py` for the
-Linux regression.
+supports snapshot-free append-only members and clean, snapshot-free replayable
+members. It does not support clustered membership or fall back to raw export.
+
+For a replayable member, the native reader requires matching seal headers for
+the newest root and its retained predecessor, complete primary arena data,
+and no pending volume intent. It does not repair the member. If attachment
+returns `EUCLEAN`, recover the member through the userspace writer, detach
+it, then obtain a fresh expected root before retrying. See
+`validation/pack-power/run.py --replayable-native` for the cold handoff test.
 
 ## Write and flush a clean canonical volume
 

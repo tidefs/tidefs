@@ -20,6 +20,12 @@ use kernel::{
 
 #[path = "../../tidefs-canonical-frame/src/fs_graph.rs"]
 mod fs_graph;
+#[path = "../../tidefs-canonical-frame/src/intent_wire.rs"]
+mod intent_wire;
+#[path = "../../tidefs-canonical-frame/src/redo_layout.rs"]
+mod redo_layout;
+#[path = "../../tidefs-canonical-frame/src/redo_wire.rs"]
+mod redo_wire;
 #[path = "../../tidefs-canonical-frame/src/leaf_wire.rs"]
 mod leaf_wire;
 #[path = "../../tidefs-canonical-frame/src/member_label.rs"]
@@ -143,6 +149,7 @@ impl Canonical {
             GraphError::Io | GraphError::InvalidFrame => code::EIO,
             GraphError::Workspace => code::EFBIG,
             GraphError::MissingFilesystem => code::ENOENT,
+            GraphError::NeedsReplay => kernel::error::Error::from_errno(-(bindings::EUCLEAN as i32)),
             GraphError::StaleRoot => kernel::error::Error::from_errno(-(bindings::ESTALE as i32)),
             _ => code::EINVAL,
         })?;

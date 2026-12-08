@@ -41,3 +41,10 @@ of the descriptor is durable; the boundary write has not returned success. The c
 acknowledged prefix without serving the boundary write. Each cold boot checks
 the exact pre-cut root and live and snapshot bytes, then performs another ublk
 write. Separate member tests cover partial persistence and a lost intent copy.
+
+Pass `--replayable-native` instead to cut a snapshot-free replayable member
+immediately after a real ublk write is acknowledged. Pass the matching
+`tidefs_block_kmod.ko` as the sixth argument to `mkinitrd.sh`. The same cold
+member must refuse native attachment with `EUCLEAN` before userspace recovery.
+After ublk replay and detach, native must refuse the stale digest and read the
+recovered bytes and hole using the new digest without changing the member.

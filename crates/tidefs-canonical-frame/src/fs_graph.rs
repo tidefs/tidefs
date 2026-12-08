@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Read-only admission for append-only members without snapshots. Never use as a
-//! substitute for recovery of other profiles. The caller must stabilize the
-//! backing inode through admission and for the lifetime of the resulting view.
+//! Read-only admission for bounded canonical members without snapshots. Only
+//! block admission also accepts clean replayable members; it never replays.
+//! The caller must stabilize the backing inode through admission and for the
+//! lifetime of the resulting view.
 use super::{
+    intent_wire,
     leaf_wire::{self, Edge, Tree},
     member_label::{self, MemberIdentity, Profile, LABEL_AREA_BYTES},
     namespace_wire::{self, Links},
+    redo_layout, redo_wire,
     root_history::{self, RetainedPair, Slot},
     root_wire::{self, Decoded, Descriptor, PoolTree, ROLES},
     volume_wire::{self, Node, CHUNK, MAX_LEVEL, RADIX},
@@ -26,6 +29,7 @@ pub enum GraphError {
     UnsupportedProfile,
     Descriptor,
     StaleRoot,
+    NeedsReplay,
     MissingFilesystem,
     InvalidFrame,
     InvalidGraph,
@@ -164,22 +168,35 @@ fn descriptor(
         Decoded::Blank => Ok(Slot::Blank),
         Decoded::BadChecksum => Ok(Slot::Damaged),
         Decoded::Present { descriptor, digest } => {
-            let [a, b, c] = descriptor.refs;
-            if a.offset == b.offset
-                || b.offset == c.offset
-                || a.offset == c.offset
-                || descriptor.refs.iter().any(|r| {
-                    !bounded(r.offset, end)
-                        || r.allocation_generation != NonZeroU64::MIN
-                        || r.version > descriptor.generation
-                        || r.payload_len as usize > MAX_PAYLOAD
-                })
-            {
-                return Err(GraphError::Descriptor);
-            }
-            Ok(Slot::Valid(Record { descriptor, digest }))
+            checked_record(descriptor, digest, end, false).map(Slot::Valid)
         }
     }
+}
+
+fn allocation_matches(replayable: bool, allocation: NonZeroU64, version: u64) -> bool {
+    allocation.get() == if replayable { version } else { NonZeroU64::MIN.get() }
+}
+
+fn checked_record(
+    descriptor: Descriptor,
+    digest: [u8; 32],
+    end: u64,
+    replayable: bool,
+) -> Result<Record, GraphError> {
+    let [a, b, c] = descriptor.refs;
+    if a.offset == b.offset
+        || b.offset == c.offset
+        || a.offset == c.offset
+        || descriptor.refs.iter().any(|r| {
+            !bounded(r.offset, end)
+                || !allocation_matches(replayable, r.allocation_generation, r.version.get())
+                || r.version > descriptor.generation
+                || r.payload_len as usize > MAX_PAYLOAD
+        })
+    {
+        return Err(GraphError::Descriptor);
+    }
+    Ok(Record { descriptor, digest })
 }
 
 fn read_payload<'a>(
@@ -208,7 +225,7 @@ pub fn inspect(
     read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Namespace, GraphError> {
-    match inspect_member(capacity, req, work, map_sectors, read, hash)?.view {
+    match inspect_member(capacity, req, work, map_sectors, false, read, hash)?.view {
         View::Filesystem(fs) => Ok(fs),
         View::Volume(_) => Err(GraphError::MissingFilesystem),
     }
@@ -224,7 +241,7 @@ pub fn inspect_volume(
     read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Volume, GraphError> {
-    match inspect_member(capacity, req, work, map_sectors, read, hash)?.view {
+    match inspect_member(capacity, req, work, map_sectors, true, read, hash)?.view {
         View::Volume(v) => Ok(v),
         View::Filesystem(_) => Err(GraphError::MissingFilesystem),
     }
@@ -271,11 +288,107 @@ fn gather(
     Ok((n, mirrored))
 }
 
+#[inline(never)]
+fn gather_replayable(
+    id: MemberIdentity,
+    end: u64,
+    [a, b, body]: [&mut Sector; 3],
+    candidates: &mut [Option<Record>; 4],
+    read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<usize, GraphError> {
+    // Observe all authentic headers before ranking. An authentic but
+    // incomplete successor must never let a root-only open step backward.
+    let mut newest = None;
+    for slot in 0..redo_layout::SLOTS {
+        let rel = redo_layout::slot_start(slot);
+        read(rel, a)?;
+        read(end + rel, b)?;
+        let mut primary_generation = None;
+        for (index, header) in [&*a, &*b].into_iter().enumerate() {
+            if let Some((descriptor, digest)) = redo_wire::decode(header, body, id, end, rel, hash)
+                .map_err(|_| GraphError::Descriptor)?
+            {
+                checked_record(descriptor, digest, end, true)?;
+                let g = descriptor.generation;
+                if index == 0 {
+                    primary_generation = Some(g);
+                } else if primary_generation == Some(g) && a != b {
+                    return Err(GraphError::Descriptor);
+                }
+                newest = newest.max(Some(g));
+            }
+        }
+    }
+    let top = newest.ok_or(GraphError::Descriptor)?;
+    let prior = NonZeroU64::new(top.get() - 1);
+    let mut n = 0;
+    for generation in [prior, Some(top)].into_iter().flatten() {
+        let rel = redo_layout::relative(generation);
+        read(rel, a)?;
+        read(end + rel, b)?;
+        if a != b {
+            return Err(GraphError::NeedsReplay);
+        }
+        let (descriptor, digest) = redo_wire::decode(a, body, id, end, rel, hash)
+            .map_err(|_| GraphError::Descriptor)?
+            .filter(|(descriptor, _)| descriptor.generation == generation)
+            .ok_or(GraphError::NeedsReplay)?;
+        // A primary-only graph cannot use the backup redo payload. A
+        // complete primary seal is enough for userspace to select this
+        // generation, regardless of the state of the backup payload.
+        for (offset, expected) in redo_wire::rows(a).ok_or(GraphError::Descriptor)? {
+            read(offset, body)?;
+            if hash(body) != expected {
+                return Err(GraphError::NeedsReplay);
+            }
+        }
+        candidates[n] = Some(checked_record(descriptor, digest, end, true)?);
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[inline(never)]
+fn require_empty_intents(
+    id: MemberIdentity,
+    tip: &Record,
+    end: u64,
+    map: &mut [Sector; VOLUME_SECTORS],
+    read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<(), GraphError> {
+    const _: () = assert!(VOLUME_SECTORS >= 4);
+    let (images, _) = map[..4].as_flattened_mut().as_chunks_mut::<{ 2 * FRAME_BYTES }>();
+    let base = intent_wire::Base {
+        identity: id,
+        generation: tip.descriptor.generation,
+        digest: tip.digest,
+    };
+    match intent_wire::scan(
+        base,
+        end,
+        images.try_into().unwrap(),
+        |offset, image| {
+            let (first, second) = image.split_at_mut(FRAME_BYTES);
+            read(offset, first.try_into().unwrap())?;
+            read(offset + BLOCK, second.try_into().unwrap())
+        },
+        hash,
+        |_| {},
+    ) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) | Err(intent_wire::ScanError::Invalid) => Err(GraphError::NeedsReplay),
+        Err(intent_wire::ScanError::Io(e)) => Err(e),
+    }
+}
+
 fn inspect_member(
     capacity: u64,
     req: Request,
     work: Workspace<'_>,
     volume_sectors: &mut [Sector; VOLUME_SECTORS],
+    allow_replayable: bool,
     mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Inspection, GraphError> {
@@ -289,12 +402,19 @@ fn inspect_member(
         .ok_or(GraphError::Identity)?;
     read(end, a)?;
     let (id, profile) = primary.confirm_backup(a).ok_or(GraphError::Identity)?;
-    if profile != Profile::AppendOnly {
-        return Err(GraphError::UnsupportedProfile);
-    }
-
     let mut candidates = [None; 4];
-    let (n, mirrored) = gather(id, end, a, &mut candidates, &mut read, &hash)?;
+    let replayable = match profile {
+        Profile::AppendOnly => false,
+        Profile::Replayable if allow_replayable => true,
+        _ => return Err(GraphError::UnsupportedProfile),
+    };
+    let (n, mirrored) = if replayable {
+        let n = gather_replayable(id, end, [a, b, c], &mut candidates, &mut read, &hash)?;
+        require_empty_intents(id, candidates[n - 1].as_ref().unwrap(), end, volume_sectors, &mut read, &hash)?;
+        (n, true)
+    } else {
+        gather(id, end, a, &mut candidates, &mut read, &hash)?
+    };
     traverse(
         id,
         req,
@@ -303,6 +423,7 @@ fn inspect_member(
         work.marks,
         &mut candidates[..n],
         mirrored,
+        replayable,
         volume_sectors,
         &mut read,
         &hash,
@@ -319,6 +440,7 @@ fn traverse(
     marks: &mut [Option<Edge>],
     candidates: &mut [Option<Record>],
     mirrored: bool,
+    replayable: bool,
     volume_sectors: &mut [Sector; VOLUME_SECTORS],
     read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: &impl Fn(&[u8]) -> [u8; 32],
@@ -388,7 +510,9 @@ fn traverse(
             &prior[start..end]
         });
         let mut mark = |p: Edge| {
-            if !bounded(p.offset, frontier) || p.allocation_generation != NonZeroU64::MIN {
+            if !bounded(p.offset, frontier)
+                || !allocation_matches(replayable, p.allocation_generation, p.frame.key.version)
+            {
                 return Err(GraphError::InvalidGraph);
             }
             *current.get_mut(used - start).ok_or(GraphError::Workspace)? = Some(p);

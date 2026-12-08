@@ -88,6 +88,7 @@ fn inspect(
             marks: work.graph.marks,
         },
         work.map,
+        false, // writable admission never authorizes replayable media
         |off, out| p.read(off, out),
         hash,
     )
@@ -523,6 +524,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 marks: work.graph.marks,
             },
             work.map,
+            false,
             |o, out| {
                 if o == primary || o == end + primary {
                     out.copy_from_slice(candidate);

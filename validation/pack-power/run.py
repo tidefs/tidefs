@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -17,6 +17,8 @@ def run(kernel, initrd, scratch, accel, replayable):
     ) if replayable else (
         "prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published",
     )
+    if replayable_native:
+        points = ("replayable-native",)
     for point in points:
         disks = [out / f"{point}.{role}" for role in ("member", "tier")]
         for disk in disks:
@@ -53,6 +55,13 @@ def run(kernel, initrd, scratch, accel, replayable):
                     marker = next((s for s in lines if s.startswith(f"COLD-CHECKED {point} ")), None)
                     if rc or not marker or "TEST-OK" not in lines:
                         raise RuntimeError("\n".join(lines[-30:]))
+                    if replayable_native:
+                        if f"NATIVE-REFUSED-PENDING {digest}" not in lines:
+                            raise RuntimeError("no native refusal for the exact pending base")
+                        recovered = next((line for line in lines if re.fullmatch(r"NATIVE-READ-RECOVERED [a-f0-9]{64}", line)), None)
+                        if not recovered:
+                            raise RuntimeError("no native read after userspace recovery")
+                        print(f"NATIVE-REFUSED-PENDING {digest}\n{recovered}", flush=True)
                     print(f"{marker} root={digest}", flush=True)
             finally:
                 if proc.poll() is None:
@@ -64,5 +73,7 @@ if __name__ == "__main__":
     for name in ("kernel", "initrd", "scratch"):
         p.add_argument(name, type=Path)
     p.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
-    p.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
+    profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
+    profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
     run(**vars(p.parse_args()))

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.Bool Lists.List Strings.String.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List Strings.String.
 Import ListNotations.
 
 (* Media walks refine the listed checks within each retained root. This rule
@@ -157,3 +157,40 @@ Proof.
   - apply andb_true_iff in E. rewrite native_open_exact. tauto.
   - split; [discriminate|intros (C & J & _); now rewrite C,J in E].
 Qed.
+
+(* Root-only replayable block admission, not replay or repair. [headers]
+   includes every authentic header from both mirrors of all three slots;
+   a malformed authentic header or a conflicting pair fails before this
+   check. [arena] binds each retained seal's primary batch; the separate
+   [graphs] check authenticates all reachable frames, not just the batch.
+   Custody stabilizes these observations for the lifetime of the export.
+   A complete userspace candidate necessarily has an authentic header on
+   at least one mirror (RedoSeal.exact_successor). *)
+Definition all_at_most generations tip := forallb (fun g => Nat.leb g tip) generations.
+Definition replayable_clean headers tip exact_pair linked arena graphs
+    intent_empty requested held :=
+  held && all_at_most headers tip && exact_pair && linked && arena && graphs
+    && intent_empty && requested.
+
+Theorem native_replayable_never_downgrades headers tip exact_pair linked arena graphs
+    intent_empty requested held newer :
+  replayable_clean headers tip exact_pair linked arena graphs intent_empty requested held = true ->
+  In newer headers -> newer <= tip.
+Proof.
+  unfold replayable_clean, all_at_most. intros H G.
+  repeat rewrite andb_true_iff in H.
+  destruct H as (((((((_ & M) & _) & _) & _) & _) & _) & _).
+  apply Nat.leb_le. exact (proj1 (forallb_forall _ _) M newer G).
+Qed.
+
+Theorem native_replayable_requires_full_custody_and_bytes headers tip exact_pair linked
+    arena graphs intent_empty requested held :
+  replayable_clean headers tip exact_pair linked arena graphs intent_empty requested held = true ->
+  held = true /\ exact_pair = true /\ linked = true /\ arena = true /\
+  graphs = true /\ intent_empty = true /\ requested = true.
+Proof. unfold replayable_clean; repeat rewrite andb_true_iff; tauto. Qed.
+
+Theorem native_replayable_pending_intent_refuses headers tip exact_pair linked arena graphs
+    requested held :
+  replayable_clean headers tip exact_pair linked arena graphs false requested held = false.
+Proof. unfold replayable_clean; now rewrite !andb_false_r. Qed.

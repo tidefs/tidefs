@@ -15,6 +15,43 @@ fn direct(dev: &File) -> File {
 }
 use tidefs_local_member::{Error, MemberReader};
 
+fn native_load(member: &File, digest: &str, writable: bool) -> std::io::Result<()> {
+    let cmdline = std::ffi::CString::new(format!(
+        "canonical_member_fd={} canonical_writable={} canonical_spec={}/{}/{}/{digest}",
+        member.as_raw_fd(),
+        u8::from(writable),
+        "07".repeat(16),
+        "08".repeat(16),
+        "04".repeat(16),
+    ))
+    .unwrap();
+    let module = File::open("/block.ko").unwrap();
+    // SAFETY: the module fd and NUL-terminated arguments remain live through load.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_finit_module,
+            module.as_raw_fd(),
+            cmdline.as_ptr(),
+            0,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn assert_native_refusal(member: &File, digest: &str, writable: bool, errno: i32) {
+    assert_eq!(
+        native_load(member, digest, writable)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(errno)
+    );
+    assert!(!Path::new("/sys/class/block/tidefs").exists());
+}
+
 #[test]
 #[ignore = "isolated nested VM created by validation/pack-power/run.py --replayable"]
 fn acknowledged_block_write() {
@@ -22,11 +59,13 @@ fn acknowledged_block_write() {
     assert!(matches!(
         point.as_str(),
         "replayable"
+            | "replayable-native"
             | "replayable-before"
             | "replayable-partial"
             | "replayable-checkpoint"
             | "replayable-wide-checkpoint"
     ));
+    let native = point == "replayable-native";
     let wide = point == "replayable-wide-checkpoint";
     let checkpoint = wide || point == "replayable-checkpoint";
     let preack = matches!(point.as_str(), "replayable-before" | "replayable-partial");
@@ -36,6 +75,12 @@ fn acknowledged_block_write() {
     let new = [0xa7; 4096];
     let want = if preack { old } else { new };
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        if native {
+            let before = blake3::hash(&fs::read(member).unwrap());
+            assert_native_refusal(&File::open(member).unwrap(), &digest, false, libc::EUCLEAN);
+            assert_eq!(blake3::hash(&fs::read(member).unwrap()), before);
+            println!("\nNATIVE-REFUSED-PENDING {digest}");
+        }
         let reader = MemberReader::open(member, ID).unwrap();
         let expected = if preack {
             let view = reader.recover_pool(0).unwrap();
@@ -75,14 +120,58 @@ fn acknowledged_block_write() {
         let view = reader.recover_pool(0).unwrap();
         assert_eq!(view.read_volume(VOL, 0, old.len()).unwrap(), want);
         assert_eq!(view.read_volume(VOL, 4096, old.len()).unwrap(), old);
-        assert_eq!(
-            view.read_volume_snapshot(VOL, snapshot, 0, old.len())
-                .unwrap(),
-            old
-        );
+        let recovered = view.stamp().generation.get();
+        if native {
+            let tip = blake3::Hash::from_bytes(view.stamp().digest)
+                .to_hex()
+                .to_string();
+            assert_ne!(tip, digest);
+            drop(reader);
+            let before = blake3::hash(&fs::read(member).unwrap());
+            assert_native_refusal(&File::open(member).unwrap(), &digest, false, libc::ESTALE);
+            let rw = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(member)
+                .unwrap();
+            assert_native_refusal(&rw, &tip, true, libc::EOPNOTSUPP);
+            drop(rw);
+            native_load(&File::open(member).unwrap(), &tip, false).unwrap();
+            assert_eq!(
+                fs::read_to_string("/sys/class/block/tidefs/ro")
+                    .unwrap()
+                    .trim(),
+                "1"
+            );
+            assert_eq!(
+                fs::read_to_string("/sys/class/block/tidefs/size")
+                    .unwrap()
+                    .trim(),
+                "128"
+            );
+            let disk = File::open("/dev/tidefs").unwrap();
+            for (offset, expected) in [(0, want), (4096, old), (8192, [0; 4096])] {
+                disk.read_exact_at(&mut output.0, offset).unwrap();
+                assert_eq!(output.0, expected);
+            }
+            drop(disk);
+            assert!(Command::new("/bin/busybox")
+                .args(["rmmod", "tidefs_block_kmod"])
+                .status()
+                .unwrap()
+                .success());
+            assert_eq!(blake3::hash(&fs::read(member).unwrap()), before);
+            println!("NATIVE-READ-RECOVERED {tip}");
+        } else {
+            assert_eq!(
+                view.read_volume_snapshot(VOL, snapshot, 0, old.len())
+                    .unwrap(),
+                old
+            );
+        }
         println!(
             "COLD-CHECKED {point} generation={} digest={digest}",
-            view.stamp().generation
+            recovered
         );
         return;
     }
@@ -114,9 +203,12 @@ fn acknowledged_block_write() {
     pool.create_volume(VOL, 65536).unwrap();
     let before = pool.write_volume(VOL, 0, &old).unwrap();
     drop(pool);
-    let before =
+    let before = if native {
+        before
+    } else {
         LocalPool::snapshot_volume_offline(member, ID, before.generation.get(), VOL, snapshot)
-            .unwrap();
+            .unwrap()
+    };
     const MEMBER_BYTES: u64 = 8388608;
     let generation = before.generation.get() + 1; // write must not advance the exact base
     let rel = |g| (3 + 51 * (g % 3)) * 4096;
