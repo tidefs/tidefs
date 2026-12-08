@@ -1615,11 +1615,22 @@ test attempt timed out at source startup before any reader was attached.
 This is a live contention and election check, not a latency or availability
 estimate. The candidate runtime is not merged.
 
-**Taken — Pool cache delivery, clustered read attribution:** measure the
-managed reader's repeated 4 KiB RAM hit and RXE miss through the same
-Linux block device, with fresh voter checks and exact bytes in both cases.
-This is a performance diagnostic, not a change to the carrier, quorum,
-or the installed writer handoff gate.
+The ordered peer RAM candidate did not pass sustained direct-read timing.
+On the same Linux ublk attachment, three completed 32-probe hot batches
+sent no RXE payload and had batch p50s of 15–28 ms and p95s of 39–114 ms.
+Three completed eviction-miss batches had p50s of 399–501 ms and p95s of
+936–1,428 ms. Both paths contacted voters; untimed conditioning reads
+were excluded from latency. Neither run completed all three pairs: both
+hit Linux EIO, once in a miss batch and once in a hot batch, with reader
+guest steal ranging from 2.6% to 15.5% across the completed batches.
+
+A separate diagnostic build reproduced EIO and located that instance in
+the peer receive path (`ConnectionReset`); no resumable discard observer
+was returned. That does not prove the provider had no outstanding work or
+explain the other failures. The runner and error attribution are on
+`experiment/ordered-peer-ram-timing` (`08d45525e`). Neither run qualifies
+as a performance comparison; no Ceph run was made. Do not retry the read
+or change the drain rules on this evidence.
 
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
