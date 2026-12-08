@@ -72,6 +72,8 @@ MODELS = {
     "generic/064": "ShiftRoundtrip.v",
     "generic/065": "NestedReplay.v",
     "generic/066": "NestedReplay.v",
+    "generic/067": "MountControl.v",
+    "generic/068": "MountControl.v",
     "generic/486": "Xattr.v",
 }
 
@@ -128,6 +130,10 @@ def prerequisite_gaps(text, fstype):
             gaps.append("dm-flakey-scratch")
         if re.search(r'^_require_local_device[ \t]+(?:\$SCRATCH_DEV|"\$SCRATCH_DEV")[ \t]*$', text, re.M):
             gaps.append("local-scratch-device")
+        if re.search(r'^_require_block_device[ \t]+(?:\$SCRATCH_DEV|"\$SCRATCH_DEV")[ \t]*$', text, re.M):
+            gaps.append("block-scratch-device")
+        if re.search(r"^_require_freeze[ \t]*$", text, re.M):
+            gaps.append("filesystem-freeze")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_require_scratch_shutdown[ \t]*$", text, re.M):
         gaps.append("scratch-shutdown")
     if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):

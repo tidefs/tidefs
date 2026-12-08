@@ -1968,6 +1968,13 @@ owner `SIGKILL`, including correct link counts after unlink and no
 resurrection of deleted attributes. The pinned `dm-flakey` and native K7
 checks remain open.
 
+The [mount-control models](../proofs/xfstests/README.md#mount-and-freeze-controls-generic067-and-generic068)
+for `generic/067` and `068` cover mount refusals and freeze transitions.
+The FUSE lookup fix preserves `ENAMETOOLONG` rather than returning `EIO`.
+The mounted companions distinguish that fix from deliberate freeze
+refusal. TideFS block-source mount checks and native K7 freeze are not
+qualified by the ext4 reference.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)

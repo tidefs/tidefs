@@ -42,7 +42,8 @@ The prerequisite-gap columns report known carrier limitations for direct,
 unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
 insert range. Its scratch device is a FUSE mount label, not a block device
 on which the pinned `_init_flakey` can drop writes, and it cannot satisfy
-`_require_local_device $SCRATCH_DEV`. The pinned `_scratch_mkfs_sized` has
+`_require_local_device $SCRATCH_DEV` or `_require_block_device $SCRATCH_DEV`.
+Ordinary FUSE also cannot satisfy `_require_freeze`. The pinned `_scratch_mkfs_sized` has
 no branch for `fuse` or `tidefs`. The pinned `_require_logstate` helper
 also does not admit either type. The `godown -f` shutdown probe returns
 `EOPNOTSUPP` on both tested FUSE profiles. Native K7 intentionally does not
@@ -52,7 +53,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **59 rows to observation models** and leaves **1,831 unmapped**.
+The TSV maps **61 rows to observation models** and leaves **1,829 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1401,3 +1402,29 @@ exact attribute sets; deleted keys returned `ENODATA`, and both aliases
 returned the same surviving value and file bytes on the original inode.
 Neither companion injects `dm-flakey` faults or qualifies power-loss replay,
 native K7, or the full pinned rows.
+
+## Mount and freeze controls: generic/067 and generic/068
+
+`MountControl.v` checks that mount and unmount refusals preserve mount
+identity and readable data, and that a valid unmount can follow a refusal.
+It also checks that the lookup reply preserves `ENAMETOOLONG` without a
+negative cache entry. The FUSE reply planner used to turn that error into
+`EIO`, even though the engine rejected the overlong component correctly.
+
+An ext4 loop reference exercised the six rejected mount and unmount
+requests for `067` and then unmounted normally. The FUSE companion
+checked the three unmount refusals on strict and writeback mounts. Both
+`stat` and `umount2` now report `ENAMETOOLONG` for a 256-byte component.
+The invalid requests left the mount ID, sentinel inode, and sentinel bytes
+unchanged; normal export still worked. The three invalid block-source
+mounts were reference tests, not TideFS results.
+
+The `068` model checks that ten successful freeze/thaw cycles return the
+mount to the running state. The ext4 reference also verified that writes
+wait while frozen and finish after thaw. On each FUSE profile, ten
+`FIFREEZE` calls returned `EOPNOTSUPP` and each subsequent `FITHAW` on the
+still-running mount returned `EINVAL`. Writers kept making progress. The
+writeback companion ran shared writable mmap load; strict direct I/O
+refused that mapping with `ENODEV`, so its companion used ordinary writes
+instead. The tests do not establish native K7 behavior, a general liveness
+proof, or a full pinned-row pass.

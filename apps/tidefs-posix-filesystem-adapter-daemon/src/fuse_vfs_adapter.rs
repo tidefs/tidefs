@@ -2009,6 +2009,10 @@ fn lookup_outcome_from_errno(errno: Errno) -> LookupOutcome {
         LookupOutcome::Error {
             kind: LookupErrorKind::Eacces,
         }
+    } else if errno == Errno::ENAMETOOLONG {
+        LookupOutcome::Error {
+            kind: LookupErrorKind::Enametoolong,
+        }
     } else {
         LookupOutcome::Error {
             kind: LookupErrorKind::Eio,
@@ -4775,7 +4779,8 @@ impl FuseVfsAdapter {
     /// inode-metadata and returns the target inode attributes.
     ///
     /// Returns `ENOENT` when the name does not exist, `ENOTDIR` when
-    /// `parent` is not a directory, and `EACCES` on permission denial.
+    /// `parent` is not a directory, `EACCES` on permission denial,
+    /// and `ENAMETOOLONG` for an overlong component.
     #[tracing::instrument(skip(self, ctx), fields(ino = %parent, op = "lookup"))]
     pub fn dispatch_lookup(
         &self,
@@ -21632,6 +21637,27 @@ mod tests {
             }
         );
         assert_eq!(plan.error, Some(Errno::EACCES));
+        assert!(plan.wire_entry.is_none());
+    }
+
+    #[test]
+    fn lookup_plan_preserves_name_too_long_without_a_cache_entry() {
+        let ctx = classify_lookup_request(103, 1, 0, 0, 0);
+        let (_, plan) = plan_lookup_reply(
+            ctx,
+            1,
+            &[b'a'; 256],
+            Err(Errno::ENAMETOOLONG),
+            DentryPolicy::default(),
+        );
+
+        assert_eq!(
+            plan.outcome,
+            LookupOutcome::Error {
+                kind: LookupErrorKind::Enametoolong,
+            }
+        );
+        assert_eq!(plan.error, Some(Errno::ENAMETOOLONG));
         assert!(plan.wire_entry.is_none());
     }
 

@@ -72,3 +72,6 @@ Extraction "shift_roundtrip.ml" ShiftRoundtrip.original ShiftRoundtrip.schedule
   ShiftRoundtrip.observations ShiftRoundtrip.acceptable_extents.
 Require NestedReplay.
 Extraction "nested_replay.ml" NestedReplay.images_065 NestedReplay.payload_065 NestedReplay.images_066.
+Require MountControl.
+Extraction "mount_control.ml" MountControl.classify_lookup MountControl.mount_control
+  MountControl.cycles MountControl.observe.

@@ -111,6 +111,8 @@ pub enum LookupErrorKind {
     Eio = 5,
     /// Permission denied.
     Eacces = 13,
+    /// Path component exceeds the maximum name length.
+    Enametoolong = 36,
 }
 
 impl LookupErrorKind {
@@ -3102,6 +3104,7 @@ mod tests {
         assert_eq!(LookupErrorKind::Enotdir.as_errno(), -20i32);
         assert_eq!(LookupErrorKind::Eio.as_errno(), -5i32);
         assert_eq!(LookupErrorKind::Eacces.as_errno(), -13i32);
+        assert_eq!(LookupErrorKind::Enametoolong.as_errno(), -36i32);
     }
 
     #[test]

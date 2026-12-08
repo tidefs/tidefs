@@ -41,6 +41,7 @@ cp "$src/InsertRange.v" "$src/check_insert_range.ml" "$work/"
 cp "$src/XattrRestore.v" "$src/check_xattr_restore.ml" "$work/"
 cp "$src/ShiftRoundtrip.v" "$src/check_shift_roundtrip.ml" "$work/"
 cp "$src/NestedReplay.v" "$src/check_nested_replay.ml" "$work/"
+cp "$src/MountControl.v" "$src/check_mount_control.ml" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -74,7 +75,8 @@ rocq c -q InsertRange.v
 rocq c -q XattrRestore.v
 rocq c -q ShiftRoundtrip.v
 rocq c -q NestedReplay.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q MountControl.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable MmapTruncate ByteRanges DirRecovery AliasReplay CrashRanges SyncRecovery MetadataRecovery DataRecovery InsertRange XattrRestore ShiftRoundtrip NestedReplay MountControl > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 ocamlopt -o check-mmap-image mmap_image.mli mmap_image.ml check_mmap_image.ml
@@ -101,6 +103,8 @@ ocamlopt -o check-shift-roundtrip shift_roundtrip.mli shift_roundtrip.ml check_s
 python3 -B "$src/test_shift_roundtrip.py" ./check-shift-roundtrip
 ocamlopt -o check-nested-replay nested_replay.mli nested_replay.ml check_nested_replay.ml
 python3 -B "$src/test_nested_replay.py" ./check-nested-replay
+ocamlopt -o check-mount-control mount_control.mli mount_control.ml check_mount_control.ml
+./check-mount-control
 cp "$src/compare_extraction.ml" .
 ocamlc -I +compiler-libs -o compare-extraction ocamlcommon.cma compare_extraction.ml
 sh "$src/test_extraction_comparison.sh" ./compare-extraction

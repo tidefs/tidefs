@@ -153,9 +153,9 @@ generic/494
 
 # --- Freeze/thaw (FIFREEZE/FITHAW unsupported/refused on FUSE) ---
 #   generic/068, generic/085, and generic/275 exercise the Linux filesystem
-#   freeze/thaw ioctl boundary. TideFS FUSE deliberately refuses FIFREEZE and
-#   FITHAW as EOPNOTSUPP in FuseVfsAdapter::ioctl; mounted-kernel freeze/thaw
-#   remains a separate issue.
+#   freeze/thaw ioctl boundary. Mounted TideFS FUSE refuses FIFREEZE with
+#   EOPNOTSUPP. FITHAW on the unfrozen mount returns EINVAL. Native K7 freeze
+#   remains unqualified.
 generic/068
 generic/085
 generic/275
