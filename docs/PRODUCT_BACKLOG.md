@@ -130,10 +130,15 @@ The [source audit](design/locking-audit.md) and
 following work is open; this entry does not claim implementation from the
 owners of mounted read progress, local durability or clustered block.
 
-**Taken — mounted cold-read overlap (snajpagent):** isolate and fix the
-intermittent writer-first stall of the existing parked direct read on an
-attached child. Keep physical generation and mutation refusal intact. This
-does not claim clustered RXE reads or general nonzero-offset selection.
+Idle reclaim planning no longer withdraws an attached child's parked
+read. Actual reclaim handoff and checkpoint still withdraw the plan before
+mutation. On the [local FUSE fixture](../validation/local-read-progress/README.md),
+the fixed build completed the writer-first cold read in five of five
+alternating trials. The serial comparison also passed those five trials;
+the stall was intermittent. A focused regression reproduced the old
+withdrawal during planning and verified that handoff still withdraws it.
+The reverse stall order and same-inode replacement checks passed. This
+fix does not extend the eligible read range or the FUSE session boundary.
 
 1. **Independent cold selection first.** Prove that a nonzero-offset cold
    read on an already-open child mount returns exact bytes while a root
@@ -427,8 +432,7 @@ byte-exact live data and clean snapshot scrub after reopening. In five
 alternating runs (`fbb129d4b` vs. `ed9262cfa`), median repair time was 2.53
 vs. 2.45 s. The runs varied too much to claim a speedup. This does not
 establish foreground progress during repair. The separate writer-first
-cold-read overlap fixture also stalled intermittently with and without
-the repair changes; that gap stays open.
+stall during idle reclaim planning is tracked under locking and concurrency.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
