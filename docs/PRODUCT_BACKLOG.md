@@ -185,10 +185,14 @@ layout candidate. It belongs to the shared Pool payload-admission path:
 project dirty coverage at the requested EOF before pricing the retained tail.
 Do not mask the refusal or mark the truncate test green.
 
-Session four will independently check this sequence through installed FUSE:
-write beyond the proposed EOF on an open file, shrink it, then write within
-its new extent. Check live length and bytes, and exact recovery after the
-acknowledged fsync. Session two retains ownership of payload admission.
+The default package from `0c780270` reproduced this through ordinary Linux
+FUSE. After syncing a 16 KiB file, one open descriptor wrote at offset 8192,
+shrunk the file to 4096 bytes, and attempted a four-byte write at offset
+1024. The last `pwrite` returned `EIO` while the owner was still live, and the
+4096 retained bytes stayed unchanged. The same test on the earlier default
+package from `5b35d902` accepted the write, synced the file and directory,
+and recovered the exact modified 4096 bytes after owner `SIGKILL`. Session
+two owns payload admission; session four will rerun this test on the fix.
 
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
@@ -411,8 +415,17 @@ passed. On the installed `131bc1fc` candidate, runner plus drain took 196.22 s,
 versus 7.44 s for ext4 RAID1 (26.36×). Close took a further 18.58 s for TideFS
 and 0.03 s for ext4. This single diagnostic pair is far outside the 1.25× row
 limit; it does not qualify performance or replace the alternating series on
-the shipped build. Session four owns the comparison; session eight owns
-healthy FUSE close batching. Keep the final drain and export in the next run.
+the shipped build.
+
+The default package from `0c780270` passed three alternating pairs against
+ext4 RAID1, with exact independent copy checks, final drain and clean export
+in all six runs. Runner plus drain took 239.40, 373.44 and 399.02 s on TideFS
+versus 6.89, 10.90 and 11.54 s on ext4. The median ratio was 34.28×, against
+the 1.25× row limit. Median clean export added 27.05 s versus 0.033 s. These
+runs establish a performance failure for this installed revision, not a
+controlled regression against the earlier single pair. Session four owns the
+comparison; session eight owns healthy FUSE close batching. Keep the final
+drain and export in the next run.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
