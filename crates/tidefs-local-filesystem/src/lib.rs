@@ -8951,7 +8951,13 @@ impl PoolDatasetOwner {
                 dataset_capacity,
             );
 
-        let report = self.allocator_report()?;
+        // The inode table owns the inode count. The allocator audit walks
+        // current and retained file payloads, but none of its byte totals
+        // feed these Pool, dataset and quota counters.
+        let policy = self.filesystem.allocator_policy;
+        let free_inodes = policy
+            .inode_capacity
+            .saturating_sub(self.filesystem.state.inodes.len() as u64);
         let ancestors = self.quota_ancestor_chain_for_parts(&[]);
         let authority_free_bytes = self
             .filesystem
@@ -8970,18 +8976,15 @@ impl PoolDatasetOwner {
         // Derive dataset block counters once, then clamp them to Pool physical
         // availability below. This replaces the former stale physical mirror.
         let cs = self.filesystem.dataset_capacity.derive_statfs(
-            report.policy.inode_capacity,
-            report.free_inodes,
+            policy.inode_capacity,
+            free_inodes,
             MAX_NAME_BYTES as u32,
         );
-        let mut fs = report.to_statfs();
-        fs.bsize = cs.block_size;
-        fs.frsize = cs.block_size;
         let grain_bytes = u64::from(cs.block_size);
         let total_bytes_limit = self
             .dataset_capacity
             .total_bytes()
-            .min(report.policy.content_capacity_bytes)
+            .min(policy.content_capacity_bytes)
             .min(physical.total_bytes);
         let free_blocks_limit = if grain_bytes == 0 {
             0
@@ -8995,21 +8998,18 @@ impl PoolDatasetOwner {
         };
         let (blocks, bfree, bavail) =
             self.clamp_statfs_blocks(cs, total_bytes_limit, free_blocks_limit, avail_blocks_limit);
-        fs.blocks = blocks;
-        fs.bfree = bfree;
-        fs.bavail = bavail;
-        // Inode counts flow through the capacity authority from the allocator
-        // report (InodeTable). CapacityStatfs passes through the values given.
-        if cs.total_inodes != u64::MAX {
-            fs.files = cs.total_inodes;
-        }
-        if cs.free_inodes != u64::MAX {
-            fs.ffree = cs.free_inodes;
-        }
-        // Use the stable pool uuid as the filesystem identifier.
-        fs.fsid_hi = 0;
-        fs.fsid_lo = self.filesystem.pool_uuid as u32;
-        Ok(fs)
+        Ok(FileSystemStatfs {
+            blocks,
+            bfree,
+            bavail,
+            files: cs.total_inodes,
+            ffree: cs.free_inodes,
+            bsize: cs.block_size,
+            namelen: cs.name_max,
+            frsize: cs.block_size,
+            fsid_hi: 0,
+            fsid_lo: self.filesystem.pool_uuid as u32,
+        })
     }
 
     /// The FUSE-wide barrier may reach a clean, administratively degraded
