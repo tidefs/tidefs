@@ -4566,19 +4566,24 @@ impl Pool {
             }
         }
 
-        // Writable store open can repair segment tails and replay committed
-        // object-store WAL. Accept the raw marker and the currently visible
-        // receipt ceiling through a no-create, no-repair, no-replay topology
-        // projection before any of those recovery mutations are possible.
+        let identities: Vec<_> = device_guids
+            .iter()
+            .map(|device_guid| BlockStoreIdentity {
+                pool_guid: pg,
+                device_guid: *device_guid,
+            })
+            .collect();
+        let mut held = if mode == PoolOpenMode::Writable {
+            hold_regular_file_members(&config)?
+        } else {
+            (0..config.devices.len()).map(|_| None).collect()
+        };
+
+        // Preflight opens a non-mutating Store view over duplicate handles.
+        // Activation rescans the original handles, not the preflight index.
         let preflight_reserved_through = if mode.opens_writable_devices() {
-            let identities: Vec<_> = device_guids
-                .iter()
-                .map(|device_guid| BlockStoreIdentity {
-                    pool_guid: pg,
-                    device_guid: *device_guid,
-                })
-                .collect();
-            let preflight_devices = open_devices_preflight_existing(&config, options, &identities)?;
+            let preflight_devices =
+                open_devices_preflight_existing(&config, options, &identities, &held)?;
             let reserved_through =
                 receipt_generation_high_water_for_devices(&preflight_devices, pg)?;
             if !locked {
@@ -4594,20 +4599,12 @@ impl Pool {
 
         let classes: Vec<DeviceClass> = config.devices.iter().map(|vc| vc.class).collect();
         let class_map = build_class_map(&classes);
-        let identities: Vec<_> = device_guids
-            .iter()
-            .map(|device_guid| BlockStoreIdentity {
-                pool_guid: pg,
-                device_guid: *device_guid,
-            })
-            .collect();
         let mut devices = match mode {
-            PoolOpenMode::Writable => open_devices_existing(&config, options, &identities)?,
+            PoolOpenMode::Writable | PoolOpenMode::MissingMemberRebuild => {
+                open_devices_existing(&config, options, &identities, &mut held)?
+            }
             PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountAccessProbe => {
                 open_devices_read_only_existing(&config, options, &identities)?
-            }
-            PoolOpenMode::MissingMemberRebuild => {
-                open_devices_existing(&config, options, &identities)?
             }
         };
         let reserved_placement_receipt_generation_through =
@@ -15028,12 +15025,51 @@ impl<'a> PoolStoreMut<'a> {
 // Helpers
 // ---------------------------------------------------------------------------
 
+// Keep each regular-file open description until the preflight either admits
+// it for writable recovery or returns an error. Merely opening the handle
+// grants no Store effects: only PreflightExisting consumes its duplicate.
+fn hold_regular_file_members(config: &PoolConfig) -> Result<Vec<Option<fs::File>>> {
+    config
+        .devices
+        .iter()
+        .map(|member| {
+            let DeviceKind::Block { path } = &member.kind else {
+                return Ok(None);
+            };
+            if member.backing != DeviceBacking::RegularFileDev {
+                return Ok(None);
+            }
+            let io = |operation, source| StoreError::Io {
+                operation,
+                path: path.clone(),
+                source,
+            };
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|error| io("open writable raw Pool member", error))?;
+            if !file
+                .metadata()
+                .map_err(|error| io("stat writable raw Pool member", error))?
+                .is_file()
+            {
+                return Err(StoreError::InvalidOptions {
+                    reason: "regular-file Pool member requires a regular file",
+                });
+            }
+            Ok(Some(file))
+        })
+        .collect()
+}
+
 fn open_devices_existing(
     config: &PoolConfig,
     options: &StoreOptions,
     identities: &[BlockStoreIdentity],
+    held: &mut [Option<fs::File>],
 ) -> Result<Vec<Device>> {
-    if identities.len() != config.devices.len() {
+    if identities.len() != config.devices.len() || held.len() != config.devices.len() {
         return Err(StoreError::InvalidOptions {
             reason: "writable Pool Store identity count does not match topology",
         });
@@ -15044,10 +15080,17 @@ fn open_devices_existing(
         .devices
         .iter()
         .zip(identities)
-        .map(|(vc, identity)| {
+        .zip(held)
+        .map(|((vc, identity), file)| {
             let mut dev_opts = options.clone();
             dev_opts.max_segment_bytes = vc.media_class.default_segment_size();
-            open_single_device(vc, &dev_opts, allow_legacy_directory_shims, Some(*identity))
+            open_single_device(
+                vc,
+                &dev_opts,
+                allow_legacy_directory_shims,
+                Some(*identity),
+                file.take(),
+            )
         })
         .collect()
 }
@@ -15151,8 +15194,9 @@ fn open_devices_preflight_existing(
     config: &PoolConfig,
     options: &StoreOptions,
     identities: &[BlockStoreIdentity],
+    held: &[Option<fs::File>],
 ) -> Result<Vec<Device>> {
-    if identities.len() != config.devices.len() {
+    if identities.len() != config.devices.len() || held.len() != config.devices.len() {
         return Err(StoreError::InvalidOptions {
             reason: "Pool preflight Store identity count does not match topology",
         });
@@ -15161,10 +15205,16 @@ fn open_devices_preflight_existing(
         .devices
         .iter()
         .zip(identities)
-        .map(|(device_config, identity)| {
+        .zip(held)
+        .map(|((device_config, identity), file)| {
             let mut device_options = options.clone();
             device_options.max_segment_bytes = device_config.media_class.default_segment_size();
-            open_single_device_preflight_existing(device_config, &device_options, *identity)
+            open_single_device_preflight_existing(
+                device_config,
+                &device_options,
+                *identity,
+                file.as_ref(),
+            )
         })
         .collect()
 }
@@ -15173,6 +15223,7 @@ fn open_single_device_preflight_existing(
     config: &DeviceConfig,
     options: &StoreOptions,
     identity: BlockStoreIdentity,
+    held: Option<&fs::File>,
 ) -> Result<Device> {
     let device = match &config.kind {
         DeviceKind::Single { path } => {
@@ -15238,7 +15289,21 @@ fn open_single_device_preflight_existing(
                     reason: "DeviceKind::Block requires block-device or regular-file backing",
                 });
             }
-            Device::open_single_block_preflight_existing(path, options.clone(), identity)
+            if let Some(held) = held {
+                let duplicate = held.try_clone().map_err(|source| StoreError::Io {
+                    operation: "duplicate writable raw Pool member for preflight",
+                    path: path.clone(),
+                    source,
+                })?;
+                Device::open_single_block_preflight_existing_file(
+                    duplicate,
+                    path.clone(),
+                    options.clone(),
+                    identity,
+                )
+            } else {
+                Device::open_single_block_preflight_existing(path, options.clone(), identity)
+            }
         }
     }?;
 
@@ -15302,6 +15367,7 @@ fn open_single_device(
     options: &StoreOptions,
     allow_legacy_directory_shims: bool,
     identity: Option<BlockStoreIdentity>,
+    held: Option<fs::File>,
 ) -> Result<Device> {
     let device = match &config.kind {
         DeviceKind::Single { path } => {
@@ -15367,11 +15433,20 @@ fn open_single_device(
                     reason: "DeviceKind::Block requires block-device or regular-file backing",
                 });
             }
-            match identity {
-                Some(identity) => {
+            match (identity, held) {
+                (Some(identity), Some(file)) => Device::open_single_block_writable_existing_file(
+                    file,
+                    path.clone(),
+                    options.clone(),
+                    identity,
+                ),
+                (Some(identity), None) => {
                     Device::open_single_block_writable_existing(path, options.clone(), identity)
                 }
-                None => Device::open_single_block(path, options.clone()),
+                (None, None) => Device::open_single_block(path, options.clone()),
+                (None, Some(_)) => Err(StoreError::InvalidOptions {
+                    reason: "retained raw Pool member requires a Store identity",
+                }),
             }
         }
     }?;
@@ -15701,7 +15776,7 @@ fn open_candidate_device(
             device
         });
     }
-    open_single_device(config, options, allow_legacy_directory_shims, None)
+    open_single_device(config, options, allow_legacy_directory_shims, None, None)
 }
 
 fn pool_config_has_label_authority(config: &PoolConfig) -> bool {
@@ -18044,7 +18119,7 @@ mod tests {
             compression: None,
         };
 
-        let err = open_single_device(&config, &test_options(), false, None).unwrap_err();
+        let err = open_single_device(&config, &test_options(), false, None, None).unwrap_err();
         assert!(matches!(err, StoreError::InvalidOptions { reason } if reason.contains("Block")));
 
         let _ = std::fs::remove_dir_all(&root);
@@ -21599,6 +21674,56 @@ mod tests {
     }
 
     #[test]
+    fn regular_file_preflight_and_activation_keep_the_same_open_description() {
+        use std::io::{Seek, SeekFrom};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let pool = Pool::create(config.clone(), properties, &options).unwrap();
+        let pool_guid = pool.pool_guid;
+        let identities: Vec<_> = pool
+            .device_guids
+            .iter()
+            .map(|&device_guid| BlockStoreIdentity { pool_guid, device_guid })
+            .collect();
+        drop(pool);
+
+        let mut held = hold_regular_file_members(&config).unwrap();
+        let observers: Vec<_> = held
+            .iter()
+            .map(|file| file.as_ref().unwrap().try_clone().unwrap())
+            .collect();
+        let preflight = open_devices_preflight_existing(&config, &options, &identities, &held)
+            .unwrap();
+        let before = receipt_generation_high_water_for_devices(&preflight, pool_guid).unwrap();
+        validate_receipts_within_generation_high_water(&preflight, before).unwrap();
+        for (index, (device, mut observer)) in preflight.iter().zip(&observers).enumerate() {
+            assert!(device.store().is_read_only());
+            let (mut file, _) = device.store().retained_byte_member().unwrap();
+            let offset = 123 + index as u64;
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            assert_eq!(observer.stream_position().unwrap(), offset);
+        }
+        drop(preflight);
+
+        let active = open_devices_existing(&config, &options, &identities, &mut held).unwrap();
+        assert!(held.iter().all(Option::is_none));
+        assert_eq!(receipt_generation_high_water_for_devices(&active, pool_guid).unwrap(), before);
+        for (index, (device, mut observer)) in active.iter().zip(&observers).enumerate() {
+            assert!(!device.store().is_read_only());
+            let (mut file, _) = device.store().retained_byte_member().unwrap();
+            let offset = 456 + index as u64;
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            assert_eq!(observer.stream_position().unwrap(), offset);
+        }
+    }
+
+    #[test]
     fn single_raw_receipt_ceiling_refuses_conflicts_on_every_open() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
@@ -21633,6 +21758,7 @@ mod tests {
         pool.raw_primary_store_mut().sync_all().unwrap();
         drop(pool);
 
+        let before = fs::read(&config.devices[0].path).unwrap();
         for open in [
             Pool::open_for_mount_access_probe,
             Pool::open_read_only_existing,
@@ -21642,6 +21768,7 @@ mod tests {
                 open(config.clone(), properties.clone(), &options),
                 "physical placement receipts reuse one pool generation",
             );
+            assert_eq!(fs::read(&config.devices[0].path).unwrap(), before);
         }
     }
 
@@ -26427,6 +26554,7 @@ mod tests {
                 pool_guid,
                 device_guid,
             }),
+            None,
         )
         .expect("open marker device");
         let mut corrupt = encode_receipt_generation_high_water(ReceiptGenerationHighWater {

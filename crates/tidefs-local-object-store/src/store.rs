@@ -2720,6 +2720,21 @@ impl LocalObjectStore {
         )
     }
 
+    pub(crate) fn open_block_device_preflight_existing_file(
+        file: File,
+        device_path: PathBuf,
+        options: StoreOptions,
+        expected_identity: BlockStoreIdentity,
+    ) -> Result<Self> {
+        Self::open_block_device_file(
+            file,
+            device_path,
+            options,
+            StoreOpenMode::PreflightExisting,
+            Some(expected_identity),
+        )
+    }
+
     fn open_block_device_with_mode(
         device_path: impl AsRef<Path>,
         options: StoreOptions,

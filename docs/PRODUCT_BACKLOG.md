@@ -877,10 +877,15 @@ The returned label verifies without a serialize-and-decode round trip.
 The previously failing checksum test and the corruption refusal both pass.
 The on-disk encoding and checksum verification rules are unchanged.
 
-**Taken — adaptive storage, raw Store preflight handles:** retain the same
-opened regular-file member handles across ordinary writable receipt preflight
-and Store activation. Keep both scans and all existing validation. Do not
-change mount label admission, access checks, export, or rebuild.
+**Regular-file Store preflight retains the writable member handles.**
+Ordinary writable Store open checks receipts through duplicates of the
+retained handles and rescans the original handles for activation. A
+two-member test observed shared file offsets across both phases. A receipt
+conflict refused open without changing the member image. Linux FUSE
+recovered exact live and snapshot data on one member and on a mirror after
+owner loss and export/reopen. This does not carry handles from earlier
+label admission or eliminate either Store scan. Mount access checks, block
+devices, rebuild, and export are unchanged.
 
 **One redundant label selection.** Import and administrative label
 updates derive copy offsets and roster entries from the same reading of
