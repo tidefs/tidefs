@@ -349,6 +349,7 @@ pub(crate) fn compare_mounted_replicated_repair(
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
     block_id: &ScrubBlockId,
+    workers: Option<&std::sync::OnceLock<Option<rayon::ThreadPool>>>,
 ) -> std::result::Result<MountedReplicatedRepairComparison, MountedRepairPlanningError> {
     let inode_id = InodeId::new(block_id.inode_id);
     let record = inodes.get(&inode_id).ok_or_else(|| {
@@ -425,7 +426,9 @@ pub(crate) fn compare_mounted_replicated_repair(
         };
 
     let receipt_evidence = pool
-        .replicated_receipt_evidence(DeviceIoClass::Data, object_key)
+        .replicated_receipt_evidence_with_workers(DeviceIoClass::Data, object_key, || {
+            workers.and_then(scrub_repair_pool)
+        })
         .map_err(|error| {
             MountedRepairPlanningError::new(
                 "receipt-evidence-refused",
@@ -1023,6 +1026,20 @@ fn scrub_inodes_inner(
     Ok(report)
 }
 
+fn scrub_repair_pool(
+    workers: &std::sync::OnceLock<Option<rayon::ThreadPool>>,
+) -> Option<&rayon::ThreadPool> {
+    workers.get_or_init(|| {
+        if std::thread::available_parallelism().ok()?.get() < 2 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .thread_name(|id| format!("tidefs-scrub-{id}"))
+            .build().ok()
+    }).as_ref()
+}
+
 fn scrub_plain_wave(
     pool: &Pool,
     inode: InodeId,
@@ -1040,15 +1057,7 @@ fn scrub_plain_wave(
         return None;
     }
     let plan = pool.prepare_member_reads(&keys).ok()??;
-    let workers = workers.get_or_init(|| {
-        if std::thread::available_parallelism().ok()?.get() < 2 {
-            return None;
-        }
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .thread_name(|id| format!("tidefs-scrub-{id}"))
-            .build().ok()
-    }).as_ref()?;
+    let workers = scrub_repair_pool(workers)?;
     let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
     let mut rows = plan.read_map(Some(workers), |i, bytes, receipt| {
         let chunk = chunks[i];
@@ -1311,6 +1320,7 @@ mod tests {
             &fixture.inodes,
             fixture.keyspace,
             &fixture.block_id,
+            None,
         )
         .expect_err("receipt generation mismatch must refuse comparison planning");
 

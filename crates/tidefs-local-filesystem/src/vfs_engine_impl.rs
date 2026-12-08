@@ -22651,6 +22651,7 @@ mod tests {
                     &fs.filesystem.state.inodes,
                     fs.object_keyspace(),
                     &block_id,
+                    None,
                 )
                 .expect("compare ENOSPC repair fixture")
             };
@@ -25334,6 +25335,7 @@ impl SharedPoolDatasetOwner {
             &fs.filesystem.state.inodes,
             keyspace,
             &block_id,
+            Some(&fs.scrub_workers),
         ) {
             Ok(comparison) => comparison,
             Err(error) => {
@@ -25470,6 +25472,7 @@ impl SharedPoolDatasetOwner {
             &fs.filesystem.state.inodes,
             keyspace,
             &block_id,
+            Some(&fs.scrub_workers),
         ) {
             Ok(comparison)
                 if comparison.object_key == compared.object_key

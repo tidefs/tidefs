@@ -27897,6 +27897,17 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
     ) -> Result<Option<ReplicatedReceiptEvidence>> {
+        self.replicated_receipt_evidence_with_workers(class, key, || None)
+    }
+
+    /// Run the two exact raw payload reads on the mounted scrub/repair lane
+    /// when both records can be leased. Receipt selection stays with the caller.
+    pub fn replicated_receipt_evidence_with_workers<'a>(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+        workers: impl FnOnce() -> Option<&'a rayon::ThreadPool>,
+    ) -> Result<Option<ReplicatedReceiptEvidence>> {
         if self.locked {
             return Err(StoreError::InvalidOptions {
                 reason: "replicated repair evidence requires an unlocked pool",
@@ -27929,8 +27940,76 @@ impl Pool {
         }
         self.verify_strict_receipt_target_copies(&receipt)?;
 
-        self.replicated_receipt_evidence_for_exact_receipt(class, receipt)
-            .map(Some)
+        if let Some(targets) = self.read_repair_target_pair(&indices, &receipt, workers) {
+            return Ok(Some(ReplicatedReceiptEvidence { receipt, targets }));
+        }
+        self.replicated_receipt_evidence_for_exact_receipt(class, receipt).map(Some)
+    }
+
+    fn read_repair_target_pair<'a>(
+        &self,
+        indices: &[usize],
+        receipt: &PlacementReceipt,
+        workers: impl FnOnce() -> Option<&'a rayon::ThreadPool>,
+    ) -> Option<Vec<ReplicatedTargetEvidence>> {
+        if !(64 * 1024..=256 * 1024).contains(&receipt.payload_len) {
+            return None;
+        }
+        let [left, right] = receipt.targets.as_slice() else { return None };
+        let lease = |target: &PlacementReceiptTarget| {
+            let idx = self.resolve_receipt_target(target)?;
+            if !indices.contains(&idx) { return None; }
+            let device @ Device::Single(single) = &self.devices[idx] else { return None };
+            if !device.has_single_raw_receipt_slot() { return None; }
+            let record = device.store().leased_raw_record(receipt.object_key)?;
+            if record.stored_len() != receipt.payload_len { return None; }
+            Some((device.store().lease_raw_read().ok()??, record, single.read_accounting()))
+        };
+        let (left_plan, right_plan) = (lease(left)?, lease(right)?);
+        let read = |(lease, record, accounting): (
+            &crate::store::RawReadLease,
+            &crate::store::LeasedRawRecord,
+            &crate::device::SingleReadAccounting,
+        ), target| {
+            match accounting.observe(lease.read(record)) {
+                // A historical transform still needs Device::get. Do not
+                // confuse refusal to decode it with a missing target.
+                Ok(None) => None,
+                result => Some(Self::repair_target_evidence(receipt, target, result)),
+            }
+        };
+        let (left_read, right_read) = workers()?.install(|| rayon::join(
+            || read((&left_plan.0, &left_plan.1, &left_plan.2), left),
+            || read((&right_plan.0, &right_plan.1, &right_plan.2), right),
+        ));
+        let mut targets = vec![left_read?, right_read?];
+        targets.sort_by_key(|target| target.target.device_index);
+        Some(targets)
+    }
+
+    fn repair_target_evidence(
+        receipt: &PlacementReceipt,
+        target: &PlacementReceiptTarget,
+        result: Result<Option<Vec<u8>>>,
+    ) -> ReplicatedTargetEvidence {
+        let (outcome, payload) = match result {
+            Ok(Some(payload)) => {
+                let actual_digest = digest32(&payload);
+                let actual_len = payload.len() as u64;
+                let outcome = if actual_len == receipt.payload_len
+                    && actual_digest == receipt.payload_digest
+                    && actual_digest == target.stored_digest
+                {
+                    ReplicatedTargetReadOutcome::Clean
+                } else {
+                    ReplicatedTargetReadOutcome::Corrupt { actual_len, actual_digest }
+                };
+                (outcome, Some(payload))
+            }
+            Ok(None) => (ReplicatedTargetReadOutcome::Missing, None),
+            Err(_) => (ReplicatedTargetReadOutcome::Unreadable, None),
+        };
+        ReplicatedTargetEvidence { target: target.clone(), outcome, payload }
     }
 
     fn replicated_receipt_evidence_for_exact_receipt(
@@ -27960,33 +28039,9 @@ impl Pool {
                     reason: "replicated repair receipt target is outside the current class members",
                 });
             }
-            let (outcome, payload) = match self.devices[idx].get(receipt.object_key) {
-                Ok(Some(payload)) => {
-                    let actual_digest = digest32(&payload);
-                    let actual_len = payload.len() as u64;
-                    let clean = actual_len == receipt.payload_len
-                        && actual_digest == receipt.payload_digest
-                        && actual_digest == target.stored_digest;
-                    if clean {
-                        (ReplicatedTargetReadOutcome::Clean, Some(payload))
-                    } else {
-                        (
-                            ReplicatedTargetReadOutcome::Corrupt {
-                                actual_len,
-                                actual_digest,
-                            },
-                            Some(payload),
-                        )
-                    }
-                }
-                Ok(None) => (ReplicatedTargetReadOutcome::Missing, None),
-                Err(_) => (ReplicatedTargetReadOutcome::Unreadable, None),
-            };
-            targets.push(ReplicatedTargetEvidence {
-                target: target.clone(),
-                outcome,
-                payload,
-            });
+            targets.push(Self::repair_target_evidence(
+                &receipt, target, self.devices[idx].get(receipt.object_key),
+            ));
         }
         targets.sort_by_key(|target| target.target.device_index);
         Ok(ReplicatedReceiptEvidence { receipt, targets })
