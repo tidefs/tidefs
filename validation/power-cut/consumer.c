@@ -166,7 +166,7 @@ static void deny_corruption(const char *point, const char *member)
 
 /* Hold a real carrier descriptor before telling init to pause the owner.
  * Start one operation only after the parent releases the local FIFO. */
-static void owner_loss(const char *target, int block)
+static void owner_loss(const char *target, int block, int retired)
 {
     int fd = open(target, O_RDWR | (block ? O_DIRECT : 0));
     CHECK(fd >= 0);
@@ -181,8 +181,10 @@ static void owner_loss(const char *target, int block)
     ssize_t result = block ? pwrite(fd, data, sizeof(data), 0) : fsync(fd);
     int error = errno;
     printf("M2:owner-loss-client %s result=%zd errno=%d\n", block ? "ublk" : "fuse", result, error);
-    CHECK(result == -1 && (error == EIO ||
+    // Linux may report ENOSPC after retiring the old disk at zero capacity.
+    CHECK(result == -1 && (error == EIO || (retired && error == ENOSPC) ||
           (!block && (error == ECONNABORTED || error == ENOTCONN))));
+    if (retired) puts("M2:ublk-retired-descriptor-refused");
     /* close need not report the same error again. */
     (void)close(fd);
 }
@@ -227,6 +229,19 @@ static void volume_map(const char *phase, const char *path)
         map_page(fd, boundary - FRAME, !strcmp(phase, "volume-map-exact") ? 0x28 : 0, 0);
         map_page(fd, boundary, !strcmp(phase, "volume-map-exact") ? 0x39 : 0, 0);
     }
+    CHECK(close(fd) == 0);
+}
+
+static void volume_sibling(const char *operation, const char *path, const char *value)
+{
+    int write = !strcmp(operation, "volume-sibling-write");
+    CHECK(write || !strcmp(operation, "volume-sibling-check"));
+    CHECK(strlen(value) == 1);
+    int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    map_page(fd, 0, (unsigned char)value[0], write);
+    map_page(fd, 8 * FRAME, (unsigned char)(value[0] + 1), write);
+    if (write) CHECK(fsync(fd) == 0);
     CHECK(close(fd) == 0);
 }
 
@@ -359,9 +374,13 @@ int main(int argc, char **argv)
     if (strncmp(argv[1], "fuse-pressure-", 14) == 0 && argc == 3)
         pressure(argv[1], argv[2]);
     else if (strcmp(argv[1], "owner-loss-fuse") == 0 && argc == 3)
-        owner_loss(argv[2], 0);
+        owner_loss(argv[2], 0, 0);
     else if (strcmp(argv[1], "owner-loss-ublk") == 0 && argc == 3)
-        owner_loss(argv[2], 1);
+        owner_loss(argv[2], 1, 0);
+    else if (strcmp(argv[1], "owner-loss-retired-ublk") == 0 && argc == 3)
+        owner_loss(argv[2], 1, 1);
+    else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
+        volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
         fence_pages(9, 0x57);
     else if (strncmp(argv[1], "volume-map-", 11) == 0 && argc == 3)

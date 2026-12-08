@@ -258,6 +258,24 @@ export to fail, then attach by name in the same boot. The new disk sequence
 must differ; the new disk must return the last synced page and its unchanged
 guard, and the next export must succeed.
 
+## Standalone named ublk siblings
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-siblings recover
+```
+
+With no FUSE mount, attach two volumes to one local owner. Check that a
+normal export refusal preserves both live disks and further synced writes.
+Kill only the owner. Recover the original disk, require a different sibling
+incarnation, and verify that a direct write through the old sibling's open
+descriptor fails without changing either volume. Check both volumes after a
+controlled stop and again in a fresh guest. This is not a power-cut test.
+
+Use `--ordinary-ublk-siblings close-error` to fail a sibling worker's final
+member sync. Both foreground commands must report the error, and the Pool
+label must remain `ACTIVE`. A fresh guest must read the previously synced
+bytes from both volumes and stop cleanly.
+
 ## Pending host requests across owner loss
 
 ```sh

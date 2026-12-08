@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -18,7 +18,7 @@ attach() {
     tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
     unset LD_PRELOAD
     tries=0
-    until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
+    until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log 2>/dev/null && [ -b /dev/ublkb0 ]; do
         kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
     done
 }
@@ -28,6 +28,109 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
+    sibling="$pool/sibling"
+    if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ]; then
+        tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+        tidefsctl volume create "$sibling" --size 8388608 --devices /dev/vda
+    fi
+    attach_sibling() {
+        tidefsctl block attach "$sibling" "$@" --queue-depth 8 >/sibling.log 2>&1 & child=$!
+        tries=0
+        while :; do
+            if ! kill -0 "$child" 2>/dev/null; then
+                wait "$child" || :
+                $bb cat /sibling.log
+                return 1
+            fi
+            if tidefsctl pool status "$pool" >/status-siblings.out 2>/status-siblings.err; then
+                disk=$($bb sed -n 's/^  block attachment: sibling \(\/dev\/ublkb[0-9][0-9]*\)$/\1/p' /status-siblings.out)
+                if [ -n "$disk" ] && [ -b "$disk" ]; then return 0; fi
+            fi
+            tries=$((tries+1)); [ "$tries" -lt 400 ] || return 1; $bb sleep 0.05
+        done
+    }
+    if [ "$phase" = siblings-fault ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
+    attach
+    ! mounted
+    case "$phase" in
+    siblings-loss)
+        attach_sibling --devices /dev/vda
+        [ "$disk" != /dev/ublkb0 ]
+        primary_seq=$($bb cat /sys/class/block/ublkb0/diskseq)
+        sibling_seq=$($bb cat "/sys/class/block/${disk#/dev/}/diskseq")
+        m2-consumer volume-sibling-write /dev/ublkb0 A
+        m2-consumer volume-sibling-write "$disk" K
+        if tidefsctl block attach "$sibling" >/duplicate.log 2>&1; then exit 1; fi
+        $bb grep -q "already exports volume 'sibling'" /duplicate.log
+        if tidefsctl pool export "$pool" >/busy-export.log 2>&1; then exit 1; fi
+        $bb grep -q "block attachment 'sibling' is busy" /busy-export.log
+        [ "$primary_seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
+        [ "$sibling_seq" = "$($bb cat "/sys/class/block/${disk#/dev/}/diskseq")" ]
+        m2-consumer volume-sibling-write /dev/ublkb0 C
+        m2-consumer volume-sibling-write "$disk" M
+        echo M2:standalone-siblings-busy-nondestructive
+        $bb mkfifo /owner-client-go
+        m2-consumer owner-loss-retired-ublk "$disk" & stale=$!
+        tries=0
+        until [ -f /owner-client-ready ]; do
+            kill -0 "$stale"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+        done
+        kill -KILL "$owner"; wait "$owner" || [ "$?" = 137 ]
+        if wait "$child"; then exit 1; fi
+        attach
+        [ "$primary_seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
+        attach_sibling
+        [ "$sibling_seq" != "$($bb cat "/sys/class/block/${disk#/dev/}/diskseq")" ]
+        echo go > /owner-client-go
+        wait "$stale"
+        m2-consumer volume-sibling-check /dev/ublkb0 C
+        m2-consumer volume-sibling-check "$disk" M
+        m2-consumer volume-sibling-write /dev/ublkb0 E
+        m2-consumer volume-sibling-write "$disk" O
+        # TERM joins both carriers; the attached client must observe success.
+        kill -TERM "$owner"; wait "$child"; wait "$owner"
+        [ ! -e /dev/ublkb0 ]; [ ! -e "$disk" ]
+        tidefsctl pool scan --devices /dev/vda | $bb grep -q EXPORTED
+        echo M2:standalone-siblings-recovery-exact
+        ;;
+    siblings-fault)
+        attach_sibling
+        m2-consumer volume-sibling-write /dev/ublkb0 E
+        m2-consumer volume-sibling-write "$disk" O
+        # The existing hook matches only member fsync on a worker thread.
+        # The sibling drains off the original's main thread.
+        : > /fail-mixed-shutdown-sync
+        kill -TERM "$owner"
+        status=0; wait "$child" || status=$?; [ "$status" = 1 ]
+        status=0; wait "$owner" || status=$?; [ "$status" = 1 ]
+        [ ! -e /dev/ublkb0 ]; [ ! -e "$disk" ]; [ ! -e /fail-mixed-shutdown-sync ]
+        $bb grep -q "block export failed for $sibling: .*unclean ublk close" /sibling.log
+        $bb grep -q "^tidefsctl block attach: block export failed for $sibling: .*unclean ublk close.*Pool label export withheld" /owner.log
+        tidefsctl pool scan --devices /dev/vda > /layout.log
+        $bb grep -q 'pool_state=ACTIVE' /layout.log
+        echo M2:standalone-sibling-close-failure-active
+        ;;
+    siblings-final|siblings-fault-reopen)
+        attach_sibling
+        m2-consumer volume-sibling-check /dev/ublkb0 E
+        m2-consumer volume-sibling-check "$disk" O
+        kill -TERM "$child"; wait "$child" || [ "$?" = 143 ]
+        tries=0
+        while [ -b "$disk" ]; do
+            kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+        done
+        # Sibling disconnect may not stop the original or change its data.
+        m2-consumer volume-sibling-check /dev/ublkb0 E
+        close_disk
+        tidefsctl pool scan --devices /dev/vda > /layout.log
+        $bb grep -q 'pool_state=EXPORTED' /layout.log
+        echo M2:standalone-siblings-cold-exact
+        ;;
+    esac
+    exit 0
+    ;;
 status-busy|status-blocked)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda

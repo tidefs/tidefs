@@ -60,7 +60,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status:
+        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
@@ -98,7 +98,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status
+    kvm = bool(members) or opts.mixed_export or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -391,6 +391,8 @@ def main():
                        help='count exact backing payload reads of a fragmented named-volume range')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error'),
+                       help='serve two named volumes through a standalone owner and recover after owner loss')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
     modes.add_argument('--ordinary-ublk-map', action='store_true',
@@ -506,6 +508,24 @@ def main():
         return
     if opts.mixed_export:
         mixed_export(opts)
+        return
+    if opts.ordinary_ublk_siblings:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        if opts.ordinary_ublk_siblings == 'close-error':
+            boot(opts, 'volume-fence-siblings-fault', disk,
+                 expect=('M2:mixed-drain-member-sync-injected ',
+                         'M2:standalone-sibling-close-failure-active'))
+            boot(opts, 'volume-fence-siblings-fault-reopen', disk,
+                 expect=('M2:standalone-siblings-cold-exact',))
+        else:
+            boot(opts, 'volume-fence-siblings-loss', disk,
+                 expect=('M2:standalone-siblings-busy-nondestructive',
+                         'M2:ublk-retired-descriptor-refused',
+                         'M2:standalone-siblings-recovery-exact'))
+            boot(opts, 'volume-fence-siblings-final', disk,
+                 expect=('M2:standalone-siblings-cold-exact',))
         return
     if opts.ordinary_ublk_status:
         disk = dst / 'singleton.raw'

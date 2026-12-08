@@ -221,6 +221,16 @@ To reopen an exported pool, run `tidefsctl pool mount <pool> <mountpoint> --devi
 with the same authentication key. `tidefsctl pool import` contacts a live owner;
 it does not start a FUSE mount.
 
+To serve named volumes without mounting FUSE, start `tidefsctl block attach
+<pool>/<volume> --devices <device>...` in the foreground. While it serves the
+Pool, run `tidefsctl block attach <pool>/<other-volume>` in another terminal.
+`tidefsctl pool status <pool>` shows the Linux device path for each attached
+volume. Before exporting the Pool, close users of each additional device and
+stop its foreground attach process. The original disk can recover in place
+after owner loss in the same boot; attach the original volume first with its
+members, then attach the other volumes by name and reopen their new devices.
+An already-open descriptor on an old sibling disk does not follow the volume.
+
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
 without a name to inspect live userspace pools on this host.
 `filesystem list`
