@@ -2179,6 +2179,18 @@ session four will recheck the copy-chain row and acknowledged rename
 recovery on the resulting installed revision. Phase summary SHA-256:
 `0008dc8d51eac66e170ba5e20f0e7b2780911fd1f6f784ce90c3aa027f4909f7`.
 
+**The local rename fence passed on the shipped revision.** The installed
+package from `tidefs/tidefs@9e12af33` ran the
+[mounted regression](../validation/mounted-rename-final-sync/README.md) on
+Linux `7.0.0-44-generic` and two mirrored loop members. After `EIO` at the
+final barrier, the same owner refused a later rename and directory sync.
+Fresh read-only import found the selected first rename with its original
+inode and bytes, and left the second name unchanged. The no-fault arm
+also recovered the acknowledged rename after owner termination without a
+later sync. These were owner-loss tests, not physical power cuts.
+Evidence log SHA-256:
+`004a5d91eb70bccee0ca48f8a3205459e5162bfe9491d9db6e40071fd9ec0e17`.
+
 **Mirror reclaim is faster, but the copy-chain gate still fails.** On
 `7.4.0-070400rc6-generic`, the installed combined QA build
 `tidefs/tidefs@7206a3c5` includes the mirror reclaim change and the local
@@ -2210,6 +2222,18 @@ copy row and recovery contract. The 48.92 s remaining in reclaim still
 needs the shared work owned by session three; these two costs require
 separate changes. Trace summary SHA-256:
 `1ceb95deb10224e2b4414206576fd85ee079db5c9128a5f101aaa5d945a213bb`.
+
+A second loss-free trace used the same QA binary (`tidefs/tidefs@7206a3c5`)
+on the older Linux `7.0.0-44-generic`, so it is not a `syncfs` or timed
+acceptance run. Across 1,807 successful mounted copy requests, 2,362
+individual destination leaf writes took **20.72 s**, against **1.88 s**
+in verified source leaf reads and **0.03 s** in leaf encoding. The
+separate manifest write was not measured by the leaf probe. Session four
+is checking whether the existing Pool batch can seal a bounded copy's
+leaves and manifest together without changing source verification, the
+receipt bindings, or destination visibility on failure. Trace summary
+SHA-256:
+`3ed1f8798521d2b4b6558eb7766ddbf7b68585facecdd27e0f10f1cd11d0cc87`.
 
 
 
