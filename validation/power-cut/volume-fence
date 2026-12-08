@@ -30,16 +30,15 @@ attach
 case "$phase" in
 fua-write|fua-fail)
     m2-consumer volume-fence-seed /dev/ublkb0
+    if [ "$phase" = fua-write ]; then m2-consumer volume-fence-zero /dev/ublkb0; fi
     before=$($bb awk '{ print $16 }' /sys/block/vda/stat)
-    : > /before-fua-count
     if [ "$phase" = fua-fail ]; then : > /fail-named-final-sync; fi
     m2-consumer "volume-fence-$phase" /dev/ublkb0
     after=$($bb awk '{ print $16 }' /sys/block/vda/stat)
-    $bb cat /sys/block/ublkb0/queue/fua
+    echo "M2:ublk-queue-fua $($bb cat /sys/block/ublkb0/queue/fua)"
     $bb grep -F 'UBLK_BARRIER_AUDIT' /owner.log
     echo "M2:ublk-fua-member-flushes $((after-before))"
     if [ "$phase" = fua-write ]; then
-        m2-consumer volume-fence-zero /dev/ublkb0
         echo M2:ublk-fua-write-and-zero-acked
     else
         echo M2:ublk-fua-sync-eio
