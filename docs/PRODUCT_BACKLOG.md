@@ -2100,14 +2100,37 @@ removes no standalone flush and is not evidence of OpenZFS parity.
 
 ### M3/M7: reserve the indexed native block checkpoint footprint
 
-**Taken — release integration agent:** account for distinct data chunks
-and index paths of aligned overwrites under exclusive native custody.
-Verify that shared pages cost one frame, and that lack of checkpoint room
-refuses before touching the member. Use the existing native indexed writer
-and a tight-suffix same-member test to exercise the planner before enabling
-replayable writes. Scope: portable overwrite geometry, native existing
-indexed writes, and the Linux block carrier test. Leave local-member
-allocator/reclaim, ordinary named ublk, and write queue capabilities alone.
+Landed in `6e4f25a03`. A shape-preserving overwrite reserves its
+changed data frames, distinct index pages and three new metadata frames
+before storing anything. The reservation does not extend into a retained
+root or backup label. Append-only flat behavior and the replayable write
+refusal are unchanged.
+
+The native Linux block test left exactly six append frames. A direct
+write spanning two leaves needed seven frames, returned `ENOSPC` and
+left the entire member unchanged. The same open writer published a
+six-frame overwrite with a shared leaf. After SIGKILL of the guest,
+userspace recovery and a fresh native block attach verified all 256
+logical sectors, including holes, at the exact acknowledged root. The
+Linux 7.0.0-44 KVM run also passed six replayable ublk cuts, the
+replayable native read handoff, and both flat/native append-only cases.
+The local-root verifier passed under Coq 8.20.1 with the `Stdlib`
+namespace translated in scratch (not the pinned release verifier).
+
+The matched OpenZFS rerun on `d362f1e79` used 48 synchronized 4 KiB
+writes, with all logical sectors verified in both arms. Clean medians
+were 0.323 vs 5.830 MiB/s and 12.284 vs 0.743 ms p95. Cut medians were
+0.324 vs 5.516 MiB/s and 12.265 vs 0.725 ms p95. The timed interval
+wrote 5,384 sectors and issued 241 backing flushes on TideFS, versus
+1,240–1,280 sectors and 51–52 flushes on the zvol. The later clean
+checkpoint added 56/2 and 80/2 sectors/flushes respectively. Some trial
+spreads exceeded 5%; this is a confirmed bottleneck, not an accepted
+performance row or an installed release test.
+
+Next: bind the reservation to the pending replayable batch, implement
+same-member checkpoint publication and recovery, and remeasure the
+write and checkpoint intervals. Do not elide the standalone flush that
+reports backing-device errors.
 
 ### M5: integrate clustered vhost-user-blk on master
 
