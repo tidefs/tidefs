@@ -307,6 +307,10 @@ impl Active {
         self.checkpoint_metadata_end.is_some() && self.start == cursor
     }
 
+    pub(super) fn strict_barrier_has_work(self, cursor: u64) -> bool {
+        self.repair_copy.is_some() || !matches!(self.prepare_seal(cursor), Ok(None))
+    }
+
     pub(super) fn prepare_seal(self, cursor: u64) -> Result<Option<Transition>> {
         if self.checkpoint_metadata_end.is_some() {
             // The selected checkpoint already bounds replay to this window.

@@ -6422,21 +6422,34 @@ impl Pool {
                 .map(|idx| (idx, receipt_key, None))
                 .collect(),
         };
+        let reuse_single_record_flush = durability == ReceiptPublicationDurability::Immediate
+            && receipt.object_key == Self::canonical_root_key()
+            && indices == [0]
+            && self.has_single_raw_checkpoint_inventory();
+        let mut strict_barrier_covered = false;
         for position in 0..previous.len() {
             let idx = previous[position].0;
-            if let Err(error) = self.devices[idx].put_pool_internal(receipt_key, &encoded) {
-                // A device write may report an error after the record reached
-                // media. Restore the failing slot as well as every successful
-                // prefix instead of assuming that Err implies no mutation.
-                if !self.restore_and_sync_device_objects(&previous[..=position]) {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "placement receipt publication failed and rollback was incomplete",
-                    });
+            match self.devices[idx].put_pool_internal(receipt_key, &encoded) {
+                Ok(stored) => {
+                    strict_barrier_covered = reuse_single_record_flush
+                        && self.devices[idx]
+                            .store()
+                            .can_reuse_receipt_record_flush(stored.sequence);
                 }
-                return Err(error);
+                Err(error) => {
+                    // A device write may report an error after the record
+                    // reached media. Restore the failing slot too.
+                    if !self.restore_and_sync_device_objects(&previous[..=position]) {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "placement receipt publication failed and rollback was incomplete",
+                        });
+                    }
+                    return Err(error);
+                }
             }
         }
         match durability {
+            ReceiptPublicationDurability::Immediate if strict_barrier_covered => {}
             ReceiptPublicationDurability::Immediate => {
                 for &idx in indices {
                     if let Err(error) = self.devices[idx].sync_strict_pool_authority() {
@@ -25528,6 +25541,53 @@ mod tests {
             .unwrap();
         pool.sync_all().unwrap();
         assert!(pool.raw_primary_store().committed_root_u64().is_some());
+    }
+
+    #[test]
+    fn single_raw_checkpoint_reuses_receipt_flush_only_without_pending_strict_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let before = pool.raw_primary_store().strict_sync_calls;
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, root, b"successor").unwrap();
+        assert_eq!(pool.raw_primary_store().strict_sync_calls, before);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root).unwrap(),
+            Some((b"successor".to_vec(), receipt))
+        );
+
+        let guard = ObjectKey::from_name(b"pending strict work");
+        let (_, guard_receipt) = pool.put_with_receipt(IoClass::Data, guard, b"guard").unwrap();
+        pool.sync_all().unwrap();
+        let pending = pool
+            .persist_pending_obsolete_placements(&guard_receipt, guard_receipt.generation + 1)
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        let before = pool.raw_primary_store().strict_sync_calls;
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, root, b"next").unwrap();
+        assert_eq!(pool.raw_primary_store().strict_sync_calls, before + 1);
+        // Bypass the final Runtime barrier on purpose: strict publication
+        // itself owns this pending row. Read its exact authority from disk.
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root).unwrap(),
+            Some((b"next".to_vec(), receipt))
+        );
+        assert_eq!(
+            pool.get(IoClass::Data, guard).unwrap().as_deref(),
+            Some(&b"guard"[..])
+        );
+        let queue = pool
+            .raw_primary_store()
+            .load_dead_object_reclaim_queue_for_root()
+            .unwrap();
+        assert!(queue.entry(&pending[0].reclaim_object_id).is_some());
     }
 
     #[test]
