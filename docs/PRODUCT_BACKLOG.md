@@ -2284,6 +2284,35 @@ clustered tests. Reuse the shared Pool prepare API; do not change raw member
 checkpoint or selector machinery, ordinary named-volume publication, or
 the voter journal in this slice. Compare against its exact installed parent.
 
+The installed diagnostic pin `cac737faa9ad` changes only that caller and its
+regression test on `5cb39a769`. The package verified all six matched trials.
+Median TideFS throughput improved from 0.044815 to 0.110731 MiB/s and
+median trial p95 from 130.022 to 50.795 ms. OpenZFS in the candidate run
+reached 1.115433 MiB/s and 6.306 ms; the gap remains about 10× in throughput
+and 8× in latency. Comparison log SHA-256
+`a237a9c69dba4c5ee18afdf80d8646151b5407eeec4c8aafda7956643eb17cfa`.
+
+That executable recovered all 1,024 blocks over RXE after the three voter
+kernels were killed, passed the interrupted write-reply case with two
+submissions and one receipt lookup, and passed separate 800-block orderly
+handoff and lost-issuance rows with exact I/O from the distinct successor.
+The focused tests refused a conflicting immutable key and recovered one
+exact apply receipt after an uncertain final publication. The 800-block
+rows did not reproduce or explain the earlier healthy EIO. Kernel console
+archive SHA-256
+`7dba2e5a516a6578a0476b49b7ab2fce53484feea465b6c59a1c01efc698f4cd`.
+
+A separate instrumented 128-block ublk pair recorded 14,610 → 1,938 Pool
+member sync calls across three voters, including startup and drain (about
+38 → 5 per write per voter). The journal stayed at 400 entry syncs plus
+1,603 boundary file/directory syncs across the three voters. Leader sync
+time in the candidate was 0.874 s on the Pool member and 1.278 s on the
+journal. Successful allocation and resize requests across the writer and
+voters fell from 636,163 to 546,112 and from 218.5 to 198.4 MB requested.
+This diagnostic does not count all copies or qualify other write shapes
+and failure paths. Profile summary SHA-256
+`ccb9c63d004e1ffb0df19d9e80f9a1778e232c3e66457b4501a85f3276c783a6`.
+
 The ordinary canonical Pool apply path at `30f660e5` adds a larger cost than
 the journal alone. A release-profile test drove serial 4 KiB writes through
 three authenticated voters in one Linux process, with each voter on its own
