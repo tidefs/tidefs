@@ -289,7 +289,7 @@ int main(int argc, char **argv) {
         return writer_leader_cut(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "dead-source-read"))
         return cold_fault_read(argv[2], 0);
-    if (argc == 3 && !strcmp(argv[1], "source-reply-cut"))
+    if (argc == 3 && !strcmp(argv[1], "warm-then-refuse"))
         return cold_fault_read(argv[2], 1);
     if (argc == 3 && !strcmp(argv[1], "source-connect-refused"))
         return source_connect_refused(argv[2]);

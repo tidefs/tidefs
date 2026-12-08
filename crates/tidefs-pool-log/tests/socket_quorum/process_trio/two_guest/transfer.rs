@@ -77,11 +77,6 @@ async fn cold_source() {
     run_source(Mode::Refuse).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "source and queued writer for recall midway through a remote direct read"]
-async fn mid_read_source() {
-    run_source(Mode::MidRead).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: withhold the SEND after authenticated receive-ready"]
 async fn unsent_frame_source() {
     run_source(Mode::Unsent).await;
@@ -90,12 +85,11 @@ async fn unsent_frame_source() {
 enum Mode {
     Scheduled,
     Block,
-    MidRead,
     Unsent,
     Refuse,
 }
 async fn run_source(mode: Mode) {
-    let wait_for_block = matches!(mode, Mode::Block | Mode::MidRead | Mode::Unsent);
+    let wait_for_block = matches!(mode, Mode::Block | Mode::Unsent);
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -153,9 +147,6 @@ async fn run_source(mode: Mode) {
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
     assert_eq!(o.view.root_digest, root);
     let cache = VolumeCache::default();
-    if mode == Mode::MidRead {
-        cache.set_frame_limit(1).unwrap();
-    }
     if mode != Mode::Scheduled {
         c.prepare_read(id, &cache, &h, o.serial, 0, 0)
             .await
@@ -381,9 +372,6 @@ async fn run_source(mode: Mode) {
             assert!(unsent.is_some());
             assert_eq!(dropped_demands, Some(1));
             assert_eq!(observed.len(), sent_before_failure);
-        } else if mode == Mode::MidRead {
-            assert!(observed.ends_with(&[5, 6, 1]));
-            assert!(!observed.contains(&2));
         } else {
             observed.sort_unstable();
             assert_eq!(observed, [1, 2, 5, 6]);

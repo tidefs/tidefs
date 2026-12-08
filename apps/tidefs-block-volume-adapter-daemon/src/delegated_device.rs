@@ -204,6 +204,7 @@ pub fn observe_writer_recall<T>(
                 match observer.block_on(client.poll_recall(id, h, o.serial)) {
                     Ok(RecallPoll::NoRecall) => (),
                     Ok(_) => {
+                        eprintln!("delegated block device: quorum recall observed");
                         signal.store(true, Ordering::Release);
                         break;
                     }

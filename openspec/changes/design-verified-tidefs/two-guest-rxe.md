@@ -164,20 +164,15 @@ separate source and sink returns before taking over.
 
 ### Recall during a direct block read
 
-Use the block-device setup above, replacing `block_source` with `mid_read_source`
-and `remote_reader::block_sink` with `remote_reader::mid_read_sink`. Both readers
-retain one frame each. The consumer verifies block 5 and a hole, then requests
-block 1. Its first frame (ordinal 1) arrives over RXE. Before the fetch callback
-returns, the fixture asks the writer to queue and waits for the sink's recall
-observer to close the gate. The control signal schedules the writer; it cannot
-close the gate or acknowledge a return.
-
-In four fresh guest pairs the sink made no second fetch for frame 2. Linux
-returned `EIO` for the direct read and left all 4,096 sentinel bytes unchanged.
-The sink still reported `Draining` after device deletion. The owner confirmed
-consumer exit before returning the grant, and the writer then committed. This
-case separates two successive fetches; it does not cancel RDMA already posted,
-test a mounted filesystem, or qualify physical NIC fencing.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with `--fragment-recall --blocks 2` and `--rxe-root`. After an exact warm
+block and hole, the switch holds the second pair lookup of a cold direct
+read, and the next writer queues. The sink must observe quorum recall
+before the switch restores the route. Linux then returns `EIO` without
+changing the destination or making a second frame demand. A retained Linux
+opener keeps the sink from returning and the writer from attaching. After
+closing it, both grants return, and the writer verifies the old data and
+writes a new block. This does not cancel an in-flight RDMA post.
 
 ### Refuse a source load
 

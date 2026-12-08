@@ -130,7 +130,7 @@ create|reopen|reopen-minority|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -183,7 +183,11 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-ISSUE-RETURNED'
         poweroff -f
     fi
-    if [ "$mode" = handoff ]; then
+    if [ "$mode" = handoff-fragment ]; then
+        echo 'CUT-FRAGMENT-WRITER-ARM'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = QUEUE-WRITER ] || fail 'missing fragment writer command'
+    fi
+    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 60 >/holder.log 2>&1 &
     elif [ "$source" = 0 ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
@@ -214,6 +218,18 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
+    if [ "$mode" = handoff-fragment ]; then
+        i=0
+        until grep -Fq 'queued writer ticket' /holder.log; do
+            if ! kill -0 "$pid" || [ "$i" = 200 ]; then cat /holder.log; fail 'fragment writer did not queue'; fi
+            i=$((i+1))
+            sleep 0.1
+        done
+        # The CLI reserves the socket pathname before it asks for a grant.
+        [ ! -e /sys/class/block/ublkb0 ] && ! grep -Fq 'managed block endpoint serving' /holder.log ||
+            { cat /holder.log; fail 'fragment writer attached before reader drain'; }
+        echo 'CUT-FRAGMENT-WRITER-QUEUED'
+    fi
     i=0
     until grep -q 'managed block endpoint serving' /holder.log; do
         if ! kill -0 "$pid" || [ "$i" = 500 ]; then cat /holder.log; fail 'holder not ready'; fi
@@ -258,6 +274,36 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         exec 5>&-
         wait "$direct_pid" || fail 'direct reader did not recover'
     fi
+    if [ "$mode" = read-fragment-recall ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        # External opener outlives the read and delays kernel teardown.
+        exec 3</dev/ublkb0
+        busybox dmesg -n 3 || fail 'set console log level'
+        (
+            i=0
+            until grep -Fq 'delegated block device: quorum recall observed' /holder.log; do
+                if ! kill -0 "$pid" || [ "$i" = 300 ]; then cat /holder.log; fail 'no quorum recall at sink'; fi
+                i=$((i+1))
+                sleep 0.05
+            done
+            echo 'CUT-FRAGMENT-RECALL'
+        ) &
+        observer_pid=$!
+        consumer warm-then-refuse /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct cold read during recall'; }
+        wait "$observer_pid" || fail 'recall not observed'
+        busybox dmesg -n 4 || fail 'restore console log level'
+        kill -0 "$pid" && [ -b /proc/$$/fd/3 ] && ! grep -Fq 'reader grant returned' /holder.log ||
+            fail 'reader did not retain the grant with an external opener'
+        echo 'CUT-FRAGMENT-OPENER-HELD'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = CLOSE-OPENER ] || fail 'missing opener close command'
+        exec 3<&-
+        wait "$pid" || { cat /holder.log; fail 'reader did not drain on writer recall'; }
+        cat /holder.log
+        check_reader_return
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale reader endpoint or disk'
+        echo 'CUT-SINK-DONE'
+        poweroff -f
+    fi
     if [ "$mode" = read-fragment-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
@@ -278,7 +324,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     if [ "$mode" = read-reply-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         busybox dmesg -n 3 || fail 'set console log level'
-        consumer source-reply-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct cold read after lost peer reply'; }
+        consumer warm-then-refuse /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct cold read after lost peer reply'; }
         busybox dmesg -n 4 || fail 'restore console log level'
         busybox dmesg | grep -F 'I/O error, dev ublkb0' || :
         wait "$pid" || { cat /holder.log; fail 'unclean reader drain'; }
@@ -472,7 +518,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-SINK-DONE'
         poweroff -f
     fi
-    if [ "$mode" = handoff ] || [ "$mode" = after-issue-cut ]; then
+    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ]; then
         if [ "$successor_probe" = 1 ]; then
             echo 'CUT-SUCCESSOR-READ-ARM'
             IFS= read -r action </dev/ttyS0 && [ "$action" = READ-AFTER-PROBE-CUT ] || fail 'missing successor read command'

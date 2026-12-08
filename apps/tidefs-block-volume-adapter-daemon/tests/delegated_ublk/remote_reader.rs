@@ -7,18 +7,16 @@ use rustls::{
     RootCertStore,
 };
 use std::{
-    cell::RefCell,
     io::{Read, Write},
     net::{Ipv6Addr, SocketAddr, TcpStream},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::Ordering,
 };
 use tidefs_block_volume_adapter_daemon::delegated_device::{
-    run_delegated_read_device, run_peer_read_device, serve_peer_read_device, PeerSource,
-    ReaderDevice,
+    run_peer_read_device, serve_peer_read_device, PeerSource, ReaderDevice,
 };
-use tidefs_delegation_rpc::{authority::pairing::Lookup, Scope, VolumeCache};
+use tidefs_delegation_rpc::{Scope, VolumeCache};
 use tidefs_pool_log::{transport::Peer, Domain};
-use tidefs_rdma_stage::peer::{DemandPeer, Identity, Role};
+use tidefs_rdma_stage::peer::Identity;
 const SOURCE: &str = "192.0.2.1:19101";
 #[test]
 #[ignore = "private consumer for two-guest read-only ublk test"]
@@ -29,25 +27,6 @@ fn direct_consumer() {
     );
     let (n, dev) = open_owned_direct(false);
     let mut b = Aligned([0x55; 4096]);
-    if std::env::var_os("TIDEFS_TEST_RECALL_MID_BLOCK").is_some() {
-        dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
-        assert_eq!(
-            blake3::hash(&b.0).as_bytes(),
-            fs::read("expected").unwrap().as_slice()
-        );
-        dev.read_exact_at(&mut b.0, 7 * 4096).unwrap();
-        assert_eq!(b.0, [0; 4096]);
-        // Arm only after the open/probe and the positive read have completed.
-        fs::write("recall-on-next-frame", []).unwrap();
-        b.0.fill(0x55);
-        let error = dev
-            .read_at(&mut b.0, 4096)
-            .expect_err("recalled read returned a byte count");
-        assert_eq!(error.raw_os_error(), Some(libc::EIO));
-        assert_eq!(b.0, [0x55; 4096]);
-        println!("owned read-only ublkb{n}: recalled direct read returned EIO and left all 4096 sentinel bytes unchanged");
-        return;
-    }
     if Path::new("sink-slots.sock").exists() {
         // Finish probing and warm the first block before the parent occupies
         // the sink process's slots. Keep this same descriptor for the retry.
@@ -123,11 +102,6 @@ async fn full_sink_slots() {
     run_block_sink(Profile::FullSlots).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "private Linux block device: recall before the second frame fetch"]
-async fn mid_read_sink() {
-    run_block_sink(Profile::MidRead).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: resume discard after bounded waits on a stopped peer reader"]
 async fn resumed_frame_sink() {
     run_block_sink(Profile::Resume).await
@@ -149,11 +123,9 @@ fn request_writer() -> io::Result<()> {
 enum Profile {
     Ordinary,
     FullSlots,
-    MidRead,
     Resume,
 }
 async fn run_block_sink(profile: Profile) {
-    let mid_read = profile == Profile::MidRead;
     let peer_failure = profile == Profile::Resume;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
@@ -220,40 +192,13 @@ async fn run_block_sink(profile: Profile) {
         panic!("no read grant")
     };
     let cache = Arc::new(VolumeCache::default());
-    if mid_read {
-        cache.set_frame_limit(1).unwrap();
-    } else if peer_failure {
+    if peer_failure {
         // Block probing may already have read the cold sector. Keep just the warm sector.
         cache.set_frame_limit(2).unwrap();
     }
     let src = Scope {
         holder: [45; 16],
         ..scope
-    };
-    // Only the cut-between-frames diagnostic supplies its own fetch callback.
-    let diagnostic_pair = if mid_read {
-        c.prepare_read(id, &cache, &h, o.serial, 0, 0)
-            .await
-            .unwrap()
-            .publish(&mut [])
-            .unwrap();
-        Some(
-            exact(async |id| {
-                c.read_pair(
-                    id,
-                    Lookup {
-                        own: o,
-                        other: src,
-                        side: Role::Sink,
-                    },
-                )
-                .await
-            })
-            .await
-            .1,
-        )
-    } else {
-        None
     };
     let gids = ["TIDEFS_TEST_LOCAL_RC_GID", "TIDEFS_TEST_REMOTE_RC_GID"].map(|n| {
         std::env::var(n)
@@ -262,7 +207,6 @@ async fn run_block_sink(profile: Profile) {
             .unwrap()
             .octets()
     });
-    let armed_calls = Arc::new(AtomicUsize::new(0));
     let (deleted, teardown) = mpsc::channel();
     let (expired, stopped) = mpsc::channel();
     let (resume, next_wait) = mpsc::channel();
@@ -271,8 +215,6 @@ async fn run_block_sink(profile: Profile) {
     let srv = {
         let stop = stop.clone();
         let (c, h, cache) = (c.clone(), h.clone(), cache.clone());
-        let arm = tmp.path().join("recall-on-next-frame");
-        let armed_calls = armed_calls.clone();
         thread::spawn(move || {
             let spec = ReaderDevice {
                 client: &c,
@@ -285,103 +227,41 @@ async fn run_block_sink(profile: Profile) {
                 deleted.send(()).unwrap();
                 permit.recv_timeout(WAIT).map_err(io::Error::other)
             };
-            let Some(pair) = diagnostic_pair else {
-                let source = PeerSource {
-                    scope: src,
-                    local_identity: &idn,
-                    addr,
-                    name: "localhost",
-                    gids,
-                };
-                if profile != Profile::Resume {
-                    return run_peer_read_device(spec, source, stop, confirm);
-                }
-                let mut device = serve_peer_read_device(spec, source, stop)?;
-                for _ in 0..2 {
-                    // The WC may already be queued; the owner has not observed it.
-                    let e = device
-                        .finish_until(Instant::now(), || panic!("confirmed before discard"))
-                        .unwrap_err();
-                    assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-                }
-                expired.send(()).unwrap();
-                next_wait.recv_timeout(WAIT).unwrap();
-                device.finish_until(Instant::now() + WAIT, confirm)?;
-                assert_eq!(
-                    device
-                        .finish_until(Instant::now() + WAIT, || panic!("duplicate confirmation"))
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::InvalidInput
-                );
-                return Ok(());
+            let source = PeerSource {
+                scope: src,
+                local_identity: &idn,
+                addr,
+                name: "localhost",
+                gids,
             };
-            let pending = RefCell::new(None);
-            run_delegated_read_device(
-                spec,
-                stop.clone(),
-                |r| {
-                    if pending.borrow().is_some() {
-                        return Err(io::ErrorKind::WouldBlock.into());
-                    }
-                    let armed = mid_read && arm.exists();
-                    if armed {
-                        assert_eq!(
-                            armed_calls.fetch_add(1, Ordering::Relaxed),
-                            0,
-                            "fetcher called again after observed recall"
-                        );
-                        assert_eq!(r.key.ordinal, 1);
-                    }
-
-                    let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
-                    let demand = DemandPeer {
-                        holder: &h,
-                        pair: &pair,
-                        identity: &idn,
-                        gids,
-                        cache: &cache,
-                    };
-                    eprintln!("demand sink requests {}", r.key.ordinal);
-                    demand
-                        .fetch(sock, "localhost".try_into().unwrap(), r.key.ordinal)
-                        .map_err(|e| {
-                            let (cause, drain) = e.into_parts();
-                            *pending.borrow_mut() = drain;
-                            cause
-                        })?;
-                    if armed {
-                        request_writer()?;
-                        let end = Instant::now() + WAIT;
-                        while !stop.load(Ordering::Acquire) {
-                            assert!(
-                                Instant::now() < end,
-                                "device observer did not close the reader"
-                            );
-                            thread::sleep(Duration::from_millis(5));
-                        }
-                    }
-
-                    Ok(())
-                },
-                || {
-                    if let Some(drain) = pending.borrow_mut().as_mut() {
-                        drain.wait_until(Instant::now() + WAIT)?;
-                    }
-                    confirm()
-                },
-            )
+            if profile != Profile::Resume {
+                return run_peer_read_device(spec, source, stop, confirm);
+            }
+            let mut device = serve_peer_read_device(spec, source, stop)?;
+            for _ in 0..2 {
+                // The WC may already be queued; the owner has not observed it.
+                let e = device
+                    .finish_until(Instant::now(), || panic!("confirmed before discard"))
+                    .unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+            }
+            expired.send(()).unwrap();
+            next_wait.recv_timeout(WAIT).unwrap();
+            device.finish_until(Instant::now() + WAIT, confirm)?;
+            assert_eq!(
+                device
+                    .finish_until(Instant::now() + WAIT, || panic!("duplicate confirmation"))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            Ok(())
         })
     };
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .env_remove("TIDEFS_TEST_RECALL_MID_BLOCK")
-        .env_remove("TIDEFS_TEST_PEER_DISCONNECT");
+    command.env_remove("TIDEFS_TEST_PEER_DISCONNECT");
     if peer_failure {
         command.env("TIDEFS_TEST_PEER_DISCONNECT", "1");
-    }
-    if mid_read {
-        command.env("TIDEFS_TEST_RECALL_MID_BLOCK", "1");
     }
     let slots = (profile == Profile::FullSlots)
         .then(|| tokio::net::UnixListener::bind(tmp.path().join("sink-slots.sock")).unwrap());
@@ -434,9 +314,7 @@ async fn run_block_sink(profile: Profile) {
     .expect("direct consumer did not exit");
     assert!(status.success());
     drop(held);
-    if mid_read {
-        assert_eq!(armed_calls.load(Ordering::Relaxed), 1)
-    } else if !peer_failure {
+    if !peer_failure {
         request_writer().unwrap();
     }
     if profile == Profile::Resume {
@@ -510,10 +388,6 @@ async fn run_block_sink(profile: Profile) {
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
     if peer_failure {
         println!("two kernels: peer failure stopped the device before writer recall; return {slot} required consumer confirmation");
-        return;
-    }
-    if mid_read {
-        println!("two kernels: one-slot ublk read refused after the first RXE fill; device and consumer drained before return {slot}");
         return;
     }
     println!("two kernels: ublk served two selected blocks from four demanded RXE frames, repeated read and hole with no extra fills; device drain and consumer exit before return {slot}");

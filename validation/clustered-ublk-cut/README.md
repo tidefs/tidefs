@@ -210,6 +210,12 @@ Linux read must return `EIO` without changing the buffer or receiving any
 new RXE traffic. The sink removes the device and returns its grant, then a
 queued writer waits for the source to return before verifying and writing data.
 
+Use `--fragment-recall --blocks 2` with RXE to queue a writer after the
+first fragment of a cold direct read. The switch holds the next pair
+lookup until the sink observes recall. The reader must return `EIO`
+without changing the buffer or requesting a second frame. The writer
+can attach only after an external opener closes and both grants return.
+
 Use `--sink-ready-cut --blocks 2` instead to lose the sink's READY after it
 posts a receive. The source must not SEND. The runner requires `EIO`, an
 unchanged direct-read buffer, no new RXE packets, and a matching flush before
