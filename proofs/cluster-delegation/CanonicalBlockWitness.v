@@ -69,6 +69,21 @@ Theorem recalled_block_witness_cannot_publish h q w live trusted captured closed
  publish_block (run events (recall h closed)) live q w trusted captured=None.
 Proof. intro L. unfold publish_block. now apply late_block_refuses. Qed.
 
+(* A failed control lookup can refuse just the current block only while
+   no receive has been attempted. Once the receive path has been entered,
+   an I/O error cannot establish that the provider never saw a post. The
+   next block begins with a new witness, not a saved authorization. *)
+Inductive refusal := RefuseBlock | StopReader.
+Definition lookup_failure interrupted attempted :=
+ if interrupted && negb attempted then RefuseBlock else StopReader.
+Theorem interrupted_lookup_requires_no_receive interrupted attempted :
+ lookup_failure interrupted attempted=RefuseBlock ->
+ interrupted=true /\ attempted=false.
+Proof. destruct interrupted, attempted; cbn; intuition discriminate. Qed.
+Theorem interrupted_lookup_cannot_publish h live q captured :
+ complete_block h (grant_serial q) live (root (requested q)) None captured=None.
+Proof. reflexivity. Qed.
+
 (* Fixed local fragment indices, not the fixture's volume-wide frame packing.
    With u64 byte-bounded block capacity, the two frame IDs cannot overflow. *)
 Theorem block_fragment_bounds n b : b<n -> 4096*n<=18446744073709551615 ->

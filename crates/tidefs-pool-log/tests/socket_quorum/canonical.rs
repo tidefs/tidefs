@@ -510,7 +510,7 @@ async fn canonical_journey(native: bool) {
                 });
                     let mut out = [0xaa; 4096];
                     let result = sink.prepare_block(&bg, block).and_then(|p| {
-                        p.publish(&mut out)
+                        p.expect("control lookup reached a voter").publish(&mut out)
                             .map_err(|e| std::io::Error::other(format!("publish: {e:?}")))
                     });
                     if interrupt_tail {
@@ -531,6 +531,7 @@ async fn canonical_journey(native: bool) {
             let mut out = [0; 4096];
             sink.prepare_block(&bg, block)
                 .unwrap()
+                .expect("control lookup reached a voter")
                 .publish(&mut out)
                 .unwrap();
             assert_eq!(out, bytes, "warm read needs no source connection");

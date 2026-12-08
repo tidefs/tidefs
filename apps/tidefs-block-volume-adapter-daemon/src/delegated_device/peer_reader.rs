@@ -75,11 +75,14 @@ pub(super) fn serve_canonical_with_ready<'a>(
         stop,
         Some(ready),
         |_, block| {
-            sink.borrow_mut()
-                .prepare_block(&rt, block as u64)?
-                .publish_owned()
-                .map(Some)
-                .map_err(|e| io::Error::other(format!("delegated canonical read: {e:?}")))
+            let prepared = sink.borrow_mut().prepare_block(&rt, block as u64)?;
+            prepared
+                .map(|block| {
+                    block.publish_owned().map_err(|e| {
+                        io::Error::other(format!("delegated canonical read: {e:?}"))
+                    })
+                })
+                .transpose()
         },
     )?;
     Ok(StoppedPeerReader {

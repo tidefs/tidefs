@@ -198,7 +198,9 @@ class Lab:
         self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, opts.guests + 1)}
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.cut_rxe = False
+        self.cut_reader_control = False
         self.dropped_rxe = Counter()
+        self.dropped_reader_control = Counter()
         self.issue_cut = None
         self.issue_flows = set()
         self.dropped_issues = Counter()
@@ -286,6 +288,9 @@ class Lab:
                             continue
                         if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
                             self.dropped_rxe[slot, dest] += 1
+                            continue
+                        if self.cut_reader_control and tcp and 6 in (slot, dest):
+                            self.dropped_reader_control[slot, dest] += 1
                             continue
                         if self.opts.issue_cut and tcp and self.cut_issue_reply(slot, dest, tcp):
                             continue
@@ -414,6 +419,22 @@ def run(opts, tmp):
                 if 'CUT-EXACT read-sweep ' in line:
                     print(line, flush=True)
             print('Observed cold RoCEv2 datagrams:', dict(before), flush=True)
+        if opts.reader_control_cut:
+            before, controls = lab.roce.copy(), lab.traffic.copy()
+            lab.cut_reader_control = True
+            commands.write(b'READ-WITHOUT-CONTROL\n')
+            commands.flush()
+            lab.wait('EIO without retiring the reader', lambda: lab.has(6, 'CUT-CONTROL-REFUSED'), 30)
+            require(lab.roce == before and all(lab.dropped_reader_control[6, s] > 0 for s in votes),
+                    'did not cut all reader holder routes before a peer receive')
+            lab.cut_reader_control = False
+            commands.write(b'READ-WITH-CONTROL\n')
+            commands.flush()
+            lab.wait('exact read on the same attachment after restoring control',
+                     lambda: lab.has(6, 'CUT-CONTROL-RECOVERED'), 30)
+            require(lab.roce == before and lab.has(6, f'CUT-EXACT read-one {opts.blocks}') and
+                    sum(lab.traffic[s, 6] - controls[s, 6] for s in votes) > 0 and
+                    not lab.has(6, 'reader grant returned'), 'no fresh witness on the same warm attachment')
         if opts.minority_read or opts.warm_minority_read:
             for s in votes:
                 if s != source:
@@ -559,6 +580,7 @@ def main():
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
+    parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
@@ -577,6 +599,8 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
+    require(not opts.reader_control_cut or opts.warm_minority_read,
+            '--reader-control-cut requires --warm-minority-read')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),

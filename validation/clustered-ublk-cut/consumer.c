@@ -30,7 +30,7 @@ static void transfer(int fd, void *buf, size_t size, int output, uint64_t block)
         size -= (size_t)n;
     }
 }
-static int fault_read;
+static int fault_read, require_eio;
 static unsigned request(const char *path, unsigned op, uint64_t block) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (strlen(path) >= sizeof(addr.sun_path)) fail("socket path too long", block);
@@ -50,8 +50,9 @@ static unsigned request(const char *path, unsigned op, uint64_t block) {
         // EOF before any status/payload or an exact EIO status counts.
         ssize_t n;
         do { n = read(fd, status, sizeof(status)); } while (n < 0 && errno == EINTR);
-        if (n == 0) { close(fd); return EIO; }
-        if (n < 0) fail("fault did not reply or close", block);
+        if (n == 0 && !require_eio) { close(fd); return EIO; }
+        if (n == 0) errno = EPIPE;
+        if (n <= 0) fail("fault did not return EIO", block);
         transfer(fd, status + n, sizeof(status) - (size_t)n, 0, block);
     } else {
         transfer(fd, status, sizeof(status), 0, block);
@@ -83,7 +84,8 @@ static void check(const char *path, uint64_t block, int write) {
 }
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
-    fault_read = !strcmp(argv[1], "refuse");
+    require_eio = !strcmp(argv[1], "refuse-eio");
+    fault_read = require_eio || !strcmp(argv[1], "refuse");
     int one = !strcmp(argv[1], "read-one");
     int sweep = !strcmp(argv[1], "read-sweep");
     if (!fault_read && !one && !sweep && strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;

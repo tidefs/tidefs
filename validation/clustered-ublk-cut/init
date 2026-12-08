@@ -178,6 +178,21 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
             echo 'CUT-LEADER-ARM'
         fi
         IFS= read -r action </dev/ttyS0 || fail 'missing post-cut read command'
+        if [ "$mode" = read-warm-minority ] && [ "$action" = READ-WITHOUT-CONTROL ]; then
+            endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
+            disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'
+            consumer refuse-eio "$socket" "$count" || { cat /holder.log; fail 'control cut did not return EIO'; }
+            kill -0 "$pid" && [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] &&
+                [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'control cut retired the attachment'
+            echo 'CUT-CONTROL-REFUSED'
+            IFS= read -r action </dev/ttyS0 || fail 'missing restored control read command'
+            [ "$action" = READ-WITH-CONTROL ] || fail 'invalid restored control read command'
+            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact warm read after restoring control'; }
+            kill -0 "$pid" && [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] &&
+                [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'restored read used another attachment'
+            echo 'CUT-CONTROL-RECOVERED'
+            IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after recovery'
+        fi
         if [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
             [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
             consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }

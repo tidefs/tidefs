@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Sink side of quorum-routed peer reads. No device, application buffer, or
 //! implicit post retry. A routing hint and a discard observer are not grants.
-use super::{block_witness, index, Client};
+use super::{block_witness, index, interrupted, Client};
 use std::{
     io,
     net::{SocketAddr, TcpStream},
@@ -104,15 +104,13 @@ impl Client {
         })
     }
 }
-struct FillError(io::Error);
+enum FillError {
+    Unavailable,
+    Stop(io::Error),
+}
 impl From<CacheReadError> for FillError {
     fn from(e: CacheReadError) -> Self {
-        Self(super::read::cache_err(e))
-    }
-}
-impl From<io::Error> for FillError {
-    fn from(e: io::Error) -> Self {
-        Self(e)
+        Self::Stop(super::read::cache_err(e))
     }
 }
 impl<'a> FrameSink<'a> {
@@ -167,7 +165,9 @@ impl<'a> FrameSink<'a> {
     }
     /// Capture a canonical read by two independent verified receives. The
     /// device owner publishes the entire private block against its read gate.
-    pub fn prepare_block(&mut self, rt: &Runtime, block: u64) -> io::Result<PreparedRead<'a>> {
+    /// `None` refuses this I/O: a control lookup was interrupted before any
+    /// receive attempt. The next request must get a fresh witness.
+    pub fn prepare_block(&mut self, rt: &Runtime, block: u64) -> io::Result<Option<PreparedRead<'a>>> {
         block_witness::offset(&self.client.domain, block)?;
         if self.pending.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -175,16 +175,27 @@ impl<'a> FrameSink<'a> {
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
-        let (slot, refs) = rt.block_on(client.probe_read_roster(self.slot, |id| {
+        let witness = rt.block_on(client.probe_read_roster(self.slot, |id| {
             client.canonical_block_witness(id, holder, offer, block)
-        }))?;
+        }));
+        let (slot, refs) = match witness {
+            Ok(witness) => witness,
+            Err(e) if interrupted(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         self.slot = slot;
-        self.cache
+        let mut attempted = false;
+        match self.cache
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
                 // Warm fragments do not consult the peer. On a cold miss fresh
                 // quorum authority must supply both rows before the first post.
-                let (slot, pair) = rt.block_on(client.locate_read_pair(self.slot, self.lookup))?;
+                let (slot, pair) = match rt.block_on(client.locate_read_pair(self.slot, self.lookup)) {
+                    Ok(pair) => pair,
+                    Err(e) if !attempted && interrupted(&e) => return Err(FillError::Unavailable),
+                    Err(e) => return Err(FillError::Stop(e)),
+                };
                 self.slot = slot;
+                attempted = true;
                 DemandEndpoint {
                     holder,
                     pair: &pair,
@@ -200,10 +211,13 @@ impl<'a> FrameSink<'a> {
                 .map_err(|e| {
                     let (cause, drain) = e.into_parts();
                     self.pending = drain;
-                    FillError(cause)
+                    FillError::Stop(cause)
                 })
-            })
-            .map_err(|e: FillError| e.0)
+            }) {
+            Ok(block) => Ok(Some(block)),
+            Err(FillError::Unavailable) => Ok(None),
+            Err(FillError::Stop(e)) => Err(e),
+        }
     }
     /// Require a definite discard before an owner can confirm teardown. If
     /// the wait fails, the same observer remains; drop is not a completion.
