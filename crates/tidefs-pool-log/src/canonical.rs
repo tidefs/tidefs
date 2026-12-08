@@ -123,6 +123,18 @@ impl Canonical {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        if std::env::var_os("TIDEFS_TRACE_CANONICAL_POOL_READ").is_some() {
+            let start = std::time::Instant::now();
+            let volume = self.owner.open_volume(&self.path).map_err(io::Error::other)?;
+            let opened = start.elapsed();
+            let data = volume.read_blocks(&self.owner, at / 4096, 1);
+            let read = start.elapsed() - opened;
+            eprintln!(
+                "CUT-POOL-READ {} {} {} {}",
+                at / 4096, opened.as_nanos(), read.as_nanos(), data.is_ok()
+            );
+            return data.map_err(io::Error::other);
+        }
         self.owner
             .open_volume(&self.path)
             .and_then(|v| v.read_blocks(&self.owner, at / 4096, 1))
