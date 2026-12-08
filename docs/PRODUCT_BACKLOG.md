@@ -5520,11 +5520,32 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Cluster custody, operator services and recovery
 
-**Taken — release integration agent:** reproduce the installed clustered
-FUSE owner admission failure through `pool mount --cluster` on disposable
-media. Separate label/import routing from protection against writes by a
-retired owner; never allow a new writer on the strength of the lease alone.
-Do not change clustered block or RDMA routes.
+**Taken — release integration agent:** qualify authenticated cluster Pool
+provisioning as the first prerequisite for the installed FUSE owner gate.
+Never allow a new writer on the strength of the lease alone. Do not change
+clustered block or RDMA routes.
+
+The locked Nix package from `e340fff1a0f6add12d2eb4e605fbdd781e36f1a2`
+installed into a fresh profile. On Linux `7.0.0-44-generic`, the installed
+storage node listened with cluster leases and an explicit peer identity.
+The installed `cluster pool create` refused at attestation before sending
+a create request. The server received no create request, the whole 256 MiB
+disposable member was byte-identical by SHA-256, and no FUSE mount was
+attempted. The create client starts a `LocalEmbed` transport without a
+credential or pinned server identity; the lease-enabled server requires
+attestation on its `Control` endpoint. This fails earlier than the
+historical mount refusal above.
+
+Fix provisioning without weakening attestation. Before enabling create
+against that listener, distinguish caller authentication from permission
+to provision the exact target member. Then rerun the real owner mount and
+qualify the storage fence; a reachable authority or renewed lease is not
+proof that the previous owner cannot still publish.
+
+- Installed CLI SHA-256: `c572b2a3fa884183076981b96e642b6c8d841831ab0de11f08fe9823ed378a70`.
+- Installed storage node SHA-256: `08420aac293f10d1b3964eb12bb43571ff3265c40503636a4a74ba702b49d932`.
+- Refusal and whole-member integrity log SHA-256: `38f5ff54dadd238d083cd4b21d43734b9e324e3d0ec07598a1a7c0bf5a9a540d`.
+- Storage-node log SHA-256: `d8a2e079f8695cefeb97be791976872183ea404dd14966fb95cb5d392b94aa24`.
 
 Clustered POSIX advisory locking is open: remote FUSE mounts keep separate
 advisory lock tables. Before claiming cross-client `fcntl` or `flock`, either
