@@ -81,3 +81,5 @@ Extraction "append_reserve.ml" AppendReserve.writer_counts AppendReserve.sequenc
   AppendReserve.eof_stages AppendReserve.bytes_071.
 Require XattrDirsync.
 Extraction "xattr_dirsync.ml" XattrDirsync.expected_073 XattrDirsync.expected_eof_073.
+Require SparseRace.
+Extraction "sparse_race.ml" SparseRace.accepts_size SparseRace.fstest_eof SparseRace.fstest_block.

@@ -53,7 +53,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **66 rows to partial models** and leaves **1,824 unmapped**.
+The TSV maps **68 rows to partial models** and leaves **1,822 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1485,6 +1485,48 @@ block write/read control confirmed that the mapper acknowledged but dropped
 writes before running the fault scenario. The custom mapper was not the
 pinned runner's scratch carrier. Full pinned-row verdicts, real power-loss
 qualification, and native K7 remain open.
+
+
+## Sparse truncation and per-file images: generic/072 and generic/074
+
+`SparseRace.v` models the individual `generic/072` calls on an initially
+empty file when truncates succeed. A supported collapse removes the first 16 KiB only if it
+ends before EOF. Refusal leaves the file unchanged at that step, not
+necessarily across an observation spanning other workers' calls. In any
+finite interleaving, the file still reads as zeros. On a carrier that
+admits collapse, EOF can be zero or 100 KiB minus up to six 16 KiB
+collapses since a grow. Without collapse it can only be zero or 100 KiB.
+This is a serialized specification, not a proof of implementation
+linearizability, scheduling, or kernel-lock progress.
+
+On an ext4 scratch mount, the bounded companion admitted six consecutive
+collapses to 4 KiB and refused the seventh with `EINVAL`. It also saw
+both success and `EINVAL` during 500 racing collapse attempts. Strict and
+writeback TideFS FUSE each returned `EOPNOTSUPP` for all 500 attempts and
+completed all 500 clears. The extracted checker accepted the observed
+sizes and the exact quiescent zero image. The pinned FUSE row still
+cannot pass its `fcollapse` precheck.
+
+For `generic/074`, the model describes a completed file generation.
+Distinct child/file replacements commute. The expected bytes do not
+depend on the old image, and skipped blocks read as zeros. In an
+alternating-write fixture with an even number of blocks, mapped I/O sets
+EOF at the requested size before writing. Positioned I/O instead ends
+at the last written block, one block earlier. The model does not cover
+intermediate visibility, physical hole allocation, or power loss.
+
+To rerun the companion, invoke `capture_sparse_race.py` with the profile
+(`strict`, `writeback`, or `ext4`), a disposable mount, the extracted
+`check-sparse-race` binary, the pinned `fstest` helper, and an unused
+evidence directory. At 128 KiB
+and two rounds per group, it checks that each child reached cleanup and
+exited successfully, independently of the helper's parent status check.
+A separate fixture starts with nonzero files and checks every byte and
+EOF after each generation. Ext4 and writeback passed all five flag groups;
+strict passed the two non-mapped groups and returned `ENODEV` for a
+shared writable mapping without changing its control file. These are
+bounded companions on `tidefs@60a2229c`, not full row verdicts at the
+pinned sizes and loop counts or native K7 qualification.
 
 
 ## Sparse extent accounting under mixed I/O: generic/075
