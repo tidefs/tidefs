@@ -7222,6 +7222,32 @@ impl PoolDatasetOwner {
         .collect())
     }
 
+    fn collect_canonical_reclaim_protected_keys(&mut self) -> Result<HashSet<ObjectKey>> {
+        let keyspace = self.object_keyspace();
+        let result = self.canonical_reclaim_roots().and_then(|roots| {
+            recovery::collect_canonical_reclaim_keys(
+                self.store.pool(),
+                keyspace,
+                &roots,
+                self.filesystem.root_authentication_key,
+                &mut self.filesystem.idle_reclaim_evidence,
+            )
+        });
+        if result.is_err() {
+            self.filesystem.idle_reclaim_evidence.clear();
+        }
+        result
+    }
+
+    fn canonical_reclaim_roots(&mut self) -> Result<Vec<CommittedRootSummary>> {
+        self.ensure_snapshot_authority_consistent()?;
+        let current = self.selected_committed_root_summary()?;
+        let mut retained = recovery::snapshot_retained_roots(&self.filesystem.state);
+        retained.retain(|root| root != &current);
+        retained.push(current);
+        Ok(retained)
+    }
+
     fn advance_idle_reclaim_protection(
         &mut self,
         pool_generation: u64,
@@ -7235,11 +7261,7 @@ impl PoolDatasetOwner {
             .as_ref()
             .is_none_or(|plan| plan.pool_generation != pool_generation)
         {
-            self.ensure_snapshot_authority_consistent()?;
-            let current = self.selected_committed_root_summary()?;
-            let mut retained = recovery::snapshot_retained_roots(&self.filesystem.state);
-            retained.retain(|root| root != &current);
-            retained.push(current);
+            let retained = self.canonical_reclaim_roots()?;
             self.filesystem.idle_reclaim_preparation = Some(IdleReclaimPreparation {
                 pool_generation,
                 roots: retained.into_iter(),
@@ -7343,7 +7365,15 @@ impl PoolDatasetOwner {
         let protected_keys = if let Some(keys) = idle_protection {
             keys
         } else {
-            synchronous_protection = match self.collect_reclaim_protected_content_keys() {
+            // The mounted commit's rotating handoff can use the same exact
+            // receipt witnesses as the idle walk. Explicit drains still do
+            // a full cold check, including any legacy fallback roots.
+            let result = if rotate && checkpoint_retirement_enabled(self.store.pool()) {
+                self.collect_canonical_reclaim_protected_keys()
+            } else {
+                self.collect_reclaim_protected_content_keys()
+            };
+            synchronous_protection = match result {
                 Ok(keys) => keys,
                 Err(error) => {
                     eprintln!("background-services: root reclaim protection is uncertain; keeping local entries pending: {error}");

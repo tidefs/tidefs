@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tidefs_dataset_lifecycle::{DatasetId, DatasetType};
@@ -1788,7 +1788,7 @@ impl CanonicalReclaimWalk {
         keyspace: FilesystemObjectKeyspace,
         root: &CommittedRootSummary,
         authentication_key: RootAuthenticationKey,
-        keys: &mut std::collections::HashSet<ObjectKey>,
+        keys: &mut HashSet<ObjectKey>,
     ) -> Result<Self> {
         let root = root_commit_from_summary(root);
         let (_, manifest, pages) = read_pool_authenticated_transaction_manifest(
@@ -1812,7 +1812,7 @@ impl CanonicalReclaimWalk {
     pub(crate) fn advance(
         &mut self,
         pool: &Pool,
-        keys: &mut std::collections::HashSet<ObjectKey>,
+        keys: &mut HashSet<ObjectKey>,
         evidence: &mut ReclaimEntryEvidence,
     ) -> Result<Option<bool>> {
         let Some(entry) = self.entries.next() else {
@@ -1825,6 +1825,27 @@ impl CanonicalReclaimWalk {
         keys.insert(entry.object_key);
         Ok(Some(read))
     }
+}
+
+pub(crate) fn collect_canonical_reclaim_keys(
+    pool: &Pool,
+    keyspace: FilesystemObjectKeyspace,
+    roots: &[CommittedRootSummary],
+    authentication_key: RootAuthenticationKey,
+    evidence: &mut ReclaimEntryEvidence,
+) -> Result<HashSet<ObjectKey>> {
+    let mut keys = HashSet::new();
+    for root in roots {
+        let mut walk = CanonicalReclaimWalk::begin(
+            pool,
+            keyspace,
+            root,
+            authentication_key,
+            &mut keys,
+        )?;
+        while walk.advance(pool, &mut keys, evidence)?.is_some() {}
+    }
+    Ok(keys)
 }
 
 fn plan_root_retention_source<S: CommittedRootRecoverySource>(
