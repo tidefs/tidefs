@@ -2027,6 +2027,10 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — adaptive storage, rebake selection:** reconcile the first
+receipt-backed move with the current Pool publisher and model exact source
+and destination evidence. Design only; no relocation or allocator changes.
+
 [Rebalance and rebake execution](design/local-fuse-concurrency.md#rebalance-and-rebake-execution-boundary)
 remains open. The mounted scrub bridge records blocked rebake evidence, but
 does not execute rebake jobs. Placement-runtime intents and the standalone
