@@ -2,11 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryFrom;
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tidefs_extent_map::ExtentMap;
 use tidefs_local_object_store::pool::{is_strict_read_authority_error, PlacementReceipt, Pool};
 use tidefs_local_object_store::{
     checksum64, IntegrityDigest64, LocalObjectStore, ObjectKey, StoreError, StoreOptions,
@@ -28,7 +26,7 @@ use crate::error::{
 };
 use crate::fs_io_error;
 use crate::object_keys::*;
-use crate::persist_transaction_objects;
+use crate::persist_received_transaction_objects;
 use crate::persistence::get_pool_transaction_manifest_payload;
 use crate::receive_merge_planner::{locate_common_ancestor, ReceiveMergeStreamLineageManifest};
 use crate::receive_persistence::should_import_object;
@@ -878,6 +876,9 @@ pub(crate) fn prepare_changed_record_root(
                 });
             }
         };
+        if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
+            crate::transaction_extent_map::verify_epoch(&root_commit, &record.payload)?;
+        }
         if record.role.to_manifest_role() != Some(entry.role) || record.checksum != entry.checksum {
             return Err(FileSystemError::Decode {
                 object: "local filesystem send/receive root",
@@ -1038,6 +1039,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
     let mut directories = BTreeMap::new();
     let mut extent_maps = BTreeMap::new();
     let mut last_extent_map_write_tx = BTreeMap::new();
+    let mut legacy_extent_owners = None;
     for (word_idx, word) in superblock.inode_allocation_bitmap.iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -1092,24 +1094,21 @@ pub(crate) fn load_state_from_superblock_changed_records(
                 reason: "extent-map changed-record role does not match manifest",
             });
         }
-        let inode_id = inodes
-            .keys()
-            .copied()
-            .find(|inode_id| {
-                transaction_extent_map_object_key(transaction_id, *inode_id) == entry.object_key
-            })
-            .ok_or(FileSystemError::Decode {
+        let (inode_id, birth, extent_map) = crate::transaction_extent_map::decode_owned(
+            &record.payload,
+            entry.object_key,
+            transaction_id,
+            crate::object_keys::FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+            &inodes,
+            &mut legacy_extent_owners,
+        )?;
+        if extent_maps.insert(inode_id, extent_map).is_some() {
+            return Err(FileSystemError::Decode {
                 object: "local filesystem send/receive root",
-                reason: "extent-map manifest key does not match a received inode",
-            })?;
-        let mut cursor = Cursor::new(record.payload.as_slice());
-        let extent_map =
-            ExtentMap::deserialize(&mut cursor).map_err(|_| FileSystemError::Decode {
-                object: "local filesystem send/receive root",
-                reason: "extent-map payload did not decode",
-            })?;
-        extent_maps.insert(inode_id, extent_map);
-        last_extent_map_write_tx.insert(inode_id, transaction_id);
+                reason: "transaction manifest contains duplicate extent maps for an inode",
+            });
+        }
+        last_extent_map_write_tx.insert(inode_id, birth);
     }
     validate_loaded_state_changed_records(records, &inodes, &directories, is_incremental)?;
     // v3+: snapshots are stored as separate catalog objects, not in the superblock.
@@ -2516,10 +2515,10 @@ pub(crate) fn receive_incremental_changed_records(
             &imported_summaries,
             identity == prepared.current_identity,
         )?;
-        let unsigned_root = persist_transaction_objects(
+        let unsigned_root = persist_received_transaction_objects(
             pool.raw_primary_store_mut(),
             &state,
-            root_rec.source_root.transaction_id,
+            &root_rec.source_root,
         )?;
         let signed_root = sign_root_commit(&unsigned_root, root_authentication_key)?;
         pool.raw_primary_store_mut().put(
@@ -2906,10 +2905,10 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
             &imported_summaries,
             identity == prepared.current_identity,
         )?;
-        let unsigned_root = persist_transaction_objects(
+        let unsigned_root = persist_received_transaction_objects(
             pool.raw_primary_store_mut(),
             &state,
-            root.source_root.transaction_id,
+            &root.source_root,
         )?;
         let signed_root = sign_root_commit(&unsigned_root, root_authentication_key)?;
         pool.raw_primary_store_mut().put(
@@ -3060,6 +3059,58 @@ mod tests {
 
         drop(pool);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn received_immutable_extent_maps_keep_the_incremental_base_identity() {
+        let source_root = receive_test_root("receive-immutable-extent-source");
+        let target_root = receive_test_root("receive-immutable-extent-target");
+        let options = StoreOptions::test_fast();
+        let source_key = RootAuthenticationKey::from_bytes32([0xC1; ROOT_AUTHENTICATION_KEY_LEN]);
+        let target_key = RootAuthenticationKey::from_bytes32([0xC2; ROOT_AUTHENTICATION_KEY_LEN]);
+        let chunk = u64::from(content_chunk_size());
+        let export = {
+            let mut source = LocalFileSystem::open_with_root_authentication_key(
+                &source_root, options.clone(), source_key,
+            ).unwrap();
+            source.create_file("/f", 0o600).unwrap();
+            source.write_file("/f", 0, &[0xA7; 4096]).unwrap();
+            source.fallocate_keep_size("/f", 2 * chunk, chunk).unwrap();
+            source.sync_all().unwrap();
+            source.create_dir("/other", 0o755).unwrap();
+            source.sync_all().unwrap();
+            source.export_changed_records().unwrap()
+        };
+        let source = &export.current_root;
+        assert_eq!(source.root_authentication_policy_epoch, Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH));
+        LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
+            &target_root, options.clone(), &export, target_key, [0; 16], [0; 16], None,
+        ).unwrap();
+
+        // Changed-record receive publishes its own authenticated raw root
+        // ring. Inspect that authority rather than creating a canonical Pool
+        // dataset root by opening an ordinary owner on the receive target.
+        let mut pool = LocalFileSystem::default_development_pool(&target_root, &options, None, None).unwrap();
+        let audit = crate::recovery::audit_recovery_pool(&mut pool, target_key).unwrap();
+        let selected = audit.selected_root.unwrap();
+        assert!(committed_root_incremental_base_identity_matches(&selected, source));
+        let root = root_commit_from_summary(&selected);
+        assert!(validate_root_authentication_record(&root, source_key).is_err());
+        let state = crate::recovery::load_state_from_transaction(
+            pool.raw_primary_store(), &root, target_key,
+        ).unwrap();
+        let maps = state.extent_maps.lock().unwrap();
+        assert_eq!(maps.len(), 1);
+        let (&inode, map) = maps.first_key_value().unwrap();
+        assert!(state.last_extent_map_write_tx[&inode] < root.transaction_id);
+        assert!(map.lookup_range(chunk, chunk).unwrap().is_empty());
+        let reserved = map.lookup_range(2 * chunk, chunk).unwrap();
+        assert_eq!(reserved.len(), 1);
+        assert!(reserved[0].is_unwritten());
+        drop(maps);
+        drop(pool);
+        std::fs::remove_dir_all(&source_root).unwrap();
+        std::fs::remove_dir_all(&target_root).unwrap();
     }
 
     #[test]

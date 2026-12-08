@@ -12732,6 +12732,118 @@ fn extent_map_persist_roundtrip_via_object_store() {
 }
 
 #[test]
+fn immutable_extent_map_survives_reopen_retains_snapshot_and_replaces_changed_map() {
+    fn current_map(fs: &mut PoolDatasetOwner, inode: InodeId) -> (u64, ObjectKey, Vec<u8>) {
+        let root = root_commit_from_summary(&fs.selected_current_root_summary().unwrap());
+        let keyspace = fs.object_keyspace();
+        let bytes = crate::persistence::get_pool_transaction_manifest_payload(
+            fs.store.pool(),
+            keyspace.transaction_manifest(root.transaction_id),
+            &root,
+        )
+        .unwrap()
+        .unwrap();
+        let manifest = decode_transaction_manifest(&bytes).unwrap();
+        for entry in manifest.entries {
+            if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
+                let (payload, _) = fs
+                    .store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Metadata, entry.object_key)
+                    .unwrap()
+                    .unwrap();
+                let (binding, _) = crate::transaction_extent_map::decode(&payload).unwrap();
+                if let Some((owner, birth)) = binding {
+                    if owner == inode {
+                        assert_eq!(
+                            root.summary().root_authentication_policy_epoch,
+                            Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH)
+                        );
+                        assert!(birth <= root.transaction_id);
+                        return (birth, entry.object_key, payload);
+                    }
+                }
+            }
+        }
+        panic!("selected manifest has no bound extent map for {inode:?}");
+    }
+
+    let path = temp_root("immutable-extent-map-canonical");
+    let mut fs = LocalFileSystem::open_with_options(&path, options()).unwrap();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let chunk = content_chunk_size() as u64;
+    fs.write_file("/file", 0, &[0x51; 4096]).unwrap();
+    fs.fallocate_file("/file", chunk * 2, chunk).unwrap();
+    fs.fsync_file("/file").unwrap();
+    fs.fsync_directory("/").unwrap();
+    let original = current_map(&mut fs, inode);
+    let snapshot = fs.create_snapshot("reserved").unwrap();
+    assert_eq!(current_map(&mut fs, inode), original);
+    drop(fs);
+
+    let mut fs = LocalFileSystem::open_with_options(&path, options()).unwrap();
+    assert_eq!(
+        fs.filesystem.state.last_extent_map_write_tx[&inode],
+        original.0
+    );
+    assert_eq!(fs.space_counters().reserved_bytes, chunk);
+    assert!(fs.lookup_extents(inode.get(), chunk, chunk).is_empty());
+    let unwritten = fs.lookup_extents(inode.get(), chunk * 2, chunk);
+    assert_eq!(unwritten.len(), 1);
+    assert!(unwritten[0].is_unwritten());
+    fs.create_dir("/unrelated", 0o755).unwrap();
+    fs.fsync_directory("/").unwrap();
+    assert_eq!(current_map(&mut fs, inode), original);
+
+    fs.write_file("/file", chunk * 2, &[0x71; 4096]).unwrap();
+    fs.fsync_file("/file").unwrap();
+    fs.fsync_directory("/").unwrap();
+    let changed = current_map(&mut fs, inode);
+    assert!(changed.0 > original.0);
+    assert_ne!(changed.1, original.1);
+    fs.create_dir("/after-change", 0o755).unwrap();
+    fs.fsync_directory("/").unwrap();
+    assert_eq!(current_map(&mut fs, inode), changed);
+
+    // Resolve the old immutable reference through the exact retained root,
+    // not through the changed current extent allocator.
+    let snapshot_state = crate::recovery::load_state_from_transaction_pool_for_dataset(
+        fs.store.pool(),
+        tidefs_pool_runtime::ROOT_DATASET_ID,
+        &root_commit_from_summary(&snapshot.source_root),
+        fs.filesystem.root_authentication_key,
+    )
+    .unwrap();
+    assert_eq!(snapshot_state.last_extent_map_write_tx[&inode], original.0);
+    let maps = snapshot_state.extent_maps.lock().unwrap();
+    let extents = maps[&inode].lookup_range(chunk * 2, chunk).unwrap();
+    assert_eq!(extents.len(), 1);
+    assert!(extents[0].is_unwritten());
+    drop(maps);
+    drop(fs);
+
+    let fs = LocalFileSystem::open_with_options(&path, options()).unwrap();
+    let data = fs.read_file("/file").unwrap();
+    assert_eq!(&data[..4096], &[0x51; 4096]);
+    assert!(data[4096..(chunk as usize * 2)].iter().all(|&b| b == 0));
+    assert_eq!(
+        &data[(chunk as usize * 2)..(chunk as usize * 2 + 4096)],
+        &[0x71; 4096]
+    );
+    drop(fs);
+    let mut fs = LocalFileSystem::open_with_options(&path, options()).unwrap();
+    fs.unlink("/file").unwrap();
+    fs.fsync_directory("/").unwrap();
+    assert!(fs.filesystem.state.extent_maps.lock().unwrap().is_empty());
+    assert_eq!(
+        fs.selected_current_root_summary().unwrap().root_authentication_policy_epoch,
+        Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH),
+    );
+    drop(fs);
+    cleanup(&path);
+}
+
+#[test]
 fn extent_map_empty_round_trip() {
     use tidefs_local_object_store::{LocalObjectStore, StoreOptions};
 

@@ -86,6 +86,9 @@ pub const ROOT_AUTHENTICATION_POLICY_EPOCH: u64 = 1;
 // Version 7 adds storage-only manifest pages; the v6 logical encoding is unchanged.
 pub(crate) const PAGED_MANIFEST_ROOT_VERSION: u16 = FILESYSTEM_FORMAT_VERSION + 1;
 pub(crate) const PAGED_MANIFEST_POLICY_EPOCH: u64 = 2;
+// Version 8 roots may bind extent maps written by an earlier transaction.
+pub(crate) const IMMUTABLE_EXTENT_MAP_ROOT_VERSION: u16 = FILESYSTEM_FORMAT_VERSION + 2;
+pub(crate) const IMMUTABLE_EXTENT_MAP_POLICY_EPOCH: u64 = 3;
 pub const ROOT_AUTHENTICATION_MAGIC_ASCII: &str = "VFSRATH1";
 pub const ROOT_AUTHENTICATION_MAGIC_BYTES: [u8; 8] = *b"VFSRATH1";
 pub const LOCAL_SNAPSHOT_ROLLBACK_SPEC: &str = "TideFS storage item 108 local snapshots and rollback: named snapshots are authenticated committed-root references in the superblock catalog, rollback publishes a new authenticated root from the snapshot state, and safe reclamation protects snapshot roots";

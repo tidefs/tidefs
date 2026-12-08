@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(feature = "replication-io")]
-use std::io::Cursor;
-
-#[cfg(feature = "replication-io")]
-use tidefs_extent_map::ExtentMap;
 use tidefs_local_object_store::{checksum64, IntegrityDigest64, ObjectKey};
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind};
 
@@ -48,10 +43,10 @@ pub(crate) fn root_authentication_record_for_bytes(
 }
 
 fn root_commit_encoding_version(authentication: Option<&RootAuthenticationRecord>) -> u16 {
-    if authentication.is_some_and(|auth| auth.policy_epoch == PAGED_MANIFEST_POLICY_EPOCH) {
-        PAGED_MANIFEST_ROOT_VERSION
-    } else {
-        FILESYSTEM_FORMAT_VERSION
+    match authentication.map(|auth| auth.policy_epoch) {
+        Some(IMMUTABLE_EXTENT_MAP_POLICY_EPOCH) => IMMUTABLE_EXTENT_MAP_ROOT_VERSION,
+        Some(PAGED_MANIFEST_POLICY_EPOCH) => PAGED_MANIFEST_ROOT_VERSION,
+        _ => FILESYSTEM_FORMAT_VERSION,
     }
 }
 
@@ -115,7 +110,7 @@ pub(crate) fn validate_root_authentication_record(
     }
     if !matches!(
         authentication.policy_epoch,
-        ROOT_AUTHENTICATION_POLICY_EPOCH | PAGED_MANIFEST_POLICY_EPOCH
+        ROOT_AUTHENTICATION_POLICY_EPOCH | PAGED_MANIFEST_POLICY_EPOCH | IMMUTABLE_EXTENT_MAP_POLICY_EPOCH
     ) {
         return Err(FileSystemError::CorruptState {
             reason: "root authentication policy epoch is not supported",
@@ -162,16 +157,16 @@ pub(crate) fn decode_root_commit(bytes: &[u8]) -> Result<RootCommitRecord> {
     let mut decoder = Decoder::new("local filesystem root commit", bytes);
     decoder.expect_magic(ROOT_COMMIT_MAGIC)?;
     let version = decoder.read_u16()?;
-    if version > PAGED_MANIFEST_ROOT_VERSION {
+    if version > IMMUTABLE_EXTENT_MAP_ROOT_VERSION {
         return Err(FileSystemError::FormatVersionIncompatible {
-            running_version: PAGED_MANIFEST_ROOT_VERSION,
+            running_version: IMMUTABLE_EXTENT_MAP_ROOT_VERSION,
             filesystem_min: version,
             filesystem_max: version,
         });
     }
     if !matches!(
         version,
-        FILESYSTEM_FORMAT_VERSION | PAGED_MANIFEST_ROOT_VERSION
+        FILESYSTEM_FORMAT_VERSION | PAGED_MANIFEST_ROOT_VERSION | IMMUTABLE_EXTENT_MAP_ROOT_VERSION
     ) {
         return Err(FileSystemError::Decode {
             object: "local filesystem root commit",
@@ -928,17 +923,13 @@ mod replication_encoding {
                 decode_snapshot_record(payload)?;
             }
             ChangedRecordObjectRole::TransactionExtentMap => {
-                let mut cursor = Cursor::new(payload);
-                ExtentMap::deserialize(&mut cursor).map_err(|_| FileSystemError::Decode {
+                crate::transaction_extent_map::decode(payload).map_err(|error| FileSystemError::Decode {
                     object: "local filesystem send/receive stream",
-                    reason: "extent-map changed-record payload did not decode",
+                    reason: match error {
+                        FileSystemError::CorruptState { reason: "transaction extent map has trailing bytes" } => "extent-map changed-record payload has trailing bytes",
+                        _ => "extent-map changed-record payload did not decode",
+                    },
                 })?;
-                if cursor.position() != payload.len() as u64 {
-                    return Err(FileSystemError::Decode {
-                        object: "local filesystem send/receive stream",
-                        reason: "extent-map changed-record payload has trailing bytes",
-                    });
-                }
             }
         }
         Ok(())
@@ -2492,7 +2483,7 @@ mod tests {
     #[test]
     fn changed_record_version_authority_rejects_extent_map_payload_trailing_bytes() {
         let mut payload = Vec::new();
-        ExtentMap::default()
+        tidefs_extent_map::ExtentMap::default()
             .serialize(&mut payload)
             .expect("serialize empty extent map");
         payload.push(0);

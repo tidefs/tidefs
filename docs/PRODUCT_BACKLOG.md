@@ -370,14 +370,38 @@ and 32,768-file oracles matched twice after immediate owner kill and again
 after clean export and reopen on both QA builds. These are measurements,
 not product speedups.
 
-**Taken — session eight, immutable extent-map retention.** Mounted successors
-currently stage every tracked extent map, including unchanged maps whose data
-remains live across commits. Make successor publication reuse the prior
-root's authenticated map reference when the exact map is unchanged. Preserve
-typed inode ownership, sparse/unwritten and reservation state, predecessor
-and snapshot retention, send/receive compatibility checks, and strict
-reopen. Treat this as a separate task from foreground reclaim scheduling
-and from batching the barriers caused by ordinary file close.
+**Mounted filesystem commits retain unchanged extent maps.** A new root
+can carry the preceding authenticated reference only when the dataset,
+inode, birth transaction and full serialized map match. Changes stage a
+new immutable object and follow the existing Pool sync and receipt readback
+before root selection. Reopen validates the reference and contents; retained
+snapshot roots continue to protect their objects from reclaim. The
+[model](../proofs/local-root/ImmutableExtentMapRetention.v) checks reference
+identity and reachability in the abstract, not the Rust or media path.
+
+The first commit that uses bound maps writes a version 8 filesystem root.
+The current reader still reads v6 and v7. A v7 binary explicitly refused
+an upgraded Pool in mounted testing; use a reader that understands v8. The
+bound format remains selected after the last live map is removed. Changed-
+record receive preserves this epoch when re-signing with the target key.
+The raw receive authority test checks the resulting root and an unwritten
+reservation. It does not qualify canonical import of the raw receive root:
+three older canonical-reopen tests fail at the same missing paths on the
+baseline and candidate. The receive path also still needs an exact test of
+implicit content holes inside EOF; a sparse full receive currently rejects
+that shape, separately from extent-map decoding.
+
+The installed `24efed1d` baseline and `b26694d9` candidate ran in baseline,
+candidate, candidate, baseline order on equal fresh 12 GiB sparse ext4
+members with the same warm 32,768-file tar. Extract through all file and
+directory fsyncs took 264.51, 234.90, 154.70 and 270.44 s. After immediate
+owner kill, fresh mount took 33.24, 15.08, 13.24 and 30.34 s. Both exact
+read passes and a third after clean export/reopen checked all 34,582 paths,
+239,782,833 file bytes and eight symlink targets in every arm. Extraction
+wall time varied substantially; the repeat supports a remount improvement,
+not an exact throughput multiplier. This is not the full archive, a power
+cut, or a new OpenZFS bracket. The full-unpack gate remains at 600 s; per-close
+barriers and foreground reclaim remain separate work.
 
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4

@@ -301,6 +301,7 @@ mod error;
 pub mod export;
 #[cfg(feature = "data-policy")]
 mod extent_map_store_adapter;
+mod transaction_extent_map;
 mod fsck;
 pub mod fuse_fsync;
 mod fuse_getattr;
@@ -1136,9 +1137,8 @@ pub(crate) struct FileSystemState {
     pub(crate) extent_maps: Arc<Mutex<BTreeMap<InodeId, tidefs_extent_map::ExtentMap>>>,
     /// Tracks which extent maps are dirty and need persistence on next commit.
     pub(crate) dirty_extent_maps: BTreeSet<InodeId>,
-    #[allow(dead_code)]
-    // INTENT: kept for planned architecture; callers in test modules or pending wiring into FUSE dispatch
-    /// Last transaction ID when each extent map was written (for re-use avoidance).
+    /// Birth transaction hints for immutable extent-map reuse. Each lookup
+    /// still has to match the exact authenticated predecessor object.
     pub(crate) last_extent_map_write_tx: BTreeMap<InodeId, u64>,
     /// Compression policy governing content writes during persistence.
     pub(crate) content_compression_policy: ContentCompressionPolicy,
@@ -16718,6 +16718,7 @@ impl PoolDatasetOwner {
                 publication.root.transaction_id,
                 &publication.inode_write_ids,
                 &publication.directory_write_ids,
+                &publication.extent_map_write_ids,
             )?;
         }
         // Persist quota table alongside committed state
@@ -17097,6 +17098,7 @@ impl PoolDatasetOwner {
         transaction_id: u64,
         inode_write_ids: &BTreeSet<InodeId>,
         directory_write_ids: &BTreeSet<InodeId>,
+        extent_map_write_ids: &[InodeId],
     ) -> Result<()> {
         for &inode_id in inode_write_ids {
             self.filesystem
@@ -17109,6 +17111,9 @@ impl PoolDatasetOwner {
                 .state
                 .last_dir_write_tx
                 .insert(inode_id, transaction_id);
+        }
+        for &inode_id in extent_map_write_ids {
+            self.filesystem.state.last_extent_map_write_tx.insert(inode_id, transaction_id);
         }
         self.clear_metalogue_dirty_tracking()
     }

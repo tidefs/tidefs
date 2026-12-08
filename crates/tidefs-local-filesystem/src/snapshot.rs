@@ -2030,8 +2030,9 @@ mod tests {
             .snapshot_summary("released")
             .expect("released snapshot summary");
         fs.store
+            .pool_mut()
             .put(
-                tidefs_local_object_store::DeviceIoClass::Data,
+                tidefs_local_object_store::DeviceIoClass::Metadata,
                 crate::object_keys::transaction_manifest_object_key(released.source_transaction_id),
                 b"corrupt released root manifest",
             )
