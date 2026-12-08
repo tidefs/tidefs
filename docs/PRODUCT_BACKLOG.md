@@ -6540,6 +6540,19 @@ short at 75,759,616 bytes and failed the metadata check; the unmodified
 allocator still refuses the immediate full-member replacement. The space
 reuse outcome remains open.
 
+Raw singleton checkpoints now retire superseded typed filesystem roots
+(`869963933`) alongside obsolete manifest metadata, using the canonical
+Pool root and its typed snapshot sources as protection. The raw checkpoint
+regression (`26ffb1b4a`) verified exact absence of the obsolete object and
+receipt after handoff and reopen, while the current and snapshot roots stayed
+readable. The Linux FUSE sparse-extent check independently recovered 24 live
+and retained files after owner loss and restored the snapshot exactly; it
+was not an observed mounted omission or a physical power cut. The
+128 MiB mounted overwrite pressure attempt on a 96 MiB loop member refused
+with `ENOSPC` before a checkpoint was observed. This does not close mounted
+reuse or qualify any timing row. FUSE recovery log SHA-256:
+`2cce306741607e15b1cc75a80d617b3db66116f1745be95b5851595f7bb3b102`.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
