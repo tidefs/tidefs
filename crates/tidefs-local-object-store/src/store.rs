@@ -980,54 +980,61 @@ fn init_txg_coordinator(root: &Path) -> tidefs_commit_group::CommitGroupCoordina
     }
 }
 
-/// Returns `true` if the key is internal metadata rather than user data.
 // One shared primitive lane per process. Unrelated Rayon users cannot
 // delay its work. A busy lane does not queue a second borrowed readback.
+const MAX_CHECKSUM_READBACK_WORKERS: usize = 4;
+
 struct ChecksumReadbackWorkers {
-    admission: Mutex<()>,
-    pool: rayon::ThreadPool,
+    // Hold this lock through the join. A second batch runs inline instead
+    // of queuing borrowed reads or resizing an in-use pool.
+    pool: Mutex<Option<rayon::ThreadPool>>,
 }
 
 static CHECKSUM_READBACK_THREADS: LazyLock<usize> = LazyLock::new(|| {
-    std::thread::available_parallelism().map_or(1, usize::from).min(4)
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_CHECKSUM_READBACK_WORKERS)
 });
 
-static CHECKSUM_READBACK_WORKERS: LazyLock<Option<ChecksumReadbackWorkers>> = LazyLock::new(|| {
-    let threads = *CHECKSUM_READBACK_THREADS;
-    if threads < 2 {
-        return None;
-    }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|id| format!("tidefs-csum-{id}"))
-        .build()
-        .ok()?;
-    Some(ChecksumReadbackWorkers {
-        admission: Mutex::new(()),
-        pool,
-    })
-});
+static CHECKSUM_READBACK_WORKERS: ChecksumReadbackWorkers = ChecksumReadbackWorkers {
+    pool: Mutex::new(None),
+};
 
 fn verify_readback_records<T: Sync>(
     records: &[T],
     verify_record: impl Fn(&T) -> Result<()> + Sync,
-    workers: Option<&ChecksumReadbackWorkers>,
+    workers: &ChecksumReadbackWorkers,
+    budget: &crate::worker_budget::WorkerBudget,
+    desired: usize,
 ) -> Result<()> {
-    if let Some(workers) = workers {
-        if let Ok(_admitted) = workers.admission.try_lock() {
-            return workers.pool.install(|| {
-                // The input is already bounded by the append batch. Find the
-                // first error in physical order without allocating a result
-                // per record or joining successive waves of work.
-                match records
-                    .par_iter()
-                    .with_min_len(8)
-                    .find_map_first(|record| verify_record(record).err())
-                {
-                    Some(error) => Err(error),
-                    None => Ok(()),
+    let target = budget.limit(desired);
+    if target >= 2 {
+        if let Ok(mut slot) = workers.pool.try_lock() {
+            if let Some(_permit) = budget.try_reserve(target) {
+                if slot.as_ref().is_none_or(|pool| pool.current_num_threads() != target) {
+                    // The preceding batch has joined before any replacement.
+                    *slot = None;
+                    *slot = rayon::ThreadPoolBuilder::new()
+                        .num_threads(target)
+                        .thread_name(|id| format!("tidefs-csum-{id}"))
+                        .build()
+                        .ok();
                 }
-            });
+                if let Some(pool) = slot.as_ref() {
+                    return pool.install(|| {
+                        // Find the first error in physical order without
+                        // allocating a result per record or joining waves.
+                        match records
+                            .par_iter()
+                            .with_min_len(8)
+                            .find_map_first(|record| verify_record(record).err())
+                        {
+                            Some(error) => Err(error),
+                            None => Ok(()),
+                        }
+                    });
+                }
+            }
         }
     }
     for record in records {
@@ -7175,15 +7182,20 @@ impl LocalObjectStore {
                     reason: "prepublication payload verification size overflows usize",
                 })
         })?;
-        let permit = if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
+        let desired = if pending_records.len() >= PARALLEL_READBACK_MIN_RECORDS
             && payload_bytes >= PARALLEL_READBACK_MIN_PAYLOAD_BYTES
         {
-            self.options.worker_budget.try_reserve(*CHECKSUM_READBACK_THREADS)
+            *CHECKSUM_READBACK_THREADS
         } else {
-            None
+            0
         };
-        let workers = permit.as_ref().and_then(|_| CHECKSUM_READBACK_WORKERS.as_ref());
-        verify_readback_records(&pending_records, verify_record, workers)?;
+        verify_readback_records(
+            &pending_records,
+            verify_record,
+            &CHECKSUM_READBACK_WORKERS,
+            &self.options.worker_budget,
+            desired,
+        )?;
 
         Ok(pending_records
             .into_iter()
@@ -15044,14 +15056,12 @@ mod block_device_open_tests {
 
     #[test]
     fn dedicated_checksum_lane_preserves_first_record_failure() {
+        use crate::worker_budget::WorkerBudget;
+
         let workers = ChecksumReadbackWorkers {
-            admission: Mutex::new(()),
-            pool: rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .thread_name(|_| "tidefs-csum-test".to_owned())
-                .build()
-                .unwrap(),
+            pool: Mutex::new(None),
         };
+        let budget = WorkerBudget::new(Some(2));
         let records: Vec<_> = (0..72).collect();
         let verify = |&offset: &u64| {
             if [37, 55].contains(&offset) {
@@ -15064,7 +15074,7 @@ mod block_device_open_tests {
             }
             Ok(())
         };
-        let refusal = verify_readback_records(&records, verify, Some(&workers));
+        let refusal = verify_readback_records(&records, verify, &workers, &budget, 4);
         assert!(matches!(
             refusal,
             Err(StoreError::ChecksumMismatch { offset: 37, .. })
@@ -15072,14 +15082,20 @@ mod block_device_open_tests {
         verify_readback_records(
             &records[..37],
             |_| {
-                assert_eq!(std::thread::current().name(), Some("tidefs-csum-test"));
+                assert!(std::thread::current()
+                    .name()
+                    .is_some_and(|name| name.starts_with("tidefs-csum-")));
+                assert_eq!(rayon::current_num_threads(), 2);
+                assert!(budget.try_reserve(1).is_none());
                 Ok(())
             },
-            Some(&workers),
+            &workers,
+            &budget,
+            4,
         )
         .unwrap();
 
-        let _busy = workers.admission.lock().unwrap();
+        let _busy = workers.pool.lock().unwrap();
         let caller = std::thread::current().id();
         let refusal = verify_readback_records(
             &records,
@@ -15087,7 +15103,9 @@ mod block_device_open_tests {
                 assert_eq!(std::thread::current().id(), caller);
                 verify(record)
             },
-            Some(&workers),
+            &workers,
+            &budget,
+            4,
         );
         assert!(matches!(
             refusal,
