@@ -33,5 +33,13 @@ it must queue without reaching the hash; FUSE must sync while it waits.
 Release one slot and verify the queued flush can finish with the first
 slot still paused. Check all three volumes and the FUSE file after reopen.
 
+Use `cold-serial` on the baseline and `cold-overlap` on the candidate with
+uninstrumented CLI builds. These rows use the member-sync interposer from
+`local-read-progress`; the read is 1 MiB at offset 1 MiB in an attached FUSE
+filesystem, opened after reopen and before the block flush. The candidate
+must return the exact range before releasing the ublk member sync. The
+larger `cold-fallback` flush must still make the reader wait. All rows check
+the exact file and volume images after a final reopen.
+
 Each block `fsync` checks one small dirty leaf. This does not qualify larger
 maps, standalone or clustered exports, or physical power loss.

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Observe an ordinary ublk fsync and an independent FUSE fsync."""
 import argparse
+import hashlib
 import mmap
 import os
 from pathlib import Path
@@ -21,6 +22,8 @@ SECOND_PAYLOAD = b'D' * (8 * BLOCK)
 THIRD_PAYLOAD = b'E' * (8 * BLOCK)
 BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
 FILE = b'F' * BLOCK
+COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
+COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
 
 
 def block_io(fd, offset, data, write=False):
@@ -34,10 +37,20 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
+    if kind == 'cold':
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        try:
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            block_io(fd, len(COLD_PREFIX), COLD_DATA)
+        finally:
+            os.close(fd)
+        print('done', flush=True)
+        return
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
         if kind != 'file':
-            block_io(fd, 2 * BLOCK, BLOCK_PAYLOADS[kind], write=True)
+            block_io(fd, 2 * BLOCK, BLOCK_PAYLOADS.get(kind, PAYLOAD * 3), write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
@@ -53,14 +66,18 @@ def scenario(cli, work, mode):
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
     assert not list(Path('/sys/class/ublk-char').iterdir())
+    cold = mode.startswith('cold-')
+    fallback = mode == 'cold-fallback'
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
         pool = 'qavprep' + secrets.token_hex(4)
         env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
         env.pop('TIDEFS_QA_VOLUME_PREPARE', None)
+        env.pop('LD_PRELOAD', None)
         mnt = row / 'mnt'
         mnt.mkdir()
-        file = mnt / 'file'
+        file = mnt / 'child' / 'file' if cold else mnt / 'file'
+        interposer = row / 'stall.so'
         image = row / 'member'
         with image.open('xb') as f:
             f.truncate(256 << 20)
@@ -93,16 +110,25 @@ def scenario(cli, work, mode):
                 time.sleep(.025)
             raise AssertionError('carrier deadline expired')
 
-        def mount(phase, instrument=False):
+        def mount(phase, instrument=False, attach=True):
             nonlocal owner
             path = row / (phase + '.owner.log')
-            mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row) if instrument else env
+            mounted_env = env
+            if instrument and cold:
+                mounted_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=member,
+                                   TIDEFS_TEST_STALL_ARM=str(row / 'arm'),
+                                   TIDEFS_TEST_STALL_READY=str(row / 'held'),
+                                   TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
+            elif instrument:
+                mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
             with path.open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, '--devices', member],
                                  env=mounted_env, stdout=log, stderr=sp.STDOUT)
             wait_until(lambda: os.path.ismount(mnt) and ctl('pool', 'status', pool).returncode == 0, [owner])
             disks.clear()
             clients.clear()
+            if not attach:
+                return
             for volume in volumes:
                 previous = set(disks.values())
                 with (row / f'{phase}.{volume}.client.log').open('xb') as log:
@@ -161,12 +187,25 @@ def scenario(cli, work, mode):
         try:
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             ok('pool', 'create', '--no-mount', pool, '--devices', member)
+            if cold:
+                sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
+                       check=True, timeout=30)
             for volume in volumes:
                 ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
+            if cold:
+                mount('seed', attach=False)
+                ok('dataset', 'create', 'filesystem', pool + '/child')
+                assert os.path.ismount(file.parent)
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(COLD_PREFIX + COLD_DATA) == len(COLD_PREFIX) + len(COLD_DATA)
+                    os.fsync(f.fileno())
+                export()
             mount('live', instrument=mode != 'plain')
-            with file.open('xb', buffering=0) as f:
-                assert f.write(b'old') == 3
-                os.fsync(f.fileno())
+            if not cold:
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(b'old') == 3
+                    os.fsync(f.fileno())
             for disk in disks.values():
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
@@ -178,7 +217,8 @@ def scenario(cli, work, mode):
                 third = start('third', disks['third'])
             if dual:
                 second = start('sibling', disks['sibling'])
-            block, fuse = start('volume', disks['volume']), start('file', file)
+            block = start('large' if fallback else 'volume', disks['volume'])
+            fuse = start('cold' if cold else 'file', file)
             if mode != 'plain':
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
@@ -197,8 +237,9 @@ def scenario(cli, work, mode):
                 go(fuse)
                 overlap = bool(select([fuse.stdout], [], [], 1.5)[0])
                 held = [p for p in (block, second, third) if p is not None]
-                assert not select([p.stdout for p in held], [], [], 0)[0], 'block fsync replied before preparation'
-                print('FUSE sync overlapped block preparation' if overlap else 'FUSE sync waited', flush=True)
+                assert not select([p.stdout for p in held], [], [], 0)[0], 'block fsync replied before release'
+                operation = 'cold FUSE read' if cold else 'FUSE sync'
+                print(f'{operation} ' + ('overlapped the block hold' if overlap else 'waited'), flush=True)
                 assert overlap == mode.endswith('overlap')
                 if mode == 'full-serial':
                     assert os.write(gates['.third'], b'g') == 1
@@ -224,13 +265,13 @@ def scenario(cli, work, mode):
             export()
             mount('reopen')
             for volume, disk in disks.items():
-                payload = BLOCK_PAYLOADS[volume]
+                payload = PAYLOAD * 3 if fallback else BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
                     os.close(fd)
-            assert file.read_bytes() == FILE
+            assert file.read_bytes() == (COLD_PREFIX + COLD_DATA if cold else FILE)
             export()
             print('exact FUSE and ublk bytes after reopen')
         except Exception:
@@ -244,6 +285,8 @@ def scenario(cli, work, mode):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
+            if cold and os.path.ismount(file.parent):
+                sp.run(['umount', file.parent], check=True, timeout=10)
             if os.path.ismount(mnt):
                 sp.run(['umount', mnt], check=True, timeout=10)
             sp.run(['losetup', '-d', member], check=True, timeout=10)
@@ -257,6 +300,7 @@ if __name__ == '__main__':
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
-                                             'full-serial', 'full-overlap'))
+                                             'full-serial', 'full-overlap',
+                                             'cold-serial', 'cold-overlap', 'cold-fallback'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

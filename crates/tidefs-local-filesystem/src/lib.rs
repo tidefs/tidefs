@@ -2868,9 +2868,12 @@ impl SharedPoolDatasetOwner {
             let _permit = self.volume_preparation.acquire();
             // This callback holds the volume exclusively through the wait.
             let prepared = volume.prepare_local_flush().expect("unchanged flush image");
-            let mut owner = self.borrow_mut();
-            let runtime = owner.pool_runtime_mut("flush Pool volume")?;
-            return prepared.flush(runtime).map_err(FileSystemError::PoolRuntime);
+            let mut owner = self.lock_selected();
+            let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
+            let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+            // A verified singleton append changes only this volume's binding.
+            // The read generation still fences physical reuse independently.
+            return prepared.flush_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime);
         }
         let mut owner = self.borrow_mut();
         let runtime = owner.pool_runtime_mut("flush Pool volume")?;

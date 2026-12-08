@@ -142,6 +142,17 @@ Theorem unscoped_change_withdraws_view reader writer view :
   scoped_read_after_change reader writer false view = None.
 Proof. reflexivity. Qed.
 
+(* The volume batch changes no filesystem binding. Only its append-only
+   path keeps a view; the general fallback or a failed attempt withdraws it. *)
+Definition volume_read_view (append_only failed : bool) (view : option child_read_stamp) :=
+  if append_only && negb failed then view else None.
+
+Theorem volume_append_keeps_view_and_fallback_withdraws view :
+  volume_read_view true false view = view /\
+  volume_read_view false false view = None /\
+  volume_read_view true true view = None.
+Proof. repeat split. Qed.
+
 Definition withdraw_dataset (views : nat -> option child_read_stamp) (writer : nat) :=
   fun reader => scoped_read_after_change reader writer true (views reader).
 

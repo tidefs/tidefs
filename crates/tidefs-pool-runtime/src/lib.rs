@@ -1058,6 +1058,7 @@ impl PoolRuntime {
         &mut self,
         reference: DatasetRootRef,
         dependencies: &[(ObjectKey, &[u8])],
+        before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         let mut next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
@@ -1065,13 +1066,14 @@ impl PoolRuntime {
         let len = encode_pool_root(&next).len();
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
-            dependencies, len, &mut started, |frontiers| {
+            dependencies, len, &mut started, before_unscoped, |frontiers| {
                 next.member_next_records = frontiers;
                 encode_pool_root(&next)
             },
         ) {
             Ok(true) => self.finish_root_publication(next, len, true),
             Ok(false) => {
+                before_unscoped();
                 self.stage_immutable_dependencies(dependencies)?;
                 self.publish_root(next)
             }
@@ -2771,7 +2773,21 @@ struct PreparedVolumeLeaf {
 
 impl PreparedLocalVolumeFlush<'_> {
     pub fn flush(self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.volume.flush_inner(runtime, None, Some(self.leaf))
+        self.flush_with_withdrawal(runtime, &mut || {})
+    }
+
+    /// The caller can keep unrelated reads admitted until this flush would
+    /// leave the verified append-only path. Errors must stop new admission.
+    pub fn flush_with_withdrawal(
+        self,
+        runtime: &mut PoolRuntime,
+        withdraw: &mut dyn FnMut(),
+    ) -> Result<()> {
+        let result = self.volume.flush_inner(runtime, None, Some(self.leaf), withdraw);
+        if result.is_err() {
+            withdraw();
+        }
+        result
     }
 }
 
@@ -3042,7 +3058,7 @@ impl PoolVolume {
     /// canonical Pool root. A stale handle or a non-export handle competing
     /// with the active export is refused before it writes.
     pub fn flush(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.flush_inner(runtime, None, None)
+        self.flush_inner(runtime, None, None, &mut || {})
     }
 
     /// Whether this handle can prepare its current image without the Pool.
@@ -3077,6 +3093,7 @@ impl PoolVolume {
         runtime: &mut PoolRuntime,
         replicated: Option<CommittedVolumeWrite>,
         prepared: Option<PreparedVolumeLeaf>,
+        before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         if replicated.is_some()
             != runtime
@@ -3182,8 +3199,9 @@ impl PoolVolume {
                 .map(|(key, bytes)| (*key, bytes.as_slice()))
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
-            runtime.publish_volume_writeback(reference, &dependencies)?;
+            runtime.publish_volume_writeback(reference, &dependencies, before_unscoped)?;
         } else {
+            before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
             if let Some(write) = replicated {
                 runtime.publish_replicated_volume_root(reference, &bytes, write)?;

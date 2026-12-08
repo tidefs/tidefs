@@ -1963,6 +1963,7 @@ struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
+    before_full_barrier: &'a mut dyn FnMut(),
 }
 
 struct PreparedDependencyBatch {
@@ -8764,6 +8765,7 @@ impl Pool {
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
+        let mut before_full_barrier = None;
         if !absent.is_empty() || publishing_root || shared.is_some() {
             let count = absent
                 .len()
@@ -8882,6 +8884,7 @@ impl Pool {
                 self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
                 self.devices[0].store_mut().verify_raw_checkpoint_prefix(first, end)?;
                 shared_root = Some((bytes, receipt, encoded, birth, object));
+                before_full_barrier = Some(&mut *shared.before_full_barrier);
             } else {
                 let mut tail_error = None;
                 for &idx in &authority_indices {
@@ -8975,7 +8978,7 @@ impl Pool {
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth).map(|()| object);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), &result);
             result?;
-            self.finish_shared_checkpoint_barrier(birth)?;
+            self.finish_shared_checkpoint_barrier(birth, before_full_barrier.expect("shared batch barrier"))?;
             None
         } else if !newly_staged.is_empty() && authority_indices == [0] {
             self.direct_raw_dependency_frontier()
@@ -8998,13 +9001,14 @@ impl Pool {
         device.store().raw_member_next_record()
     }
 
-    fn finish_shared_checkpoint_barrier(&mut self, birth: u64) -> Result<()> {
+    fn finish_shared_checkpoint_barrier(&mut self, birth: u64, before_full_barrier: &mut dyn FnMut()) -> Result<()> {
         if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
             && self.devices[0].store().selector_covers_final_barrier(birth)
         {
             self.ensure_writable("complete shared checkpoint barrier")?;
             return self.validate_receipt_generation_high_water();
         }
+        before_full_barrier();
         self.sync_all()
     }
 
@@ -9305,6 +9309,7 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         len: usize,
         write_started: &mut bool,
+        before_full_barrier: &mut dyn FnMut(),
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         // Bound both the positioned append and its post-barrier readback,
@@ -9358,7 +9363,7 @@ impl Pool {
         if placement.targets.len() != 1 || self.resolve_receipt_target(&placement.targets[0]) != Some(0) {
             return Ok(false);
         }
-        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started };
+        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_full_barrier };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
         );
@@ -28349,7 +28354,7 @@ mod tests {
         let syncs = pool.raw_primary_store().full_sync_calls;
         let mut started = false;
         let entries = [(reused, &b"retained"[..]), (absent, &b"new"[..]), (absent, &b"new"[..])];
-        assert!(pool.try_put_canonical_root_with_shared_dependencies(&entries, 8, &mut started, |frontiers| {
+        assert!(pool.try_put_canonical_root_with_shared_dependencies(&entries, 8, &mut started, &mut || {}, |frontiers| {
             assert_eq!(frontiers.len(), 1);
             let required = *frontiers.values().next().unwrap();
             // Exactly one new dependency and its receipt, not three inputs.
@@ -28365,7 +28370,9 @@ mod tests {
         // The exact selector append cannot cover metadata not yet written.
         pool.raw_primary_store_mut().pin_snapshot_extent("after-selector", ReclaimObjectKey([0x51; 32]));
         assert!(!pool.raw_primary_store().selector_covers_final_barrier(start + 3));
-        pool.finish_shared_checkpoint_barrier(start + 3).unwrap();
+        let mut full_barrier = false;
+        pool.finish_shared_checkpoint_barrier(start + 3, &mut || full_barrier = true).unwrap();
+        assert!(full_barrier);
         assert_eq!(pool.raw_primary_store().full_sync_calls, syncs + 1);
         let pin_epoch = pool.raw_primary_store().snapshot_extent_pin_set().epoch();
         assert!(pin_epoch > 0);
@@ -28391,7 +28398,7 @@ mod tests {
         let start = pool.raw_primary_store().raw_member_next_record().unwrap();
         let large = vec![3; 256 * 1024];
         let mut started = false;
-        assert!(!pool.try_put_canonical_root_with_shared_dependencies(&[(absent, &large)], 3, &mut started, |_| {
+        assert!(!pool.try_put_canonical_root_with_shared_dependencies(&[(absent, &large)], 3, &mut started, &mut || {}, |_| {
             panic!("a bounded refusal must not call the encoder");
         }).unwrap());
         assert!(!started);
@@ -28400,7 +28407,7 @@ mod tests {
         // Observe the completed prepare, then stop before either selector.
         pool.fail_placement_receipt_verification_once = true;
         let result = pool.try_put_canonical_root_with_shared_dependencies(
-            &[(absent, &b"payload"[..])], 3, &mut started, |_| b"new".to_vec(),
+            &[(absent, &b"payload"[..])], 3, &mut started, &mut || {}, |_| b"new".to_vec(),
         );
         assert_invalid_options_reason_contains(result, "test fault: placement receipt verification failed");
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start + 4));
