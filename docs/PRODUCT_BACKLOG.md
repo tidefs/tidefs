@@ -337,6 +337,12 @@ was high. These builds do not qualify a default codec lane. The next
 comparison needs per-stage CPU and wait time, rather than a larger batch
 alone. The existing write-preparation and scrub lanes remain enabled.
 
+**Taken — receipt-native parity execution (snajpagent):** bound and
+parallelize pure Cauchy encoding and degraded reconstruction for the
+ordinary local erasure Pool. Keep healthy reads, shard admission, and
+ordered receipt publication on their existing paths. This does not claim
+the peer whole-guest recovery fixtures or member replacements.
+
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
 borrow the lane at a time; a busy lane runs the unchanged checks inline.
