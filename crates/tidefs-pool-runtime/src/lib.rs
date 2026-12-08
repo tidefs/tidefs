@@ -6246,7 +6246,8 @@ mod tests {
 
         assert!(matches!(
             owner.publish_metadata_with_roots(&[next]),
-            Err(PoolRuntimeError::Store(StoreError::InvalidOptions { .. }))
+            Err(PoolRuntimeError::Store(StoreError::ImmutableKeyOccupied { key: occupied }))
+                if occupied == key
         ));
         assert_eq!(owner.generation(), old_generation);
         assert!(!owner.publication_requires_reopen());
