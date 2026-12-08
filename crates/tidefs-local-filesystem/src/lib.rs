@@ -19955,41 +19955,23 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn reclaim_delta_recorded_on_truncate_shrink() {
-        let root = std::env::temp_dir().join("rd_test_trunc");
-        if root.exists() {
-            let _ = std::fs::remove_dir_all(&root);
-        }
-        let mut fs = LocalFileSystem::open(&root).expect("open");
-        fs.create_file("/file", 0o644).expect("create_file");
-        fs.write_file("/file", 0, &[0u8; 8192]).expect("write");
-        fs.do_commit().expect("commit");
+        let (_root, mut fs) = make_test_fs("rd_test_trunc").expect("open");
+        fs.stop_background_scheduler();
+        let file = fs.create_file("/file", 0o644).expect("create file");
+        fs.write_file("/file", 0, &[0x5a; 8192]).expect("write");
+        fs.sync_all().expect("commit original content");
+        fs.set_auto_commit(false).expect("hold shrink for inspection");
 
-        assert!(fs.reclaim_queue_depth() == 0);
-
-        // Disable auto-commit so reclaim deltas stay in the queue for inspection.
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.truncate_file("/file", 4096).expect("truncate");
-
-        let q = fs.reclaim_queue.lock().unwrap();
-        let count = q.len();
-        assert!(
-            count >= 1,
-            "reclaim queue should have at least 1 entry after truncate shrink, got {count}"
-        );
-        let entries = q.entries();
-        // Find an Extent delta entry.
-        let extent_entry = entries
-            .iter()
-            .find(|(_, e)| e.family == ReclaimQueueFamily::Extent);
-        assert!(
-            extent_entry.is_some(),
-            "must have an Extent reclaim entry after truncate shrink"
-        );
+        // The Pool may already owe retirement for unrelated objects. Inspect
+        // the predecessor manifest, not the total number of queued entries.
+        let old = fs.committed_inode_record(file.inode_id).expect("committed inode");
+        let key = fs.object_keyspace().content(file.inode_id, old.data_version);
+        let key = ReclaimObjectKey(*key.as_bytes());
+        assert_eq!(fs.reclaim_queue.lock().unwrap().get(&key), None);
+        fs.truncate_file("/file", 4096).expect("shrink");
         assert_eq!(
-            extent_entry.unwrap().1.delta,
-            -1,
-            "extent delta should be -1 (per-object)"
+            fs.reclaim_queue.lock().unwrap().get(&key),
+            Some(ReclaimQueueEntry::new(key, -1, ReclaimQueueFamily::Extent))
         );
     }
 
@@ -21796,7 +21778,7 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
-    fn xattrs_cleared_after_truncate_to_zero() {
+    fn xattrs_survive_truncate_to_zero() {
         let (_root, mut fs) = make_test_fs("xra_truncate_zero").expect("open");
         fs.create_file("/f", 0o644).expect("create");
         fs.write_file("/f", 0, b"payload").expect("write");
@@ -21805,8 +21787,11 @@ mod orphan_index_integration_tests {
         let truncated = fs.truncate_file("/f", 0).expect("truncate");
 
         assert_eq!(truncated.size, 0);
-        assert!(fs.list_xattr("/f").unwrap().is_empty());
-        assert!(fs.get_xattr("/f", b"user.truncated").unwrap().is_none());
+        assert_eq!(fs.list_xattr("/f").unwrap(), b"user.truncated\0");
+        assert_eq!(
+            fs.get_xattr("/f", b"user.truncated").unwrap(),
+            Some(b"old".to_vec())
+        );
         fs.set_xattr("/f", b"user.current", b"new", 0).unwrap();
         assert_eq!(
             fs.get_xattr("/f", b"user.current").unwrap(),
