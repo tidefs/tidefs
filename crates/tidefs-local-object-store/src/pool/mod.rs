@@ -10594,8 +10594,8 @@ impl Pool {
         self.delete_with_retirement(IoClass::Data, key, true)
     }
 
-    /// Hand off a bounded set of unheld immutable Data objects on one direct
-    /// raw member. The caller must protect every selectable root; it filters
+    /// Hand off bounded, unheld immutable Data objects on a direct raw
+    /// singleton or complete raw mirror. The caller must protect every selectable root; it filters
     /// independent cleanup (such as dedup redirects) against the exact
     /// verified bytes used here to prepare the handoff. Only returned keys
     /// are durable completions. All others may take the serial path.
@@ -10606,20 +10606,28 @@ impl Pool {
         mut permits_payload: impl FnMut(&[u8]) -> bool,
     ) -> Result<Vec<ObjectKey>> {
         const MAX_DELETIONS: usize = 64;
-        if !(2..=MAX_DELETIONS).contains(&keys.len())
-            || !self.has_single_raw_checkpoint_inventory()
-            || self.devices[0].status().state != DeviceState::Online
-            || self.device_guids != self.durable_device_guids
-            || self.device_label_indices.as_slice() != [0]
-            || self.missing_member_rebuild_active
+        let roster: &[usize] = if self.has_complete_raw_protection_mirror() {
+            &[0, 1]
+        } else if self.has_single_raw_checkpoint_inventory()
+            && self.devices[0].status().state == DeviceState::Online
+            && self.device_guids == self.durable_device_guids
+            && self.device_label_indices.as_slice() == [0]
+            && !self.missing_member_rebuild_active
         {
+            &[0]
+        } else {
+            return Ok(Vec::new());
+        };
+        let mirror = roster.len() == 2;
+        if !(2..=MAX_DELETIONS).contains(&keys.len()) {
             return Ok(Vec::new());
         }
-        self.ensure_writable("batch singleton raw deletions")?;
+        self.ensure_writable("batch raw deletions")?;
         self.validate_receipt_generation_high_water()?;
         let mut planned = Vec::with_capacity(keys.len());
         let mut admitted = Vec::with_capacity(keys.len());
         let mut retire = Vec::with_capacity(3 * keys.len());
+        let mut finish = Vec::with_capacity(keys.len());
         let mut unique = BTreeSet::new();
         let mut nominated = BTreeSet::new();
         let mut bound = 0u64;
@@ -10628,11 +10636,15 @@ impl Pool {
                 || key == Self::canonical_root_key()
                 || crate::is_pool_placement_scan_internal_key(key)
                 || crate::store::is_pool_pending_deletion_key(key)
-                || self.pending_deletions.values().any(|p| p.receipt.object_key == key)
+                || self
+                    .pending_deletions
+                    .values()
+                    .any(|p| p.receipt.object_key == key)
             {
                 return Ok(Vec::new());
             }
-            let Ok(Some((payload, receipt))) = self.get_with_current_receipt(IoClass::Data, key) else {
+            let Ok(Some((payload, receipt))) = self.get_with_current_receipt(IoClass::Data, key)
+            else {
                 continue;
             };
             if !permits_payload(&payload) {
@@ -10640,8 +10652,18 @@ impl Pool {
             }
             if receipt.epoch != self.placement_epoch
                 || receipt.policy != self.properties.redundancy_policy
-                || receipt.targets.len() != 1
-                || self.resolve_receipt_target(&receipt.targets[0]) != Some(0)
+                || receipt.targets.len() != roster.len()
+                || roster.iter().any(|&idx| {
+                    !receipt
+                        .targets
+                        .iter()
+                        .any(|target| self.resolve_receipt_target(target) == Some(idx))
+                        || (mirror
+                            && self.devices[idx]
+                                .store()
+                                .raw_evidence_locations(key, placement_receipt_object_key(key))
+                                .is_none())
+                })
             {
                 return Ok(Vec::new());
             }
@@ -10649,14 +10671,18 @@ impl Pool {
                 pool_guid: self.pool_guid,
                 class: IoClass::Data,
                 receipt,
-                receipt_carrier_guids: vec![self.device_guids[0]],
+                receipt_carrier_guids: roster.iter().map(|&idx| self.device_guids[idx]).collect(),
                 phase: PendingDeletionPhase::Prepared,
                 retire_raw: true,
             };
             let handoff = pending.object_key();
             let receipt = placement_receipt_object_key(key);
-            if ![key, receipt, handoff].into_iter().all(|k| unique.insert(k))
-                || self.devices[0].store().contains_key(handoff)
+            if ![key, receipt, handoff]
+                .into_iter()
+                .all(|k| unique.insert(k))
+                || roster
+                    .iter()
+                    .any(|&idx| self.devices[idx].store().contains_key(handoff))
             {
                 return Ok(Vec::new());
             }
@@ -10667,60 +10693,111 @@ impl Pool {
                 bound += LocalObjectStore::checked_record_total_len_u64(bytes.len() as u64);
             }
             bound += 3 * LocalObjectStore::checked_record_total_len_u64(0);
-            retire.extend([key, receipt, handoff]);
-            planned.push((handoff, prepared, committed));
+            retire.extend([key, receipt]);
+            if mirror {
+                finish.push(handoff);
+            } else {
+                retire.push(handoff);
+            }
+            planned.push((handoff, pending, prepared, committed));
             admitted.push(key);
         }
         if admitted.len() < 2 {
             return Ok(Vec::new());
         }
 
-        let store = self.devices[0].store_mut();
-        if !store.can_share_raw_checkpoint_prefix(bound) {
+        if roster.iter().any(|&idx| {
+            let store = self.devices[idx].store();
+            let fits = if mirror {
+                store.can_append_raw_deletion_prefix(bound)
+            } else {
+                store.can_share_raw_checkpoint_prefix(bound)
+            };
+            !fits
+                || store
+                    .raw_member_next_record()
+                    .and_then(|next| next.checked_add(5 * admitted.len() as u64))
+                    .is_none_or(|end| end == u64::MAX)
+        }) {
             return Ok(Vec::new());
         }
         let result = (|| {
-            // Every Prepared row precedes the first Committed row. Every
-            // Committed row precedes the first physical retirement. Open can
-            // therefore replay even a proper persisted prefix of any phase.
+            // Every Prepared prefix crosses a barrier before any Committed
+            // prefix. No retirement starts before every member has its
+            // Committed prefix. Discovery takes the monotonic highest phase.
             for committed_phase in [false, true] {
-                let first = store.raw_member_next_record().expect("direct raw batch");
-                let end = first.checked_add(admitted.len() as u64).ok_or(StoreError::NoSpace)?;
-                store.begin_prepublication_append_batch();
-                for (key, prepared, committed) in &planned {
-                    store.put_prepublication_pool_internal(
-                        *key, if committed_phase { committed } else { prepared },
-                    )?;
-                }
-                store.sync_prepublication_batch()?;
-                store.verify_raw_checkpoint_prefix(first, end)?;
-                for (key, prepared, committed) in &planned {
-                    if !store.verify_prepublication_batch_payload(
-                        *key, if committed_phase { committed } else { prepared },
-                    )? {
-                        return Err(StoreError::InvalidOptions {
-                            reason: "raw deletion handoff lost its persisted phase",
-                        });
+                for &idx in roster {
+                    let store = self.devices[idx].store_mut();
+                    let first = store.raw_member_next_record().expect("direct raw batch");
+                    let end = first + admitted.len() as u64;
+                    store.begin_prepublication_append_batch();
+                    for (key, _, prepared, committed) in &planned {
+                        store.put_prepublication_pool_internal(
+                            *key,
+                            if committed_phase { committed } else { prepared },
+                        )?;
+                    }
+                    store.sync_prepublication_batch()?;
+                    store.verify_raw_checkpoint_prefix(first, end)?;
+                    for (key, _, prepared, committed) in &planned {
+                        if !store.verify_prepublication_batch_payload(
+                            *key,
+                            if committed_phase { committed } else { prepared },
+                        )? {
+                            return Err(StoreError::InvalidOptions {
+                                reason: "raw deletion handoff lost its persisted phase",
+                            });
+                        }
                     }
                 }
             }
-            // Each handoff disappears *after* its exact payload and receipt
-            // tombstones. Nothing consumes these records before readback.
-            let first = store.raw_member_next_record().expect("direct raw batch");
-            store.begin_prepublication_append_batch();
-            for &key in &retire {
-                if !store.delete_and_retire_raw_current(key)? {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "raw deletion handoff lost a planned record",
-                    });
+            if mirror {
+                // Even if cleanup fails after changing the live slots on
+                // one member, running reads still see the committed deletion.
+                self.pending_deletions.extend(
+                    planned
+                        .iter()
+                        .map(|(key, pending, _, _)| (*key, pending.clone())),
+                );
+            }
+            // Only forget a mirror's handoffs after *both* members' payload
+            // and receipt retirements have durably verified. The singleton
+            // retains its exact per-entry prefix: payload, receipt, handoff.
+            for keys in [retire.as_slice(), finish.as_slice()] {
+                if keys.is_empty() {
+                    continue;
+                }
+                for &idx in roster {
+                    let store = self.devices[idx].store_mut();
+                    let first = store.raw_member_next_record().expect("direct raw batch");
+                    store.begin_prepublication_append_batch();
+                    for &key in keys {
+                        if !store.delete_and_retire_raw_current(key)? {
+                            return Err(StoreError::InvalidOptions {
+                                reason: "raw deletion handoff lost a planned record",
+                            });
+                        }
+                    }
+                    store.sync_prepublication_batch()?;
+                    store.verify_raw_retirement_prefix(first, keys)?;
                 }
             }
-            store.sync_prepublication_batch()?;
-            store.verify_raw_retirement_prefix(first, &retire)
+            if mirror {
+                for key in finish {
+                    self.pending_deletions.remove(&key);
+                }
+            }
+            Ok(())
         })();
-        store.clear_prepublication_batch_readback();
+        for &idx in roster {
+            self.devices[idx]
+                .store_mut()
+                .clear_prepublication_batch_readback();
+        }
         if result.is_err() {
-            self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
+            self.set_receipt_generation_authority_state(
+                ReceiptGenerationAuthorityState::RecoveryRequired,
+            );
             self.canonical_root_selection_uncertain = true;
         }
         result.map(|()| admitted)
@@ -28046,6 +28123,213 @@ mod tests {
                 assert!(!recovered.raw_primary_store().contains_key(placement_receipt_object_key(key)), "prefix at {offset}");
             }
         }
+    }
+
+    #[test]
+    fn raw_mirror_batch_deletion_replays_every_persisted_prefix_of_each_phase() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::Replicated { copies: 2 },
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let obsolete = [
+            (ObjectKey::from_name(b"obsolete-a"), &b"old-a"[..]),
+            (ObjectKey::from_name(b"obsolete-b"), &b"old-b"[..]),
+        ];
+        let guard = ObjectKey::from_name(b"retained");
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        for (key, bytes) in obsolete.into_iter().chain([(guard, &b"guard"[..])]) {
+            pool.put(IoClass::Data, key, bytes).unwrap();
+        }
+        pool.sync_all().unwrap();
+        // Deliberately keep an unrelated ordinary Store transaction open.
+        // Its exact bytes must survive; the deletion seal is not a full Store commit.
+        let unrelated = ObjectKey::from_name(b"unrelated open transaction");
+        for member in &mut pool.devices {
+            member
+                .store_mut()
+                .put(unrelated, b"unrelated bytes")
+                .unwrap();
+        }
+        let txg = |pool: &Pool| {
+            [0, 1].map(|idx| {
+                let txg = pool.devices[idx].store().txg_manager();
+                (
+                    txg.current_id(),
+                    txg.current_write_count(),
+                    txg.commit_count(),
+                )
+            })
+        };
+        let before = txg(&pool);
+        assert!(before.iter().all(|(_, writes, _)| *writes != 0));
+        let keys = obsolete.map(|(key, _)| key);
+        let handoffs = keys.map(|key| {
+            let receipt = pool
+                .get_with_current_receipt(IoClass::Data, key)
+                .unwrap()
+                .unwrap()
+                .1;
+            pool_pending_deletion_object_key(IoClass::Data, key, receipt.generation)
+        });
+        let births = [0, 1].map(|idx| pool.devices[idx].store().raw_member_next_record().unwrap());
+        assert_eq!(
+            pool.try_delete_unreachable_raw_batch(&[keys[0], guard, keys[1]], |bytes| bytes
+                != b"guard")
+                .unwrap(),
+            keys
+        );
+        assert_eq!(txg(&pool), before);
+        let offsets = [0, 1].map(|idx| {
+            let store = pool.devices[idx].store();
+            assert_eq!(store.raw_member_next_record(), Some(births[idx] + 10));
+            let a = store.version_locations_of(handoffs[0]);
+            let b = store.version_locations_of(handoffs[1]);
+            let retire = b[1].record_offset
+                + LocalObjectStore::checked_record_total_len_u64(b[1].payload_len);
+            let tombstone = LocalObjectStore::checked_record_total_len_u64(0);
+            [
+                a[0].record_offset,
+                b[0].record_offset,
+                a[1].record_offset,
+                b[1].record_offset,
+                retire,
+                retire + tombstone,
+                retire + 2 * tombstone,
+                retire + 3 * tombstone,
+                retire + 4 * tombstone,
+                retire + 5 * tombstone,
+                retire + 6 * tombstone,
+            ]
+        });
+        drop(pool);
+        // Save only the region touched by the test. Each simulated prefix
+        // changes the active stop header, not the member's selected labels.
+        let originals = [0, 1].map(|idx| {
+            let start = offsets[idx][0];
+            let len = (offsets[idx][10] - start) as usize + crate::RECORD_HEADER_LEN;
+            let mut original = vec![0; len];
+            fs::File::open(&config.devices[idx].path)
+                .unwrap()
+                .read_exact_at(&mut original, start)
+                .unwrap();
+            original
+        });
+        // Writable reopen below can append cleanup after the original test
+        // frontier and possibly change selectors. Isolate that test image;
+        // cold prefix checks never write anything except a stop header.
+        for (start, end) in [(0, 2), (2, 4), (4, 8), (8, 10)] {
+            for (p0, p1) in (start..=end)
+                .map(|p| (p, start))
+                .chain((start..=end).map(|p| (end, p)))
+            {
+                for (idx, prefix) in [(0, p0), (1, p1)] {
+                    let member = fs::OpenOptions::new()
+                        .write(true)
+                        .open(&config.devices[idx].path)
+                        .unwrap();
+                    member
+                        .write_all_at(&originals[idx], offsets[idx][0])
+                        .unwrap();
+                    member
+                        .write_all_at(&[0; crate::RECORD_HEADER_LEN], offsets[idx][prefix])
+                        .unwrap();
+                    member.sync_all().unwrap();
+                }
+                let cold =
+                    Pool::open_read_only_existing(config.clone(), properties.clone(), &options)
+                        .unwrap();
+                for (i, (key, bytes)) in obsolete.into_iter().enumerate() {
+                    let current = cold
+                        .get_with_current_receipt(IoClass::Data, key)
+                        .unwrap()
+                        .map(|(bytes, _)| bytes);
+                    assert_eq!(
+                        current.as_deref(),
+                        (p0.max(p1) <= 2 + i).then_some(bytes),
+                        "prefix ({p0}, {p1})"
+                    );
+                }
+                assert_eq!(
+                    cold.get_with_current_receipt(IoClass::Data, guard)
+                        .unwrap()
+                        .unwrap()
+                        .0,
+                    b"guard"
+                );
+                for member in &cold.devices {
+                    assert_eq!(
+                        member.store().get(unrelated).unwrap().as_deref(),
+                        Some(&b"unrelated bytes"[..])
+                    );
+                }
+            }
+        }
+        // Both Committed copies exist, but only one member's object and
+        // receipt keys have retired. Writable recovery must repair the rest
+        // before forgetting either handoff, and allow a fresh generation.
+        for (idx, prefix) in [(0, 8), (1, 4)] {
+            let member = fs::OpenOptions::new()
+                .write(true)
+                .open(&config.devices[idx].path)
+                .unwrap();
+            member
+                .write_all_at(&originals[idx], offsets[idx][0])
+                .unwrap();
+            member
+                .write_all_at(&[0; crate::RECORD_HEADER_LEN], offsets[idx][prefix])
+                .unwrap();
+            member.sync_all().unwrap();
+        }
+        let mut recovered = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert!(recovered.pending_deletions.is_empty());
+        for key in keys {
+            assert!(
+                recovered
+                    .get_with_current_receipt(IoClass::Data, key)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(recovered.devices.iter().all(|member| {
+                !member.store().contains_key(key)
+                    && !member
+                        .store()
+                        .contains_key(placement_receipt_object_key(key))
+            }));
+        }
+        for member in &recovered.devices {
+            assert_eq!(
+                member.store().get(unrelated).unwrap().as_deref(),
+                Some(&b"unrelated bytes"[..])
+            );
+        }
+        recovered.put(IoClass::Data, keys[0], b"new value").unwrap();
+        recovered.sync_all().unwrap();
+        drop(recovered);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(
+            cold.get_with_current_receipt(IoClass::Data, keys[0])
+                .unwrap()
+                .unwrap()
+                .0,
+            b"new value"
+        );
+        assert!(
+            cold.get_with_current_receipt(IoClass::Data, keys[1])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            cold.get_with_current_receipt(IoClass::Data, guard)
+                .unwrap()
+                .unwrap()
+                .0,
+            b"guard"
+        );
     }
 
     #[test]

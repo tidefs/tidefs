@@ -7938,15 +7938,29 @@ impl LocalObjectStore {
             && self.can_reuse_dependency_barrier(self.next_sequence)
     }
 
-    /// One exact, bounded append range. This path does not relocate the
-    /// stop header through a span seal or perform earlier selector repairs.
-    pub(crate) fn can_share_raw_checkpoint_prefix(&self, encoded_upper_bound: u64) -> bool {
-        self.can_batch_raw_checkpoint_prepare()
-            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair())
+    /// One exact, bounded append range. Neither a checkpoint dependency
+    /// batch nor an exact retirement may seal a span or repair selectors.
+    fn fits_raw_checkpoint_prefix(&self, encoded_upper_bound: u64) -> bool {
+        self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair())
             && self.pool_member_append_capacity().is_some_and(|(_, free)| encoded_upper_bound <= free)
             && self.current_offset.checked_add(encoded_upper_bound).is_some_and(|end| {
                 !self.raw_span.is_some_and(|span| span.strict_barrier_has_work(end))
             })
+    }
+
+    pub(crate) fn can_share_raw_checkpoint_prefix(&self, encoded_upper_bound: u64) -> bool {
+        self.can_batch_raw_checkpoint_prepare() && self.fits_raw_checkpoint_prefix(encoded_upper_bound)
+    }
+
+    /// An exact deletion appends only Pool-owned handoffs and name-binding
+    /// retirements. Unlike a dependency barrier, it does not certify, commit,
+    /// abort, or replay the open ordinary store transaction. Raw store WAL
+    /// records for that transaction are memory-only; its later full commit
+    /// still owns the commit-group root, accounting and chain digest.
+    pub(crate) fn can_append_raw_deletion_prefix(&self, encoded_upper_bound: u64) -> bool {
+        self.has_synchronous_record_appends()
+            && self.can_use_raw_prefix_barrier(self.next_sequence)
+            && self.fits_raw_checkpoint_prefix(encoded_upper_bound)
     }
 
     /// Read and authenticate the installed batch, then prove it covers the
@@ -9106,6 +9120,12 @@ impl LocalObjectStore {
     /// the tail and record integrity; the wider barrier has no other media
     /// work only on a direct raw member without sidecars or pending authority.
     pub(crate) fn can_reuse_dependency_barrier(&self, frontier: u64) -> bool {
+        self.can_use_raw_prefix_barrier(frontier)
+            && self.commit_group.current_is_empty()
+            && !self.intent_log_tx_open
+    }
+
+    fn can_use_raw_prefix_barrier(&self, frontier: u64) -> bool {
         !self.read_only
             && self.supports_raw_retirement()
             && self.raw_member_next_record() == Some(frontier)
@@ -9117,8 +9137,6 @@ impl LocalObjectStore {
             && !self.reclaim_receipts_dirty
             && !self.snapshot_extent_pin_set_dirty
             && self.free_map.dirty_segment_groups().is_empty()
-            && self.commit_group.current_is_empty()
-            && !self.intent_log_tx_open
             && !self.prepublication_checksums_dirty
             && sidecar_files_unavailable(&self.segments_dir)
             && sidecar_files_unavailable(&self.root)

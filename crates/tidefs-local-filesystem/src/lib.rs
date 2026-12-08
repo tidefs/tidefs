@@ -7589,7 +7589,7 @@ impl PoolDatasetOwner {
         let mut entries_drained = 0;
 
         let mut batched = BTreeSet::new();
-        if rotate && checkpoint_retirement_enabled(self.store.pool()) {
+        if rotate && canonical_reclaim_evidence_enabled(self.store.pool()) {
             let candidates: Vec<_> = batch
                 .iter()
                 .map(|(key, _)| ObjectKey::from_bytes(key.0))
