@@ -374,6 +374,8 @@ def main():
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
+    modes.add_argument('--mixed-retire', action='store_true',
+                       help='bound mounted disk slot use across repeated owner losses')
     modes.add_argument('--mixed-loss', action='store_true',
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
     modes.add_argument('--mixed-export', action='store_true',
@@ -400,6 +402,7 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
+    opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication
     if not opts.ordinary_fuse and opts.ublk is None:
@@ -417,8 +420,10 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
-        boot(opts, 'mixed-owner-loss:volume-first', disk,
-             expect=('M2:mixed-old-disk-rejects-io', 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+        mode = 'owner-retire' if opts.mixed_retire else 'owner-loss'
+        first = 'M2:mixed-slots-bounded' if opts.mixed_retire else 'M2:mixed-old-disk-rejects-io'
+        boot(opts, f'mixed-{mode}:volume-first', disk,
+             expect=(first, 'M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
         boot(opts, 'mixed-final:volume-first', disk,
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return

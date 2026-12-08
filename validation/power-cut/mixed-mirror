@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,7 +36,7 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = owner-loss ]; then
+if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
 fi
@@ -78,28 +78,40 @@ attach() {
 mount_owner "$@"
 unset LD_PRELOAD
 attach
-if [ "$mode" = owner-loss ]; then
+if [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     m2-consumer busy-seed "$order"
-    exec 9<"$disk"
-    before=$($bb cat "$diskseq")
-    kill -KILL "$owner"
-    wait "$owner" || [ "$?" = 137 ]
-    wait "$client" && exit 1
-    rc=0
-    # The helper inherits the original fd. SIGKILL bounds a hung old I/O.
-    $bb timeout -s KILL 3 m2-consumer old-disk "$order" || rc=$?
-    [ "$rc" = 0 ] || { echo "M2:mixed-old-disk-did-not-retire-io rc=$rc"; exit 1; }
-    exec 9<&-
-    # Normal unmount of the now-disconnected FUSE mount is only local cleanup.
-    $bb umount /mnt
-    # Linux may keep a dead control slot even though the old disk rejects I/O.
-    echo M2:mixed-old-disk-rejects-io
-    if [ -e "/sys/class/ublk-char/ublkc$id" ]; then
-        echo M2:mixed-dead-control-slot-retained
-    fi
-    mount_owner "$@"
-    attach
-    [ "$($bb cat "$diskseq")" != "$before" ]
+    losses=1; [ "$mode" != owner-retire ] || losses=5
+    while [ "$losses" -gt 0 ]; do
+        exec 9<"$disk"
+        before=$($bb cat "$diskseq")
+        kill -KILL "$owner"
+        wait "$owner" || [ "$?" = 137 ]
+        wait "$client" && exit 1
+        rc=0
+        # The helper inherits the original fd. SIGKILL bounds a hung old I/O.
+        $bb timeout -s KILL 3 m2-consumer old-disk "$order" || rc=$?
+        [ "$rc" = 0 ] || { echo "M2:mixed-old-disk-did-not-retire-io rc=$rc"; exit 1; }
+        exec 9<&-
+        # Normal unmount of the now-disconnected FUSE mount is only local cleanup.
+        $bb umount /mnt
+        # Linux may keep a dead control slot even though the old disk rejects I/O.
+        echo M2:mixed-old-disk-rejects-io
+        if [ -e "/sys/class/ublk-char/ublkc$id" ]; then
+            echo M2:mixed-dead-control-slot-retained
+        fi
+        mount_owner "$@"
+        attach
+        [ "$($bb cat "$diskseq")" != "$before" ]
+        if [ "$mode" = owner-retire ]; then
+            slots=0
+            for slot in /sys/class/ublk-char/ublkc*; do
+                [ ! -e "$slot" ] || slots=$((slots+1))
+            done
+            [ "$slots" = 1 ] || { echo "M2:mixed-slot-count $slots"; exit 1; }
+        fi
+        losses=$((losses-1))
+    done
+    [ "$mode" != owner-retire ] || echo M2:mixed-slots-bounded
     m2-consumer advance "$order"
 elif [ "$mode" = busy-export ]; then
     m2-consumer busy-seed "$order"
