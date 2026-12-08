@@ -782,22 +782,21 @@ impl RawReadLease {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn supports_deferred_read(&self, record: &LeasedRawRecord) -> bool {
+    pub(crate) fn deferred_range(&self, record: &LeasedRawRecord) -> Option<(u64, usize)> {
+        self.host_io.as_ref()?;
         let location = record.location;
         let len = LocalObjectStore::checked_record_total_len_u64(location.payload_len);
-        self.host_io.is_some() && location.record_offset.checked_add(len)
-            .is_some_and(|end| end <= self.data_end)
+        (location.record_offset.checked_add(len)? <= self.data_end)
+            .then(|| (location.record_offset, len as usize))
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn begin_deferred_read(&self, record: &LeasedRawRecord)
+    pub(crate) fn begin_deferred_read(&self, ranges: &[(u64, usize)])
         -> Result<crate::host_foreground_io::PendingRead>
     {
         assert!(self.held);
-        let location = record.location;
         self.host_io.as_ref().expect("admitted host read")
-            .begin_read(&self.current_file, location.record_offset,
-                LocalObjectStore::checked_record_total_len_u64(location.payload_len) as usize)
+            .begin_read(&self.current_file, ranges)
             .map_err(|error| io_error("submit leased member read", &self.path, error))
     }
 

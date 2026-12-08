@@ -32,3 +32,22 @@ Definition may_import (owner_holds_fence : bool) (delegated_writes : nat) :=
 Theorem delegated_write_excludes_reimport owner n :
   ~ may_import owner (S n).
 Proof. unfold may_import. lia. Qed.
+
+From Stdlib Require Import List.
+Import ListNotations.
+
+(* The one batched completion is not visible until every range has either
+   returned exact bytes or the entire request has failed. The mount splits
+   the successful result in request order, using the original geometry. *)
+Definition pack (ranges : list (list nat)) := concat ranges.
+
+Theorem completion_preserves_first_range row rows :
+  firstn (length row) (pack (row :: rows)) = row /\
+  skipn (length row) (pack (row :: rows)) = pack rows.
+Proof.
+  change (firstn (length row) (row ++ pack rows) = row /\
+          skipn (length row) (row ++ pack rows) = pack rows).
+  induction row as [|x row [Take Drop]].
+  - simpl. auto.
+  - simpl. rewrite Take, Drop. auto.
+Qed.

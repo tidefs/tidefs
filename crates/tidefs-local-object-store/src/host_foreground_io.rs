@@ -16,9 +16,12 @@ use rustix::net::{
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
 };
 
-const VERSION: [u8; 4] = *b"TFI2";
-const HEADER: usize = 16;
+const VERSION: [u8; 4] = *b"TFI3";
+const HEADER: usize = 8;
+const RANGE: usize = 16;
+const MAX_RANGES: usize = 16;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+const INLINE_BYTES: usize = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
@@ -65,15 +68,18 @@ fn connect_lane(directory: &Path, lane: Lane, nonblocking: bool) -> io::Result<U
     Ok(UnixStream::from(fd))
 }
 
-fn range_header(offset: u64, len: usize) -> io::Result<[u8; HEADER]> {
-    if len == 0 || len > MAX_BYTES || offset > i64::MAX as u64 - len as u64 {
-        return Err(invalid("positioned I/O is outside the request bound"));
+fn range_batch_len(ranges: &[(u64, usize)]) -> io::Result<usize> {
+    if !(1..=MAX_RANGES).contains(&ranges.len()) {
+        return Err(invalid("positioned I/O is outside the range count bound"));
     }
-    let mut header = [0; HEADER];
-    header[..4].copy_from_slice(&VERSION);
-    header[4..8].copy_from_slice(&(len as u32).to_le_bytes());
-    header[8..].copy_from_slice(&offset.to_le_bytes());
-    Ok(header)
+    let mut total = 0;
+    for &(offset, len) in ranges {
+        if len == 0 || len > MAX_BYTES - total || offset > i64::MAX as u64 - len as u64 {
+            return Err(invalid("positioned I/O is outside the request bound"));
+        }
+        total += len;
+    }
+    Ok(total)
 }
 
 /// The mount owns sockets, not workers. All clients for one node use the
@@ -103,28 +109,41 @@ impl Client {
     }
 
     fn start(
-        &self, lane: Lane, file: &File, other: &File, offset: u64, len: usize, deferred: bool,
+        &self, lane: Lane, file: &File, other: Option<&File>, ranges: &[(u64, usize)],
     ) -> io::Result<UnixStream> {
-        let header = range_header(offset, len)?;
-        let mut stream = connect_lane(&self.directory, lane, deferred)?;
+        range_batch_len(ranges)?;
+        let mut frame = [0; HEADER + RANGE * MAX_RANGES];
+        frame[..4].copy_from_slice(&VERSION);
+        frame[4..8].copy_from_slice(&(ranges.len() as u32).to_le_bytes());
+        for (row, &(offset, len)) in frame[HEADER..].chunks_exact_mut(RANGE).zip(ranges) {
+            row[..8].copy_from_slice(&offset.to_le_bytes());
+            row[8..].copy_from_slice(&(len as u64).to_le_bytes());
+        }
+        let frame = &frame[..HEADER + RANGE * ranges.len()];
+        // Blocking submission provides backpressure, not a local fallback or
+        // EIO at a full accept queue. A deferred worker never waits for a drain.
+        let mut stream = connect_lane(&self.directory, lane, false)?;
         require_root(&stream)?;
-        let descriptors = [file.as_fd(), other.as_fd()];
+        let descriptors = [file.as_fd(), other.unwrap_or(file).as_fd()];
+        let descriptors = &descriptors[..if other.is_some() { 2 } else { 1 }];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
         let mut ancillary = SendAncillaryBuffer::new(&mut space);
-        if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors)) {
+        if !ancillary.push(SendAncillaryMessage::ScmRights(descriptors)) {
             return Err(invalid("could not carry the positioned I/O descriptors"));
         }
-        let sent = sendmsg(&stream, &[IoSlice::new(&header)], &mut ancillary, SendFlags::NOSIGNAL)?;
+        let sent = sendmsg(&stream, &[IoSlice::new(frame)], &mut ancillary, SendFlags::NOSIGNAL)?;
         if sent == 0 {
             return Err(io::Error::from(io::ErrorKind::WriteZero));
         }
-        stream.write_all(&header[sent..])?;
+        stream.write_all(&frame[sent..])?;
         Ok(stream)
     }
 
-    pub(crate) fn begin_read(&self, file: &File, offset: u64, len: usize) -> io::Result<PendingRead> {
+    pub(crate) fn begin_read(&self, file: &File, ranges: &[(u64, usize)]) -> io::Result<PendingRead> {
+        let len = range_batch_len(ranges)?;
         let output = read_output()?;
-        let stream = self.start(Lane::Read, file, &output, offset, len, true)?;
+        let stream = self.start(Lane::Read, file, Some(&output), ranges)?;
+        stream.set_nonblocking(true)?;
         Ok(PendingRead { stream, output, len, status: [0; 4], header_read: 0 })
     }
 
@@ -132,11 +151,16 @@ impl Client {
         if out.is_empty() {
             return Ok(());
         }
+        if out.len() <= INLINE_BYTES {
+            let mut stream = self.start(Lane::Read, file, None, &[(offset, out.len())])?;
+            status(&mut stream)?;
+            return stream.read_exact(out);
+        }
         let output = read_output()?;
         for (index, chunk) in out.chunks_mut(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned read offset overflow"))?;
-            let mut stream = self.start(Lane::Read, file, &output, start, chunk.len(), false)?;
+            let mut stream = self.start(Lane::Read, file, Some(&output), &[(start, chunk.len())])?;
             status(&mut stream)?;
             output.read_exact_at(chunk, 0)?;
         }
@@ -149,7 +173,7 @@ impl Client {
         for (index, chunk) in bytes.chunks(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned write offset overflow"))?;
-            let mut stream = self.start(Lane::Write, file, &self.fence, start, chunk.len(), false)?;
+            let mut stream = self.start(Lane::Write, file, Some(&self.fence), &[(start, chunk.len())])?;
             stream.write_all(chunk)?;
             status(&mut stream)?;
         }
@@ -207,7 +231,7 @@ fn decode_status(raw: [u8; 4]) -> io::Result<()> {
     }
 }
 
-fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<()> {
+fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Result<usize> {
     let mut header = [0; HEADER];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
@@ -223,7 +247,7 @@ fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<()> {
     if rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
         return Err(invalid("missing or truncated positioned I/O request"));
     }
-    if files.len() != 2 {
+    if !(1..=2).contains(&files.len()) {
         return Err(invalid("incorrect positioned I/O descriptor count"));
     }
     let member = files[0].metadata()?.file_type();
@@ -231,28 +255,51 @@ fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<()> {
         return Err(invalid("positioned I/O requires a file or block device"));
     }
     stream.read_exact(&mut header[rx.bytes..])?;
-    let length = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-    let offset = u64::from_le_bytes(header[8..].try_into().unwrap());
-    if header != range_header(offset, length)? {
+    let count = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+    if header[..4] != VERSION || !(1..=MAX_RANGES).contains(&count) {
         return Err(invalid("unsupported positioned I/O request"));
     }
-    let mut bytes = vec![0; length];
-    match lane {
-        Lane::Read => {
-            files[0].read_exact_at(&mut bytes, offset)?;
-            files[1].write_all_at(&bytes, 0)?;
-        }
-        Lane::Write => {
-            stream.read_exact(&mut bytes)?;
-            files[0].write_all_at(&bytes, offset)?;
-        }
+    let mut geometry = [0_u8; RANGE * MAX_RANGES];
+    stream.read_exact(&mut geometry[..RANGE * count])?;
+    let mut ranges = [(0, 0); MAX_RANGES];
+    let ranges = &mut ranges[..count];
+    for (out, wire) in ranges.iter_mut().zip(geometry.chunks_exact(RANGE)) {
+        let len = u64::from_le_bytes(wire[8..].try_into().unwrap());
+        *out = (u64::from_le_bytes(wire[..8].try_into().unwrap()),
+            usize::try_from(len).map_err(|_| invalid("positioned I/O length overflow"))?);
     }
-    // The delegated open description is held until the data syscall returns.
-    drop(files);
-    Ok(())
+    let total = range_batch_len(ranges)?;
+    match (lane, files.as_slice()) {
+        (Lane::Read, [file, output]) => {
+            let mut at = 0;
+            for &(offset, len) in ranges.iter() {
+                bytes.resize(len, 0);
+                file.read_exact_at(bytes, offset)?;
+                output.write_all_at(bytes, at)?;
+                at += len as u64;
+            }
+            Ok(0)
+        }
+        (Lane::Read, [file]) if count == 1 && total <= INLINE_BYTES => {
+            // Exactly one fresh 1 KiB response fits in the socket even if
+            // ingress has not taken its next scheduling turn.
+            bytes.resize(total, 0);
+            file.read_exact_at(bytes, ranges[0].0)?;
+            Ok(total)
+        }
+        // This open description is held until the data syscall returns.
+        (Lane::Write, [file, _fence]) if count == 1 => {
+            bytes.resize(total, 0);
+            stream.read_exact(bytes)?;
+            file.write_all_at(bytes, ranges[0].0)?;
+            Ok(0)
+        }
+        _ => Err(invalid("positioned I/O does not match its lane")),
+    }
 }
 
 fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
+    let mut bytes = Vec::new();
     loop {
         let (mut stream, _) = match listener.accept() {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -264,9 +311,10 @@ fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
         {
             continue;
         }
-        match execute(&mut stream, lane) {
-            Ok(()) => {
-                let _ = stream.write_all(&0_i32.to_le_bytes());
+        match execute(&mut stream, lane, &mut bytes) {
+            Ok(length) => {
+                let _ = stream.write_all(&0_i32.to_le_bytes())
+                    .and_then(|()| stream.write_all(&bytes[..length]));
             }
             Err(error) => {
                 let errno = error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error());
