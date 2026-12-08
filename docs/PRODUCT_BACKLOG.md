@@ -1395,10 +1395,27 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
-**Taken — adaptive storage, mounted sequential read baseline:** compare
-ordinary read-only FUSE with OpenZFS on equal single-member images on the
-same guest. Measure first and repeat exact reads separately. No caching,
-executor, or read-path change.
+**Ordinary mounted sequential reads miss the OpenZFS target.** On the same
+Linux `7.0.0-44-generic` guest, release `tidefs/tidefs@15c8eeae5` and OpenZFS
+(module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5`) used fresh 512 MiB
+single-member files on ext4. Each run seeded the same 64 MiB uncompressed
+file, synced the file and directory, then cleanly exported and reopened
+read-only. One reader submitted 64 sequential 1 MiB `preadv` calls per
+pass. Both filesystems kept checksums enabled. The first pass followed
+reopen without dropping the host cache; it is not a cold-media result.
+All 12 passes matched the expected SHA-256, length, and EOF.
+
+| Pass | TideFS median MiB/s | OpenZFS median MiB/s | TideFS median run p95 | OpenZFS median run p95 |
+| --- | ---: | ---: | ---: | ---: |
+| First | 53.42 | 1,109.05 | 62.15 ms | 0.99 ms |
+| Repeat | 71.35 | 2,241.26 | 22.73 ms | 0.47 ms |
+
+Three runs per filesystem alternated the pair order. Timings exclude setup,
+reopen, and the final digest check. Run log SHA-256:
+`791f75e03dc264c895364dfe0a458ee8a83ca08116ccdb1300d2c0619189cde5`.
+The miss is large even with run-to-run variation. Attribute the read path
+before moving it to a host executor; this comparison does not locate the
+cost or qualify timed xfstests. No runtime change.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 route mounted foreground I/O through separate host-scoped queues shared across
