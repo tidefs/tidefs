@@ -1520,12 +1520,22 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, dataset peer RAM cap:** bind a fixed peer
-RAM allowance to the canonical voter domain. Assign whole reader-cache
-allowances in ordered grant apply and keep them charged through recall;
-readers without one still attach and read through the verified uncached
-path. This is separate from the inline-volume migration, data apply,
-transport scheduling, and writer admission.
+The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
+`f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
+grant commits. A full budget leaves the read grant usable without
+retention. Recall and a new term do not free an allowance; the reader
+must drain before exact committed return. A budgeted reader also needs a
+host reservation. The cap covers retained payload, not staging buffers.
+
+In nested Linux ublk/RXE, the host had room in both cases. With zero
+cluster slots, all three exact 4 KiB probes sent 32 forward and two
+reverse RoCEv2 datagrams each. With one slot the warm probe sent no
+payload; the two refill probes sent 32 forward and two reverse each.
+Both cases contacted voters for every probe and refused in minority.
+A separate replay test confirmed that after a term change an outstanding
+charge left a second reader uncached, and that only exact committed return
+let a later grant acquire it. The runtime remains on the candidate branch:
+this is not competitive performance evidence or a live-resize mode.
 
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
