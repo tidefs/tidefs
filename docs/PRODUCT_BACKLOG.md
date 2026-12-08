@@ -6841,11 +6841,27 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered filesystem size changes:**
-use the same committed filesystem edit path for bounded file extension,
-sparse pwrite and truncate on the mounted FUSE interface. Verify retained
-inode, zero fill, refusal beyond the single-frame limit, and reply loss.
-Do not change local filesystem or clustered block policy.
+A clustered FUSE writer can extend an existing file with `pwrite` or
+`truncate`, shrink it through a path or descriptor, and open it with atomic
+`O_TRUNC`. Gaps and extensions read as zeroes; shrink preserves the retained
+prefix and inode. Operations beyond the flat frame limit of 4,032 bytes
+fail with `EFBIG`. The installed mount refused mutations with a minority
+and refused a replacement writer when a resize reply was unresolved.
+
+Both resize VM cuts (after acknowledgement and before reply delivery)
+passed, along with four rename and overwrite regressions. All three reopened
+member/journal pairs verified exactly one committed mutation per run. The
+original descriptor and the next writer read the exact final bytes after
+all voters restarted. The mounted retry also verified that `fsync` did not
+append or republish the resize. Append, create, and replacing a distinct
+inode remain unsupported; VM cuts do not qualify physical power loss.
+
+- Tested package source: `d6d5bb48cf34d238be1251b097d81fb8001f0e3a`.
+- Installed CLI SHA-256: `a795d171b7364d9cad347e7db34b6056fd3f1eae7f58ee49b86d6be476a73ed7`.
+- Mounted retry log SHA-256: `73ddf3529e4b78f14f887b996bfa9872a8871480c773cd9577e25e19f813dda6`.
+- Mounted abandonment log SHA-256: `01fce8a70134835e16bb981243ae7877ded8f0e0259536c412daba6ba495feea`.
+- Acknowledged resize VM-cut log SHA-256: `38a35c4ed30d4e810e395e6427282e4ed3fb75e996935c3bc139c761d37c4d88`.
+- Lost resize reply VM-cut log SHA-256: `409b27ff2aa3f1267055bb8fa6ff9282f3f012139d1bdb74f6ed23a3510e5d46`.
 
 A clustered FUSE writer can overwrite an in-bounds range of an existing
 file. The quorum binds the exact inode, offset and bytes to the issued grant,
@@ -6860,8 +6876,8 @@ Both overwrite VM cuts (after acknowledgement and before reply delivery)
 passed, as did both rename regressions. All three member/journal pairs
 verified exactly one committed mutation after cold reopen. The original
 descriptor and the next writer after committed return read the exact bytes.
-This does not extend files or implement append, truncate, create, or rename
-replacing a distinct inode. It does not qualify physical power loss.
+This baseline predates the size changes above. It does not qualify physical
+power loss.
 
 - Tested package source: `b1ac92cc5a3cb0bc4ad20c7e45a635824c373d52`.
 - Installed CLI SHA-256: `758f54edfc6f1873e438f310a234320fe73a1c8dd68c9c9b7d8204022e3393f6`.
