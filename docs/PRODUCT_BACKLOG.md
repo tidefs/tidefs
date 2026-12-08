@@ -3673,14 +3673,17 @@ a landed median of 6.845 MiB/s and 223.489 ms. It is not being shipped.
 Do not confuse this with the already selected idle projection, or infer
 that increasing checkpoint frequency preserves latency or append credit.
 
-**Taken — session three, mounted capacity query payload reads:** `statfs`
-uses the full allocator audit although it replaces that audit's byte
-counters with the live Pool, dataset and quota values. On the landed
-512 MiB fixture, 16.8% of owner user-CPU samples included this path,
-including content hashing. Preserve the same counter authorities and
-strict allocator audit for its actual callers. Test mounted queries and
-write progress on the same carrier, separately from diagnosing the
-remaining ordinary sync and reclaim tail.
+`fbca77b7d` derives mounted `statfs` from the existing Pool, dataset,
+quota and inode authorities without rechecking file payloads. The strict
+allocator audit is unchanged. Thirty-two mounted queries returned identical
+fields before and after; they took 37.687 s versus 0.998 ms and the owner's
+read syscall bytes fell from 9.76 GB to 10.5 KB. The installed append-space
+reopen test and 24 focused tests passed. A single 512 MiB candidate run
+(SHA-256 `e8428d5e1d06e37383aa81b9db9fe402332f0c2d69811ca0861904e6cf69201f`)
+returned exact data and the same sampled free-space values as the landed
+control. Removing capacity-query stalls lifted end-to-end throughput from
+6.845 to 13.839 MiB/s on that workload, but its per-write p95 was essentially
+unchanged (223.489 to 222.901 ms). The remaining write-path gap is open.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
