@@ -5222,6 +5222,11 @@ reopen both returned exact bytes on the candidate. Six normal refreshes
 still retired twelve superseded packs. Complete files left after a link are
 not adopted on restart; this is not a retained-byte quota or a power-cut test.
 
+**Taken — Pool cache delivery, canonical auxiliary follow detach:**
+reclaim this attachment's unpinned auxiliary copies after a clean ublk
+drain. Preserve one-shot output, earlier-session and remote objects, and
+the exact retirement guard. No named-volume or authoritative pack changes.
+
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
 7.0.0-44, three alternating pairs of direct 4 KiB overwrite plus `fdatasync`
