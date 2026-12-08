@@ -214,3 +214,41 @@ Proof. reflexivity. Qed.
 
 Print Assumptions admitted_import_members_are_disjoint.
 Print Assumptions overlapping_import_members_cannot_claim_or_activate.
+
+(* Label administration holds the existing exact Pool exclusion, then
+   checks the same opened members it will use for writes. An idempotent
+   force-export still writes labels; neither force nor zeroing waives
+   admission. This models admission, not failure during either family. *)
+Inductive label_action := ExportLabels (force : bool) | DestroyLabels (zero : bool).
+Inductive label_effect := PublishExport | PublishTombstones | ZeroLabelAreas.
+
+Definition label_effects present (owns_pool : bool) action :=
+  if owns_pool then
+    if separate_members present then
+      match action with
+      | ExportLabels _ => cons PublishExport nil
+      | DestroyLabels zero => cons PublishTombstones (if zero then cons ZeroLabelAreas nil else nil)
+      end
+    else nil
+  else nil.
+
+Theorem overlapping_members_cannot_mutate_labels a b present owns_pool action :
+  pair_in_open_set a b present -> backing a = backing b ->
+  ~ stop a <= start b -> ~ stop b <= start a ->
+  label_effects present owns_pool action = nil.
+Proof.
+  intros P H L R. unfold label_effects. destruct owns_pool; [| reflexivity].
+  destruct (separate_members present) eqn:E; [| reflexivity].
+  destruct (admitted_import_members_are_disjoint _ _ _ P H E) as [F|F]; contradiction.
+Qed.
+
+Example adjacent_members_can_be_destroyed_with_exclusion :
+  label_effects (cons (span 1 0 4) (cons (span 1 4 8) nil)) true (DestroyLabels true)
+  = cons PublishTombstones (cons ZeroLabelAreas nil).
+Proof. reflexivity. Qed.
+
+Example force_export_cannot_bypass_exclusion :
+  label_effects (cons (span 1 0 4) nil) false (ExportLabels true) = nil.
+Proof. reflexivity. Qed.
+
+Print Assumptions overlapping_members_cannot_mutate_labels.
