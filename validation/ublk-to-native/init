@@ -22,9 +22,11 @@ fi
 echo "M3B:ublk-driver=$driver"
 mode=flat
 replayable=
+checkpoint_digest=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
+    tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
 lower=/dev/vda
 if [ "$mode" = native-flush-error ]; then
@@ -59,6 +61,9 @@ pool=07070707070707070707070707070707
 member=08080808080808080808080808080808
 dataset=04040404040404040404040404040404
 v=/work/volume.member
+pool_status() {
+    tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" "$@"
+}
 run_block() {
     exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
         --queue-depth 8 --devices "$v" > /block-carrier.log 2>&1
@@ -130,7 +135,8 @@ if [ "${mode#compare-zvol-}" != "$mode" ]; then
     [ -c /dev/zfs ]
     zfs --version
     zp=tidefsbench
-    if [ "${mode##*-}" = recovery ]; then
+    case "$mode" in compare-zvol-recovery|compare-zvol-clean-reopen) cold=1;; *) cold=0;; esac
+    if [ "$cold" = 1 ]; then
         [ -f "$v" ]
         zpool import -d "$v" -N "$zp"
     else
@@ -146,9 +152,14 @@ if [ "${mode#compare-zvol-}" != "$mode" ]; then
     [ "$#" -eq 1 ] && [ -f "$1/size" ] && [ "$($bb cat "$1/size")" = "$sectors" ]
     zvol=/dev/${1##*/}
     [ -b "$zvol" ]
-    if [ "${mode##*-}" = recovery ]; then
+    case "$mode" in compare-zvol-recovery|compare-zvol-clean-reopen) cold=1;; *) cold=0;; esac
+    if [ "$cold" = 1 ]; then
         indexed-cost verify "$zvol" "$cost"
-        echo M3B:zvol-recovered-after-cut
+        if [ "$mode" = compare-zvol-recovery ]; then
+            echo M3B:zvol-recovered-after-cut
+        else
+            echo M3B:cold-clean-zvol
+        fi
         zpool export "$zp"
         $bb umount /work
         exit 0
@@ -166,6 +177,19 @@ if [ "${mode#compare-zvol-}" != "$mode" ]; then
     fi
     echo M3B:zvol-write-flush-acked
     while :; do $bb sleep 10; done
+fi
+if [ "$mode" = compare-native-clean-reopen ]; then
+    [ -n "$replayable" ] && [ "${#checkpoint_digest}" = 64 ]
+    pool_status --expected-root-digest "$checkpoint_digest"
+    exec 9<"$v"
+    $bb insmod /block.ko canonical_member_fd=9 "canonical_spec=${pool}/${member}/${dataset}/${checkpoint_digest}"
+    exec 9<&-
+    [ "$($bb cat /sys/class/block/tidefs/ro)" = 1 ]
+    indexed-cost verify /dev/tidefs "$cost"
+    $bb rmmod tidefs_block_kmod
+    echo "M3B:cold-clean-native=$checkpoint_digest"
+    $bb umount /work
+    exit 0
 fi
 if [ "${mode##*-}" = recovery ]; then
     [ -f "$v" ]
@@ -188,7 +212,7 @@ umask 077
 set --
 if [ "$mode" = native-replay-trace ]; then replayable=--replayable; fi
 if [ -n "$replayable" ]; then
-    { [ "$mode" = compare-native-cut ] || [ "$mode" = native-replay-trace ]; }
+    case "$mode" in compare-native-cut|compare-native-checkpoint|native-replay-trace) ;; *) exit 3;; esac
     set -- "$replayable"
 fi
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v" "$@"
@@ -250,9 +274,27 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-flu
     if [ -n "$cost" ]; then
         measure_lower write-cost indexed-cost measure /dev/tidefs "$cost"
         if [ "${mode##*-}" = checkpoint ]; then
-            measure_lower checkpoint indexed-cost checkpoint "$bb" sync -f /work
-            indexed-cost verify /dev/tidefs "$cost"
-            $bb rmmod tidefs_block_kmod
+            if [ -n "$replayable" ]; then
+                $bb rmmod tidefs_block_kmod
+                [ ! -e /sys/class/block/tidefs ]
+                # Refuse a clean or otherwise invalid start: the measured
+                # handoff must fold the final pending replayable window.
+                if pool_status >/pending 2>&1; then exit 31; fi
+                $bb grep -Fq 'VolumeIntentNeedsReplay' /pending
+                echo M3B:native-final-window-pending
+                measure_lower checkpoint indexed-cost checkpoint /bin/sh /checkpoint-replayable \
+                    "$pool/$dataset" "$member" "$v" "$sectors"
+                # This is read-only and refuses pending intents. The host
+                # carries the confirmed digest to an independent fresh boot.
+                report=$(pool_status)
+                root=$(printf '%s\n' "$report" | $bb sed -n 's/^Root digest: //p')
+                [ "${#root}" = 64 ]
+                echo "M3B:clean-checkpoint-root=$root"
+            else
+                measure_lower checkpoint indexed-cost checkpoint "$bb" sync -f /work
+                indexed-cost verify /dev/tidefs "$cost"
+                $bb rmmod tidefs_block_kmod
+            fi
             $bb umount /work
             exit 0
         fi

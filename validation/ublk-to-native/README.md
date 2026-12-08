@@ -43,19 +43,21 @@ consumer issues 48 aligned `O_DIRECT|O_DSYNC` overwrites followed by
 compression or deduplication. No clean export occurs before the cut.
 
 Add `--replayable` to compare the bounded replayable native writer with
-OpenZFS. This option is for VM-cut trials only: the native volume can hold
-an acknowledged intent window after the final `fdatasync`, so a sync of
-the backing ext4 mount is not a matched root checkpoint. The cold boot
-must replay and verify the whole volume through ublk on the original
-member. The timed requests and OpenZFS arm are unchanged.
+OpenZFS. After a VM cut, ublk replays the original member and verifies the
+whole volume. The timed requests and OpenZFS setup are unchanged.
 
-To account for deferred work, add `--checkpoint-after-ack` and use a
-new artifact directory. These are separate trials with the same timed
-batch. After the final `fdatasync`, the zvol arm runs `zpool sync` to
-force the transaction group, then both arms sync the ext4 mount. This
-interval is timed and counted separately. The runner checks the volume
-again and shuts down without a simulated cut. Use the default comparison
-for independent VM-cut recovery evidence.
+To measure deferred work separately, add `--checkpoint-after-ack` and use
+new artifacts. The zvol arm runs `zpool sync` and syncs the ext4 mount. The
+append-only TideFS arm only needs the backing ext4 sync because its write
+receipt already includes the root checkpoint. The replayable TideFS arm
+unloads the native module, then requires read-only `pool status` to refuse
+the pending intent window. Its separate timed interval includes the ublk
+ownership handoff (which folds that window), graceful adapter shutdown, and
+ext4 sync. This is the cost of the available handoff, not isolated seal
+latency. A fresh boot checks all 2,048 sectors on both replayable comparison
+arms; TideFS must reopen read-only through the native module at the digest
+of the clean checkpoint without running ublk recovery. Use the cut runs
+for independent VM-loss evidence.
 
 For barrier attribution on the same large native workload, use
 `--profile native-flush-trace` instead of `--compare-zvol` and omit the

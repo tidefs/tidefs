@@ -26,7 +26,8 @@ def stage(opts, dst):
         for name in ('bin', 'dev', 'proc', 'sys', 'work', 'etc'):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
-                 (opts.module, 'block.ko'), (HERE / 'init', 'init')]
+                 (opts.module, 'block.ko'), (HERE / 'init', 'init'),
+                 (HERE / 'checkpoint-replayable', 'checkpoint-replayable')]
         if opts.ublk is not None:
             files.append((opts.ublk, 'ublk.ko'))
         if opts.compare_zvol:
@@ -92,7 +93,7 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
     p.add_argument('--replayable', action='store_true',
-                   help='use a replayable member in the native VM-cut arm (requires --compare-zvol)')
+                   help='use a replayable member in the native arm (requires --compare-zvol)')
     p.add_argument('--checkpoint-after-ack', action='store_true',
                    help='measure a clean checkpoint instead of cutting QEMU (requires --compare-zvol)')
     p.add_argument('--spl', type=lambda s: Path(s).resolve())
@@ -105,8 +106,8 @@ def main():
     opts = p.parse_args()
     if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
-    if opts.replayable and (not opts.compare_zvol or opts.checkpoint_after_ack):
-        p.error('--replayable currently supports only the --compare-zvol cut arm')
+    if opts.replayable and not opts.compare_zvol:
+        p.error('--replayable requires --compare-zvol')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
         p.error('--checkpoint-after-ack requires --compare-zvol')
     fault = 'native-flush-error' in (opts.profile or ())
@@ -131,6 +132,7 @@ def main():
 
 def compare_zvol(opts, dst):
     data = {'native': [], 'zvol': []}
+    checkpoints = {'native': [], 'zvol': []}
     for trial in range(1, 4):
         for arm in ('native', 'zvol'):
             out = dst / f'{trial}-{arm}'
@@ -145,12 +147,19 @@ def compare_zvol(opts, dst):
                 raise SystemExit(f'bad measurement in {out}')
             ns, p95 = map(int, match[0])
             data[arm].append((48 * 4096 * 1e9 / (ns * 2**20), p95 / 1e6))
+            if opts.checkpoint_after_ack:
+                elapsed = re.search(r'^M3B:checkpoint elapsed_ns=(\d+)$', log, re.M)
+                checkpoints[arm].append(int(elapsed[1]) / 1e6)
     for arm, trials in data.items():
         throughput, tail = map(statistics.median, zip(*trials))
         print(f'{arm}: median {throughput:.4f} MiB/s, p95 {tail:.3f} ms, trials {trials}')
         rates, tails = zip(*trials)
         print(f'{arm}: throughput spread {(max(rates) - min(rates)) / throughput:.2%}, '
               f'p95 spread {(max(tails) - min(tails)) / tail:.2%}')
+        if opts.checkpoint_after_ack:
+            samples = checkpoints[arm]
+            print(f'{arm}: median checkpoint {statistics.median(samples):.3f} ms, trials {samples}')
+
 
 
 def measure_indexed(opts, dst):
@@ -181,7 +190,11 @@ def exercise(opts, dst, profile):
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
-    boot(opts, dst, disk, profile)
+    root = boot(opts, dst, disk, profile)
+    if root is not None:
+        boot(opts, dst, disk, 'compare-native-clean-reopen', root)
+    if opts.replayable and profile == 'compare-zvol-checkpoint':
+        boot(opts, dst, disk, 'compare-zvol-clean-reopen')
     if profile == 'native-cut':
         boot(opts, dst, disk, 'ublk-recovery')
     if profile == 'native-indexed-cut':
@@ -190,7 +203,7 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
 
 
-def boot(opts, dst, disk, profile):
+def boot(opts, dst, disk, profile, expected_root=None):
     console = dst / f'{profile}.console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -198,7 +211,8 @@ def boot(opts, dst, disk, profile):
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
-            + (' tidefs_m3b_replayable=1' if opts.replayable else ''),
+            + (' tidefs_m3b_replayable=1' if opts.replayable else '')
+            + (f' tidefs_m3b_digest={expected_root}' if expected_root else ''),
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
     if profile.endswith('-cut'):
@@ -237,12 +251,25 @@ def boot(opts, dst, disk, profile):
         seeds = 80 if profile.startswith('cost-small-') else 240
         markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0',
                    f'M3B:write-cost-exact seeds={seeds} blocks=2048']
+    root = None
     if profile.startswith('compare-') and profile.endswith('-checkpoint'):
         markers = ['M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
+        if opts.replayable and profile == 'compare-native-checkpoint':
+            roots = [m[1] for line in lines if (m := re.fullmatch(r'M3B:clean-checkpoint-root=([a-f0-9]{64})', line))]
+            if len(roots) != 1:
+                raise SystemExit(f'clean checkpoint did not yield an exact root; see {console}')
+            root = roots[0]
+            markers = ['M3B:native-replayable-volume', 'M3B:native-final-window-pending',
+                       f'M3B:clean-checkpoint-root={root}', 'M3B:exit=0']
         for pattern in (r'M3B:checkpoint elapsed_ns=[1-9]\d*',
                         r'M3B:checkpoint-lower sectors_read=\d+ sectors_written=\d+ flushes=\d+'):
             if sum(re.fullmatch(pattern, line) is not None for line in lines) != 1:
                 raise SystemExit(f'checkpoint did not complete exactly once; see {console}')
+    if profile == 'compare-native-clean-reopen':
+        markers = [f'M3B:cold-clean-native={expected_root}',
+                   'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
+    if profile == 'compare-zvol-clean-reopen':
+        markers = ['M3B:cold-clean-zvol', 'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
     if opts.replayable and profile == 'compare-native-cut':
         markers.append('M3B:native-replayable-volume')
     if profile == 'compare-zvol-cut':
@@ -273,6 +300,8 @@ def boot(opts, dst, disk, profile):
         for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
+
+    return root
 
 
 def attribute_trace(lines, console, replayable):
