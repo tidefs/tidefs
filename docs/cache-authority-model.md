@@ -37,7 +37,7 @@ live daemon cache has been consolidated onto cache-core.
 | **PageCache** | `tidefs-cache-core` | Page-granularity read cache (4 KiB pages) with LRU eviction, dirty tracking, and writeback coordination | Authoritative for dirty pages in flight; writeback lifecycle gates this cache layer's dirty-page ownership handoff | **Authoritative** | Mirrors kernel page cache in FUSE mode |
 | **WeightedArc** | `tidefs-cache-core` | Generic ARC eviction policy (T1/T2/B1/B2) with byte-weight tracking for metadata entries | None (metadata-only, no dirty data) | **Authoritative** (for metadata placement) | ARC policy may inform kernel LRU |
 | **L2ARC** | `tidefs-cache-core` | Persistent second-level read cache on fast NVMe/SSD devices | None -- every entry has an authoritative copy on main pool devices | **Derived** | Kernel page cache is the final L1; L2ARC is a userspace flash tier |
-| **InodeCache** | `tidefs-local-filesystem` | ARC cache for inode metadata with lazy on-demand loading | None (metadata-only) | **Authoritative** (for inode metadata caching) | Future kernel inode cache |
+| **InodeCache** | `tidefs-local-filesystem` | ARC of derived inode and directory records; ordinary mounts share an 8 MiB resident weight limit per Pool owner and 4 MiB per dataset | None (metadata-only) | **Derived** | Future kernel inode cache |
 | **local-fs PageCache** | `tidefs-local-filesystem/src/page_cache/` | Page cache mirroring object-store content with its own DirtyPageTracker and reclaim | Derived from object store; never authoritative for durability | **Derived** (delegates to cache-core PageCache for page-level authority) | Merged into kernel page cache in kernel mode |
 | **DirtyPageTracker (range)** | `tidefs-local-filesystem/src/dirty_page_tracker.rs` | Per-inode dirty range tracking with coalescing for writeback flush path | Authoritative for dirty byte ranges awaiting flush | **Authoritative** | Replaced by kernel dirty-folio tracking in kernel mode |
 | **DirtySet** | `tidefs-local-filesystem/src/writeback.rs` | Writeback dirty accounting: data bytes, metadata ops, dirty inodes, catalog dirty flag | Authoritative for dirty-state classification and commit-group triggers | **Authoritative** | Replaced by kernel writeback in kernel mode |
@@ -68,9 +68,12 @@ live daemon cache has been consolidated onto cache-core.
    mounted dataset before making a retained copy. If the Pool is full, the
    miss returns the authoritative read normally without retaining it. One
    dataset cannot evict another dataset's bytes. `tidefsctl pool status`
-   reports the shared limit and its current retained payload charges. This
-   does not count the kernel page cache, transient replies, metadata, or
-   dirty bytes, and does not limit other Pools or processes on the node.
+   reports the reservations and their charges by dataset. The inode ARC and
+   whole-file payload cache share one 40 MiB Pool governor, but neither can
+   spend the other's reservation. An inode lookup or directory reply does not
+   require retention. ARC charges use record weights; they are not an RSS
+   measurement and exclude ARC bookkeeping, the live namespace, transient
+   replies, the kernel page cache, and dirty bytes. Other owners are not covered.
 
 4. The local-filesystem `page_cache/` module is classified as **Derived**. It
    mirrors object-store content for read acceleration and must never be cited

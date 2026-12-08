@@ -37,3 +37,20 @@ Proof.
   - destruct IH as [U O]. split; [lia|]. intro N. specialize (O N).
     unfold owned in *. simpl. now rewrite O.
 Qed.
+
+(* Fixed class reservations share one owner envelope without the payload
+   class spending the inode class's protected budget, or vice versa. *)
+Theorem separate_reservations_bound_owner payload inodes p i ram :
+  used payload <= p -> used inodes <= i -> p + i <= ram ->
+  used payload + used inodes <= ram.
+Proof. lia. Qed.
+
+(* Invoke the namespace consumer on the decoded row before deciding whether
+   to keep it. A denied fill cannot turn an existing name into ENOTDIR. *)
+Definition serve_directory {Dir Answer} (consume : Dir -> Answer) dir (retain : bool) :=
+  (consume dir, if retain then Some dir else None).
+
+Theorem denied_directory_fill_preserves_reply {Dir Answer}
+    (consume : Dir -> Answer) dir :
+  fst (serve_directory consume dir false) = fst (serve_directory consume dir true).
+Proof. reflexivity. Qed.

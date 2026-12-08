@@ -2470,21 +2470,22 @@ fn pool_status(
         .as_ref()
         .map(|result| result.as_ref().map_err(String::as_str));
     let physical_capacity = physical_capacity.as_ref().map_err(String::as_str);
-    use tidefs_cache_core::BudgetCategory::DataCache;
-    let read_cache = read_cache_budget.map(|budget| {
+    use tidefs_cache_core::BudgetCategory::{DataCache, InodeState};
+    let cache_status = |category| read_cache_budget.as_ref().map(|budget| {
         // All rows come from one lock acquisition. The policy limits are
         // fixed for the life of this Pool owner.
-        let rows = budget.partition_pressure_states(DataCache);
+        let rows = budget.partition_pressure_states(category);
         let used = rows.iter().map(|row| row.used).sum::<u64>();
-        (used, budget.total_budget_bytes(), budget.partition_protected_limit(DataCache), rows)
+        (used, budget.category_cap(category), budget.partition_protected_limit(category), rows)
     });
     if request.output.wants_json() {
         let mut status = pool_status_json(manifest, carrier_statfs, physical_capacity, &topology);
-        if let Some((used, limit, dataset_limit, rows)) = read_cache {
+        for (name, category) in [("mounted_read_cache", DataCache), ("mounted_inode_cache", InodeState)] {
+            let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             let datasets: Vec<_> = rows.iter().map(|row| json!({
                 "dataset_id": row.partition.to_string(), "retained_bytes": row.used,
             })).collect();
-            status["mounted_read_cache"] = json!({
+            status[name] = json!({
                 "retained_bytes": used, "limit_bytes": limit,
                 "dataset_limit_bytes": dataset_limit, "datasets": datasets,
             });
@@ -2498,9 +2499,10 @@ fn pool_status(
             physical_capacity,
             &topology,
         );
-        if let Some((used, limit, dataset_limit, rows)) = read_cache {
+        for (name, category) in [("mounted read cache", DataCache), ("mounted inode cache", InodeState)] {
+            let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             use std::fmt::Write;
-            let _ = write!(text, "\n  mounted read cache: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
+            let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
             }

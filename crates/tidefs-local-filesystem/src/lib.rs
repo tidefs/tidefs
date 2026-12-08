@@ -2441,15 +2441,15 @@ impl SharedPoolDatasetOwner {
     #[must_use]
     pub fn new(owner: PoolDatasetOwner) -> Self {
         let dataset = owner.mounted_dataset_id();
-        // Cap duplicate clean payloads, not the kernel's page cache. Keep
-        // each dataset below half so one scan cannot spend the whole pool.
+        // Bound both clean copies, not the kernel page cache or namespace
+        // authority. Give the ARC its own reservation without shrinking data.
         let read_cache_budget = tidefs_cache_core::Governor::new_with_partition_config(
             tidefs_cache_core::GovernorConfig {
-                total_budget_bytes: 32 * 1024 * 1024,
-                data_cache_fraction: 1.0,
+                total_budget_bytes: 40 * 1024 * 1024,
+                data_cache_fraction: 0.8,
                 meta_cache_fraction: 0.0,
                 dirty_bytes_fraction: 0.0,
-                inode_state_fraction: 0.0,
+                inode_state_fraction: 0.2,
                 cluster_queues_fraction: 0.0,
                 misc_fraction: 0.0,
                 auto_tune: false,
@@ -2461,6 +2461,10 @@ impl SharedPoolDatasetOwner {
             },
         )
         .expect("fixed mounted read cache budget");
+        owner.filesystem.inode_cache.borrow_mut().set_governor(
+            read_cache_budget.clone(),
+            dataset.into(),
+        );
         Self {
             worker_budget: owner.worker_budget.clone(),
             owner: Arc::new(Mutex::new(owner)),
@@ -2472,7 +2476,7 @@ impl SharedPoolDatasetOwner {
         }
     }
 
-    /// Admission for derived clean read payloads, independent of Pool I/O.
+    /// Admission for derived clean read payloads and inode records.
     #[must_use]
     pub fn read_cache_budget(&self) -> (
         tidefs_cache_core::Governor,
@@ -2714,7 +2718,7 @@ impl SharedPoolDatasetOwner {
     pub fn attach_filesystem(&self, path: &str, read_only: bool) -> Result<Self> {
         let dataset = self
             .borrow_mut()
-            .attach_filesystem_engine(path, read_only)?;
+            .attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
         Ok(Self {
             owner: Arc::clone(&self.owner),
             worker_budget: self.worker_budget.clone(),
@@ -3469,9 +3473,6 @@ impl PoolDatasetOwner {
     pub fn set_mounted_dataset_id(&mut self, id: [u8; 16]) -> Result<()> {
         self.ensure_mutation_allowed("set mounted dataset identity")?;
         let dataset_changed = self.filesystem.mounted_dataset_id != id;
-        if dataset_changed {
-            self.filesystem.inode_cache.borrow_mut().clear();
-        }
         self.filesystem.mounted_dataset_id = id;
         self.filesystem.state.set_inode_authority_dataset_id(id);
         if dataset_changed {
@@ -3515,7 +3516,12 @@ impl PoolDatasetOwner {
             || self.parked_filesystems.contains_key(dataset.as_bytes())
     }
 
-    fn attach_filesystem_engine(&mut self, path: &str, read_only: bool) -> Result<[u8; 16]> {
+    fn attach_filesystem_engine(
+        &mut self,
+        path: &str,
+        read_only: bool,
+        read_cache_budget: &tidefs_cache_core::Governor,
+    ) -> Result<[u8; 16]> {
         self.ensure_mutation_allowed("attach local Pool filesystem")?;
         if self.store.pool().pending_device_removal_path()?.is_some()
             || self
@@ -3581,6 +3587,7 @@ impl PoolDatasetOwner {
             false,
         )?;
         let id = *dataset.as_bytes();
+        engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
         self.parked_filesystems.insert(id, Box::new(engine));
         let previous = self.mounted_dataset_id();
         self.select_attached_filesystem(id);
@@ -8293,11 +8300,10 @@ impl PoolDatasetOwner {
     pub(crate) fn set_cache_governor(&self, governor: tidefs_cache_core::Governor) -> Result<()> {
         self.ensure_mutation_allowed("set mounted cache governor")?;
         let partition = self.cache_budget_partition();
-        self.filesystem.inode_cache.borrow_mut().clear();
         self.filesystem
             .inode_cache
             .borrow_mut()
-            .set_governor(governor, Some(partition));
+            .set_governor(governor, partition);
         Ok(())
     }
 
@@ -17979,13 +17985,18 @@ impl PoolDatasetOwner {
             );
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
-        // 3. Validate that the inode exists per the allocation bitmap.
+        let cached = self.load_cold_inode(inode_id)?;
+        let record = cached.inode.clone();
+        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        Ok(self.adjust_for_write_buffer(inode_id, record))
+    }
+
+    fn load_cold_inode(&self, inode_id: InodeId) -> Result<CachedInode> {
         if !self.filesystem.state.known_inode_ids.contains(&inode_id) && inode_id != ROOT_INODE_ID {
             return Err(FileSystemError::CorruptState {
                 reason: "inode id is missing from the inode table",
             });
         }
-        // 4. Load from object store on demand.
         let key = self.object_keyspace().inode(inode_id);
         let bytes = self.store.pool().raw_primary_store().get(key)?.ok_or(
             FileSystemError::CorruptState {
@@ -17998,8 +18009,7 @@ impl PoolDatasetOwner {
                 reason: "inode object id does not match requested id",
             });
         }
-        // 5. If directory, also load the directory object.
-        let dir = if inode.carries_child_namespace() {
+        let directory = if inode.carries_child_namespace() {
             let dir_key = self.object_keyspace().directory(inode_id);
             let dir_bytes = self.store.pool().primary_store().get(dir_key)?.ok_or(
                 FileSystemError::CorruptState {
@@ -18010,16 +18020,7 @@ impl PoolDatasetOwner {
         } else {
             None
         };
-        // 6. Admit to ARC cache.
-        let record = inode.clone();
-        self.filesystem.inode_cache.borrow_mut().insert(
-            inode_id,
-            CachedInode {
-                inode,
-                directory: dir,
-            },
-        );
-        Ok(self.adjust_for_write_buffer(inode_id, record))
+        Ok(CachedInode { inode, directory })
     }
 
     /// Return only inode metadata without admitting a directory listing into the
@@ -18093,21 +18094,21 @@ impl PoolDatasetOwner {
         {
             return Ok(f(directory));
         }
-        // Not in memory; the inode lookup will load the directory too.
-        let inode = self.inode(inode_id)?;
-        if !inode.carries_child_namespace() {
+        // A live inode does not grant authority to reload a removed directory
+        // from the member. Callers have already checked the live directory map.
+        if self.filesystem.state.inodes.contains_key(&inode_id) {
             return Err(FileSystemError::NotDirectory {
                 path: path.to_string(),
             });
         }
-        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            if let Some(dir) = &cached.directory {
-                return Ok(f(dir));
-            }
-        }
-        Err(FileSystemError::NotDirectory {
+        let cached = self.load_cold_inode(inode_id)?;
+        let directory = cached.directory.as_ref().ok_or_else(|| FileSystemError::NotDirectory {
             path: path.to_string(),
-        })
+        })?;
+        // Serving the decoded directory does not require retaining it.
+        let result = f(directory);
+        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        Ok(result)
     }
     #[allow(dead_code)]
     // INTENT: kept for planned architecture; callers in test modules or pending wiring into FUSE dispatch

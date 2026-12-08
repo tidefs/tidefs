@@ -109,11 +109,12 @@ writeback pressure uses the existing Pool admission and checkpoint rules.
 
 ### Per-dataset limits are part of admission
 
-Ordinary mounted FUSE shares one retained-payload budget across the primary
-and attached filesystem mounts of a live Pool owner. It charges existing
-whole-file copies against 32 MiB per owner and 16 MiB per dataset. That
-bounds this one class of RAM, not block payloads, the Linux page cache, or
-the node-wide and cluster-wide tiers described below.
+Ordinary mounted FUSE shares a RAM governor across the primary and attached
+filesystems of a live Pool owner. It reserves 32 MiB per owner and 16 MiB per
+dataset for retained whole-file copies, and separately 8 MiB per owner and
+4 MiB per dataset for resident inode ARC weights. Those reservations do not
+bound block payloads, the kernel page cache, or other Pool owners, and do
+not implement node-wide or cluster-wide admission.
 
 Extend the local governor's dataset partitions, not a memory ceiling per
 FUSE daemon. For each tier enforce both a node-wide capacity and a dataset's

@@ -259,8 +259,7 @@ pub(crate) struct InodeCache {
     admission_rejected_reserve: u64,
     admission_rejected_dirty_state: u64,
     poisoned_on_validate: u64,
-    governor: Option<Governor>,
-    budget_partition: Option<BudgetPartitionKey>,
+    budget: Option<(Governor, BudgetPartitionKey)>,
 }
 
 fn approx_entry_size(cached: &CachedInode) -> u64 {
@@ -318,29 +317,26 @@ impl InodeCache {
             admission_rejected_reserve: 0,
             admission_rejected_dirty_state: 0,
             poisoned_on_validate: 0,
-            governor: None,
-            budget_partition: None,
+            budget: None,
         }
     }
 
     /// Attach resource-governor accounting for per-inode cache state.
-    #[cfg(test)]
-    pub(crate) fn set_governor(
-        &mut self,
-        governor: Governor,
-        partition: Option<BudgetPartitionKey>,
-    ) {
+    pub(crate) fn set_governor(&mut self, governor: Governor, partition: BudgetPartitionKey) {
         self.clear();
-        self.governor = Some(governor);
-        self.budget_partition = partition;
+        self.policy.max_bytes = self
+            .policy
+            .max_bytes
+            .min(governor.partition_limit(partition, Self::budget_category()));
+        self.budget = Some((governor, partition));
     }
 
     /// Update the mounted-dataset budget partition for future admissions.
     #[cfg(test)]
     pub(crate) fn set_budget_partition(&mut self, partition: BudgetPartitionKey) {
-        if self.budget_partition != Some(partition) {
-            self.clear();
-            self.budget_partition = Some(partition);
+        self.clear();
+        if let Some((_, old)) = &mut self.budget {
+            *old = partition;
         }
     }
 
@@ -349,13 +345,11 @@ impl InodeCache {
     }
 
     fn admit_budget(&mut self, bytes: u64) -> bool {
-        if let Some(ref governor) = self.governor {
-            let result = if let Some(partition) = self.budget_partition {
-                governor.admit_for_partition(partition, Self::budget_category(), bytes)
-            } else {
-                governor.admit(Self::budget_category(), bytes)
-            };
-            if result.is_err() {
+        if let Some((governor, partition)) = &self.budget {
+            if governor
+                .admit_for_partition(*partition, Self::budget_category(), bytes)
+                .is_err()
+            {
                 self.admission_rejected_budget = self.admission_rejected_budget.saturating_add(1);
                 return false;
             }
@@ -364,11 +358,9 @@ impl InodeCache {
     }
 
     fn release_budget(&self, bytes: u64) {
-        if let Some(ref governor) = self.governor {
-            if let Some(partition) = self.budget_partition {
-                governor.release_for_partition(partition, Self::budget_category(), bytes);
-            } else {
-                governor.release(Self::budget_category(), bytes);
+        if bytes != 0 {
+            if let Some((governor, partition)) = &self.budget {
+                governor.release_for_partition(*partition, Self::budget_category(), bytes);
             }
         }
     }
@@ -555,7 +547,11 @@ impl InodeCache {
             let entry = self.resident.entry(slot);
             let old_size = entry.weight;
             let recency = entry.recency;
-            if !self.resize_budget(old_size, entry_size) {
+            if (self.resident_bytes - old_size).saturating_add(entry_size) > self.policy.max_bytes
+                || !self.resize_budget(old_size, entry_size)
+            {
+                // A failed refresh must not serve the predecessor entry.
+                self.remove(inode_id);
                 return;
             }
             let entry = self.resident.entry_mut(slot);
@@ -619,12 +615,12 @@ impl InodeCache {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.release_budget(self.resident_bytes);
         self.resident.clear();
         self.b1.clear();
         self.b2.clear();
         self.adaptive_p = 0;
-        self.resident_bytes = 0;
+        let bytes = std::mem::take(&mut self.resident_bytes);
+        self.release_budget(bytes);
     }
 
     #[allow(dead_code)] // INTENT: inode cache types for planned hot-inode lookup acceleration
@@ -672,6 +668,12 @@ impl InodeCache {
             reserve_hard: 0,
             reserve_pinned: 0,
         }
+    }
+}
+
+impl Drop for InodeCache {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 
@@ -777,7 +779,7 @@ mod tests {
     fn governor_charges_inode_entries_to_inode_state() {
         let governor = inode_governor();
         let mut cache = InodeCache::new(policy());
-        cache.set_governor(governor.clone(), None);
+        cache.set_governor(governor.clone(), partition_key(1));
         let id = InodeId::new(1);
         let entry = cached(1);
         let entry_size = approx_entry_size(&entry);
@@ -798,7 +800,7 @@ mod tests {
         let governor = inode_governor();
         let partition = partition_key(0x22);
         let mut cache = InodeCache::new(policy());
-        cache.set_governor(governor.clone(), Some(partition));
+        cache.set_governor(governor.clone(), partition);
         let id = InodeId::new(1);
         let entry = cached(1);
         let entry_size = approx_entry_size(&entry);
@@ -819,6 +821,29 @@ mod tests {
             0
         );
         assert_eq!(governor.category_used(BudgetCategory::InodeState), 0);
+    }
+
+    #[test]
+    fn dropping_inode_cache_releases_only_its_partition() {
+        let governor = inode_governor();
+        let mut a = InodeCache::new(policy());
+        let mut b = InodeCache::new(policy());
+        a.set_governor(governor.clone(), partition_key(1));
+        b.set_governor(governor.clone(), partition_key(2));
+        let entry = cached(1);
+        let weight = approx_entry_size(&entry);
+        a.insert(InodeId::new(1), entry);
+        b.insert(InodeId::new(1), cached(1));
+        drop(a);
+        assert_eq!(
+            governor.partition_used(partition_key(1), BudgetCategory::InodeState),
+            0
+        );
+        assert_eq!(
+            governor.partition_used(partition_key(2), BudgetCategory::InodeState),
+            weight
+        );
+        assert_eq!(governor.category_used(BudgetCategory::InodeState), weight);
     }
 
     #[test]
