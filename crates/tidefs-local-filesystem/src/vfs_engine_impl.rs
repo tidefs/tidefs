@@ -7719,7 +7719,7 @@ impl VfsEngine for VfsLocalFileSystem {
     fn write(
         &self,
         fh: &EngineFileHandle,
-        offset: u64,
+        mut offset: u64,
         data: &[u8],
         _ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
@@ -7728,42 +7728,15 @@ impl VfsEngine for VfsLocalFileSystem {
         if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
             return Err(Errno::EBADF);
         }
-        if live.enforce_access_mode && live.open_flags & O_APPEND != 0 {
-            // Hold the mutable borrow across both stat and write so that
-            // the file-size read and the subsequent write are atomic with
-            // respect to other append writers (POSIX O_APPEND semantics).
-            let mut fs = self.fs.borrow_mut();
-            let write_offset = fs.get_inode_by_id(fh.inode_id).ok_or(Errno::ENOENT)?.size;
-            if let Err(err) = fs.write_file_by_inode(fh.inode_id, write_offset, data) {
-                let errno = map_errno(&err);
-                if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
-                    eprintln!(
-                        "tidefs-diagnostic: vfs append write error ino={} fh={} offset={} len={} errno={:?} err={:?}",
-                        fh.inode_id.get(),
-                        fh.fh_id.0,
-                        write_offset,
-                        data.len(),
-                        errno,
-                        err
-                    );
-                }
-                return Err(errno);
-            }
-            if !data.is_empty() {
-                let _ = fs.apply_deferred_timestamp_update(
-                    fh.inode_id,
-                    TimestampUpdate::Write,
-                    self.timestamp_policy,
-                );
-            }
-            return Ok(data.len() as u32);
-        }
-
-        if let Err(err) = self.fs.write_nonappend_handle(fh.inode_id, offset, data, self.timestamp_policy) {
+        let append = live.enforce_access_mode && live.open_flags & O_APPEND != 0;
+        if let Err(err) = self.fs.write_open_handle(
+            fh.inode_id, &mut offset, append, data, self.timestamp_policy,
+        ) {
             let errno = map_errno(&err);
             if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
+                let operation = if append { "append write" } else { "write" };
                 eprintln!(
-                    "tidefs-diagnostic: vfs write error ino={} fh={} offset={} len={} errno={:?} err={:?}",
+                    "tidefs-diagnostic: vfs {operation} error ino={} fh={} offset={} len={} errno={:?} err={:?}",
                     fh.inode_id.get(),
                     fh.fh_id.0,
                     offset,

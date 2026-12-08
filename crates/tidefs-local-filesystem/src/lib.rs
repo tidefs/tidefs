@@ -2699,16 +2699,24 @@ impl SharedPoolDatasetOwner {
         result
     }
 
-    fn write_nonappend_handle(
+    fn write_open_handle(
         &self,
         inode: InodeId,
-        offset: u64,
+        offset: &mut u64,
+        append: bool,
         bytes: &[u8],
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
         self.scoped_file_change(false, |owner| {
-            owner.write_file_by_inode(inode, offset, bytes)?;
+            // Select EOF and admit the write under the same owner guard.
+            if append {
+                *offset = owner
+                    .get_inode_by_id(inode)
+                    .ok_or_else(|| FileSystemError::NotFound { path: format!("inode:{}", inode.get()) })?
+                    .size;
+            }
+            owner.write_file_by_inode(inode, *offset, bytes)?;
             if !bytes.is_empty() {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
             }

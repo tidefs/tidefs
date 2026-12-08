@@ -55,6 +55,11 @@ Combining it with `--replace-child-before-write` instead checks that a rewrite
 in the reader's own dataset withdraws the view and the old handle returns only
 replacement bytes after release.
 
+Run `child --nonzero-offset --append-writer --require-overlap` for a held
+`O_APPEND` writer. The child read must finish during the barrier, and the
+writer's original prefix and appended bytes must match after reopen. Add
+`--sibling-writer` to put the append on a second attached dataset.
+
 Run `child --nonzero-offset --require-overlap --observe-capacity pool-status`
 or use `--observe-capacity statvfs` to query capacity after opening the cold
 reader. Neither observation should force the reader to wait for the later

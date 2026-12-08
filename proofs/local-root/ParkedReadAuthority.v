@@ -155,3 +155,16 @@ Proof.
   - rewrite sibling_write_keeps_exact_view by exact Different.
     rewrite Current. apply unrelated_root_barrier_allows_selection.
 Qed.
+
+(* A scoped append selects the current EOF and adds its bytes in one step,
+   rather than using the caller's offset or an earlier EOF observation. *)
+From Stdlib Require Import List.
+
+Definition append_at_eof {A : Type} (file bytes : list A) := (file ++ bytes)%list.
+
+Theorem two_serial_appends_keep_both_payloads {A : Type} (file first second : list A) :
+  skipn (length file) (append_at_eof (append_at_eof file first) second) = (first ++ second)%list.
+Proof.
+  unfold append_at_eof. rewrite <- app_assoc.
+  induction file; cbn; auto.
+Qed.

@@ -33,16 +33,18 @@ def actor(kind, path, offset):
             print("verified", flush=True)
         os.close(fd)
     else:
-        with open(path, "r+b", buffering=0) as f:
+        with open(path, "ab" if kind == "append" else "r+b", buffering=0) as f:
             print("open", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
+            if kind == "append":
+                f.seek(0)
             assert f.write(UPDATE) == len(UPDATE)
             os.fsync(f.fileno())
             print("verified", flush=True)
 
 
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
-             offset, status_mode, sibling_writer, observe_capacity, second_child):
+             offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -152,7 +154,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert rejected.returncode != 0 and "not to an attached filesystem" in rejected.stderr, rejected
             assert not worker_threads(("tidefs-read-", "tidefs-write-", "tidefs-csum-"))
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
-        writer = start("write", writer_path)
+        writer = start("append" if append_writer else "write", writer_path)
         reader = start("read-replaced" if replace_child else "read", read_dir / "readable")
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
@@ -239,7 +241,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert other_reader.wait(timeout=15) == 0
             if not other_completed:
                 assert other_reader.stdout.readline() == b"verified\n"
-        assert writer_path.read_bytes() == UPDATE
+        expected_write = b"old" + UPDATE if append_writer else UPDATE
+        assert writer_path.read_bytes() == expected_write
         if status_mode:
             for process in pending_status:
                 stdout, stderr = process.communicate(timeout=15)
@@ -271,6 +274,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert completed, f"independent {observer} did not complete before member release"
         if replace_child and (not offset or sibling_writer or other_reader):
             assert not completed, "a rewritten child must not use its withdrawn view"
+        if append_writer:
+            owner = mount("append-reopen", env)
+            wait_ready(owner)
+            assert writer_path.read_bytes() == expected_write
+            ok("pool", "export", name)
+            assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+            print("exact append after reopen")
     finally:
         os.close(gate)
         if sync_gate is not None:
@@ -312,6 +322,8 @@ if __name__ == "__main__":
                             help="query capacity between opening the reader and arming the writer")
         parser.add_argument("--second-child", action="store_true",
                             help="read a distinct exact range on a second attached child")
+        parser.add_argument("--append-writer", action="store_true",
+                            help="use O_APPEND and check the existing prefix and new bytes")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -323,6 +335,8 @@ if __name__ == "__main__":
             parser.error("--observe-capacity requires child write-first without --replace-child-before-write")
         if args.second_child and (args.mode != "child" or not args.nonzero_offset or args.active_worker_limit is not None):
             parser.error("--second-child requires child --nonzero-offset without --active-worker-limit")
+        if args.append_writer and (args.mode != "child" or args.read_first):
+            parser.error("--append-writer requires child write-first")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
@@ -330,4 +344,4 @@ if __name__ == "__main__":
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
-                 args.second_child)
+                 args.second_child, args.append_writer)
