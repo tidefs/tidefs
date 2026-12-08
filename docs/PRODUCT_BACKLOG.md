@@ -232,6 +232,14 @@ The untraced extract-plus-fsync pair took 22.61 s and
 this establishes less write work, not a repeatable extraction speedup or a
 reduction in syncs. The 600-second full-unpack cutoff remains.
 
+**Taken — session eight: Reuse the mounted metadata preparation index.**
+Within one exclusive filesystem transaction, share the authenticated
+predecessor index between composition and staged validation. Avoid rebuilding
+a complete successor index just to identify the inode and directory records
+written by that transaction. Preserve exact staged readback, duplicate and
+role checks, and divergent clean inode handling. Scope: filesystem metadata
+composition, not Pool checkpoint prepare, fsync fan-in, or reclaim.
+
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
 and placement all consume one strict Pool read. Keep chunk receipt checks,
