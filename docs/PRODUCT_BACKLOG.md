@@ -1231,6 +1231,11 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, recover selected file reservations:** cut the owner
+between filesystem-root selection and the later accounting writes. Verify
+that allocations and releases survive reopen and an unrelated metadata commit
+without losing or reviving the capacity protected from named volumes.
+
 **Named volume pressure after file preallocation.** The selected Pool root now
 carries each filesystem's unwritten byte count. Growing a named volume's
 pending write claim leaves those bytes available. On a 96 MiB singleton,
