@@ -14534,6 +14534,10 @@ fn digest32(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
+pub(crate) fn canonical_root_receipt_key() -> ObjectKey {
+    placement_receipt_object_key(Pool::canonical_root_key())
+}
+
 fn placement_receipt_object_key(key: ObjectKey) -> ObjectKey {
     let mut hasher = blake3::Hasher::new_derive_key(PLACEMENT_RECEIPT_CONTEXT);
     hasher.update(b"receipt");

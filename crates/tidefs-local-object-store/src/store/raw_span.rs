@@ -15,10 +15,11 @@ pub(super) const ALIGN: u64 = 4096;
 // next span one sector after it. Use this bound before a separate barrier.
 pub(super) const MAX_SEAL_GAP: u64 = RECORD_HEADER_LEN_U64 + 2 * ALIGN - 1;
 pub(super) const TARGET: u64 = 8 * 1024 * 1024;
-const SELECTOR: u64 =
+pub(super) const SELECTOR: u64 =
     (super::BLOCK_DEVICE_DATA_REGION_OFFSET + super::BLOCK_DATA_FORMAT_HEADER_SIZE).div_ceil(ALIGN)
         * ALIGN;
-pub(super) const DATA_START: u64 = SELECTOR + 2 * ALIGN;
+pub(super) const SLOTS_END: u64 = SELECTOR + 2 * ALIGN;
+pub(super) const DATA_START: u64 = super::raw_receipt_selection::DATA_START;
 const POINTER_LEN: usize = 40;
 const SELECTOR_MAGIC: &[u8; 8] = b"TFRAWSEL";
 const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";
