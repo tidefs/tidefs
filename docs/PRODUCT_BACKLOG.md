@@ -2547,6 +2547,13 @@ to epoch 4, and recovered the file, volume, clone and snapshot exactly. The
 idle interval is a diagnostic: timing changes the outcome, but this run does
 not isolate the cause or pass the sustained workload.
 
+**Taken — session three, singleton live-data append geometry:** check whether a
+moderately filled single raw member keeps admitting ordinary mounted overwrites
+while a large snapshot and untouched live data remain. Preserve byte-exact
+pinned and current views across owner loss. This covers physical checkpoint
+selection and member staging only, not foreground admission, queue scheduling,
+read-cost optimizations, or device-removal relocation.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
