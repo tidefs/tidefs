@@ -34,7 +34,7 @@ impl Tree {
             Self::Names => 272,
             Self::FsRoot => 128,
             Self::VolumeSnapshots => 112,
-            Self::FilesystemBinding => 88,
+            Self::FilesystemBinding => 176,
         }
     }
     pub const fn limit(self) -> usize {

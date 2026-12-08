@@ -35,10 +35,11 @@ pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
     AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,
-    DirectoryEntries, FileHandle, FileRegion, FilesystemBinding, LocalPool, NamedFile, NodeJobAction, NodeJobControl,
-    NodeReclaimState, NodeReclaimStatus, PoolInventory, PoolView, ReadOnlyNamespace,
-    ReadOnlyVolume, ReclaimWorker, RenameMode, RetiredKind, Retirement, VolumeChunk,
-    VolumeProjection,
+    DirectoryEntries, FileHandle, FileRegion, FilesystemApplyCursor, FilesystemBinding,
+    FilesystemRenameStamp, FilesystemVoterMember, LocalPool, NamedFile, NodeJobAction,
+    NodeJobControl, NodeReclaimState, NodeReclaimStatus, PoolInventory, PoolView,
+    ReadOnlyNamespace, ReadOnlyVolume, ReclaimWorker, RenameMode, RetiredKind, Retirement,
+    VolumeChunk, VolumeProjection,
 };
 // Keep the provisioning API spelling; observations and creation share one type.
 pub use pool::DatasetSpec as NewDataset;
@@ -47,9 +48,9 @@ pub use receipt::{
     ResolvedJoin, SubmittedFrame, VerifyInput, VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootExpectation, RootPair, RootSet, RootStamp};
+use tidefs_canonical_frame::member_label::{self, Profile};
 pub use tidefs_canonical_frame::member_label::{MemberIdentity, LABEL_AREA_BYTES};
 pub use tidefs_canonical_frame::DatasetId;
-use tidefs_canonical_frame::member_label::{self, Profile};
 
 use std::fmt;
 use std::fs::{File, OpenOptions};

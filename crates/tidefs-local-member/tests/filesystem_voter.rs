@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(unix)]
+
+use std::{fs, os::unix::fs::FileExt, path::Path};
+use tidefs_canonical_frame::FRAME_BYTES;
+use tidefs_local_member::{
+    DatasetId, Error, FilesystemApplyCursor, FilesystemBinding, FilesystemRenameStamp,
+    FilesystemVoterMember, LocalPool, MemberIdentity, MemberReader, RenameMode, LABEL_AREA_BYTES,
+};
+
+const ID: MemberIdentity = MemberIdentity {
+    pool: [1; 16],
+    member: [2; 16],
+};
+const FS: DatasetId = DatasetId([4; 16]);
+const JOURNAL: [u8; 32] = [3; 32];
+
+fn created(path: &Path) -> LocalPool {
+    let mut pool =
+        LocalPool::create_new(path, ID, 2 * LABEL_AREA_BYTES + 96 * FRAME_BYTES as u64).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"source", b"kept file").unwrap();
+    pool.create_file(FS, b"target", b"displaced file").unwrap();
+    pool
+}
+
+fn verified(path: &Path) -> [u8; 32] {
+    MemberReader::open(path, ID)
+        .unwrap()
+        .recover_pool(0)
+        .unwrap()
+        .verified_filesystem_seed(FS)
+        .unwrap()
+}
+
+#[test]
+fn exact_prefix_reopens_selected_rename_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("voter");
+    let reference = temp.path().join("reference");
+    drop(created(&path));
+    let mut local = created(&reference);
+    let seed = verified(&path);
+    local.rename_file(FS, b"source", b"target").unwrap();
+    drop(local);
+    let expected = verified(&reference);
+    let initial = FilesystemApplyCursor::from_seed(seed);
+    let binding = FilesystemBinding {
+        dataset: FS,
+        slot: 1,
+        seed,
+        journal: JOURNAL,
+    };
+    LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
+
+    let entry = FilesystemRenameStamp {
+        index: 4,
+        term: 2,
+        entry: [8; 32],
+        before: seed,
+        after: expected,
+    };
+    let cursor = initial.advance(entry).unwrap();
+    let forged = initial
+        .advance(FilesystemRenameStamp {
+            entry: [9; 32],
+            ..entry
+        })
+        .unwrap();
+    let mut voter = FilesystemVoterMember::open(&path, ID, binding, |count| {
+        assert_eq!(count, 0);
+        Ok(initial)
+    })
+    .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        voter.apply_committed_rename(entry, b"source", b"wrong", RenameMode::Replace),
+        Err(Error::FilesystemBindingMismatch)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    drop(voter);
+
+    let mut voter = FilesystemVoterMember::open(&path, ID, binding, |_| Ok(initial)).unwrap();
+    voter
+        .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace)
+        .unwrap();
+    assert_eq!(voter.cursor(), cursor);
+    assert_eq!(voter.read(b"target").unwrap(), b"kept file");
+    assert!(matches!(voter.read(b"source"), Err(Error::NameNotFound)));
+    drop(voter);
+
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        LocalPool::import(&path, ID, 0),
+        Err(Error::FilesystemVoterBound)
+    ));
+    for wrong in [initial, forged] {
+        assert!(matches!(
+            FilesystemVoterMember::open(&path, ID, binding, |_| Ok(wrong)),
+            Err(Error::FilesystemBindingMismatch)
+        ));
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let mut voter = FilesystemVoterMember::open(&path, ID, binding, |count| {
+        assert_eq!(count, 1);
+        Ok(cursor)
+    })
+    .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        voter.apply_committed_rename(entry, b"source", b"target", RenameMode::Replace),
+        Err(Error::FilesystemBindingMismatch)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(voter.read(b"target").unwrap(), b"kept file");
+}
+
+#[test]
+fn descriptor_cuts_select_old_namespace_and_cursor_or_new_pair() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let reference = t.path().join("reference");
+    drop(created(&path));
+    let seed = verified(&path);
+    let mut local = created(&reference);
+    local.rename_file(FS, b"source", b"target").unwrap();
+    drop(local);
+    let after = verified(&reference);
+    let binding = FilesystemBinding {
+        dataset: FS,
+        slot: 1,
+        seed,
+        journal: JOURNAL,
+    };
+    let initial = FilesystemApplyCursor::from_seed(seed);
+    let entry = FilesystemRenameStamp {
+        index: 6,
+        term: 2,
+        entry: [8; 32],
+        before: seed,
+        after,
+    };
+    let cursor = initial.advance(entry).unwrap();
+    LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
+    let mut voter = FilesystemVoterMember::open(&path, ID, binding, |_| Ok(initial)).unwrap();
+    let prior = fs::read(&path).unwrap();
+    let published = voter
+        .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace)
+        .unwrap();
+    drop(voter);
+    let b = FRAME_BYTES;
+    let primary = (1 + published.generation.get() as usize % 2) * b;
+    let end = fs::read(&path).unwrap();
+    let backup = end.len() - LABEL_AREA_BYTES as usize + primary;
+    let older = &prior[primary..primary + b];
+    let newer = &end[primary..primary + b];
+    let mut torn = newer.to_vec();
+    torn[b - 32..].copy_from_slice(&older[b - 32..]);
+    for (n, (front, back, applied)) in [
+        (older, older, false),
+        (older, torn.as_slice(), false),
+        (older, newer, true),
+        (torn.as_slice(), newer, true),
+        (newer, newer, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = t.path().join(format!("cut-{n}"));
+        fs::copy(&path, &branch).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&branch).unwrap();
+        f.write_all_at(front, primary as u64).unwrap();
+        f.write_all_at(back, backup as u64).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let untouched = fs::read(&branch).unwrap();
+        assert!(matches!(
+            LocalPool::import(&branch, ID, 0),
+            Err(Error::FilesystemVoterBound)
+        ));
+        if applied {
+            assert!(matches!(
+                FilesystemVoterMember::open(&branch, ID, binding, |_| Ok(initial)),
+                Err(Error::FilesystemBindingMismatch)
+            ));
+        }
+        assert_eq!(fs::read(&branch).unwrap(), untouched);
+        let mut voter = FilesystemVoterMember::open(&branch, ID, binding, |count| {
+            assert_eq!(count, u64::from(applied));
+            Ok(if count == 0 { initial } else { cursor })
+        })
+        .unwrap();
+        if !applied {
+            assert_eq!(voter.read(b"source").unwrap(), b"kept file");
+            assert_eq!(voter.read(b"target").unwrap(), b"displaced file");
+            voter
+                .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace)
+                .unwrap();
+        }
+        assert_eq!(voter.cursor(), cursor);
+        assert_eq!(voter.read(b"target").unwrap(), b"kept file");
+        assert!(matches!(voter.read(b"source"), Err(Error::NameNotFound)));
+    }
+}

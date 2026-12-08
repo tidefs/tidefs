@@ -18,19 +18,128 @@ impl FilesystemBinding {
         }
         Ok(())
     }
+}
 
-    fn encode(self) -> Result<Vec<u8>, Error> {
-        self.validate()?;
-        let mut row = [0; 88];
-        row[..16].copy_from_slice(&self.dataset.0);
-        row[16..24].copy_from_slice(&self.slot.to_le_bytes());
-        row[24..56].copy_from_slice(&self.seed);
-        row[56..].copy_from_slice(&self.journal);
-        Tree::FilesystemBinding.encode(&row)
+/// The exact successful operation selected with the namespace. Reconstructed
+/// independently from the committed journal by its owner, never from a client reply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FilesystemRenameStamp {
+    pub index: u64,
+    pub term: u64,
+    pub entry: [u8; 32],
+    pub before: [u8; 32],
+    pub after: [u8; 32],
+}
+
+/// Bounded projection of the successful committed prefix. Physical addresses
+/// are intentionally excluded: each voter stages its own frames.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FilesystemApplyCursor {
+    count: u64,
+    index: u64,
+    term: u64,
+    root: [u8; 32],
+    history: [u8; 32],
+}
+
+impl FilesystemApplyCursor {
+    pub fn from_seed(root: [u8; 32]) -> Self {
+        Self {
+            count: 0,
+            index: 0,
+            term: 0,
+            root,
+            history: [0; 32],
+        }
+    }
+    pub fn count(self) -> u64 {
+        self.count
+    }
+    pub fn root(self) -> [u8; 32] {
+        self.root
+    }
+    pub fn advance(self, s: FilesystemRenameStamp) -> Result<Self, Error> {
+        if s.index <= self.index
+            || s.term == 0
+            || s.term < self.term
+            || s.before != self.root
+            || s.after == self.root
+            || s.after == [0; 32]
+            || s.entry == [0; 32]
+        {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        let count = self
+            .count
+            .checked_add(1)
+            .ok_or(Error::FilesystemBindingMismatch)?;
+        let mut h = blake3::Hasher::new_derive_key("TideFS canonical filesystem applied prefix");
+        h.update(&self.history);
+        h.update(&count.to_le_bytes());
+        h.update(&s.index.to_le_bytes());
+        h.update(&s.term.to_le_bytes());
+        h.update(&s.entry);
+        h.update(&s.before);
+        h.update(&s.after);
+        Ok(Self {
+            count,
+            index: s.index,
+            term: s.term,
+            root: s.after,
+            history: *h.finalize().as_bytes(),
+        })
     }
 }
 
-pub(super) fn read(bytes: &[u8]) -> Result<Option<FilesystemBinding>, Error> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Enrollment {
+    pub(super) binding: FilesystemBinding,
+    cursor: FilesystemApplyCursor,
+}
+
+impl Enrollment {
+    fn initial(binding: FilesystemBinding) -> Self {
+        Self {
+            binding,
+            cursor: FilesystemApplyCursor::from_seed(binding.seed),
+        }
+    }
+    pub(super) fn advance(self, stamp: FilesystemRenameStamp) -> Result<Self, Error> {
+        Ok(Self {
+            cursor: self.cursor.advance(stamp)?,
+            ..self
+        })
+    }
+    pub(super) fn encode(self) -> Result<Vec<u8>, Error> {
+        self.binding.validate()?;
+        let mut row = [0; 176];
+        row[..16].copy_from_slice(&self.binding.dataset.0);
+        row[16..24].copy_from_slice(&self.binding.slot.to_le_bytes());
+        row[24..56].copy_from_slice(&self.binding.seed);
+        row[56..88].copy_from_slice(&self.binding.journal);
+        row[88..96].copy_from_slice(&self.cursor.count.to_le_bytes());
+        row[96..104].copy_from_slice(&self.cursor.index.to_le_bytes());
+        row[104..112].copy_from_slice(&self.cursor.term.to_le_bytes());
+        row[112..144].copy_from_slice(&self.cursor.root);
+        row[144..176].copy_from_slice(&self.cursor.history);
+        Tree::FilesystemBinding.encode(&row)
+    }
+    fn check(self, view: &PoolView<'_>) -> Result<(), Error> {
+        if view.filesystem_binding != Some(self)
+            || view.filesystem_logical_root(self.binding.dataset)? != self.cursor.root
+        {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        Ok(())
+    }
+    pub(super) fn checked_view(self, reader: &MemberReader) -> Result<PoolView<'_>, Error> {
+        let (_, view, _) = reader.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
+        self.check(&view)?;
+        Ok(view)
+    }
+}
+
+pub(super) fn read(bytes: &[u8]) -> Result<Option<Enrollment>, Error> {
     if bytes.get(10..12) != Some(&(Tree::FilesystemBinding as u16).to_le_bytes()) {
         return Ok(None);
     }
@@ -43,10 +152,26 @@ pub(super) fn read(bytes: &[u8]) -> Result<Option<FilesystemBinding>, Error> {
         dataset: DatasetId(row[..16].try_into().unwrap()),
         slot: u64_at(row, 16),
         seed: row[24..56].try_into().unwrap(),
-        journal: row[56..].try_into().unwrap(),
+        journal: row[56..88].try_into().unwrap(),
     };
     binding.validate()?;
-    Ok(Some(binding))
+    let cursor = FilesystemApplyCursor {
+        count: u64_at(row, 88),
+        index: u64_at(row, 96),
+        term: u64_at(row, 104),
+        root: row[112..144].try_into().unwrap(),
+        history: row[144..176].try_into().unwrap(),
+    };
+    if (cursor.count == 0 && cursor != FilesystemApplyCursor::from_seed(binding.seed))
+        || (cursor.count != 0
+            && (cursor.index < cursor.count
+                || cursor.term == 0
+                || cursor.root == [0; 32]
+                || cursor.history == [0; 32]))
+    {
+        return Err(Error::FilesystemBindingMismatch);
+    }
+    Ok(Some(Enrollment { binding, cursor }))
 }
 
 pub(super) fn verify_root(
@@ -55,8 +180,9 @@ pub(super) fn verify_root(
     catalog: &Catalog,
     retired: &Retirements,
     prior: Option<&PoolView<'_>>,
-    binding: FilesystemBinding,
+    selected: Enrollment,
 ) -> Result<(), Error> {
+    let binding = selected.binding;
     if member.format() != crate::MemberFormat::AppendOnly
         || !retired.is_empty()
         || catalog.len() != 1
@@ -65,11 +191,24 @@ pub(super) fn verify_root(
             Some(Dataset::Filesystem(_))
         )
         || prior.is_some_and(|v| {
-            !v.snapshots.is_empty()
-                || v.root.roots.catalog != root.roots.catalog
-                || v.filesystem_binding.is_some_and(|old| {
-                    old != binding || v.root.roots.lifecycle != root.roots.lifecycle
-                })
+            if !v.snapshots.is_empty() {
+                return true;
+            }
+            let catalog_changed = v.root.roots.catalog != root.roots.catalog;
+            let Some(old) = v.filesystem_binding else {
+                return selected != Enrollment::initial(binding) || catalog_changed;
+            };
+            if old.binding != binding {
+                return true;
+            }
+            if old == selected {
+                return catalog_changed || v.root.roots.lifecycle != root.roots.lifecycle;
+            }
+            !catalog_changed
+                || old.cursor.count.checked_add(1) != Some(selected.cursor.count)
+                || old.cursor.index >= selected.cursor.index
+                || old.cursor.term > selected.cursor.term
+                || old.cursor.root == selected.cursor.root
         })
     {
         return Err(Error::FilesystemBindingMismatch);
@@ -84,11 +223,8 @@ impl MemberReader {
         &self,
         expected: FilesystemBinding,
     ) -> Result<RootStamp, Error> {
-        let (_, view, _) = self.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
-        if view.filesystem_binding != Some(expected)
-            || view.missing_root_copies() != Some(0)
-            || view.filesystem_logical_root(expected.dataset)? != expected.seed
-        {
+        let view = Enrollment::initial(expected).checked_view(self)?;
+        if view.missing_root_copies() != Some(0) {
             return Err(Error::FilesystemBindingMismatch);
         }
         Ok(view.stamp())
@@ -130,7 +266,7 @@ impl LocalPool {
         let generation = owner.revision()?;
         owner.reserve(2)?;
         let catalog = owner.member.head.ok_or(Error::NoPublishedRoot)?.1.catalog;
-        let leaf = binding.encode()?;
+        let leaf = Enrollment::initial(binding).encode()?;
         let lifecycle = owner
             .member
             .persist_frame(PoolTree::Lifecycle.key(member.pool, generation), &leaf)?;
@@ -138,5 +274,88 @@ impl LocalPool {
         let selected = owner.member.reader().verify_filesystem_binding(binding)?;
         published.confirm_exact(selected)?;
         Ok((selected, journal))
+    }
+}
+
+/// Exclusive voter-local mutation port. Ordinary import cannot construct it.
+/// Its caller owns the verified journal and supplies the expected committed
+/// projection before any takeover publication or descriptor repair.
+pub struct FilesystemVoterMember {
+    owner: LocalPool,
+    selected: Enrollment,
+}
+
+impl FilesystemVoterMember {
+    pub fn open(
+        path: &Path,
+        member: MemberIdentity,
+        expected: FilesystemBinding,
+        prefix: impl FnOnce(u64) -> Result<FilesystemApplyCursor, Error>,
+    ) -> Result<Self, Error> {
+        let reader = MemberReader::open_exclusive_synced(path, member)?;
+        let (pending, selected) = PendingTakeover::inspect_using(
+            reader,
+            0.into(),
+            CatalogUse::VerifyFilesystemBinding,
+            |view| {
+                let selected = view
+                    .filesystem_binding
+                    .ok_or(Error::FilesystemBindingMismatch)?;
+                if selected.binding != expected || selected.cursor != prefix(selected.cursor.count)?
+                {
+                    return Err(Error::FilesystemBindingMismatch);
+                }
+                selected.check(view)?;
+                Ok(selected)
+            },
+        )?;
+        let (owner, ()) =
+            pending.finish(0, || Ok(()), JoinedMember::new, JoinedMember::publish_root)?;
+        selected.checked_view(owner.member.reader())?;
+        Ok(Self { owner, selected })
+    }
+
+    pub fn cursor(&self) -> FilesystemApplyCursor {
+        self.selected.cursor
+    }
+
+    /// Apply a first-time successful rename already authorized by consensus.
+    /// A replay caller verifies its committed prefix and skips earlier stamps.
+    pub fn apply_committed_rename(
+        &mut self,
+        stamp: FilesystemRenameStamp,
+        from: &[u8],
+        to: &[u8],
+        mode: RenameMode,
+    ) -> Result<RootStamp, Error> {
+        let next = self.selected.advance(stamp)?;
+        let result = (|| {
+            let stamp =
+                self.owner
+                    .publish_committed_rename(self.selected, stamp, from, to, mode)?;
+            let view = next.checked_view(self.owner.member.reader())?;
+            stamp.confirm_exact(view.stamp())?;
+            if view.missing_root_copies() != Some(0) {
+                return Err(Error::AmbiguousRoots);
+            }
+            Ok(stamp)
+        })();
+        match result {
+            Ok(stamp) => {
+                self.selected = next;
+                Ok(stamp)
+            }
+            Err(e) => {
+                self.owner.member.fence();
+                Err(e)
+            }
+        }
+    }
+
+    pub fn read(&self, name: &[u8]) -> Result<Vec<u8>, Error> {
+        self.owner.member.require_writer()?;
+        self.selected
+            .checked_view(self.owner.member.reader())?
+            .read_named_file(self.selected.binding.dataset, name)
     }
 }

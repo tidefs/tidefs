@@ -54,7 +54,10 @@ pub use volume_projection::{VolumeChunk, VolumeProjection};
 
 #[path = "filesystem_binding.rs"]
 mod filesystem_binding;
-pub use filesystem_binding::FilesystemBinding;
+use filesystem_binding::Enrollment;
+pub use filesystem_binding::{
+    FilesystemApplyCursor, FilesystemBinding, FilesystemRenameStamp, FilesystemVoterMember,
+};
 
 #[path = "namespace.rs"]
 mod namespace;
@@ -246,7 +249,7 @@ pub enum DatasetInventory {
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
-    filesystem_binding: Option<FilesystemBinding>,
+    filesystem_binding: Option<Enrollment>,
     snapshots: Snapshots,
     missing_root_copies: Option<u8>,
     pairs: [crate::RootPair; 2],
@@ -666,10 +669,20 @@ impl MemberReader {
                 if !matches!(usage, CatalogUse::VerifyFilesystemBinding) {
                     return Err(Error::FilesystemVoterBound);
                 }
-                filesystem_binding::verify_root(self, root, &catalog, &records, view.as_ref(), binding)?;
+                filesystem_binding::verify_root(
+                    self,
+                    root,
+                    &catalog,
+                    &records,
+                    view.as_ref(),
+                    binding,
+                )?;
                 Snapshots::new()
             } else {
-                if view.as_ref().is_some_and(|prior| prior.filesystem_binding.is_some()) {
+                if view
+                    .as_ref()
+                    .is_some_and(|prior| prior.filesystem_binding.is_some())
+                {
                     return Err(Error::FilesystemBindingMismatch);
                 }
                 walk.snapshots(root, &catalog, view.as_ref(), &lifecycle)?
@@ -733,6 +746,7 @@ struct PendingTakeover {
     root: RecoveredRoot,
     first_free: u64,
     intent: Option<volume_intent::Batch>,
+    usage: CatalogUse,
 }
 impl PendingTakeover {
     fn inspect<T>(
@@ -752,8 +766,16 @@ impl PendingTakeover {
         expectation: RootExpectation,
         select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
+        Self::inspect_using(member, expectation, CatalogUse::Ordinary, select)
+    }
+    fn inspect_using<T>(
+        member: MemberReader,
+        expectation: RootExpectation,
+        usage: CatalogUse,
+        select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
         let scanned = member.retained_roots(expectation.minimum_generation)?;
-        let view = member.verify_retained(&scanned)?;
+        let (view, _) = member.walk_retained(&scanned, usage)?;
         let root = view.root;
         expectation.confirm(root.stamp)?;
         let intent = volume_intent::Batch::read(&member, root.stamp)?;
@@ -770,6 +792,7 @@ impl PendingTakeover {
                 root,
                 first_free,
                 intent,
+                usage,
             },
             selected,
         ))
@@ -787,6 +810,7 @@ impl PendingTakeover {
             root,
             first_free,
             intent,
+            usage,
         } = self;
         // Offline edit admission may have used pre-replay view contents.
         if intent.is_some() && mutation_frames != 0 {
@@ -896,7 +920,7 @@ impl PendingTakeover {
         let verify = || {
             let after = writer.reader().retained_roots(generation.get())?;
             after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
-            let view = writer.reader().verify_retained(&after)?;
+            let (view, _) = writer.reader().walk_retained(&after, usage)?;
             if view.first_free != writer.next {
                 return Err(Error::InvalidAllocation);
             }
@@ -1377,6 +1401,13 @@ impl LocalPool {
         }
     }
     fn commit(&mut self, edit: PoolEdit) -> Result<RootStamp, Error> {
+        self.commit_with_lifecycle(edit, None)
+    }
+    fn commit_with_lifecycle(
+        &mut self,
+        edit: PoolEdit,
+        lifecycle: Option<FramePlacement>,
+    ) -> Result<RootStamp, Error> {
         let PoolEdit {
             catalog,
             generation: g,
@@ -1392,9 +1423,10 @@ impl LocalPool {
         let catalog_ref = self
             .member
             .persist_frame(PoolTree::Catalog.key(pool, g), &cat)?;
-        let lifecycle = match self.member.head {
-            Some((_, r)) => r.lifecycle,
-            None => self.member.persist_frame(
+        let lifecycle = match (lifecycle, self.member.head) {
+            (Some(p), _) => p,
+            (None, Some((_, r))) => r.lifecycle,
+            (None, None) => self.member.persist_frame(
                 PoolTree::Lifecycle.key(pool, g),
                 &Tree::Lifecycle.encode(&[])?,
             )?,

@@ -53,6 +53,17 @@ fn stage_rename(
     include!("rename_edits.inc")
 }
 type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
+fn plan_rename(
+    edit: &mut PoolEdit,
+    id: DatasetId,
+    from: &[u8],
+    to: &[u8],
+    mode: RenameMode,
+) -> Result<RenameEffect, Error> {
+    let s = edit.filesystem(id)?;
+    let (source, _) = s.lookup(from)?;
+    stage_rename(&mut s.names, from, to, source, mode)
+}
 fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
     include!("last_link.inc")
 }
@@ -481,34 +492,43 @@ impl PoolView<'_> {
         let fs = fs(&self.catalog, id)?;
         let (names, table) = fs.directory(self.reader, id)?;
         let inodes = read_inodes(self.reader, id, table, &names)?;
-        if inodes.contains_key(&NonZeroU64::MIN) {
-            return Err(Error::InvalidNamespace);
-        }
-        // BTreeMap traversal gives exact name and inode order. Hash content,
-        // not a FrameRef: that ref also binds a voter-local frame revision.
-        let mut h = blake3::Hasher::new_derive_key("TideFS canonical filesystem logical root");
-        h.update(&self.reader.identity.pool);
-        h.update(&id.0);
-        h.update(&(names.len() as u64).to_le_bytes());
-        for (name, inode) in names {
-            h.update(&(name.len() as u64).to_le_bytes());
-            h.update(&name);
-            h.update(&inode.get().to_le_bytes());
-        }
-        h.update(&(inodes.len() as u64).to_le_bytes());
-        for (inode, placement) in inodes {
-            let bytes = self.reader.read_frame(&placement)?;
-            h.update(&inode.get().to_le_bytes());
-            h.update(&(bytes.len() as u64).to_le_bytes());
-            h.update(&bytes);
-        }
-        Ok(*h.finalize().as_bytes())
+        logical_root(self.reader, id, &names, &inodes)
     }
 
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
         self.reader.read_frame(&p)
     }
+}
+
+fn logical_root(
+    reader: &MemberReader,
+    id: DatasetId,
+    names: &Names,
+    inodes: &Inodes,
+) -> Result<[u8; 32], Error> {
+    if inodes.contains_key(&NonZeroU64::MIN) {
+        return Err(Error::InvalidNamespace);
+    }
+    // BTreeMap traversal gives exact name and inode order. Hash content,
+    // not a FrameRef: that ref also binds a voter-local frame revision.
+    let mut h = blake3::Hasher::new_derive_key("TideFS canonical filesystem logical root");
+    h.update(&reader.identity.pool);
+    h.update(&id.0);
+    h.update(&(names.len() as u64).to_le_bytes());
+    for (name, inode) in names {
+        h.update(&(name.len() as u64).to_le_bytes());
+        h.update(name);
+        h.update(&inode.get().to_le_bytes());
+    }
+    h.update(&(inodes.len() as u64).to_le_bytes());
+    for (inode, placement) in inodes {
+        let bytes = reader.read_frame(placement)?;
+        h.update(&inode.get().to_le_bytes());
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    Ok(*h.finalize().as_bytes())
 }
 impl LocalPool {
     fn stage_fs(
@@ -520,11 +540,19 @@ impl LocalPool {
     ) -> Result<FramePlacement, Error> {
         self.member.persist_frame(meta_key(id, tree, g), payload)
     }
-    fn finish_fs(&mut self, id: DatasetId, mut edit: PoolEdit) -> Result<RootStamp, Error> {
+    fn finish_fs(&mut self, id: DatasetId, edit: PoolEdit) -> Result<RootStamp, Error> {
+        self.finish_fs_with_lifecycle(id, edit, None)
+    }
+    fn finish_fs_with_lifecycle(
+        &mut self,
+        id: DatasetId,
+        mut edit: PoolEdit,
+        lifecycle: Option<FramePlacement>,
+    ) -> Result<RootStamp, Error> {
         let g = edit.generation;
         let s = edit.filesystem(id)?;
         s.manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(s.dir, s.table)?)?;
-        self.commit(edit)
+        self.commit_with_lifecycle(edit, lifecycle)
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         let mut edit = self.begin_edit()?;
@@ -643,9 +671,7 @@ impl LocalPool {
         valid_name(from)?;
         valid_name(to)?;
         let mut edit = self.begin_edit()?;
-        let s = edit.filesystem(id)?;
-        let (source, _) = s.lookup(from)?;
-        match stage_rename(&mut s.names, from, to, source, mode)? {
+        match plan_rename(&mut edit, id, from, to, mode)? {
             RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
             RenameEffect::Publish(displaced) => self.publish_names(id, edit, displaced),
         }
@@ -676,16 +702,76 @@ impl LocalPool {
         mut edit: PoolEdit,
         displaced: Option<NonZeroU64>,
     ) -> Result<RootStamp, Error> {
+        let s = edit.filesystem(id)?;
+        let changed = prune_last_link(&s.names, &mut s.inodes, displaced);
+        self.publish_namespace_edit(id, edit, changed, None)
+    }
+    fn publish_namespace_edit(
+        &mut self,
+        id: DatasetId,
+        mut edit: PoolEdit,
+        table_changed: bool,
+        enrollment: Option<Enrollment>,
+    ) -> Result<RootStamp, Error> {
         let g = edit.generation;
         let retained = edit.retained.take();
         let s = edit.filesystem(id)?;
-        let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
-        self.reserve_marked(if table_changed { 5 } else { 4 }, retained)?;
-        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
-        if table_changed {
-            s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
+        let names = encode_names(&s.names)?;
+        let inodes = table_changed
+            .then(|| encode_inodes(&s.inodes))
+            .transpose()?;
+        let leaf = enrollment.map(Enrollment::encode).transpose()?;
+        self.reserve_marked(
+            4 + u64::from(table_changed) + u64::from(leaf.is_some()),
+            retained,
+        )?;
+        s.dir = self.stage_fs(id, g, Tree::Names, &names)?;
+        if let Some(inodes) = inodes {
+            s.table = self.stage_fs(id, g, Tree::Inodes, &inodes)?;
         }
-        self.finish_fs(id, edit)
+        let pool = self.member.member.identity.pool;
+        let lifecycle = leaf
+            .map(|bytes| {
+                self.member
+                    .persist_frame(PoolTree::Lifecycle.key(pool, g), &bytes)
+            })
+            .transpose()?;
+        self.finish_fs_with_lifecycle(id, edit, lifecycle)
+    }
+
+    pub(super) fn publish_committed_rename(
+        &mut self,
+        current: Enrollment,
+        stamp: FilesystemRenameStamp,
+        from: &[u8],
+        to: &[u8],
+        mode: RenameMode,
+    ) -> Result<RootStamp, Error> {
+        valid_name(from)?;
+        valid_name(to)?;
+        let view = current.checked_view(self.member.reader())?;
+        let (held, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        if view.root != (RecoveredRoot { stamp: held, roots })
+            || self.member.next != view.first_free
+            || !crate::root::may_rotate(held.generation, &view.pairs)
+        {
+            return Err(Error::AmbiguousRoots);
+        }
+        let id = current.binding.dataset;
+        let mut edit = PoolEdit {
+            catalog: view.catalog,
+            generation: self.revision()?,
+            retained: None,
+        };
+        let RenameEffect::Publish(displaced) = plan_rename(&mut edit, id, from, to, mode)? else {
+            return Err(Error::FilesystemBindingMismatch);
+        };
+        let s = edit.filesystem(id)?;
+        let changed = prune_last_link(&s.names, &mut s.inodes, displaced);
+        if logical_root(self.member.reader(), id, &s.names, &s.inodes)? != stamp.after {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        self.publish_namespace_edit(id, edit, changed, Some(current.advance(stamp)?))
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
