@@ -592,6 +592,28 @@ bytes; the barrier test does not assume the unacknowledged target survives.
 Both cases passed on the installed `bba7e001` package. This covers one failure
 at a time, not grouped error attribution or physical power loss.
 
+**A matched 32,768-file source window still misses OpenZFS.** The installed
+`6d24f6b9` default mount and two bracketing OpenZFS runs used fresh sparse
+12 GiB file members on the same host filesystem. All checked 34,582 paths,
+239,782,833 file bytes, and eight symlink targets. TideFS matched twice after
+an immediate owner kill following acknowledged file and directory `fsync`,
+and again after clean export and reopen. OpenZFS used clean export/import,
+not an abrupt cut. Both close-failure cases also passed on this exact build.
+
+| Phase (seconds) | OpenZFS before | TideFS | OpenZFS after |
+| --- | ---: | ---: | ---: |
+| Extract and explicitly sync files and directories | 6.03 | 151.14 | 6.30 |
+| First list + stat | 8.46 | 16.26 | 9.45 |
+| First byte pass | 12.56 | 25.06 | 14.32 |
+| Second list + stat | 6.89 | 12.21 | 6.80 |
+| Second byte pass | 5.17 | 26.18 | 5.29 |
+
+Serial extraction alone took 127.75 s on TideFS. Even removing the entire
+post-extract sync phase would not close the gap. This is one matched
+bracket, not a before/after speedup, whole-archive result, or physical
+power-loss test. Keep the 600-second full-unpack gate. Log SHA-256:
+`5044129998e2ed7b20aeab47ee65d6673ca631dcaa51a967d32392789e5322df`.
+
 **Ready close groups exist on the ordinary mount.** An 840-file, 4 KiB
 close-wave fixture separates previously accepted writes from their closes.
 In all eight 32-client waves the ordinary daemon received 32 consecutive
