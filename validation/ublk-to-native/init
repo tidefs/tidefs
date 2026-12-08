@@ -26,7 +26,7 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#
 case "$mode" in
     flat|native-rw|native-cut|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
-    indexed|native-indexed-cut|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
+    indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
 esac
 case "$mode" in
@@ -44,7 +44,7 @@ run_block() {
 }
 check_volume() {
     case "$mode" in
-        indexed|native-indexed-cut|indexed-recovery) indexed "$1" "$2" ;;
+        indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) indexed "$1" "$2" ;;
         *) consumer "$1" "$2" "/sys/class/block/${2##*/}/stat" ;;
     esac
 }
@@ -90,7 +90,7 @@ umask 077
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
-if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ -n "$cost" ]; then
+if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ] || [ -n "$cost" ]; then
     spec="${pool}/${member}/${dataset}/${old}"
     # The caller only supplies an identifying read descriptor, not the
     # writable descriptor or lock that the controller must own itself.
@@ -101,7 +101,7 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
     wait_for block_exists
     if [ -n "$cost" ]; then
         indexed-cost seed /dev/ublkb0 "$cost"
-    elif [ "$mode" = native-indexed-cut ]; then
+    elif [ "$mode" = native-indexed-cut ] || [ "$mode" = native-indexed-corrupt ]; then
         check_volume write /dev/ublkb0
         check_volume verify /dev/ublkb0
         echo M3B:ublk-seeded-indexed-volume
@@ -119,6 +119,22 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
     $bb ln "$v" /work/alias.member
     if tidefsctl pool status "$pool" --canonical-member "$member" --devices /work/alias.member; then exit 29; fi
     echo M3B:native-writer-excludes-alternate-name
+    if [ "$mode" = native-indexed-corrupt ]; then
+        # Destroy an unchanged data frame after admission. The corruption
+        # fixture deliberately ignores the cooperative flock; never do this
+        # to a live member outside this disposable guest.
+        damage "$v"
+        descriptors() {
+            { $bb dd if="$v" bs=4096 count=3 2>/dev/null;               $bb dd if="$v" bs=4096 skip=$(( (space - 1048576) / 4096 )) count=3 2>/dev/null; } | $bb sha256sum
+        }
+        before=$(descriptors)
+        check_volume corrupt-write /dev/tidefs
+        [ "$(descriptors)" = "$before" ]
+        echo M3B:native-rejected-retained-corruption-before-publication
+        $bb rmmod tidefs_block_kmod
+        $bb umount /work
+        exit 0
+    fi
     if [ -n "$cost" ]; then
         set -- $($bb cat /sys/class/block/vda/stat)
         [ "$#" -ge 17 ]; reads=$3 writes=$7 flushes=${16}

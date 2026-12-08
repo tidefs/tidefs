@@ -109,3 +109,32 @@ Redirect "verify-shared-data" Eval vm_compute in verify_shared_code.
 Redirect "match-intent-source" Eval vm_compute in "same_roots && same_frontier".
 
 Redirect "different-frame-image" Eval vm_compute in "seen != image".
+
+(* Native retained walks reuse only an exact binding authenticated in an
+   earlier root of this walk. The port observes a stable image during the
+   walk; no observations are transferred to a later invocation. *)
+Section RetainedWalk.
+Context {Placement : Type}.
+Variable equal : Placement -> Placement -> bool.
+Hypothesis reflects : forall a b, equal a b = true <-> a = b.
+Variable authentic : Placement -> bool.
+Definition retained_data (earlier : list Placement) p :=
+  first_with (fun yes a b => if yes:bool then a else b)
+    (existsb (fun q => equal q p) earlier) true (authentic p).
+Theorem retained_data_exact earlier p :
+  (forall q, In q earlier -> authentic q = true) ->
+  retained_data earlier p = authentic p.
+Proof.
+  intros H; unfold retained_data, first_with.
+  destruct (existsb (fun q => equal q p) earlier) eqn:E; [|reflexivity].
+  apply existsb_exists in E as (q & I & EQ).
+  apply reflects in EQ; subst q; symmetry; now apply H.
+Qed.
+Theorem new_walk_requires_authentication p : retained_data [] p = authentic p.
+Proof. reflexivity. Qed.
+End RetainedWalk.
+
+Definition verify_native_data_code := first_with
+ (fun b yes no=>"{ if "++b++" { "++yes++" } else { "++no++" } }")
+ "(self.mark)(edge)?" "Ok(())" "read_payload(&edge, sector, self.read, self.hash).map(|_| ())".
+Redirect "verify-native-retained-data" Eval vm_compute in verify_native_data_code.

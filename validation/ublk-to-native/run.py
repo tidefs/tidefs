@@ -58,7 +58,7 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt'))
     opts = p.parse_args()
     dst = opts.artifacts
     if ',' in str(dst):
@@ -136,6 +136,9 @@ def boot(opts, dst, disk, profile):
                    'M3B-host: SIGKILL QEMU after block flush']
         if any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
+    if profile == 'native-indexed-corrupt':
+        markers = ['M3B:ublk-seeded-indexed-volume', 'M3B:native-writer-excludes-alternate-name',
+                   'M3B:native-rejected-retained-corruption-before-publication', 'M3B:exit=0']
     if profile == 'native-indexed-cut':
         markers.append('M3B:ublk-seeded-indexed-volume')
     if profile in ('ublk-recovery', 'indexed-recovery'):

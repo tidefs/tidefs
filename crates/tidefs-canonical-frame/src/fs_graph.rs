@@ -382,13 +382,24 @@ fn traverse(
         let catalog = root_edge(id, record, 0, PoolTree::Catalog);
         let bytes = read_payload(&catalog, a, read, hash)?;
         let start = used;
+        let (prior, current) = marks.split_at_mut(start);
+        let preceding = i.checked_sub(1).map_or(&prior[..0], |j| {
+            let (start, end) = spans[j];
+            &prior[start..end]
+        });
         let mut mark = |p: Edge| {
             if !bounded(p.offset, frontier) || p.allocation_generation != NonZeroU64::MIN {
                 return Err(GraphError::InvalidGraph);
             }
-            *marks.get_mut(used).ok_or(GraphError::Workspace)? = Some(p);
+            *current.get_mut(used - start).ok_or(GraphError::Workspace)? = Some(p);
             used += 1;
-            Ok(())
+            // Every preceding edge was authenticated, directly or by exact
+            // induction, during this invocation on the same held member.
+            // Do not suppress the mark: same-root aliases, resurrection and
+            // cross-root identity conflicts are still rejected below.
+            Ok(preceding
+                .binary_search_by_key(&p.offset, |e| e.unwrap().offset)
+                .is_ok_and(|idx| preceding[idx] == Some(p)))
         };
         for (i, role) in ROLES.into_iter().enumerate() {
             mark(root_edge(id, record, i, role))?;
@@ -507,7 +518,7 @@ fn inspect_fs(
     [b, c]: [&mut Sector; 2],
     read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: &impl Fn(&[u8]) -> [u8; 32],
-    mark: &mut impl FnMut(Edge) -> Result<(), GraphError>,
+    mark: &mut impl FnMut(Edge) -> Result<bool, GraphError>,
 ) -> Result<Namespace, GraphError> {
     mark(fs.edge)?;
     let manifest = read_payload(&fs.edge, b, read, hash)?;
@@ -532,8 +543,9 @@ fn inspect_fs(
         let (ino, data) = namespace_wire::inode_row(row, fs.id, inodes.frame.key.version, prev)
             .map_err(|_| GraphError::InvalidGraph)?;
         links.consume(ino).map_err(|_| GraphError::InvalidGraph)?;
-        mark(data)?;
-        read_payload(&data, b, read, hash)?;
+        if !mark(data)? {
+            read_payload(&data, b, read, hash)?;
+        }
         prev = Some(ino);
     }
     links.finish().map_err(|_| GraphError::InvalidGraph)?;
@@ -574,7 +586,7 @@ fn inspect_map(
     mut scratch: &mut [Sector],
     read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: &impl Fn(&[u8]) -> [u8; 32],
-    mark: &mut impl FnMut(Edge) -> Result<(), GraphError>,
+    mark: &mut impl FnMut(Edge) -> Result<bool, GraphError>,
 ) -> Result<(), GraphError> {
     mark(volume.manifest)?;
     let (parent, rest) = scratch.split_first_mut().ok_or(GraphError::Workspace)?;
@@ -612,7 +624,7 @@ impl<R, H, M> MapWalk<'_, R, H, M>
 where
     R: FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     H: Fn(&[u8]) -> [u8; 32],
-    M: FnMut(Edge) -> Result<(), GraphError>,
+    M: FnMut(Edge) -> Result<bool, GraphError>,
 {
     fn page(
         &mut self,
@@ -656,8 +668,7 @@ where
                     return Err(GraphError::InvalidGraph);
                 }
                 let edge = data_edge(self.volume, bound, row)?;
-                (self.mark)(edge)?;
-                read_payload(&edge, sector, self.read, self.hash)?;
+                include!("fs_graph/verify_native_retained_data.inc")?;
                 self.seen += 1;
                 self.last_ordinal = Some(ordinal);
             }

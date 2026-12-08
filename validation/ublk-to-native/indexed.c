@@ -11,14 +11,22 @@ int main(int argc, char **argv)
     if (argc != 3) return 2;
     int write_mode = !strcmp(argv[1], "write");
     int overwrite = !strcmp(argv[1], "overwrite");
+    int fault = !strcmp(argv[1], "corrupt-write");
     int changed = !strcmp(argv[1], "verify-change");
-    if (!write_mode && !overwrite && !changed && strcmp(argv[1], "verify")) return 3;
-    int fd = open(argv[2], (write_mode || overwrite ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    if (!write_mode && !overwrite && !fault && !changed && strcmp(argv[1], "verify")) return 3;
+    int fd = open(argv[2], (write_mode || overwrite || fault ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
     if (fd < 0) { perror("block open"); return 4; }
     unsigned char buf[4096] __attribute__((aligned(4096)));
     // A prepared page crosses the boundary between two radix leaves:
     // offset 31 * 4096 spans logical chunks 31 and 32 (4032 bytes each).
     off_t cross = 31 * 4096;
+    if (fault) {
+        memset(buf, 0x7d, sizeof(buf));
+        if (pwrite(fd, buf, sizeof(buf), cross) != -1 || errno != EIO) return 17;
+        // Never allow a later flush to acknowledge a fenced writer.
+        if (fsync(fd) != -1 || errno != EIO) return 18;
+        return close(fd) != 0;
+    }
     if (overwrite) {
         // The first chunk is present and the second is absent. A write that
         // would need a new map entry must not partially apply either chunk.
