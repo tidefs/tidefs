@@ -41,6 +41,7 @@ pub struct PublishUblkDisk<'a> {
 type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
 struct UblkDataQueueIoLoopConfig<'a> {
     ready: Option<Notify<'a>>,
+    serving: Option<&'a mut dyn FnMut(u32)>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
     publish_disk: Option<PublishUblkDisk<'a>>,
     require_no_openers: bool,
@@ -253,6 +254,7 @@ pub fn run_ublk_live_device(
         backend,
         shutdown,
         None,
+        None,
         io_uring_enabled,
         nr_hw_queues,
         queue_depth,
@@ -260,13 +262,14 @@ pub fn run_ublk_live_device(
     )
 }
 
-/// A named volume attached through FUSE has no same-disk recovery route.
-pub fn run_mounted_ublk_device(
+/// A named volume attached to an existing owner has no same-disk recovery route.
+pub fn run_attached_ublk_device(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     nr_hw_queues: u16,
     queue_depth: u16,
     drain_deadline_secs: u64,
+    serving: &mut dyn FnMut(u32),
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_pool_ublk_live_device(
         None,
@@ -274,6 +277,7 @@ pub fn run_mounted_ublk_device(
         backend,
         shutdown,
         None,
+        Some(serving),
         false,
         nr_hw_queues,
         queue_depth,
@@ -281,14 +285,15 @@ pub fn run_mounted_ublk_device(
     )
 }
 
-pub fn run_standalone_ublk_device(
-    disk: PoolUblkDisk<'_>,
+pub fn run_standalone_ublk_device<'a>(
+    disk: PoolUblkDisk<'a>,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: mpsc::Receiver<StandaloneExportRequest>,
     nr_hw_queues: u16,
     queue_depth: u16,
     drain_deadline_secs: u64,
+    serving: &'a mut dyn FnMut(u32),
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     run_pool_ublk_live_device(
         Some(disk),
@@ -296,6 +301,7 @@ pub fn run_standalone_ublk_device(
         backend,
         shutdown,
         Some(export_requests),
+        Some(serving),
         false,
         nr_hw_queues,
         queue_depth,
@@ -310,6 +316,7 @@ fn run_pool_ublk_live_device<'a>(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
+    serving: Option<&'a mut dyn FnMut(u32)>,
     io_uring_enabled: bool,
     nr_hw_queues: u16,
     queue_depth: u16,
@@ -324,6 +331,7 @@ fn run_pool_ublk_live_device<'a>(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            serving,
             export_requests,
             publish_disk,
             require_no_openers: false,
@@ -358,6 +366,7 @@ pub(crate) fn run_delegated_ublk_device(
         backend,
         UblkDataQueueIoLoopConfig {
             ready,
+            serving: None,
             export_requests: None,
             publish_disk: None,
             require_no_openers: true,
@@ -430,6 +439,7 @@ pub(super) fn inspect_private_image<T: Send>(
             &mut image,
             UblkDataQueueIoLoopConfig {
                 ready: Some(&mut notify),
+                serving: None,
                 export_requests: None,
                 publish_disk: None,
                 require_no_openers: false,
@@ -468,6 +478,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            serving: None,
             export_requests: None,
             publish_disk: None,
             require_no_openers: false,
@@ -490,6 +501,7 @@ fn run_ublk_data_queue_io_loop_impl(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     let UblkDataQueueIoLoopConfig {
         mut ready,
+        mut serving,
         export_requests,
         mut publish_disk,
         require_no_openers,
@@ -948,6 +960,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     && ready.is_none()
                                                     && receipt_error.is_none()
                                                 {
+                                                    if let Some(notify) = serving.take() {
+                                                        notify(add_outcome.dev_info.dev_id);
+                                                    }
                                                     eprintln!(
                                                         "tidefs ublk carrier: serving /dev/ublkb{}",
                                                         add_outcome.dev_info.dev_id

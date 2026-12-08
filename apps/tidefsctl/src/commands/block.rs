@@ -624,6 +624,9 @@ fn handle_attach(
             config.pool_name, target.pool
         ));
     }
+    super::live_owner::route_reachable_owner_for_uuid_with_args(
+        "block", "attach", &target.pool, config.pool_uuid, live_args.clone(),
+    );
     let lock_dir = PathBuf::from("/run/tidefs/import");
     let runtime_dir = PathBuf::from("/run/tidefs/pools").join(hex_uuid(&config.pool_uuid));
     let standalone_owner =
@@ -818,19 +821,15 @@ fn handle_attach(
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
+        &mut |device| live_owner.standalone_disk_serving(device),
     );
     signal_thread.finish();
     let carrier_result =
         carrier_result.map_err(|error| format!("ublk live device failed: {error}"));
-    live_owner.standalone_block_carrier_stopped(
-        carrier_result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| error.clone()),
-    );
     drop(backend);
+    let siblings_result = live_owner.drain_standalone_siblings();
     drop(runtime);
-    let export_result = if carrier_result.is_ok() || unpublished_removed {
+    let export_result = if (carrier_result.is_ok() || unpublished_removed) && siblings_result.is_ok() {
         import_owner
             .export()
             .map_err(|error| format!("export Pool after block attach: {error}"))
@@ -845,6 +844,9 @@ fn handle_attach(
     let mut completion_errors = Vec::new();
     if let Err(error) = &carrier_result {
         completion_errors.push(error.clone());
+    }
+    if let Err(error) = siblings_result {
+        completion_errors.push(error);
     }
     if let Err(error) = &export_result {
         completion_errors.push(error.clone());

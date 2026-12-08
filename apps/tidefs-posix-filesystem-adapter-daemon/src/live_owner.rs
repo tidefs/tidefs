@@ -29,7 +29,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 };
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-    run_mounted_ublk_device, StandaloneExportRequest,
+    run_attached_ublk_device, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -120,10 +120,20 @@ impl LiveOwnerHandle {
         combine_completion_results(secondary_result, block_result)
     }
 
-    /// Mark the standalone block carrier as stopped before Pool export.
     #[cfg(feature = "block-volume")]
-    pub fn standalone_block_carrier_stopped(&self, result: Result<(), String>) {
-        finish_standalone_block_export(&self.block_export, result);
+    pub fn standalone_disk_serving(&self, device: u32) {
+        let original = self.block_export.original.as_deref().expect("standalone owner has an original disk");
+        note_block_export_serving(&self.block_export, original, &self.shutdown, device);
+    }
+
+    /// The original disk no longer owns its backend. Stop new attachments
+    /// and return custody of every sibling before the Pool labels can change.
+    #[cfg(feature = "block-volume")]
+    pub fn drain_standalone_siblings(&self) -> Result<(), String> {
+        stop_active_block_exports(&self.block_export);
+        let original = self.block_export.original.as_deref().expect("standalone owner has an original disk");
+        clear_block_export(&self.block_export, original, &self.shutdown, None);
+        wait_for_block_export_stop(&self.block_export)
     }
 
     /// Publish the result of carrier teardown and Pool ownership release.
@@ -1124,7 +1134,11 @@ fn dispatch_request(
     };
 
     match request.command {
-        LivePoolAdminCommand::PoolStatus => pool_status(&request, manifest, admin),
+        LivePoolAdminCommand::PoolStatus => pool_status(
+            &request, manifest, admin,
+            #[cfg(feature = "block-volume")]
+            block_export,
+        ),
         LivePoolAdminCommand::PoolImport => already_owned(&request, "import", manifest),
         LivePoolAdminCommand::PoolMount => {
             mount_secondary_filesystem_request(&request, manifest, export_completion, shutdown)
@@ -1231,29 +1245,14 @@ fn dispatch_request(
             LiveOwnerAdmin::StandaloneBlock { .. } => unsupported_admin_command_response(&request),
         },
         #[cfg(feature = "block-volume")]
-        LivePoolAdminCommand::BlockAttach => match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => block_attach(
-                &request,
-                manifest,
-                pool_owner,
-                block_export,
-                disconnect_monitor,
-                shutdown,
-            ),
-            LiveOwnerAdmin::StandaloneBlock { .. } => {
-                let volume = request_arg_str(&request.args, "volume")
-                    .ok()
-                    .flatten()
-                    .unwrap_or("<unknown>");
-                LivePoolAdminResponse::error(
-                    1,
-                    format!(
-                        "pool '{}' already has standalone ublk volume '{}' actively exported",
-                        manifest.pool_name, volume
-                    ),
-                )
-            }
-        },
+        LivePoolAdminCommand::BlockAttach => block_attach(
+            &request,
+            manifest,
+            admin,
+            block_export,
+            disconnect_monitor,
+            shutdown,
+        ),
         #[cfg(not(feature = "block-volume"))]
         LivePoolAdminCommand::BlockAttach => unsupported_admin_command_response(&request),
     }
@@ -1324,25 +1323,35 @@ type SharedBlockExport = Arc<BlockExportState>;
 
 #[cfg(feature = "block-volume")]
 struct BlockExportState {
+    // Only the standalone owner's original disk can outlive that owner and
+    // be resumed. All other attachments share the fresh-only carrier.
+    original: Option<String>,
     state: Mutex<BlockExportActivity>,
     idle: Condvar,
 }
 
 #[cfg(feature = "block-volume")]
 struct BlockExportActivity {
-    active: BTreeMap<String, Arc<AtomicBool>>,
+    active: BTreeMap<String, BlockAttachment>,
     closing: bool,
     first_error: Option<String>,
+}
+
+#[cfg(feature = "block-volume")]
+struct BlockAttachment {
+    shutdown: Arc<AtomicBool>,
+    device: Option<u32>,
 }
 
 #[cfg(feature = "block-volume")]
 impl BlockExportState {
     fn new(active: Option<ActiveBlockExport>) -> Self {
         Self {
+            original: active.as_ref().map(|export| export.volume.clone()),
             state: Mutex::new(BlockExportActivity {
                 active: active
                     .into_iter()
-                    .map(|export| (export.volume, export.shutdown))
+                    .map(|export| (export.volume, BlockAttachment { shutdown: export.shutdown, device: None }))
                     .collect(),
                 closing: false,
                 first_error: None,
@@ -1505,7 +1514,7 @@ fn with_volume_mutation_admission<T>(
 
 #[cfg(feature = "block-volume")]
 fn ensure_volume_mutation_allowed(
-    active: &BTreeMap<String, Arc<AtomicBool>>,
+    active: &BTreeMap<String, BlockAttachment>,
     target: &str,
 ) -> Result<(), String> {
     if active.contains_key(target) {
@@ -1587,30 +1596,49 @@ fn volume_snapshot_source(target: &str) -> Result<&str, LivePoolAdminError> {
 fn stop_active_block_exports(block_export: &SharedBlockExport) {
     let mut state = block_export.state.lock().unwrap_or_else(|p| p.into_inner());
     state.closing = true;
-    for shutdown in state.active.values() {
-        shutdown.store(true, Ordering::Release);
+    for attachment in state.active.values() {
+        attachment.shutdown.store(true, Ordering::Release);
     }
 }
 
-/// Hold the existing block admission lock from the idle check through normal
-/// unmount. An attachment has custody from reservation until its drain ends.
-#[cfg(all(feature = "block-volume", target_os = "linux"))]
-fn unmount_with_block_admission_closed(
+/// Keep attachment admission locked across the kernel's normal-stop
+/// decision. A busy refusal changes neither the admission nor other disks.
+#[cfg(feature = "block-volume")]
+fn shutdown_with_block_admission_closed(
     block_export: &SharedBlockExport,
-    unmount: impl FnOnce() -> Result<(), String>,
+    request_shutdown: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let mut state = block_export
         .state
         .lock()
         .map_err(|_| "active block export lock poisoned")?;
-    if let Some((volume, _)) = state.active.first_key_value() {
+    if let Some(volume) = state.active.keys().find(|volume| Some(volume.as_str()) != block_export.original.as_deref()) {
         return Err(format!(
             "block attachment '{volume}' is busy; close its block users and stop the foreground block attach before exporting"
         ));
     }
-    unmount()?;
+    require_original_serving(block_export, &state)?;
+    request_shutdown()?;
     state.closing = true;
     Ok(())
+}
+
+#[cfg(feature = "block-volume")]
+fn require_original_serving(exports: &BlockExportState, activity: &BlockExportActivity) -> Result<(), String> {
+    if exports.original.as_ref().is_some_and(|name| {
+        activity.active.get(name).is_some_and(|original| original.device.is_none())
+    }) {
+        return Err("original standalone ublk disk is still starting".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "block-volume")]
+fn note_block_export_serving(exports: &BlockExportState, volume: &str, ticket: &Arc<AtomicBool>, device: u32) {
+    let mut state = exports.state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(attachment) = state.active.get_mut(volume).filter(|attachment| Arc::ptr_eq(&attachment.shutdown, ticket)) {
+        attachment.device = Some(device);
+    }
 }
 
 #[cfg(feature = "block-volume")]
@@ -1631,9 +1659,10 @@ fn reserve_block_export(
     if state.active.contains_key(volume) {
         return Err(format!("pool '{pool}' already exports volume '{volume}'"));
     }
-    state
-        .active
-        .insert(volume.to_owned(), Arc::clone(export_shutdown));
+    require_original_serving(block_export, &state)?;
+    state.active.insert(volume.to_owned(), BlockAttachment {
+        shutdown: Arc::clone(export_shutdown), device: None,
+    });
     Ok(())
 }
 
@@ -1651,7 +1680,7 @@ fn clear_block_export(
     if state
         .active
         .get(volume)
-        .is_some_and(|current| Arc::ptr_eq(current, export_shutdown))
+        .is_some_and(|current| Arc::ptr_eq(&current.shutdown, export_shutdown))
     {
         state.active.remove(volume);
         if let Some(Err(error)) = completion {
@@ -1661,20 +1690,6 @@ fn clear_block_export(
             block_export.idle.notify_all();
         }
     }
-}
-
-#[cfg(feature = "block-volume")]
-fn finish_standalone_block_export(block_export: &SharedBlockExport, result: Result<(), String>) {
-    let mut state = block_export
-        .state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // A standalone owner rejects additional attach requests in dispatch.
-    state.active.clear();
-    if let Err(error) = result {
-        state.first_error.get_or_insert(error);
-    }
-    block_export.idle.notify_all();
 }
 
 #[cfg(feature = "block-volume")]
@@ -1696,7 +1711,7 @@ fn wait_for_block_export_stop(block_export: &SharedBlockExport) -> Result<(), St
 fn block_attach(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
-    pool_owner: &SharedPoolDatasetOwner,
+    admin: &LiveOwnerAdmin,
     block_export: &SharedBlockExport,
     disconnect_monitor: Option<UnixStream>,
     owner_shutdown: &Arc<AtomicBool>,
@@ -1720,18 +1735,24 @@ fn block_attach(
     ) {
         return LivePoolAdminResponse::error(1, message);
     }
-    let mut backend =
-        match PoolVolumeBackend::open_mounted(pool_owner.clone(), volume, manifest.read_only) {
-            Ok(backend) => backend,
-            Err(err) => {
-                clear_block_export(block_export, volume, &export_shutdown, None);
-                return LivePoolAdminResponse::error(
-                    1,
-                    format!("open Pool volume '{volume}' for block export: {err}"),
-                );
-            }
-        };
-    if owner_shutdown.load(Ordering::Acquire) {
+    let open = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } =>
+            PoolVolumeBackend::open_mounted(pool_owner.clone(), volume, manifest.read_only),
+        LiveOwnerAdmin::StandaloneBlock { runtime } =>
+            PoolVolumeBackend::open_shared(runtime.clone(), volume, manifest.read_only),
+    };
+    let mut backend = match open {
+        Ok(backend) => backend,
+        Err(err) => {
+            clear_block_export(block_export, volume, &export_shutdown, None);
+            return LivePoolAdminResponse::error(
+                1,
+                format!("open Pool volume '{volume}' for block export: {err}"),
+            );
+        }
+    };
+    if export_shutdown.load(Ordering::Acquire) || owner_shutdown.load(Ordering::Acquire) {
+        drop(backend);
         clear_block_export(block_export, volume, &export_shutdown, None);
         return LivePoolAdminResponse::error(1, "live owner is shutting down");
     }
@@ -1745,12 +1766,13 @@ fn block_attach(
         )
     });
 
-    let result = run_mounted_ublk_device(
+    let result = run_attached_ublk_device(
         &mut backend,
         Arc::clone(&export_shutdown),
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
+        &mut |device| note_block_export_serving(block_export, volume, &export_shutdown, device),
     );
     // Release the dataset pin before notifying a waiter or admitting a replacement.
     drop(backend);
@@ -2506,6 +2528,7 @@ fn pool_status(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
+    #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     if let Err(err) = validate_request_arg_names(&request.args, &[]) {
         return live_admin_typed_error(err);
@@ -2564,8 +2587,22 @@ fn pool_status(
         let used = rows.iter().map(|row| row.used).sum::<u64>();
         (used, budget.category_cap(category), budget.partition_protected_limit(category), rows)
     });
+    #[cfg(feature = "block-volume")]
+    let attachments = match block_export.state.try_lock() {
+        Ok(state) => state.active.iter().map(|(name, attachment)| {
+            (name.clone(), attachment.device.map(|id| format!("/dev/ublkb{id}")))
+        }).collect::<Vec<_>>(),
+        Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
+        Err(std::sync::TryLockError::Poisoned(_)) => return LivePoolAdminResponse::error(1, "active block export lock poisoned"),
+    };
     if request.output.wants_json() {
         let mut status = pool_status_json(manifest, carrier_statfs, physical_capacity, &topology);
+        #[cfg(feature = "block-volume")]
+        {
+            status["block_attachments"] = json!(attachments.iter().map(|(name, device)| json!({
+                "volume": name, "device": device,
+            })).collect::<Vec<_>>());
+        }
         if let Some(budget) = &read_cache_budget {
             status["mounted_cache_host_admission"] = json!(budget.mounted_read_cache_host_status());
         }
@@ -2588,6 +2625,12 @@ fn pool_status(
             physical_capacity,
             &topology,
         );
+        #[cfg(feature = "block-volume")]
+        for (name, device) in attachments {
+            use std::fmt::Write;
+            let device = device.as_deref().unwrap_or("starting");
+            let _ = write!(text, "\n  block attachment: {name} {device}");
+        }
         if let Some(budget) = &read_cache_budget {
             use std::fmt::Write;
             let _ = write!(text, "\n  mounted cache host admission: {}", budget.mounted_read_cache_host_status());
@@ -3053,13 +3096,9 @@ fn pool_export(
     }
 
     let request_shutdown = || export_completion.request_shutdown(shutdown);
-    #[cfg(all(feature = "block-volume", target_os = "linux"))]
-    let result = if export_completion.state.fuse_unmount.is_some() {
-        unmount_with_block_admission_closed(block_export, request_shutdown)
-    } else {
-        request_shutdown()
-    };
-    #[cfg(not(all(feature = "block-volume", target_os = "linux")))]
+    #[cfg(feature = "block-volume")]
+    let result = shutdown_with_block_admission_closed(block_export, request_shutdown);
+    #[cfg(not(feature = "block-volume"))]
     let result = request_shutdown();
     if let Err(error) = result {
         return LivePoolAdminResponse::error(
@@ -3977,19 +4016,53 @@ mod tests {
         let first = Arc::new(AtomicBool::new(false));
         let next = Arc::new(AtomicBool::new(false));
         reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first).unwrap();
-        let refused = unmount_with_block_admission_closed(&exports, || panic!("would unmount"));
+        let refused = shutdown_with_block_admission_closed(&exports, || panic!("would unmount"));
         assert!(refused.unwrap_err().contains("block attachment 'vol' is busy"));
         assert!(!first.load(Ordering::Acquire));
 
         clear_block_export(&exports, "vol", &first, Some(Ok(())));
         assert_eq!(
-            unmount_with_block_admission_closed(&exports, || Err("FUSE busy".into())),
+            shutdown_with_block_admission_closed(&exports, || Err("FUSE busy".into())),
             Err("FUSE busy".into()),
         );
         reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &next).unwrap();
         clear_block_export(&exports, "vol", &next, Some(Ok(())));
-        unmount_with_block_admission_closed(&exports, || Ok(())).unwrap();
+        shutdown_with_block_admission_closed(&exports, || Ok(())).unwrap();
         assert!(reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first).is_err());
+    }
+
+    #[cfg(feature = "block-volume")]
+    #[test]
+    fn standalone_export_excludes_siblings_without_changing_original() {
+        let original = Arc::new(AtomicBool::new(false));
+        let sibling = Arc::new(AtomicBool::new(false));
+        let exports = Arc::new(BlockExportState::new(Some(ActiveBlockExport {
+            volume: "original".into(),
+            shutdown: original.clone(),
+        })));
+        assert_eq!(
+            reserve_block_export(&exports, &original, "tank", "sibling", &sibling),
+            Err("original standalone ublk disk is still starting".into()),
+        );
+        note_block_export_serving(&exports, "original", &original, 0);
+        reserve_block_export(&exports, &original, "tank", "sibling", &sibling).unwrap();
+        let error = shutdown_with_block_admission_closed(&exports, || panic!("would stop original"))
+            .unwrap_err();
+        assert!(error.contains("block attachment 'sibling' is busy"));
+        assert!(!original.load(Ordering::Acquire));
+        assert!(!sibling.load(Ordering::Acquire));
+        clear_block_export(&exports, "sibling", &sibling, Some(Ok(())));
+        assert_eq!(
+            shutdown_with_block_admission_closed(&exports, || Err("original busy".into())),
+            Err("original busy".into()),
+        );
+        reserve_block_export(&exports, &original, "tank", "sibling", &sibling).unwrap();
+        stop_active_block_exports(&exports);
+        clear_block_export(&exports, "original", &original, None);
+        assert!(exports.state.lock().unwrap().active.contains_key("sibling"));
+        assert!(sibling.load(Ordering::Acquire));
+        clear_block_export(&exports, "sibling", &sibling, Some(Err("sibling drain failed".into())));
+        assert_eq!(wait_for_block_export_stop(&exports), Err("sibling drain failed".into()));
     }
 
     #[cfg(feature = "block-volume")]
