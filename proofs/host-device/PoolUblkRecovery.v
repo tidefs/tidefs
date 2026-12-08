@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat Bool.Bool.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List.
 
 (* Pool UUID and volume name are independently checked before this rule.
    Boot identities and kernel disk sequences are represented by naturals. *)
@@ -259,3 +259,58 @@ Print Assumptions new_disk_requires_retired_slot.
 Print Assumptions exact_disk_retains_incarnation.
 Print Assumptions uncertain_slot_refuses.
 Print Assumptions retired_disk_still_excludes_ordinary_import.
+
+(* The first disk is the only one with a same-boot recovery record. A
+   sibling is an ordinary non-reissue disk served by the same Pool owner.
+   Linux retirement and rejection of old-descriptor I/O are carrier facts. *)
+Inductive CarrierRole := Original | Sibling.
+Definition resume_carrier role record view :=
+  match role with
+  | Original => recover_attachment record view
+  | Sibling => RefuseResume
+  end.
+
+Theorem only_original_resumes_an_incarnation role record view :
+  resume_carrier role record view = ResumeDisk -> role = Original.
+Proof. now destruct role. Qed.
+
+(* An attachment occupies a slot in the owner from reservation through
+   drain. Normal export can ask Linux to stop the original only when the
+   owner holds admission closed and no sibling is still admitted. *)
+Definition can_request_normal_stop (active : list CarrierRole) :=
+  forallb (fun role => match role with Original => true | Sibling => false end) active.
+
+Theorem normal_stop_refuses_any_active_sibling active :
+  In Sibling active -> can_request_normal_stop active = false.
+Proof.
+  intros H. destruct (can_request_normal_stop active) eqn:E; [|reflexivity].
+  unfold can_request_normal_stop in E. rewrite forallb_forall in E.
+  specialize (E Sibling H). discriminate.
+Qed.
+
+(* The owner retires exactly its original attachment when its loop ends.
+   A sibling still owes its independent completion. A failed drain cannot
+   be replaced by success from any other carrier. *)
+Definition original_has_stopped (active : list CarrierRole) :=
+  filter (fun role => match role with Original => false | Sibling => true end) active.
+Definition permits_clean_label (active : list CarrierRole) (original_ok sibling_ok : bool) :=
+  match active with nil => original_ok && sibling_ok | _ => false end.
+
+Theorem original_completion_does_not_remove_sibling active :
+  In Sibling active -> In Sibling (original_has_stopped active).
+Proof. intros H. unfold original_has_stopped. apply filter_In. auto. Qed.
+
+Theorem any_admitted_carrier_prevents_clean_label active original_ok sibling_ok :
+  active <> nil -> permits_clean_label active original_ok sibling_ok = false.
+Proof. destruct active; intuition. Qed.
+
+Theorem any_failed_carrier_prevents_clean_label active original_ok sibling_ok :
+  original_ok = false \/ sibling_ok = false ->
+  permits_clean_label active original_ok sibling_ok = false.
+Proof. destruct active; simpl; intros [H | H]; rewrite ?H, ?andb_false_r; reflexivity. Qed.
+
+Print Assumptions only_original_resumes_an_incarnation.
+Print Assumptions normal_stop_refuses_any_active_sibling.
+Print Assumptions original_completion_does_not_remove_sibling.
+Print Assumptions any_admitted_carrier_prevents_clean_label.
+Print Assumptions any_failed_carrier_prevents_clean_label.
