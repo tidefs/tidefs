@@ -245,6 +245,50 @@ truncate or overwrite during I/O. Count parent walks, leaf reads, and metadata
 bytes on both sides; a lower lookup count must improve end-to-end throughput
 and tail latency at the same guarantees before it qualifies the read path.
 
+### Select a bounded mapping update, not a new member inventory
+
+The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
+positioned install, writes B to a separate range, and then syncs and reads
+back B. A changed inventory can select B without A; reimport still ignores
+A after its bytes are written. That establishes independent physical
+installation and visibility on the current raw format, not a practical
+per-file commit. The test funds its placements directly and rewrites a full
+member inventory. It is not a mounted writer or an allocator.
+
+For the mounted path, put the bounded changed mapping and allocation pages
+behind the **existing canonical Pool root and its receipt**. The Pool
+publisher selects both roots in the same commit, so recovery cannot see a
+file mapping without its allocation or a freed extent still referenced
+by a retained root. Keep the raw member inventory as an occasional checkpoint
+of its own control records, not the foreground selector for data placement.
+Recovery follows exact authenticated extent references; it never concludes
+that a frame was selected just because it is valid or sits next to a
+selected frame. A selected mapping with a missing or wrong extent refuses.
+
+The reservation and on-disk reference must use a distinct allocation birth
+for the addressed body. Do not spend or skip the raw append sequence to
+reserve one: the current replay scanner needs the exact next sequence even
+after writes complete out of order. An allocation birth must remain unique
+at that address across owner turnover, including retries of unselected
+writes. Obtain it from an existing durable high-water mechanism or reserve
+an exact namespace for it before issuing I/O. Use the existing member epoch
+when writing control records. In a selected nonzero append epoch, an
+inventory-only frame carries epoch zero, so it cannot close a replay gap.
+That discriminator does not exist in the initial epoch-zero append window;
+do not place such frames where that replay can reach them.
+
+Admission withholds body intervals and the bytes/rows needed to publish or
+fail safely before it drops the owner. Every live allocator, trim, and
+checkpoint consumer must exclude each held interval, not just intervals
+already present in a selected map. On terminal completion make the exact
+post-barrier proof available to the publisher, not a mutable file or an
+unqualified offset. Release a failed, unpublished interval only after the
+provider is terminal and selection is known not to reference it. After
+takeover rebuild reusable space from selected and retained roots, never
+from successful writes or the allocator state of the dead process. These
+properties are not provided by the raw-member test and are required before
+switching ordinary mounted writes.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted
