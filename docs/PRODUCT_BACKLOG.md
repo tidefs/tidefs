@@ -2566,7 +2566,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | Origin | Carry-forward work |
 | --- | --- |
 | #2691 | Use actual ublk, equivalent durable 4 KiB writes and fresh paired throughput/p95 evidence; verify the working set does not exhaust space. Earlier paired 4 KiB durable writes measured 114 ops/s TideFS vs 1,770 OpenZFS. Reproduce at equal durability; measure p95 and verify bytes after reopening. |
-| #2731 | Canonical ublk detach can strand the disk when a Linux device probe is still active |
+| #2731 | **Taken — session four, local numeric ublk detach:** hold a real Linux opener on a named volume and exercise the installed `block detach` path. A busy refusal must leave the same disk serving I/O, and owner shutdown after release must preserve acknowledged bytes on reopen. Keep numeric detach distinct from clean Pool export; delegated stop and handoff remain with their current owners. |
 | #2770 | One per-imported-pool transaction/TXG authority orders frontend mutations and pool metadata, with one durable prefix and replay path. |
 | #2771 | Bound work by admitted mutation and dependencies, not pool size or current dirty debt; prove real full/in-flight behavior. |
 | #2772 | Exercise bounded memory, bytes and jobs under Linux FUSE and ublk pressure before increasing queue depth. |
