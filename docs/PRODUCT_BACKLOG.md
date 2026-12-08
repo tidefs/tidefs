@@ -859,11 +859,12 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
-**Taken — foreground extraction CPU and member waits (snajpagent):**
-profile an ordinary FUSE extraction of the TideFS source tree on disposable
-media. Separate extraction, file sync, and directory sync and attribute
-owner CPU and member syscall time. This does not claim the Linux 7.0
-selftests/OpenZFS comparison or change publication.
+**Taken — host-wide foreground read/write executors (snajpagent):**
+route mounted foreground I/O through separate host-scoped queues shared across
+Pool owner processes. Preserve each Pool's ordering and durability authority.
+No per-mount executor or local executor fallback. Start with exact member
+I/O and verify same-mount progress, cross-Pool bounds, and owner loss.
+This does not claim the Linux 7.0 selftests/OpenZFS comparison.
 
 The local owner now runs independent encoding and checksums for complete
 new buffered files of at least 512 KiB (and at least four chunks) on a
