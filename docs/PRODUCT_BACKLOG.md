@@ -2399,6 +2399,11 @@ check. The shutdown fix passed a separate RBD run. With incomplete pairs,
 variable latency, and different backing-disk sizes, these data do not
 establish parity. Leave the cap unmerged. No runtime path changed.
 
+**Taken — Pool cache delivery, canonical voter Pool-read cost:** separate
+selected volume open and immutable map/payload reads from warm ublk wall
+time in the nested carrier. Measure the Pool projection only; this does
+not claim witness or pair RPCs, quorum scheduling, or writer apply.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
