@@ -4978,6 +4978,24 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+Session three is replacing the singleton raw allocator's one-window search
+with selected, disjoint append ranges and one ordered replay frontier.
+A range transition must be bound to the current epoch and exact next birth;
+a torn transition must not allow replay to jump an unverified prefix. Keep
+whole framed records and whole funded Pool batches in their assigned range.
+The allocator owns those addresses and transitions, not mounted namespace
+publication. Validate with the six-pass loop companion, selector and range
+cuts, and the matched fsync benchmark. Session five retains the mounted
+publication and admission path; this does not claim a new product mode.
+
+The `16d5cfbbd` replacement check now refuses insufficient raw tail before
+appending an ordinary replacement on one Pool member. The exact Pool
+regression observed unchanged frontier and receipt generation and exact prior
+bytes after reopen on a real Linux loop. The installed control still wrote
+zero bytes on its second fill in both FUSE profiles. Neither the wider
+byte-granular relocation nor a separate aggregate reserve prevented the
+third-fill shorts on the workspace branch. Keep those experiments unmerged.
+
 **Taken — session five, mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
