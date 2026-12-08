@@ -1430,6 +1430,12 @@ the existing singleton read-only FUSE path at the 64 MiB sequential
 baseline. No cache, scheduler, or receipt-path change.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
+Review the [foreground storage redesign](design/foreground-storage-redesign.md)
+with the raw allocation/reuse and mounted publication owners before extending
+executor carrier code. The current prototype's handoff cost and serialized
+singleton write path do not qualify it to land. The design separates physical
+placement, read verification and ordered durability; it does not claim their
+implementation or take over adjacent allocator/reclaim work.
 route mounted foreground I/O through separate host-scoped queues shared across
 Pool owner processes. Preserve each Pool's ordering and durability authority.
 No per-mount executor or local executor fallback for admitted work. The

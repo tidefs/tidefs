@@ -1,0 +1,208 @@
+# Foreground storage redesign: independent placement, ordered durability
+
+**Status: design proposal, not implemented.** The current TideFS path was
+traced at `fafc6997cfe2e14b0e6f717aca7f7632e12c8001`. The private
+host-worker experiment and the installed baselines below are separate
+results. This design changes where work and authority sit. It does not
+reduce the durability contract or change deployed Pools.
+
+## Why a thread-pool retrofit is not enough
+
+- **The foreground waits for too much under one owner.** The FUSE file
+  sync operation first materializes the write buffer and then calls the
+  engine durability path. The ordinary Pool path reserves and stages
+  dependencies, syncs and verifies them, and selects the successor root.
+  The serialization of the selected root is necessary. A guard over
+  selection, encoding, positioning, media waits, and readback is not.
+- **A physical append frontier doubles as a discovery rule.** On the
+  bound raw Store, `scan_block_device_for_index` follows the selected span
+  and stops at the first missing, invalid, or unexpected birth. The
+  receipt selector, not an ordinary record discovered by that scan, selects
+  the canonical root. Merely writing an independent later part of the tail
+  can leave media that a subsequent writer links into replay by filling the
+  gap. This is not a safe independent allocation interface. Splitting one
+  buffer into parallel positioned writes also leaves the next file waiting
+  for the same owner. Do not ship either as the fix.
+- **The read path checks data at the wrong granularity.** Strict reads
+  consult live placement receipts and then verify the payload, with more
+  checks on multi-member and changing-topology paths. A read of an exact
+  immutable reference from an authenticated root should not need a fresh
+  placement-authority transaction per chunk. Keep exact target identity,
+  live-view invalidation, and end-to-end verification; stop rediscovering
+  what the published root already established. The installed sequential
+  comparison was 53.42 MiB/s versus 1,109.05 MiB/s OpenZFS on the first
+  pass after reopen, and 71.35 versus 2,241.26 MiB/s on the repeat pass.
+  Host cache was not dropped. It demonstrates a gap, not its attribution.
+- **Space can be logically free yet unallocatable.** Foreground reclaim
+  on an earlier mixed source-tree run spent 152.24 of 153.58 measured
+  seconds in protection walks. That is not a current-head profile. It is
+  evidence that doing full reachability work on a foreground watermark
+  is the wrong scaling rule. The current [raw refill claim](../PRODUCT_BACKLOG.md)
+  separately records exhaustion with little reusable append credit. A
+  bigger reservation or more reclaim workers does not fix a Pool that
+  repeatedly has to rediscover protection or cannot reserve disjoint space.
+
+The `befd232ded1c` socket-worker candidate proved an overlap but made a
+paired 32-file workload slower: median file writes through per-file sync
+were 24.63 vs. 13.93 s; exact reads after reopen were 1.01 vs. 0.58 s. Later
+fault tests (`b63136912114`, test commit `ec5bcdff84a1`) demonstrated real
+same-mount read overlap, cross-Pool worker sharing and write fencing after
+owner loss. Those are tests to keep, not a reason to ship a copy-and-wakeup
+for each frame or to call mirrored member fanout independent file writes.
+See the [backlog](../PRODUCT_BACKLOG.md) for the installed read benchmark,
+close batching and source-tree results; see the
+[locking audit](locking-audit-checkpoint-and-recovery.md) for existing
+publication and recovery semantics. This is not a verdict on clustered
+leadership, every carrier, or every cache or format in TideFS.
+
+## Design
+
+Keep one Pool publisher. Order **logical changes and the durable commit that
+makes them visible**, not the physical positions, preparation, or completion
+order of their writes. A later file's bytes may be installed while an earlier
+file's worker is held. A later sync must not acknowledge through an unresolved
+required predecessor. Unrelated requests may continue to prepare and read.
+
+1. **Reserve a birth, not a position in a shared replay tail.** The Pool
+   allocator gives one operation exact disjoint ranges on exact open member
+   identities, with a unique birth, owner and topology incarnation, maximum
+   bytes, and completion capacity. Use a small sharded reservation path
+   against the Pool's free-space map. The ordered publisher owns durable
+   allocation and retirement changes. Workers cannot allocate, choose an
+   alternate target or update a selector. A finished write outside the
+   selected allocation state is not a live birth. Initial scope is one
+   direct raw member; existing mirror and parity guarantees remain until
+   each equivalent durable roster path has passed its own tests.
+2. **Prepare the next work while the previous work commits.** Admit an
+   immutable write image with file-version and conflict evidence, then
+   release the owner. Independent writes can reserve, encode, checksum,
+   install, and complete before an earlier physical operation. The publisher
+   sorts only the dependencies that really require ordering. Revalidate
+   handles, overlapping writes, append position, truncation, snapshot/view
+   changes and multi-object namespace updates before joining a commit.
+   A stale image is discarded or reprepared, never published through the
+   changed view. Use operation tickets so `fsync`, directory `fsync`,
+   `syncfs`, and a named-volume flush wait for the required durable set,
+   not unrelated later work. Before publication, a failed operation may be
+   excluded only when no included operation depends on it. Do not treat
+   an uncertain selector or barrier as such a clean refusal.
+3. **Make one durable commit chain the source of visibility.** A selected
+   commit names the predecessor, incarnation, authenticated data and
+   metadata roots or their bounded deltas, and allocation/protection changes.
+   New immutable extents are discovered from those references, not by
+   scanning past a hole in a member tail. Persist and verify the referenced
+   set before issuing publication according to the device and roster
+   contract; acknowledge only after successful durable publication. A
+   compact synchronous commit can be an authenticated delta of the *same*
+   chain, later folded into a checkpoint. Do not build a second journal
+   that independently decides what was acknowledged. A commit record with
+   external extents cannot skip the dependency persistence boundary; a
+   single-flush inline representation needs its own complete-record and
+   power-cut evidence before adoption. The number of barriers is a measured
+   result, not a number promised by the design.
+4. **Read exact immutable references in batches.** A versioned live view
+   names authenticated roots and pins only the births that a job may touch.
+   Take it at short owner admission, then batch relevant metadata and data
+   I/O across the host read lane; verify stored frames, decoded data and
+   the selected view before replying. Preserve the authoritative dirty
+   overlay and read-your-writes. A range invalidation changes whether the
+   bytes may be returned; it does not transfer custody of the physical
+   address. Cheap authoritative cache hits can avoid media jobs; normal
+   I/O does not compete with a per-mount executor. Resolve current
+   sequential-read attribution before choosing which checks move, combine,
+   or disappear. An unknown reference, incorrect checksum, wrong target,
+   or stale generation cannot be turned into a successful cache hit.
+5. **Account reachability at commit; audit it in scrub.** Persist protection
+   changes with the roots they describe, including retained predecessors
+   and snapshots. Queue bounded retirement and reclaim deltas; compute wide
+   protection walks as background verification or repair, not on normal
+   allocation. An address becomes reusable only after durable retirement
+   removes every recoverable reference, live leases and unfinished
+   providers release it, and any outstanding trim or relocation no longer
+   owns it. Do not let a lost owner's late write or trim touch a reused
+   address. Reserve progress and real bytes for publication and retirement;
+   if true capacity is exhausted, pace or refuse writes without borrowing
+   those reserves. Track unresolved retirement as debt, not free space.
+
+OpenZFS separates accumulating writes, ordered durable transaction groups,
+and a synchronous acknowledgment path; see its [transaction-group
+implementation][zfs-txg] and [intent-log implementation][zfs-zil]. TideFS
+should adopt that separation, not copy its on-disk format or add a second
+recovery authority to imitate its intent log. The current TideFS
+contract remains the test oracle for ordinary close vs. explicit sync,
+atomic namespace operations, snapshots, redundancy and recovery.
+
+### Host execution and ownership
+
+Use distinct host-wide foreground read and write pools across all mounted
+owners. Prefer bounded batches in registered input/result slots with exact
+incarnation and slot-use tickets; do not make a per-record socket or memcpy
+round trip the required data path. Reuse the
+[completion custody and lane-budget design](local-fuse-concurrency.md#host-executor-completion-custody):
+charge jobs, bytes, descriptors and eventual completion before submission;
+keep independent control/drain progress; retain credits until terminal
+provider release and consumption or discard. When a Pool is saturated,
+backpressure its data ingress without running the request in a private
+executor or blocking another Pool's control/completion reserve. Compare
+registered shared buffers and any kernel-direct data plumbing on real
+members before choosing the transport. Cancellation is not terminal release.
+
+Scrub/repair, trim and rebalance/rebake each have a separate lane and a
+minimum progress budget. They verify or prepare against pinned state and
+return ownership changes to the same Pool publisher. Shared compute pools
+serve actual batches in both codec and crypto directions, checksums and
+parity, with demand-driven activation under configured Pool and per-node
+limits. A worker yields its pipeline slot rather than waiting synchronously
+for a second executor. No default CPU affinity. Preserve the `tidefsd
+<poolname>` lifecycle and control semantics; the shared service is never
+an import owner. This first design does not select a clustered transport,
+quorum rule or physical power-loss model beyond the existing product
+contracts. Qualify those separately.
+
+## First implementation and tests that can reject it
+
+- **Prove the reservation/publication seam first.** Use the current Pool
+  allocator, Runtime capability and selector where their semantics fit.
+  Model two operations reserving disjoint extents, reverse completion,
+  predecessor selection, retirement and owner takeover. Include an
+  unpublished but fully written successor, partial publication, live
+  provider after owner stop, interrupted trim, and a subsequent allocation
+  at the same address. Compare exact state before/after, not just a count
+  of worker threads. Coordinate with the current raw-range/reuse owner:
+  the allocator implements exact reservations and reuse; this design owns
+  how ordinary mounted work consumes them and how commits select them.
+- **Run one ordinary singleton vertical slice.** On disposable Linux FUSE,
+  hold file A's actual member operation, then require file B's ordinary
+  write to complete physical placement on the *same* member before
+  release. Prove neither sync crosses its own required dependencies, and
+  that a deliberately dependent B does not acknowledge before A. Do not
+  force FIFO across independent files just to satisfy this test. An
+  unrelated cold read must also finish. Repeat with separate owners
+  and one-vs-two worker controls, and with an overlapping write, refusal,
+  ENOSPC, owner death and provider/service death. Reopen after cuts before
+  and after each persistence boundary, verify acknowledged bytes plus
+  predecessor/snapshot guards, then reuse the region and reopen again.
+  Distinguish VM power cut, owner kill, and physical-drive behavior.
+- **Qualify cost and exit the old path.** On matched disposable storage,
+  alternate current TideFS, redesigned TideFS and OpenZFS per the
+  [performance policy](../TEST_SIGNAL_POLICY.md#performance-acceptance).
+  Measure 1/2/4/8 clients, first and repeated reads, a serial durable writer,
+  independent concurrent syncs, Linux selftests extract and drain, and
+  repeated fill/free/scrub under pressure. Report throughput, p95, backing
+  barriers, owner-held time, bytes copied, handoffs and write amplification;
+  phase counters attribute a failure but do not replace exact readback or
+  the representative OpenZFS throughput/p95 and timed xfstests gates.
+  A design that preserves correctness but only scales queue depth, moves
+  the pressure cliff, or loses to the unchanged path stays off master.
+
+This proposal does not authorize an old/new runtime selector or a new
+on-disk version number. Before a format-changing cutover, inventory every
+active producer, importer, checker, replay and repair reader, and each named
+operator-owned data boundary. Regenerate disposable fixtures; preserve or
+provide an explicit approved path for real operator data under the
+[Unreleased Authority Policy](../UNRELEASED_AUTHORITY_POLICY.md). Until then,
+keep experiments on isolated media. Back out by retaining the installed
+product, not by asking an older binary to import experimental media.
+
+[zfs-txg]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/txg.c
+[zfs-zil]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/zil.c
