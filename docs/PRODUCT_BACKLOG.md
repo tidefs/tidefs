@@ -7299,10 +7299,30 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered pathname revalidation:**
-Measure holder work before and inside the Linux rename request on the
-installed quorum FUSE mount. Preserve fresh authority checks. No change
-to the shared journal or ordinary local adapters.
+On Linux `7.0.0-44-generic`, kernel FUSE request tracepoints accounted
+for the pathname part of clustered rename. All 576 measured pairs issued
+four `GETATTR`s and two `LOOKUP`s before the rename RPC, including one
+verified missing destination. A relative rename using the open directory
+FD did not bypass any of these requests. There were no such calls between
+successful rename and its return. Each pair issued one `FSYNCDIR`.
+
+| Application call | Pairs/s | Pair p95 (ms) | Pre-rename FUSE requests (ms) | FUSE rename (ms) | FUSE directory sync (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Absolute paths | 67.587 | 15.594 | 5.483 | 8.134 | 1.003 |
+| Directory-relative `renameat` | 66.333 | 15.983 | 5.474 | 8.304 | 0.994 |
+
+Each mode used three alternating 96-pair runs (eight warmups excluded),
+with exact remount verification after handback. Latency columns report
+the median of trial medians except for the median trial p95. Compared
+with directory-relative calls, absolute paths did not change the FUSE
+request pattern. Do not trade pathname revalidation for a positive TTL:
+a new `stat` or lookup would then be able to return cached authority
+while a minority is unable to verify it. Investigate keeping bounded,
+authenticated observation connections warm while still doing a fresh
+leader check and exact-root verification on **each** operation.
+
+- Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
+- Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
 Clustered filesystem voters now persist the five or six immutable
 rename dependencies in one checked batch, then publish the same backup
