@@ -20939,6 +20939,61 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_mirror_retains_exact_tables_but_publishes_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let members = ["member-a.img", "member-b.img"].map(|name| {
+            let path = root.path().join(name);
+            std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+            path
+        });
+        let open = |policy| {
+            LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                &members,
+                "tidefs",
+                PoolRedundancyPolicy::replicated(2),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            ).unwrap()
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        let quota = keyspace.scope(quota_table_object_key());
+        let features = keyspace.feature_flags_roots();
+        let read = |fs: &LocalFileSystem, key| {
+            fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap()
+        };
+        fs.create_file("/before", 0o644).unwrap();
+        fs.sync_all().unwrap();
+        let first = read(&fs, quota);
+        let flags = read(&fs, features);
+        fs.rename("/before", "/after", false).unwrap();
+        fs.sync_all().unwrap();
+        assert_eq!(read(&fs, quota), first);
+        assert_eq!(read(&fs, features), flags);
+
+        let limit = quota::QuotaConfig { hard_limit_bytes: 4096, ..Default::default() };
+        fs.filesystem.state.quota_table.set_quota(ROOT_INODE_ID, limit);
+        fs.create_dir("/guard", 0o755).unwrap();
+        fs.sync_all().unwrap();
+        let updated = read(&fs, quota);
+        assert!(updated.1.generation > first.1.generation);
+        assert_ne!(updated.0, first.0);
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(read(&fs, quota), updated);
+        assert_eq!(read(&fs, features), flags);
+        assert_eq!(fs.filesystem.state.quota_table.get(ROOT_INODE_ID).unwrap().config, limit);
+        assert!(fs.stat("/before").is_err());
+        assert!(fs.stat("/after").is_ok());
+        assert!(fs.stat("/guard").is_ok());
+    }
+
+    #[test]
     fn healthy_mounted_commit_leaves_unprocessed_reclaim_durable() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
