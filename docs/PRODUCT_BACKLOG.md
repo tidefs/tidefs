@@ -2685,6 +2685,11 @@ after a clean reopen. The Rocq model checks charge preservation and that
 eviction still progresses when every entry was referenced. This verifies
 replacement and invalidation, not a latency or OpenZFS parity result.
 
+**Taken — Pool cache delivery, disabled mounted payload path:** bypass
+whole-file residency probes and the fill-only inode lookup when ordinary
+FUSE gets no RAM allowance. Preserve the authoritative read, atime and
+dirty-state handling; no changes to Pool reads, limits, or retained hits.
+
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
 to wait on the installed control. A candidate released the Pool owner
