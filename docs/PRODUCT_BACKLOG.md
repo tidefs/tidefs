@@ -822,6 +822,11 @@ unchanged member bytes, and normal unencrypted mount and export. Offline
 import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
 still gates a mounted crypto worker lane.
 
+**Taken — bounded verified chunk decoder (snajpagent):** bind decoded
+output to the exact manifest length on ordinary mounted reads and scrub.
+Keep receipt and checksum authority, codec formats, and worker placement
+unchanged. This is a byte-admission prerequisite, not a new codec lane.
+
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node
 cap of zero vs. three, the build that overlapped receipt reads with decode
