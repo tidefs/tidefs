@@ -352,6 +352,12 @@ overlapped. A rewrite in the reader's own dataset withdrew its view and
 the old handle returned only replacement bytes. Global mutation and reclaim
 withdrawal, raw leases, and member eligibility are unchanged.
 
+**Taken — independent preparation during file sync (snajpagent):** apply the
+bounded new-file preparation path to explicit ordinary FUSE `fsync` and
+`fdatasync`, not just close. Hold the encoder while an unrelated mount syncs;
+check that the held sync cannot acknowledge early and that both files reopen
+exactly. Keep existing placement, fsync cuts, and overwrite/intent authority.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
