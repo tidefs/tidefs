@@ -2365,6 +2365,20 @@ a competing writer while the source retained its grant. Some runs on both
 builds failed earlier at writer readback or a cold reader request. This
 change does not resolve those failures or establish an availability rate.
 
+A member-fd syscall trace during three exact warm 4 KiB reads found no
+new RoCEv2 traffic, but the responding voter issued 99 `pread64` calls
+requesting 39,849 bytes. Each block caused 33 calls including a 4,224-byte
+record tail. The other voters issued none on their member descriptors.
+This measures user-space requests on Linux `7.0.0-44-generic`, not media
+reads or parity. Voter console SHA-256:
+`7767f971fc8427a085518012d23340fec4da88b2a8dbde5c3b8bd9d536979a41`.
+
+**Taken — Pool cache delivery:** test the existing bounded raw header/tail
+read window on small indexed records used by the volume map and root, not
+just placement receipts. Keep each receipt observation, record verifier and
+exact fallback. Measure member calls before adding residency or skipping
+any authoritative read.
+
 The paired durable-write comparison on release build `afd3a1521` missed
 the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote
 1,024 distinct 4 KiB blocks at queue depth one (`O_DIRECT|O_DSYNC`) on
