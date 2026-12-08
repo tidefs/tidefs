@@ -80,6 +80,16 @@ impl Group {
         let (domain, seed) = canonical_seed(dir);
         Self::launch(dir, domain, Some(&seed)).await
     }
+    #[cfg(feature = "native-reader-tests")]
+    fn reader_identity(&self) -> tidefs_rdma_stage::peer::Identity {
+        let reader = &self.creds[6];
+        tidefs_rdma_stage::peer::Identity::new(
+            self.roots.clone(),
+            vec![reader.cert.clone()],
+            reader.key.clone_key(),
+        )
+        .unwrap()
+    }
     pub async fn inline_reader_fixture(dir: &Path) -> Self {
         Self::launch(dir, Domain::empty_volume([51; 16], [52; 16]), None).await
     }
@@ -358,7 +368,7 @@ async fn submitted_eio_does_not_roll_back_the_write() {
         assert!(possible().is_empty());
         Ok(())
     });
-    let (_, dev) = open_owned_direct_except(std::process::id(), true, None);
+    let (_, dev) = open_owned_direct_except(std::process::id(), true, None, CANONICAL_BYTES);
     let at = 7 * 4096;
     let bytes = Aligned(pattern());
     // The injector changes only the completion result, after the backend has

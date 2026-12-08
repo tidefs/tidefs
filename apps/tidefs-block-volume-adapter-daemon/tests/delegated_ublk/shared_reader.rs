@@ -5,42 +5,88 @@ use tidefs_block_volume_adapter_daemon::delegated_device::{
 };
 use tidefs_delegation_rpc::{authority::WriteStatus, VolumeCache};
 
+#[cfg(feature = "native-reader-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "isolated Linux guest: two owned ublk readers on one grant"]
 async fn closing_one_device_cannot_return_the_other() {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let group = Group::inline_reader_fixture(tmp.path()).await;
+    use tidefs_block_volume_adapter_daemon::delegated_device::{
+        serve_canonical_peer_reader, PeerSource,
+    };
+    use tidefs_delegation_rpc::CacheReadError;
+
+    let group = Group::start(tmp.path()).await;
     let [(rc, r), (wc, w)] = &group.owners;
-    let (id, offer) = grant_reader(&group).await;
-    let off = 7 * 4096;
+    let (id, TryGrant::Granted(seed)) =
+        exact(async |id| wc.try_acquire(id, w, Access::Write, Nz::MIN).await).await
+    else {
+        panic!("no seed writer")
+    };
+    let block = LAST_BLOCK / 4096;
+    let mut queue = wc.attach_block_queue(w, seed).unwrap();
+    let (id, _) = queue.write_routed(id, block as usize, &pattern()).await.unwrap();
+    queue.flush().unwrap();
+    queue.finish_quiesced(|| Ok(())).unwrap();
+    let permit = wc.prepare_return(id, w, seed.serial).await.unwrap().unwrap();
+    wc.finish_return(id, &permit).await.unwrap();
+    let (id, TryGrant::Granted(offer)) =
+        exact(async |id| rc.try_acquire(id, r, Access::Read, Nz::MIN).await).await
+    else {
+        panic!("no reader")
+    };
+    let off = LAST_BLOCK;
     let cache = Arc::new(VolumeCache::default());
-    rc.prepare_read(id, &cache, r, offer.serial, off, 4096)
-        .await
-        .unwrap()
-        .publish(&mut [0; 4096])
-        .unwrap();
+    // Prime the immutable cache with the known committed fixture bytes. The
+    // real voter witness authenticates both fragments, including each hole.
+    // This test checks Linux and consumer pins, not cold peer transport.
+    // Include the partition probes at the front and read-ahead at the end.
+    let blocks = (0..8).chain(block - 7..=block);
+    for number in blocks {
+        let bytes = if number == block { pattern() } else { [0; 4096] };
+        let refs = rc.canonical_block_witness(id, r, offer, number).await.unwrap();
+        cache
+            .prepare_witnessed_block::<CacheReadError>(r, offer, refs, |reference, dst| {
+                let offset = if reference == refs[0] { 0 } else { 4096 - dst.len() };
+                dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
+                Ok(())
+            })
+            .unwrap()
+            .publish(&mut [0; 4096])
+            .unwrap();
+    }
     let launch = |stop: Arc<AtomicBool>| {
         let (client, holder, cache) = (rc.clone(), r.clone(), cache.clone());
+        let source = seed.scope;
+        let identity = group.reader_identity();
         let (deleted, removed) = mpsc::channel();
         let (confirm, wait) = mpsc::channel();
         let srv = thread::spawn(move || {
-            run_delegated_read_device(
-                ReaderDevice {
-                    client: &client,
-                    holder: &holder,
-                    cache: &cache,
-                    offer,
-                    first: id,
+            let spec = ReaderDevice {
+                client: &client,
+                holder: &holder,
+                cache: &cache,
+                offer,
+                first: id,
+            };
+            let sink = client.canonical_frame_sink(
+                id,
+                &holder,
+                offer,
+                &cache,
+                PeerSource {
+                    scope: source,
+                    addr: ([127, 0, 0, 1], 1).into(),
+                    name: "localhost",
+                    gids: [1_u128.to_be_bytes(), 2_u128.to_be_bytes()],
+                    local_identity: &identity,
                 },
-                stop,
-                |_| Err(io::Error::other("unexpected miss on preloaded reader")),
-                || {
-                    deleted.send(()).map_err(io::Error::other)?;
-                    wait.recv_timeout(WAIT).map_err(io::Error::other)
-                },
-            )
+            )?;
+            serve_canonical_peer_reader(spec, sink, stop)?.finish_until(Instant::now() + WAIT, || {
+                deleted.send(()).map_err(io::Error::other)?;
+                wait.recv_timeout(WAIT).map_err(io::Error::other)
+            })
         });
         (srv, removed, confirm)
     };
@@ -51,7 +97,7 @@ async fn closing_one_device_cannot_return_the_other() {
     let first = child.observed(tmp.path()).await;
     let stop = Arc::new(AtomicBool::new(false));
     let (other, other_removed, other_confirm) = launch(stop.clone());
-    let (second, fd) = open_owned_direct_except(std::process::id(), false, Some(first));
+    let (second, fd) = open_owned_direct_except(std::process::id(), false, Some(first), CANONICAL_BYTES);
     let mut block = Aligned([0x55; 4096]);
     assert_eq!(fd.read_at(&mut block.0, off).unwrap(), 4096);
     assert_eq!(block.0, pattern());
@@ -160,7 +206,7 @@ async fn sibling_close_refuses_fully_fetched_read() {
                 || consumer_gone.recv_timeout(WAIT).map_err(io::Error::other),
             )
         });
-        let (first, left) = open_owned_direct_except(pid, false, None);
+        let (first, left) = open_owned_direct_except(pid, false, None, tidefs_pool_log::VOLUME_BYTES);
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
         let sibling = s.spawn(move || {
@@ -171,7 +217,7 @@ async fn sibling_close_refuses_fully_fetched_read() {
                 || Ok(()),
             )
         });
-        let (_, right) = open_owned_direct_except(pid, false, Some(first));
+        let (_, right) = open_owned_direct_except(pid, false, Some(first), tidefs_pool_log::VOLUME_BYTES);
         let read = s.spawn(move || {
             let mut out = Aligned([0x55; 4096]);
             let result = left.read_at(&mut out.0, 7 * 4096);
@@ -299,9 +345,9 @@ async fn eviction_after_fetch_refuses_one_read_not_the_device() {
     };
     let pid = std::process::id();
     let (a, stop_a, a_calls, filled, resume) = launch(true);
-    let (first, left) = open_owned_direct_except(pid, false, None);
+    let (first, left) = open_owned_direct_except(pid, false, None, tidefs_pool_log::VOLUME_BYTES);
     let (b, stop_b, b_calls, _, _) = launch(false);
-    let (second, right) = open_owned_direct_except(pid, false, Some(first));
+    let (second, right) = open_owned_direct_except(pid, false, Some(first), tidefs_pool_log::VOLUME_BYTES);
     thread::scope(|s| {
         let left_read = s.spawn(|| {
             let mut out = Aligned([0x55; 4096]);

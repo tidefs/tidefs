@@ -56,11 +56,20 @@ pub(super) fn serve_with_ready<'a>(
         sink: sink.into_inner(),
     })
 }
+/// Serve the canonical peer reader until Linux removes the attachment. The
+/// owner must drain pending receives and confirm all consumers before return.
+pub fn serve_canonical_peer_reader<'a>(
+    spec: ReaderDevice<'a>,
+    sink: FrameSink<'a>,
+    stop: Arc<AtomicBool>,
+) -> io::Result<StoppedPeerReader<'a>> {
+    serve_canonical_with_ready(spec, sink, stop, None)
+}
 pub(super) fn serve_canonical_with_ready<'a>(
     spec: ReaderDevice<'a>,
     sink: FrameSink<'a>,
     stop: Arc<AtomicBool>,
-    ready: Ready<'_>,
+    ready: Option<Ready<'_>>,
 ) -> io::Result<StoppedPeerReader<'a>> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -73,7 +82,7 @@ pub(super) fn serve_canonical_with_ready<'a>(
         ReaderDevice { first, ..spec },
         capacity,
         stop,
-        Some(ready),
+        ready,
         |_, block| {
             let prepared = sink.borrow_mut().prepare_block(&rt, block as u64)?;
             prepared

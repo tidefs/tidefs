@@ -25,7 +25,7 @@ fn direct_consumer() {
         std::env::var("TIDEFS_TEST_DIRECT_CONSUMER").as_deref(),
         Ok("1")
     );
-    let (n, dev) = open_owned_direct(false);
+    let (n, dev) = open_owned_direct(false, tidefs_pool_log::VOLUME_BYTES);
     let mut b = Aligned([0x55; 4096]);
     if Path::new("sink-slots.sock").exists() {
         // Finish probing and warm the first block before the parent occupies

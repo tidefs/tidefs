@@ -90,10 +90,10 @@ fn guest_roster(
 }
 #[repr(align(4096))]
 struct Aligned([u8; 4096]);
-fn open_owned_direct(write: bool) -> (u32, fs::File) {
-    open_owned_direct_except(parent_pid(), write, None)
+fn open_owned_direct(write: bool, bytes: u64) -> (u32, fs::File) {
+    open_owned_direct_except(parent_pid(), write, None, bytes)
 }
-fn open_owned_direct_except(pid: u32, write: bool, exclude: Option<u32>) -> (u32, fs::File) {
+fn open_owned_direct_except(pid: u32, write: bool, exclude: Option<u32>, bytes: u64) -> (u32, fs::File) {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     let end = Instant::now() + WAIT;
     let (n, sys, dev) = loop {
@@ -116,8 +116,8 @@ fn open_owned_direct_except(pid: u32, write: bool, exclude: Option<u32>) -> (u32
         thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(attr(&sys, "ro"), u64::from(!write));
+    assert_eq!(attr(&sys, "size"), bytes / 512);
     if !write {
-        assert_eq!(attr(&sys, "size"), 64);
         assert_eq!(
             attr(&sys, "queue/write_zeroes_max_bytes"),
             0,
@@ -211,7 +211,7 @@ fn raw_consumer() {
         // Buffered writes may be split or coalesced by the kernel. Use direct
         // I/O to check the advertised block size, with aligned buffer memory
         // and both test ranges entirely within the last two blocks.
-        let (minor, direct) = open_owned_direct(true);
+        let (minor, direct) = open_owned_direct(true, CANONICAL_BYTES);
         assert_eq!(minor, n);
         let poison = Aligned([0xa5; 4096]);
         let mut read = Aligned([0x55; 4096]);
@@ -401,7 +401,7 @@ async fn flush_and_recall_through_two_fresh_devices() {
     fs::create_dir(&dir).unwrap();
     let mut old = Consumer::start(&dir, "write");
     let minor = old.observed(&dir).await;
-    let (observed, retained_fd) = open_owned_direct_except(std::process::id(), true, None);
+    let (observed, retained_fd) = open_owned_direct_except(std::process::id(), true, None, CANONICAL_BYTES);
     assert_eq!(minor, observed);
     let (_, QueueResult::Waiting(ticket)) =
         exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
