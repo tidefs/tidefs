@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::quorum::{identity, read_der};
 use rustls::{
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 use std::{
     io,
@@ -14,9 +14,9 @@ use std::{
 };
 use tidefs_delegation_rpc::{Access, Holder, Scope};
 use tidefs_pool_log::{
+    Domain,
     transport::Peer,
     write_rpc::{Client, TryGrant},
-    Domain,
 };
 
 #[derive(clap::Args, Debug)]
@@ -144,11 +144,20 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             for id in 1..=3 {
                 match c.try_acquire(id, &h, Access::Write, Nz::MIN).await {
                     Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
-                    Ok(TryGrant::Busy | TryGrant::Stale) => {
+                    Ok(TryGrant::Busy) => {
+                        let snapshot = c
+                            .filesystem_busy_reservations(id, &h, Nz::MIN)
+                            .await
+                            .ok()
+                            .flatten();
+                        let message = blocked_message(snapshot);
+                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+                    }
+                    Ok(TryGrant::Stale) => {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
-                            "filesystem writer is blocked",
-                        ))
+                            "filesystem writer is blocked; acquisition attempt is stale",
+                        ));
                     }
                     Err(_) => (),
                 }
@@ -165,4 +174,60 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     let mut queue = c.attach_filesystem_queue(&h, grant, slot)?;
     tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(&path, &mut queue, &rt)?;
     rt.block_on(queue.finish_unmounted())
+}
+
+fn blocked_message(snapshot: Option<tidefs_delegation_rpc::authority::WriterWait>) -> String {
+    use crate::commands::pool::canonical_hex;
+    use std::fmt::Write;
+    let Some(snapshot) = snapshot else {
+        return "filesystem writer is blocked; outstanding reservations unknown".into();
+    };
+    if snapshot.blockers.is_empty() {
+        return format!(
+            "filesystem writer is blocked; no outstanding holder at applied index {}",
+            snapshot.applied_index
+        );
+    }
+    let mut message = format!(
+        "filesystem writer is blocked; outstanding reservations at applied index {}:",
+        snapshot.applied_index
+    );
+    for row in snapshot.blockers {
+        let mode = if row.mode == Access::Write {
+            "write"
+        } else {
+            "read"
+        };
+        let _ = write!(
+            message,
+            " holder={} incarnation={} grant={} mode={} recall-requested={};",
+            canonical_hex(row.holder),
+            row.incarnation,
+            row.serial,
+            mode,
+            row.recall_requested
+        );
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_delegation_rpc::authority::WriterWait;
+
+    #[test]
+    fn blocked_mount_distinguishes_empty_from_unknown() {
+        assert_eq!(
+            blocked_message(None),
+            "filesystem writer is blocked; outstanding reservations unknown"
+        );
+        assert_eq!(
+            blocked_message(Some(WriterWait {
+                applied_index: Nz::MIN,
+                blockers: vec![]
+            })),
+            "filesystem writer is blocked; no outstanding holder at applied index 1"
+        );
+    }
 }

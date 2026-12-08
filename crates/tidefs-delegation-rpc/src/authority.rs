@@ -125,7 +125,7 @@ pub struct BlockingGrant {
     pub mode: Access,
     pub recall_requested: bool,
 }
-/// One applied view of a live writer ticket; even an empty list grants no access.
+/// One applied reservation snapshot for diagnostics; an empty list grants no access.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriterWait {
     pub applied_index: Nz,
@@ -247,6 +247,9 @@ impl Reservations {
         if *current != ticket || enrolled != owner {
             return None;
         }
+        self.reservation_snapshot()
+    }
+    fn reservation_snapshot(&self) -> Option<WriterWait> {
         Some(WriterWait {
             applied_index: self.pos?.index,
             blockers: self

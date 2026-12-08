@@ -354,13 +354,28 @@ def main():
                             f'unresolved mount returned its grant: {log.read_text()}')
                     require(all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
                             'unmount started a return while the write outcome was unknown')
+                    stop()
+                    for i in SLOTS:
+                        start('blocked-cold', i)
+                    wait_for(lambda: ready(0) and all(
+                        boundary(i)['committed']['index'] >= previous + 1 for i in SLOTS),
+                        'no fresh majority after holder loss')
+                    floor = max(boundary(i)['committed']['index'] for i in SLOTS)
+                    wait_for(lambda: all(boundary(i)['committed']['index'] == floor for i in SLOTS),
+                             'cold voters did not settle')
                     target, argv = mount_cmd(2)
                     refused = lab.run(*argv, check=False)
                     require(refused.returncode == 1 and not target.is_mount()
                             and b'filesystem writer is blocked' in refused.stderr,
                             f'replacement grant was not blocked: {refused.stderr!r}')
-                    # The authority may commit a Busy attempt; that is not
-                    # a return or a mutation of the selected filesystem.
+                    diagnostic = (f'outstanding reservations at applied index {floor + 1}:'
+                                  f' holder={"aa" * 16} incarnation=1 grant=1 mode=write recall-requested=false;')
+                    require(diagnostic.encode() in refused.stderr,
+                            f'exact old reservation not reported: {refused.stderr!r}')
+                    wait_for(lambda: all(boundary(i)['committed']['index'] == floor + 1 for i in SLOTS),
+                             'inspection proposed something besides the Busy attempt')
+                    print(diagnostic, flush=True)
+                    # Busy is a decided acquisition, not a return or a mutation.
                     require(all(fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)

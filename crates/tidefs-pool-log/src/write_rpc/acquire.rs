@@ -2,12 +2,12 @@
 //! Enrollment-bound acquisition. The explicit queued-write operation can
 //! recall conflicting rows but cannot release them. Try-acquire never queues.
 use super::{
-    wire::{bad, body, header, n, nz, send, server_id, HEADER},
+    wire::{HEADER, bad, body, header, n, nz, send, server_id},
     *,
 };
 use tidefs_delegation_rpc::{
-    authority::{Decision, EnrolledHolder, QueuePlan},
     Access, BoundView, GrantOffer, Holder,
+    authority::{Decision, EnrolledHolder, QueuePlan},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 #[path = "wait_status.rs"]
@@ -136,9 +136,19 @@ impl Server {
         }
         let seq = nz(&b, 32)?;
         let hash = digest(&h, &b);
-        if b[40] == wait_status::QUERY && e.maximum == Access::Write {
+        let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
+        if b[40] == wait_status::QUERY || filesystem_status {
+            if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
+                return Err(denied());
+            }
             v.barrier().await?;
-            let snapshot = v.inspect(|t| t.writer_wait(c, seq));
+            let snapshot = v.inspect(|t| {
+                if filesystem_status {
+                    t.busy_writer_reservations(c, seq)
+                } else {
+                    t.writer_wait(c, seq)
+                }
+            });
             let reply = wait_status::encode(hash, snapshot.as_ref());
             return send(
                 s,
@@ -329,9 +339,13 @@ impl Client {
             let mut head = [0; HEADER];
             s.read_exact(&mut head).await?;
             let len = u32::from_le_bytes(head[16..20].try_into().unwrap()) as usize;
-            let kind = if opcode == wait_status::QUERY && wait_status::valid_len(len) {
+            let status = matches!(
+                opcode,
+                wait_status::QUERY | wait_status::FILESYSTEM_BUSY_QUERY
+            );
+            let kind = if status && wait_status::valid_len(len) {
                 wait_status::REPLY
-            } else if opcode != wait_status::QUERY && len == RESULT {
+            } else if !status && len == RESULT {
                 REPLY
             } else {
                 return Err(bad());

@@ -63,7 +63,13 @@ on a retained descriptor to retry the exact pending request. It must not
 append or republish the already committed rename. For rename, this sync
 uses the retained directory descriptor and must fail if only one voter
 remains. `--reply-cut abandon`
-unmounts without resolving it; the replacement holder must still be refused.
+unmounts without resolving it, restarts all three voters, and checks that
+the replacement is still refused. The error names the old holder,
+incarnation, grant, access mode, recall flag and the applied index. The test
+checks that the only new entry was the refused attempt and that no member
+changed. The report is available only for the caller's own recorded `Busy`
+write attempt and only after a fresh leader read barrier. `unknown` is not
+an empty list or a fence receipt; a stale attempt never names a holder.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
 

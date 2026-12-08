@@ -43,6 +43,24 @@ impl Reservations {
     pub fn prior_attempt(&self, c: &EnrolledHolder, mode: Access, seq: Nz) -> Option<Decision> {
         self.prior(c, Intent::Try(mode), seq)
     }
+    /// Inspect current rows only for this principal's exact recorded Busy
+    /// write attempt. A synthetic Busy (e.g. full attempt table) isn't a record.
+    pub fn busy_writer_reservations(
+        &self,
+        owner: &EnrolledHolder,
+        attempt: Nz,
+    ) -> Option<super::WriterWait> {
+        self.attempts
+            .iter()
+            .any(|last| {
+                last.client == *owner
+                    && last.intent == Intent::Try(Access::Write)
+                    && last.seq == attempt
+                    && last.result == Decision::Busy
+            })
+            .then(|| self.reservation_snapshot())
+            .flatten()
+    }
     pub(super) fn prior(&self, c: &EnrolledHolder, intent: Intent, seq: Nz) -> Option<Decision> {
         let Some(last) = self.attempts.iter().find(|a| a.client.scope == c.scope) else {
             return if seq != Nz::MIN {
@@ -274,5 +292,74 @@ mod tests {
         assert_eq!(commit(&mut table, &recall), Decision::Recalling);
         assert_eq!(commit(&mut table, &req), Decision::Stale);
         assert!(table.pending(o.scope, o.serial).is_some());
+    }
+    #[test]
+    fn filesystem_busy_snapshot_requires_exact_recorded_writer_attempt() {
+        let pool = [1; 16];
+        let dataset = [2; 16];
+        let mut table = Reservations::from_genesis(pool, dataset);
+        let principal = |n| EnrolledHolder {
+            scope: Scope {
+                pool,
+                dataset,
+                holder: [n; 16],
+                incarnation: Nz::MIN,
+            },
+            leaf: vec![n].into(),
+        };
+        let (current, contender, outsider) = (principal(11), principal(12), principal(13));
+        let mut index = 0;
+        let mut commit = |t: &mut Reservations, c: ReservationCommand| {
+            index += 1;
+            t.apply_committed_payload(
+                LogPosition {
+                    index: Nz::new(index).unwrap(),
+                    term: Nz::MIN,
+                    config: Nz::MIN,
+                },
+                [3; 32],
+                &c.log_payload(),
+            )
+            .unwrap()
+        };
+        let acquire = table.try_acquire(current, Access::Write, Nz::MIN).unwrap();
+        let Decision::Offered(o) = commit(&mut table, acquire) else {
+            panic!("no writer")
+        };
+        assert_eq!(table.busy_writer_reservations(&contender, Nz::MIN), None);
+        let read = table
+            .try_acquire(contender.clone(), Access::Read, Nz::MIN)
+            .unwrap();
+        assert_eq!(commit(&mut table, read), Decision::Busy);
+        assert_eq!(table.busy_writer_reservations(&contender, Nz::MIN), None);
+        let attempt = Nz::new(2).unwrap();
+        let write = table
+            .try_acquire(contender.clone(), Access::Write, attempt)
+            .unwrap();
+        assert_eq!(commit(&mut table, write), Decision::Busy);
+        assert_eq!(table.busy_writer_reservations(&contender, Nz::MIN), None);
+        assert_eq!(table.busy_writer_reservations(&outsider, attempt), None);
+        let mut wrong_leaf = contender.clone();
+        wrong_leaf.leaf = outsider.leaf;
+        assert_eq!(table.busy_writer_reservations(&wrong_leaf, attempt), None);
+        let before = table.busy_writer_reservations(&contender, attempt).unwrap();
+        assert_eq!(before.applied_index, Nz::new(3).unwrap());
+        assert_eq!(
+            before.blockers,
+            [super::super::BlockingGrant {
+                holder: o.scope.holder,
+                incarnation: o.scope.incarnation,
+                serial: o.serial,
+                mode: Access::Write,
+                recall_requested: false,
+            }]
+        );
+        let recall = table.recall(o).unwrap();
+        assert_eq!(commit(&mut table, recall), Decision::Recalling);
+        let after = table.busy_writer_reservations(&contender, attempt).unwrap();
+        assert_eq!(after.applied_index, Nz::new(4).unwrap());
+        assert!(after.blockers[0].recall_requested);
+        assert_eq!(table.waiting_ticket(), None);
+        assert_eq!(table.blockers().collect::<Vec<_>>(), [o]);
     }
 }

@@ -51,3 +51,26 @@ Proof. unfold wait_report; rewrite !Nat.eqb_refl. intros [= <-]. unfold holds.
  rewrite in_map_iff. split.
  - intros (r & E & I). inversion E. exists r; auto.
  - intros (r & I & W & G). exists r; split; [now rewrite W,G | exact I]. Qed.
+
+(* The filesystem diagnostic is a projection, not a reservation command.
+   Authentication binds an enrolled writer and the exact filesystem domain.
+   "Fresh" stands for a leader barrier on this request, not TCP liveness. *)
+Definition filesystem_status filesystem enrolled_writer exact_domain fresh own_busy b :=
+ if filesystem && enrolled_writer && exact_domain && fresh && own_busy
+ then Some (map (fun r => (owner r, serial (issued r))) (rows b)) else None.
+Definition inspect_filesystem_status filesystem enrolled_writer exact_domain fresh own_busy b :=
+ (b, filesystem_status filesystem enrolled_writer exact_domain fresh own_busy b).
+Theorem filesystem_status_does_not_change_reservations fs writer domain fresh busy b :
+ fst (inspect_filesystem_status fs writer domain fresh busy b) = b.
+Proof. reflexivity. Qed.
+Theorem filesystem_status_requires_fresh_enrolled_domain fs writer domain fresh busy b report :
+ filesystem_status fs writer domain fresh busy b = Some report ->
+ fs = true /\ writer = true /\ domain = true /\ fresh = true /\ busy = true /\
+ forall w g, In (w, g) report <-> holds b w g.
+Proof.
+ unfold filesystem_status. destruct fs, writer, domain, fresh, busy; simpl; try discriminate.
+ intros [= <-]. repeat split; try reflexivity.
+ all: intros; unfold holds in *.
+ - apply in_map_iff in H as (r & E & I). inversion E. exists r; auto.
+ - apply in_map_iff. destruct H as (r & I & W & G). exists r; split; [now rewrite W,G|exact I].
+Qed.

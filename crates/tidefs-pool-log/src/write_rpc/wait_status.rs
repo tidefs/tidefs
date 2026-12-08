@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only inspection on the acquire stream. No call to propose, offer or return.
 use super::*;
-use tidefs_delegation_rpc::authority::{BlockingGrant, WriterWait, MAX_HOLDERS};
+use tidefs_delegation_rpc::authority::{BlockingGrant, MAX_HOLDERS, WriterWait};
 pub(super) const QUERY: u8 = 6;
+pub(super) const FILESYSTEM_BUSY_QUERY: u8 = 7;
 pub(super) const REPLY: u16 = 0x0312;
-const PREFIX: usize = 40; // request digest and applied index; zero index means no matching ticket
+const PREFIX: usize = 40; // request digest and applied index; zero index means no authorized snapshot
 const ROW: usize = 34; // holder, incarnation, serial, access, recall requested
 pub(super) fn valid_len(len: usize) -> bool {
     (PREFIX..=PREFIX + ROW * MAX_HOLDERS).contains(&len) && (len - PREFIX).is_multiple_of(ROW)
@@ -65,6 +66,26 @@ fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
     }))
 }
 impl Client {
+    /// Inspect committed reservations after a denied filesystem write attempt.
+    /// A failed call is unknown; a successful snapshot grants no access.
+    pub async fn filesystem_busy_reservations(
+        &self,
+        id: u64,
+        h: &Holder,
+        attempt: Nz,
+    ) -> io::Result<Option<WriterWait>> {
+        if !self.domain.filesystem {
+            return Err(bad());
+        }
+        let scope = self.holder_scope(h)?;
+        decode(
+            &self
+                .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt)
+                .await?,
+            Nz::MIN,
+        )
+    }
+
     /// Inspect only your own live writer ticket after a leader barrier. A failed
     /// call is unknown, not an empty set. None is not a grant or release receipt.
     pub async fn writer_wait(
