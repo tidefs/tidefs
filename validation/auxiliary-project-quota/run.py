@@ -97,8 +97,8 @@ def exact(disk, value):
 
 
 def installed(volume, disk, value, old=None):
-    # A name alone precedes verified readback. Two atimes cannot prove a
-    # hit, so use the kernel's open/close notifications on the actual inode.
+    # A name alone precedes verified readback. The worker's own verification
+    # can open the file once; observe repeated opens through direct reads.
     import ctypes
     api = ctypes.CDLL(None, use_errno=True)
     p = until(lambda: next(iter(volume.packs() - ({old} if old else set())), None),
@@ -140,17 +140,24 @@ with left.attached('follow', follow=True) as (a, alog), right.attached('follow',
     # Verify a real failed allocation without inferring it from a wait.
     # The worker's exact error is collected on clean detach; the usage and
     # name checks here cover the interval while it is still attached.
-    write(b, 0x56)
-    new_b = installed(right, b, 0x56, old_b)
-    until(lambda: not old_b.exists(), lambda: blog.read_text())
-    assert right.packs() == {new_b}
+    with old_b.open('rb') as pinned:
+        write(b, 0x56)
+        new_b = installed(right, b, 0x56, old_b)
+        until(lambda: not old_b.exists(), blog.read_text)
+        assert right.packs() == {new_b}
+        # A confirmed unlink is not physical allocation credit while another
+        # descriptor holds the inode. Project accounting must count both.
+        assert os.fstat(pinned.fileno()).st_nlink == 0
+        assert quota(22) == 28672
+    until(lambda: quota(22) == 16384, blog.read_text)
     for _ in range(20):
         exact(a, 0x45)
         exact(b, 0x56)
         assert left.packs() == {old_a} and quota(21) == 16384
         assert quota(22) == 16384
         time.sleep(0.03)
-    print('16 KiB project stayed capped; sibling replaced its 12 KiB pack with exact direct reads', flush=True)
+    print('16 KiB project stayed capped; sibling replaced its 12 KiB pack', flush=True)
+    print('Sibling charged 28 KiB with old inode open, 16 KiB after close', flush=True)
 assert 'Disk quota exceeded' in alog.read_text(), alog.read_text()
 assert ' retired=1 ' in alog.read_text(), alog.read_text()
 assert ' retired=2 ' in blog.read_text() and ' error=None' in blog.read_text(), blog.read_text()
