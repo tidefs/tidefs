@@ -92,6 +92,27 @@ must return all three files exactly and export cleanly. The scratch image
 captured before recovery is retained for diagnosis. This is a guest loss
 at a controlled publication boundary, not a physical power-loss test.
 
+## Ordinary FUSE: damage the selecting receipt
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-receipt-damage
+```
+
+This test starts both overwrites from the same exported seed image. In one
+boot the owner writes the canonical receipt's framing, but the hook damages
+one byte of its logical digest during the receipt flush and never returns
+control to the writer. In the other boot normal FUSE `fsync` succeeds and the
+client reads back the new file before the host kills the VM and damages the
+same field. The recorded offset must name an actual canonical receipt. Both
+probes must reach a conclusive result: an exact predecessor and guard after
+the interrupted append, and refusal after damage to the acknowledged receipt.
+This injects a fully framed body error; it is not a physical-sector test.
+
+The `35ed08746` CLI refused at the receipt checksum in both cases. This
+mode therefore exits nonzero on that build, even though its earlier
+`--ordinary-fuse` cut before the receipt succeeds. Do not treat refusal as
+successful crash recovery or add blind fallback to an older checkpoint.
+
 ## Pending host requests across owner loss
 
 ```sh

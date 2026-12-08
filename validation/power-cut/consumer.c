@@ -76,6 +76,8 @@ static void ordinary_file_case(const char *point, const char *phase)
         if (cut) {
             CHECK(pwrite(fd, replacement, sizeof(replacement)-1, 0) == sizeof(replacement)-1);
             CHECK(fsync(fd) == 0);
+            CHECK(lseek(fd, 0, SEEK_SET) == 0);
+            content(fd, replacement);
         }
         CHECK(close(fd) == 0);
         fd = openat(dir, "guard", O_RDONLY);

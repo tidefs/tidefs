@@ -168,3 +168,30 @@ Theorem reused_receipt_flush_is_not_acknowledgement direct synchronous quiet fro
   reuse_receipt_record_flush direct synchronous quiet frontier_match = true ->
   may_acknowledge ReceiptUncertain = false /\ may_acknowledge ReceiptExact = false.
 Proof. auto. Qed.
+
+(* The record bytes alone do not attest whether its owning flush returned.
+   An incomplete selecting write may leave the same durable damaged body
+   as a later media error on a receipt for an acknowledged checkpoint. *)
+Inductive damaged_receipt_history := InterruptedAppend | DamagedAfterAck.
+Inductive receipt_body_observation := DamagedBody.
+Inductive receipt_recovery := RecoverPrevious | RefuseDamagedSelection.
+
+Definition observe_damaged_receipt (_ : damaged_receipt_history) := DamagedBody.
+Definition required_damaged_recovery history :=
+  match history with
+  | InterruptedAppend => RecoverPrevious
+  | DamagedAfterAck => RefuseDamagedSelection
+  end.
+
+Theorem damaged_body_alone_cannot_choose_safe_recovery
+    (recover : receipt_body_observation -> receipt_recovery) :
+  ~ (forall history, recover (observe_damaged_receipt history) =
+                     required_damaged_recovery history).
+Proof.
+  intro H.
+  pose proof (H InterruptedAppend) as before.
+  pose proof (H DamagedAfterAck) as after.
+  change (recover DamagedBody = RecoverPrevious) in before.
+  change (recover DamagedBody = RefuseDamagedSelection) in after.
+  rewrite before in after. discriminate after.
+Qed.

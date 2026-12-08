@@ -145,6 +145,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), mirror=None):
             print(line, flush=True)
     if cut_when:
         print(f'{mode}: cut the whole VM', flush=True)
+    return seen
 
 
 def ordinary_fuse(opts):
@@ -163,6 +164,61 @@ def ordinary_fuse(opts):
         for path in (opts.cli, opts.kernel, interrupted):
             with path.open('rb') as f:
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
+
+
+def ordinary_receipt_damage(opts):
+    # Compare one simulated torn selecting write with the same body damage
+    # injected after the consumer's fsync returned. Both records retain their
+    # framing. This does not claim to have torn a physical sector.
+    dst = opts.artifacts
+    seed = dst / 'seed.raw'
+    with seed.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'fuse-seed', seed, expect=('M2:fuse-seed-exported',))
+    receipt_marker = 'M2:fuse-selecting-receipt-written '
+    ack_marker = 'M2:fuse-receipt-acked'
+    refused_marker = 'M2:fuse-receipt-damage-refused'
+    previous_marker = 'M2:fuse-receipt-predecessor-exact'
+    receipt_identities = []
+    results = []
+    for phase in ('cut', 'ack'):
+        disk = dst / f'receipt-{phase}.raw'
+        shutil.copyfile(seed, disk)
+        markers = (receipt_marker, ack_marker) if phase == 'ack' else (receipt_marker,)
+        forbidden = ('M2:fuse-unexpected-ack',) + ((ack_marker,) if phase == 'cut' else ())
+        lines = boot(opts, f'fuse-receipt-{phase}', disk, cut_when=markers, forbid=forbidden)
+        line, = [line for line in lines if line.startswith(receipt_marker)]
+        receipt = dict(field.split('=') for field in line.removeprefix(receipt_marker).split())
+        offset, generation = int(receipt['offset']), int(receipt['generation'])
+        with disk.open('r+b') as image:
+            if not 96 <= offset < seed.stat().st_size - 112:
+                raise RuntimeError(f'{phase}: invalid receipt offset {offset}')
+            image.seek(offset - 96)
+            header = image.read(96)
+            if header[:8] != b'VLOSREC1' or header[56:64] != b'TFSPRCPT':
+                raise RuntimeError(f'{phase}: not a framed receipt record')
+            body_prefix = image.read(56)
+            if body_prefix[:8] != b'TFSPRC3\0' or int.from_bytes(body_prefix[48:56], 'little') != generation:
+                raise RuntimeError(f'{phase}: wrong receipt body or generation')
+            receipt_identities.append((body_prefix[8:40], generation))
+            if phase == 'ack':
+                # Match the pre-ack injection without touching framing,
+                # receipt identity, generation, or integrity metadata.
+                image.seek(offset + 76)
+                original = image.read(1)
+                image.seek(offset + 76)
+                image.write(bytes((original[0] ^ 0x80,)))
+                image.flush()
+                os.fsync(image.fileno())
+        lines = boot(opts, f'fuse-receipt-probe:{offset}:{phase}', disk)
+        outcomes = [line for line in lines if line in (refused_marker, previous_marker)]
+        if len(outcomes) != 1:
+            raise RuntimeError(f'{phase}: no unique recovery outcome')
+        results.append(outcomes[0])
+    if receipt_identities[0] != receipt_identities[1]:
+        raise RuntimeError('the two cuts did not observe the same receipt identity and generation')
+    if results != [previous_marker, refused_marker]:
+        raise RuntimeError(f'torn receipt recovery contract not met: {results}')
 
 
 def mixed_mirror(opts):
@@ -195,7 +251,11 @@ def main():
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-fuse', action='store_true',
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
+    modes.add_argument('--ordinary-receipt-damage', action='store_true',
+                       help='compare damaged selecting receipts before and after FUSE acknowledgement')
     opts = p.parse_args()
+    receipt_damage = opts.ordinary_receipt_damage
+    opts.ordinary_fuse |= receipt_damage
     if not opts.ordinary_fuse and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
@@ -208,7 +268,10 @@ def main():
         mixed_mirror(opts)
         return
     if opts.ordinary_fuse:
-        ordinary_fuse(opts)
+        if receipt_damage:
+            ordinary_receipt_damage(opts)
+        else:
+            ordinary_fuse(opts)
         return
     disk = dst / 'member-state.raw'
     with disk.open('xb') as image:
