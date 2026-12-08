@@ -4775,6 +4775,26 @@ funds the first write is necessary but insufficient: the next handoff must
 have workspace and preserve the already admitted prefix. The replay still
 left 25 files short and is not a candidate for release.
 
+On the authorized Linux guest, session three tested two isolated inventory
+slots and whole-record relocation across several predecessor-free ranges.
+A fresh-member prototype copied 254,672,896 bytes on pass one and
+255,197,184 on pass two in both FUSE profiles. Every first-pass file length
+was restored. Both modes passed the updated companion: owner loss, fresh
+writable reopen, synced guard xattr update, export and exact read-only reopen.
+The prototype reserved physical space before formatting, lost about 3 MiB
+of first-pass payload against the control, and used a test-only admission
+trigger. It was not shipped. The same admission schedule with dynamic gap
+credit left 15 files short in each mode. Trying to adopt fixed tail slots
+on the existing layout preserved first-pass capacity but left the first
+three populated files empty: the tail slots became available too late.
+
+Session three is testing workspace chosen from the authenticated inventory
+of an existing member, rather than assigning fixed tail addresses. The
+checkpoint must leave the next descriptor a legal, distinct staging range.
+Neither the writable window nor relocation may consume that range, and it
+is not data credit. Session five retains the projected commit cost and
+mounted retry. This is not a pass of `generic/077` or the performance gate.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
