@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder Reservations CommittedWrite PoolApply Rename.
 
 (* One canonical root directory, addressed by the already bound filesystem
@@ -100,3 +100,21 @@ Proof.
   rewrite nth_error_app1; [exact M|].
   apply nth_error_Some; rewrite M; discriminate.
 Qed.
+
+(* File writes in this profile replace bytes only inside the old file.
+   The same authority and exact-outcome projection applies to this edit. *)
+Definition overwrite (bytes patch : list nat) offset :=
+  firstn offset bytes ++ patch ++ skipn (offset + length patch) bytes.
+
+Theorem overwrite_preserves_length bytes patch offset :
+  offset + length patch <= length bytes ->
+  length (overwrite bytes patch offset) = length bytes.
+Proof.
+  intro H. unfold overwrite. repeat rewrite length_app.
+  rewrite firstn_length_le by lia. rewrite length_skipn. lia.
+Qed.
+
+Theorem written_receipt_does_not_repeat_byte_edit book who grant newpos digest base next image old :
+  saved image = Some (digest, old) ->
+  decide true book who grant newpos digest base next image = (image, Some old).
+Proof. apply remembered_rename_never_applies_twice. Qed.

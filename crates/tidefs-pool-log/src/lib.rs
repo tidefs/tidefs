@@ -82,7 +82,7 @@ impl Domain {
                     && r.payload.len() <= MAX_PAYLOAD
                     && (ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
                         || (self.has_volume() && volume::Entry::decode(self, &r.payload).is_some())
-                        || (self.filesystem && filesystem_apply::Rename::decode(self, &r.payload).is_some()))
+                        || (self.filesystem && filesystem_apply::RecordEdit::decode(self, &r.payload).is_some()))
             }
         }
     }

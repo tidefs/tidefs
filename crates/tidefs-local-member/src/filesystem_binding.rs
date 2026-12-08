@@ -63,7 +63,6 @@ impl FilesystemApplyCursor {
             || s.term == 0
             || s.term < self.term
             || s.before != self.root
-            || s.after == self.root
             || s.after == [0; 32]
             || s.entry == [0; 32]
         {
@@ -208,7 +207,6 @@ pub(super) fn verify_root(
                 || old.cursor.count.checked_add(1) != Some(selected.cursor.count)
                 || old.cursor.index >= selected.cursor.index
                 || old.cursor.term > selected.cursor.term
-                || old.cursor.root == selected.cursor.root
         })
     {
         return Err(Error::FilesystemBindingMismatch);
@@ -390,9 +388,19 @@ impl FilesystemVoterMember {
         if view.rename_root(self.selected.binding.dataset, from, to, mode)? != Some(stamp.after) {
             return Err(Error::FilesystemBindingMismatch);
         }
+        self.publish_committed_edit(next, |owner, selected| {
+            owner.publish_committed_rename(selected, stamp, from, to, mode)
+        })
+    }
+
+    fn publish_committed_edit(
+        &mut self,
+        next: Enrollment,
+        publish: impl FnOnce(&mut LocalPool, Enrollment) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
         let mut owner = self.take_owner()?;
         let result = (|| {
-            let stamp = owner.publish_committed_rename(self.selected, stamp, from, to, mode)?;
+            let stamp = publish(&mut owner, self.selected)?;
             let view = next.checked_view(owner.member.reader())?;
             stamp.confirm_exact(view.stamp())?;
             if view.missing_root_copies() != Some(0) {
@@ -411,6 +419,38 @@ impl FilesystemVoterMember {
                 Err(e)
             }
         }
+    }
+
+    pub fn plan_committed_overwrite(
+        &self,
+        inode: std::num::NonZeroU64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<[u8; 32], Error> {
+        self.selected
+            .checked_view(self.reader()?)?
+            .plan_file_overwrite(self.selected.binding.dataset, inode, offset, bytes)
+            .map(|p| p.0)
+    }
+
+    pub fn apply_committed_overwrite(
+        &mut self,
+        stamp: FilesystemRenameStamp,
+        inode: std::num::NonZeroU64,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let next = self.selected.advance(stamp)?;
+        let (after, contents) = self
+            .selected
+            .checked_view(self.reader()?)?
+            .plan_file_overwrite(self.selected.binding.dataset, inode, offset, data)?;
+        if after != stamp.after {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        self.publish_committed_edit(next, |owner, selected| {
+            owner.publish_file_overwrite(selected, stamp, inode, &contents)
+        })
     }
 
     fn reader(&self) -> Result<&MemberReader, Error> {

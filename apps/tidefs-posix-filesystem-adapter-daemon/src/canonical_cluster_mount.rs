@@ -2,7 +2,7 @@
 //! Narrow, uncached canonical quorum attachment. No local member is opened.
 use fuser::{
     FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
-    ReplyEntry, ReplyOpen, Request,
+    ReplyEntry, ReplyOpen, ReplyWrite, Request,
 };
 use std::{
     collections::BTreeMap,
@@ -25,7 +25,7 @@ struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
-    handles: BTreeMap<u64, u64>,
+    handles: BTreeMap<u64, (u64, i32)>,
     directories: BTreeMap<u64, DirectoryEntries>,
     last: u64,
 }
@@ -102,7 +102,8 @@ impl Filesystem for Adapter<'_, '_> {
         }
     }
     fn open(&mut self, _: &Request<'_>, node: u64, flags: i32, reply: ReplyOpen) {
-        if flags & libc::O_ACCMODE != libc::O_RDONLY
+        let mode = flags & libc::O_ACCMODE;
+        if !matches!(mode, libc::O_RDONLY | libc::O_WRONLY | libc::O_RDWR)
             || flags & (libc::O_TRUNC | libc::O_APPEND) != 0
         {
             return reply.error(libc::EOPNOTSUPP);
@@ -120,7 +121,7 @@ impl Filesystem for Adapter<'_, '_> {
             return reply.error(e);
         }
         self.last = fh;
-        self.handles.insert(fh, node);
+        self.handles.insert(fh, (node, mode));
         reply.opened(fh, fuser::consts::FOPEN_DIRECT_IO);
     }
     fn read(
@@ -134,7 +135,8 @@ impl Filesystem for Adapter<'_, '_> {
         _: Option<u64>,
         reply: ReplyData,
     ) {
-        if self.handles.get(&fh) != Some(&node) {
+        if !matches!(self.handles.get(&fh), Some(&(ino, mode)) if ino == node && mode != libc::O_WRONLY)
+        {
             return reply.error(libc::EBADF);
         }
         let Ok(at) = u64::try_from(offset) else {
@@ -143,6 +145,52 @@ impl Filesystem for Adapter<'_, '_> {
         match self.read_file(node, at, size) {
             Ok((_, bytes)) => reply.data(&bytes),
             Err(e) => reply.error(e),
+        }
+    }
+    fn write(
+        &mut self,
+        _: &Request<'_>,
+        node: u64,
+        fh: u64,
+        offset: i64,
+        data: &[u8],
+        write_flags: u32,
+        flags: i32,
+        _: Option<u64>,
+        reply: ReplyWrite,
+    ) {
+        if !matches!(self.handles.get(&fh), Some(&(ino, mode)) if ino == node && mode != libc::O_RDONLY)
+        {
+            return reply.error(libc::EBADF);
+        }
+        if flags & libc::O_APPEND != 0 || write_flags & fuser::consts::FUSE_WRITE_CACHE != 0 {
+            return reply.error(libc::EOPNOTSUPP);
+        }
+        let (Some(inode), Ok(at)) = (Nz::new(node), u64::try_from(offset)) else {
+            return reply.error(libc::EINVAL);
+        };
+        if data.is_empty() {
+            return reply.written(0);
+        }
+        // All admitted edits preserve length; verify range before creating
+        // a pending operation. An existing pending write can only be
+        // resolved by its exact request (or fsync), not fresh observation.
+        if !self.queue.pending() {
+            match self.read_file(node, 0, 0) {
+                Ok((file, _))
+                    if at
+                        .checked_add(data.len() as u64)
+                        .is_some_and(|end| end <= u64::from(file.size)) =>
+                {
+                    ()
+                }
+                Ok(_) => return reply.error(libc::EFBIG),
+                Err(e) => return reply.error(e),
+            }
+        }
+        match self.runtime.block_on(self.queue.overwrite(inode, at, data)) {
+            Ok(()) => reply.written(data.len() as u32),
+            Err(_) => reply.error(libc::EIO),
         }
     }
     fn release(
@@ -155,7 +203,7 @@ impl Filesystem for Adapter<'_, '_> {
         _: bool,
         reply: ReplyEmpty,
     ) {
-        if self.handles.get(&fh) != Some(&node) {
+        if self.handles.get(&fh).map(|p| p.0) != Some(node) {
             return reply.error(libc::EBADF);
         }
         self.handles.remove(&fh);
@@ -242,7 +290,7 @@ impl Filesystem for Adapter<'_, '_> {
         reply.ok();
     }
     fn fsync(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        if self.handles.get(&fh) != Some(&node) {
+        if self.handles.get(&fh).map(|p| p.0) != Some(node) {
             return reply.error(libc::EBADF);
         }
         match self.runtime.block_on(self.queue.sync()) {

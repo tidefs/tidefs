@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Deterministic authority and rename projection from the committed prefix.
+//! Deterministic authority and filesystem edit projection from the committed prefix.
 use crate::{Decision, Domain};
 use std::{collections::BTreeMap, io, num::NonZeroU64 as Nz};
 use tidefs_canonical_frame::namespace_wire::valid_name;
@@ -11,8 +11,42 @@ use tidefs_local_member::{
     FilesystemApplyCursor, FilesystemRenameStamp, FilesystemVoterMember, RenameMode,
 };
 
+const WRITE_MAGIC: &[u8; 8] = b"TFSWRIT1";
 const MAGIC: &[u8; 8] = b"TFSRENA1";
 const HEADER: usize = 180;
+const WRITE_HEADER: usize = 192;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edit<'a> {
+    Rename(&'a [u8], &'a [u8]),
+    Overwrite {
+        inode: Nz,
+        offset: u64,
+        bytes: &'a [u8],
+    },
+}
+
+impl Edit<'_> {
+    pub(crate) fn valid(self) -> bool {
+        match self {
+            Self::Rename(from, to) => {
+                from != to && valid_name(from).is_ok() && valid_name(to).is_ok()
+            }
+            Self::Overwrite {
+                inode,
+                offset,
+                bytes,
+            } => {
+                inode != Nz::MIN
+                    && !bytes.is_empty()
+                    && offset
+                        .checked_add(bytes.len() as u64)
+                        .is_some_and(|end| end <= tidefs_canonical_frame::MAX_PAYLOAD as u64)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     holder: [u8; 16],
@@ -22,19 +56,17 @@ struct Key {
     leaf: [u8; 32],
 }
 
-pub(super) struct Rename<'a> {
+pub(super) struct RecordEdit<'a> {
     key: Key,
     before: [u8; 32],
     after: [u8; 32],
-    from: &'a [u8],
-    to: &'a [u8],
+    edit: Edit<'a>,
 }
 
-impl<'a> Rename<'a> {
+impl<'a> RecordEdit<'a> {
     pub(super) fn decode(domain: &Domain, bytes: &'a [u8]) -> Option<Self> {
         if !domain.filesystem
             || bytes.len() < HEADER
-            || bytes.get(..8)? != MAGIC
             || bytes[8..24] != domain.pool
             || bytes[24..40] != domain.dataset
         {
@@ -50,40 +82,45 @@ impl<'a> Rename<'a> {
         };
         let before = bytes[112..144].try_into().ok()?;
         let after = bytes[144..176].try_into().ok()?;
-        let n = usize::from(u16::from_le_bytes(bytes[176..178].try_into().ok()?));
-        let m = usize::from(u16::from_le_bytes(bytes[178..180].try_into().ok()?));
-        if bytes.len() != HEADER + n + m
-            || before == after
-            || before == [0; 32]
-            || after == [0; 32]
-            || key.leaf == [0; 32]
-        {
+        if before == [0; 32] || after == [0; 32] || key.leaf == [0; 32] {
             return None;
         }
-        let (from, to) = bytes[HEADER..].split_at(n);
-        valid_name(from).ok()?;
-        valid_name(to).ok()?;
-        (from != to).then_some(Self {
+        let edit = match bytes.get(..8)? {
+            magic if magic == MAGIC && before != after => {
+                let a = usize::from(u16::from_le_bytes(bytes[176..178].try_into().ok()?));
+                let b = usize::from(u16::from_le_bytes(bytes[178..180].try_into().ok()?));
+                if bytes.len() != HEADER + a + b {
+                    return None;
+                }
+                let (from, to) = bytes[HEADER..].split_at(a);
+                Edit::Rename(from, to)
+            }
+            magic if magic == WRITE_MAGIC && bytes.len() > WRITE_HEADER => Edit::Overwrite {
+                inode: number(176)?,
+                offset: u64::from_le_bytes(bytes[184..192].try_into().ok()?),
+                bytes: &bytes[WRITE_HEADER..],
+            },
+            _ => return None,
+        };
+        edit.valid().then_some(Self {
             key,
             before,
             after,
-            from,
-            to,
+            edit,
         })
     }
 }
 
-pub(crate) struct RenameRequest<'a> {
+pub(crate) struct EditRequest<'a> {
     pub scope: Scope,
     pub leaf: &'a [u8],
     pub grant: Nz,
     pub operation: Nz,
     pub before: [u8; 32],
-    pub from: &'a [u8],
-    pub to: &'a [u8],
+    pub edit: Edit<'a>,
 }
 
-impl RenameRequest<'_> {
+impl EditRequest<'_> {
     fn key(&self) -> Key {
         Key {
             holder: self.scope.holder,
@@ -95,7 +132,11 @@ impl RenameRequest<'_> {
     }
 
     fn record(&self, after: [u8; 32]) -> Vec<u8> {
-        let mut b = MAGIC.to_vec();
+        let mut b = match self.edit {
+            Edit::Rename(..) => MAGIC,
+            Edit::Overwrite { .. } => WRITE_MAGIC,
+        }
+        .to_vec();
         b.extend(self.scope.pool);
         b.extend(self.scope.dataset);
         b.extend(self.scope.holder);
@@ -105,16 +146,29 @@ impl RenameRequest<'_> {
         b.extend(self.key().leaf);
         b.extend(self.before);
         b.extend(after);
-        b.extend((self.from.len() as u16).to_le_bytes());
-        b.extend((self.to.len() as u16).to_le_bytes());
-        b.extend(self.from);
-        b.extend(self.to);
+        match self.edit {
+            Edit::Rename(from, to) => {
+                b.extend((from.len() as u16).to_le_bytes());
+                b.extend((to.len() as u16).to_le_bytes());
+                b.extend(from);
+                b.extend(to);
+            }
+            Edit::Overwrite {
+                inode,
+                offset,
+                bytes,
+            } => {
+                b.extend(inode.get().to_le_bytes());
+                b.extend(offset.to_le_bytes());
+                b.extend(bytes);
+            }
+        }
         b
     }
 }
 
 fn request_digest(domain: &Domain, record: &[u8]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new_derive_key("TideFS filesystem rename request");
+    let mut h = blake3::Hasher::new_derive_key("TideFS filesystem edit request");
     h.update(&domain.root);
     h.update(&record[..144]);
     h.update(&record[176..]);
@@ -127,7 +181,7 @@ struct ResultRow {
     outcome: WriteOutcome,
 }
 
-pub(crate) enum RenameAdmission {
+pub(crate) enum EditAdmission {
     Prior(WriteOutcome),
     Propose(Vec<u8>),
 }
@@ -150,15 +204,14 @@ impl Projection {
         domain: &Domain,
         authority: &Reservations,
         member: &FilesystemVoterMember,
-        req: RenameRequest<'_>,
-    ) -> io::Result<RenameAdmission> {
+        req: EditRequest<'_>,
+    ) -> io::Result<EditAdmission> {
         use io::ErrorKind::{
             AlreadyExists, InvalidInput, NotFound, PermissionDenied, Unsupported, WouldBlock,
         };
         if !domain.filesystem
             || (req.scope.pool, req.scope.dataset) != (domain.pool, domain.dataset)
-            || valid_name(req.from).is_err()
-            || valid_name(req.to).is_err()
+            || !req.edit.valid()
             || req.before == [0; 32]
         {
             return Err(InvalidInput.into());
@@ -167,7 +220,7 @@ impl Projection {
             if saved.request != request_digest(domain, &req.record([0; 32])) {
                 return Err(AlreadyExists.into());
             }
-            return Ok(RenameAdmission::Prior(saved.outcome));
+            return Ok(EditAdmission::Prior(saved.outcome));
         }
         if !authority
             .open_leaf(req.scope, req.grant, Access::Write)
@@ -178,18 +231,27 @@ impl Projection {
         if req.before != self.cursor.root() || member.cursor() != self.cursor {
             return Err(WouldBlock.into());
         }
-        let after = member
-            .plan_committed_rename(req.from, req.to, RenameMode::Replace)
-            .map_err(|e| match e {
-                tidefs_local_member::Error::NameNotFound => NotFound.into(),
-                other => io::Error::other(other),
-            })?
-            .ok_or(Unsupported)?;
+        let after = match req.edit {
+            Edit::Rename(from, to) => member
+                .plan_committed_rename(from, to, RenameMode::Replace)
+                .map_err(|e| match e {
+                    tidefs_local_member::Error::NameNotFound => NotFound.into(),
+                    other => io::Error::other(other),
+                })?
+                .ok_or(Unsupported)?,
+            Edit::Overwrite {
+                inode,
+                offset,
+                bytes,
+            } => member
+                .plan_committed_overwrite(inode, offset, bytes)
+                .map_err(io::Error::other)?,
+        };
         let record = req.record(after);
-        if Rename::decode(domain, &record).is_none() {
+        if RecordEdit::decode(domain, &record).is_none() {
             return Err(InvalidInput.into());
         }
-        Ok(RenameAdmission::Propose(record))
+        Ok(EditAdmission::Propose(record))
     }
 
     pub(super) fn apply(
@@ -200,8 +262,12 @@ impl Projection {
         raw: &[u8],
         member: Option<&mut FilesystemVoterMember>,
     ) -> io::Result<Decision> {
-        let r = Rename::decode(domain, raw).ok_or(io::ErrorKind::InvalidData)?;
-        let mut h = blake3::Hasher::new_derive_key("TideFS committed filesystem rename");
+        let r = RecordEdit::decode(domain, raw).ok_or(io::ErrorKind::InvalidData)?;
+        // Preserve the digest of already published rename cursors.
+        let mut h = blake3::Hasher::new_derive_key(match r.edit {
+            Edit::Rename(..) => "TideFS committed filesystem rename",
+            Edit::Overwrite { .. } => "TideFS committed filesystem overwrite",
+        });
         h.update(&domain.root);
         h.update(raw);
         let digest = *h.finalize().as_bytes();
@@ -244,14 +310,25 @@ impl Projection {
                         if member.cursor() != self.cursor {
                             return Err(io::ErrorKind::InvalidData.into());
                         }
-                        member
-                            .apply_committed_rename(stamp, r.from, r.to, RenameMode::Replace)
-                            .map_err(io::Error::other)?;
+                        match r.edit {
+                            Edit::Rename(from, to) => {
+                                member.apply_committed_rename(stamp, from, to, RenameMode::Replace)
+                            }
+                            Edit::Overwrite {
+                                inode,
+                                offset,
+                                bytes,
+                            } => member.apply_committed_overwrite(stamp, inode, offset, bytes),
+                        }
+                        .map_err(io::Error::other)?;
                     }
                 }
                 self.cursor = next;
                 outcome.root = next.root();
-                outcome.count = 1;
+                outcome.count = match r.edit {
+                    Edit::Rename(..) => 1,
+                    Edit::Overwrite { bytes, .. } => bytes.len() as u32,
+                };
                 outcome.status = WriteStatus::Written;
             }
         }

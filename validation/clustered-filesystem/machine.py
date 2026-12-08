@@ -99,8 +99,8 @@ class Machines:
         self.opts = opts
         self.segment = helpers['tcp_segment']
         self.offers_alpn = helpers['offers_alpn']
-        self.drop_rename = False
-        self.rename_flows = set()
+        self.drop_edit = False
+        self.edit_flows = set()
         self.requests = set()
         self.leader_at_cut = None
         self.stack = stack
@@ -122,7 +122,8 @@ class Machines:
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(out / f'boot-{slot}.gz'), '-append',
-                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode}',
+                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
+                    f'tfs_operation={"overwrite" if self.opts.overwrite else "rename"}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -173,7 +174,7 @@ class Machines:
         return any(marker in line for line in self.messages.get(slot, ()))
 
     def intercept(self, slot, dest, frame):
-        if not self.drop_rename or 4 not in (slot, dest):
+        if not self.drop_edit or 4 not in (slot, dest):
             return False
         tcp = self.segment(frame)
         if tcp is None:
@@ -182,8 +183,8 @@ class Machines:
         if slot == 4 and dest in VOTERS and dst == 17660:
             flow = dest, src
             if self.offers_alpn(payload, RENAME):
-                self.rename_flows.add(flow)
-            if flags & 1 and flow in self.rename_flows:
+                self.edit_flows.add(flow)
+            if flags & 1 and flow in self.edit_flows:
                 self.requests.add(flow)
         elif dest == 4 and slot in VOTERS and src == 17660 and (slot, dst) in self.requests:
             # After the client's protected request and FIN, the successful
@@ -217,7 +218,7 @@ class Machines:
                             if self.intercept(slot, dest, frame):
                                 if self.leader_at_cut == slot:
                                     self.stop(slot, cut=True)
-                                    print(f'killed leader VM {slot} before its TLS rename reply reached FUSE', flush=True)
+                                    print(f'killed leader VM {slot} before its TLS edit reply reached FUSE', flush=True)
                                     break
                                 continue
                             try:
@@ -280,7 +281,7 @@ def check_sealed_records(opts, root):
         bound = json.loads(image[40:])
         entries = (scratch / 'journal/entries').read_bytes()
         at = 0
-        renames = []
+        edits = []
         while at < bound['end']:
             length = int.from_bytes(entries[at:at+4], 'little')
             record = entries[at+36:at+36+length]
@@ -289,14 +290,20 @@ def check_sealed_records(opts, root):
             if record[16] == 2 and index <= bound['committed']['index']:
                 payload = record[21:]
                 require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-                if payload.startswith(b'TFSRENA1'):
-                    renames.append((index, payload))
+                if payload.startswith((b'TFSRENA1', b'TFSWRIT1')):
+                    edits.append((index, payload))
             at += (36 + length + 4095) // 4096 * 4096
-        require(at == bound['end'] and len(renames) == 1, f'voter {i} did not commit exactly one rename')
-        require(renames[0][1].endswith(b'sourcedestination'), f'wrong committed names on voter {i}')
-        checked.append(renames[0])
-    require(len(set(checked)) == 1, 'voters disagree on the committed rename record')
-    print(f'all three reopened members verified exactly one committed rename at index {checked[0][0]}')
+        require(at == bound['end'] and len(edits) == 1, f'voter {i} did not commit exactly one edit')
+        payload = edits[0][1]
+        if opts.overwrite:
+            require(payload.startswith(b'TFSWRIT1') and payload[184:] == (7).to_bytes(8, 'little') + b'QUORUM',
+                    f'wrong committed byte range on voter {i}')
+        else:
+            require(payload.startswith(b'TFSRENA1') and payload.endswith(b'sourcedestination'),
+                    f'wrong committed names on voter {i}')
+        checked.append(edits[0])
+    require(len(set(checked)) == 1, 'voters disagree on the committed edit record')
+    print(f'all three reopened members verified exactly one committed {"overwrite" if opts.overwrite else "rename"} at index {checked[0][0]}')
 
 
 def workload(opts):
@@ -309,17 +316,17 @@ def workload(opts):
         leader = next(i for i in VOTERS if m.heard(i, 'confirmed a fresh majority'))
         m.start(4, 'consumer', 'lost' if opts.reply_cut else 'first')
         m.wait('FUSE descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
-        m.drop_rename = opts.reply_cut
-        m.send(4, 'RENAME')
+        m.drop_edit = opts.reply_cut
+        m.send(4, 'MUTATE')
         if opts.reply_cut:
             m.wait('committed reply dropped and leader stopped', lambda: m.leader_at_cut is not None)
             leader = m.leader_at_cut
-            m.wait('kernel reports EIO and keeps the write pending', lambda: m.heard(4, 'FS-RENAME-REPLY-LOST'))
-            m.drop_rename = False
+            m.wait('kernel reports EIO and keeps the write pending', lambda: m.heard(4, 'FS-EDIT-REPLY-LOST'))
+            m.drop_edit = False
         else:
-            m.wait('rename and fsync', lambda: m.heard(4, 'FS-ACKED-RENAME'))
+            m.wait('mutation and fsync', lambda: m.heard(4, 'FS-ACKED-EDIT'))
             m.stop(leader, cut=True)
-            print(f'killed leader VM {leader} after Linux rename and fsync returned', flush=True)
+            print(f'killed leader VM {leader} after Linux mutation and fsync returned', flush=True)
         others = tuple(i for i in VOTERS if i != leader)
         m.wait('surviving majority', lambda: m.quorum(others))
         m.send(4, 'CHECK')
@@ -348,8 +355,9 @@ def main():
     for name in ('cli', 'kernel', 'busybox'):
         p.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
     p.add_argument('output', type=lambda s: Path(s).resolve())
+    p.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     p.add_argument('--reply-cut', action='store_true',
-                   help='drop the protected rename reply and kill that voter before its delivery')
+                   help='drop the protected edit reply and kill that voter before its delivery')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),

@@ -13,8 +13,9 @@ read -r pool </pool
 read -r dataset </dataset
 read -r seed </seed
 mode=voter
+operation=rename
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -56,7 +57,7 @@ until grep -Fq ' /mnt ' /proc/self/mountinfo; do
     if ! kill -0 "$owner" || [ "$n" -ge 400 ]; then cat /mount.log; fail 'mount did not start'; fi
     n=$((n + 1)); sleep .05
 done
-consumer "$mode" || { cat /mount.log; fail 'mounted consumer'; }
+consumer "$mode" "$operation" || { cat /mount.log; fail 'mounted consumer'; }
 umount /mnt || fail unmount
 wait "$owner" || { cat /mount.log; fail 'holder did not return'; }
 echo 'FS-COMMITTED-RETURN'

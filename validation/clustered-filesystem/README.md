@@ -65,6 +65,12 @@ unmounts without resolving it; the replacement holder must still be refused.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
 
+Add `--overwrite` to replace bytes in an existing file without extending it.
+The workload checks an identical-byte write, an out-of-range write refusal,
+and unchanged file identity. It can also drop the encrypted write reply
+with `--reply-cut retry` or `--reply-cut abandon`. Append, truncation,
+and file creation are outside this mounted profile.
+
 ## Separate Linux VM recovery
 
 Run `machine.py` in private mount and network namespaces on a Linux test
@@ -80,10 +86,11 @@ python3 validation/clustered-filesystem/machine.py \
 ```
 
 The default kills the leader VM after `rename` and `fsync` succeed. Add
-`--reply-cut` to withhold the authenticated rename reply and kill that voter
+`--overwrite` to exercise a `pwrite` instead. Add `--reply-cut` to withhold
+the authenticated reply and kill that voter
 before FUSE sees it. The original consumer must see `EIO` and recover with
 `fsync` on its open descriptor through the surviving pair. Both runs verify
 readback after restarting all voters on their original disks, committed grant
 return, and replacement writer readback. The offline check uses copies of
 the disks to verify each member/journal pair contains exactly one committed
-rename. This is a VM cut on a shared physical host, not a physical power cut.
+mutation. This is a VM cut on a shared physical host, not a physical power cut.
