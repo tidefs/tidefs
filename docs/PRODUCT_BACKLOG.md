@@ -1212,6 +1212,13 @@ read-only reopen verified the current file and a new mirrored write. This
 run used clean owner transitions; it did not interrupt the rebuild or test
 physical power loss, erasure coding, or clustered rebuild.
 
+**Taken — session four, installed local lifecycle:** repeat the existing
+missing-mirror rebuild cuts on a default package that includes the raw
+Pool recovery changes. Verify read-only access before retry, refusal of a
+different replacement without mutation, and a normal writable reopen with
+the live file and retained snapshot intact. This is the operator rebuild
+journey after loss of a member, not the healthy mirror publication cut.
+
 The installed build at `7d34f2b5045c` also passed two owner-loss cuts on Linux
 FUSE: after the survivor recorded the replacement identity but before the
 first candidate write, and during placement receipt rebuild. Before retry,
