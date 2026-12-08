@@ -21,5 +21,10 @@ candidate. The candidate must complete the unrelated FUSE `fsync` while the
 hash is held, without returning from the block `fsync`. The baseline waits
 for release. Run `plain` again with a build without instrumentation.
 
-This checks one small dirty leaf and an ordinary block `fsync`. It does not
-qualify larger maps, standalone or clustered exports, or physical power loss.
+Use `dual-serial` and `dual-overlap` for two attached named volumes. Pause both
+hashes, then check whether FUSE can sync. Release the later volume first and
+require its `fsync` to finish while the earlier flush is still held. Reopen
+the Pool and check both distinct volume images and the FUSE file.
+
+Each block `fsync` checks one small dirty leaf. This does not qualify larger
+maps, standalone or clustered exports, or physical power loss.

@@ -17,6 +17,7 @@ import time
 BLOCK = 4096
 PREFIX = b'A' * BLOCK
 PAYLOAD = b'C' * (8 * BLOCK)
+SECOND_PAYLOAD = b'D' * (8 * BLOCK)
 FILE = b'F' * BLOCK
 
 
@@ -31,10 +32,10 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
-    fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind == 'block' else 0))
+    fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
-        if kind == 'block':
-            block_io(fd, 2 * BLOCK, PAYLOAD, write=True)
+        if kind != 'file':
+            block_io(fd, 2 * BLOCK, PAYLOAD if kind == 'block' else SECOND_PAYLOAD, write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
@@ -61,9 +62,15 @@ def scenario(cli, work, mode):
         image = row / 'member'
         with image.open('xb') as f:
             f.truncate(256 << 20)
-        os.mkfifo(row / 'release', 0o600)
-        gate = os.open(row / 'release', os.O_RDWR | os.O_NONBLOCK)
-        owner = client = block = fuse = disk = None
+        dual = mode.startswith('dual-')
+        gates = {}
+        for suffix in ('', '.second') if dual else ('',):
+            path = row / ('release' + suffix)
+            os.mkfifo(path, 0o600)
+            gates[suffix] = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        owner = block = fuse = second = None
+        clients = {}
+        disks = {}
 
         def ctl(*args):
             return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=20)
@@ -82,38 +89,48 @@ def scenario(cli, work, mode):
             raise AssertionError('carrier deadline expired')
 
         def mount(phase, instrument=False):
-            nonlocal owner, client, disk
+            nonlocal owner
             path = row / (phase + '.owner.log')
             mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row) if instrument else env
             with path.open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'mount', pool, mnt, '--devices', member],
                                  env=mounted_env, stdout=log, stderr=sp.STDOUT)
             wait_until(lambda: os.path.ismount(mnt) and ctl('pool', 'status', pool).returncode == 0, [owner])
-            with (row / (phase + '.client.log')).open('xb') as log:
-                client = sp.Popen([cli, 'block', 'attach', pool + '/volume', '--queue-depth', '8'],
-                                  env=env, stdout=log, stderr=sp.STDOUT)
+            disks.clear()
+            clients.clear()
+            for volume in ('volume', 'sibling') if dual else ('volume',):
+                previous = set(disks.values())
+                with (row / f'{phase}.{volume}.client.log').open('xb') as log:
+                    client = sp.Popen([cli, 'block', 'attach', pool + '/' + volume, '--queue-depth', '8'],
+                                      env=env, stdout=log, stderr=sp.STDOUT)
+                clients[volume] = client
 
-            def attached():
-                nonlocal disk
-                match = re.search(r'^tidefs ublk carrier: serving (/dev/ublkb[0-9]+)$', path.read_text(), re.M)
-                if not match:
+                def attached():
+                    for raw in re.findall(r'^tidefs ublk carrier: serving (/dev/ublkb[0-9]+)$',
+                                          path.read_text(), re.M):
+                        disk = Path(raw)
+                        if disk not in previous and disk.is_block_device():
+                            disks[volume] = disk
+                            return True
                     return False
-                disk = Path(match[1])
-                return disk.is_block_device()
 
-            wait_until(attached, [owner, client])
+                wait_until(attached, [owner, client])
 
         def export():
-            client.terminate()
-            assert client.wait(timeout=15) in (0, -15)
-            control = Path('/sys/class/ublk-char') / disk.name.replace('ublkb', 'ublkc')
-            wait_until(lambda: not disk.exists() and not control.exists(), [owner])
+            for client in clients.values():
+                client.terminate()
+            for volume, client in clients.items():
+                assert client.wait(timeout=15) in (0, -15)
+                disk = disks[volume]
+                control = Path('/sys/class/ublk-char') / disk.name.replace('ublkb', 'ublkc')
+                wait_until(lambda: not disk.exists() and not control.exists(), [owner])
             deadline = time.monotonic() + 5
             while True:
                 result = ctl('pool', 'export', pool)
                 if result.returncode == 0:
                     break
-                assert 'block attachment \'volume\' is busy' in result.stderr, result.stderr
+                assert any(f"block attachment '{volume}' is busy" in result.stderr
+                           for volume in disks), result.stderr
                 assert time.monotonic() < deadline, result.stderr
                 time.sleep(.025)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
@@ -139,40 +156,58 @@ def scenario(cli, work, mode):
         try:
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             ok('pool', 'create', '--no-mount', pool, '--devices', member)
-            ok('volume', 'create', pool + '/volume', '--size', str(8 << 20), '--devices', member)
+            for volume in ('volume', 'sibling') if dual else ('volume',):
+                ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
             mount('live', instrument=mode != 'plain')
             with file.open('xb', buffering=0) as f:
                 assert f.write(b'old') == 3
                 os.fsync(f.fileno())
-            fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
-            try:
-                block_io(fd, 0, PREFIX, write=True)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            block, fuse = start('block', disk), start('file', file)
+            for disk in disks.values():
+                fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX, write=True)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            if dual:
+                second = start('second', disks['sibling'])
+            block, fuse = start('block', disks['volume']), start('file', file)
             if mode != 'plain':
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
+                if dual:
+                    (row / 'arm.second').touch(exist_ok=False)
+                    go(second)
+                    wait_until((row / 'held.second').exists, [block, second, owner])
                 go(fuse)
                 overlap = bool(select([fuse.stdout], [], [], 1.5)[0])
-                assert not select([block.stdout], [], [], 0)[0], 'block fsync replied before preparation'
-                assert os.write(gate, b'g') == 1
-                print('FUSE sync overlapped block preparation' if overlap else 'FUSE sync waited')
-                assert overlap == (mode == 'overlap')
+                held = [block, second] if dual else [block]
+                assert not select([p.stdout for p in held], [], [], 0)[0], 'block fsync replied before preparation'
+                print('FUSE sync overlapped block preparation' if overlap else 'FUSE sync waited', flush=True)
+                assert overlap == (mode in ('overlap', 'dual-overlap'))
+                if dual:
+                    assert os.write(gates['.second'], b'g') == 1
+                    done(second)
+                    done(fuse)
+                    assert not select([block.stdout], [], [], 0)[0], 'the earlier block fsync replied before release'
+                    print('later volume published before the earlier volume', flush=True)
+                assert os.write(gates[''], b'g') == 1
             else:
                 go(block)
                 go(fuse)
             done(block)
-            done(fuse)
+            if not dual:
+                done(fuse)
             export()
             mount('reopen')
-            fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
-            try:
-                block_io(fd, 0, PREFIX + bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
-            finally:
-                os.close(fd)
+            for volume, disk in disks.items():
+                payload = PAYLOAD if volume == 'volume' else SECOND_PAYLOAD
+                fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
+                finally:
+                    os.close(fd)
             assert file.read_bytes() == FILE
             export()
             print('exact FUSE and ublk bytes after reopen')
@@ -181,8 +216,9 @@ def scenario(cli, work, mode):
                 print(f'{path.name}:\n{path.read_text()[-4000:]}', file=sys.stderr)
             raise
         finally:
-            os.close(gate)
-            for proc in (block, fuse, client, owner):
+            for gate in gates.values():
+                os.close(gate)
+            for proc in (block, second, fuse, *clients.values(), owner):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
@@ -198,6 +234,6 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
-        parser.add_argument('mode', choices=('plain', 'serial', 'overlap'))
+        parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

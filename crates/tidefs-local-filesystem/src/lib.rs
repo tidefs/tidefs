@@ -2508,7 +2508,7 @@ pub struct SharedPoolDatasetOwner {
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     new_file_preparation: Arc<[NewFilePreparationLane; 2]>,
-    volume_preparation: Arc<Mutex<()>>,
+    volume_preparation: Arc<[Mutex<()>; 2]>,
     attached: bool,
 }
 
@@ -2818,11 +2818,11 @@ impl SharedPoolDatasetOwner {
         self.borrow().read_file_range_by_inode(inode_id, offset, len)
     }
 
-    /// Publish a mounted ublk flush under the selected authority. One small
-    /// leaf may be prepared without the owner; excess work stays on the
+    /// Publish a mounted ublk flush under the selected authority. Two small
+    /// leaves may prepare without the owner; excess work stays on the
     /// guarded path and never waits for the preparation permit.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
-        if let Ok(_permit) = self.volume_preparation.try_lock() {
+        if let Some(_permit) = self.volume_preparation.iter().find_map(|slot| slot.try_lock().ok()) {
             if let Some(prepared) = volume.prepare_local_flush() {
                 let mut owner = self.borrow_mut();
                 let runtime = owner.pool_runtime_mut("flush Pool volume")?;

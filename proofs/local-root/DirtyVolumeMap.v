@@ -50,3 +50,25 @@ Theorem prepared_leaf_refused_without_authority image current credit :
   current = false \/ credit = false -> select_leaf current credit (pack image) = None.
 Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current]. Qed.
 End PreparedLeaf.
+
+(* Two mounted volumes can own ready work without either reserving a turn
+   in the selecting publisher. Installation updates just the selected
+   dataset in the current root, not in the preparer's earlier Pool view. *)
+Definition install (root : nat -> nat) (dataset revision : nat) :=
+  fun other => if Nat.eqb dataset other then revision else root other.
+
+Theorem later_ready_volume_keeps_sibling_publication root earlier later a b :
+  earlier <> later ->
+  install (install root later b) earlier a later = b /\
+  install (install root later b) earlier a earlier = a.
+Proof.
+  intro H. apply Nat.eqb_neq in H. unfold install.
+  now rewrite H, !Nat.eqb_refl.
+Qed.
+
+Definition reserve_preparation (held : nat) :=
+  if held <? 2 then Some (S held) else None.
+
+Theorem third_preparation_does_not_acquire_credit :
+  reserve_preparation 1 = Some 2 /\ reserve_preparation 2 = None.
+Proof. now split. Qed.
