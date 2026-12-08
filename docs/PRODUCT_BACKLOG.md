@@ -2918,6 +2918,13 @@ runner and is not cumulative M1–M7 evidence.
 
 ### M5: clustered guest block and host ublk handoff
 
+**Taken — release integration agent:** qualify the installed master
+package through the independent-kernel clustered guest block → host ublk
+→ fresh guest history. Run lost-reply recovery, voter-kill failover and
+minority fencing on the same package as the local recovery checks. Scope
+is the canonical block carrier handoff; remote read/RDMA and peer memory
+policy are separate slices.
+
 `validation/guest-block/cluster-nodes.py --receipt-cut --host-ublk` passed
 twice on the installed Nix package from
 `7a3d82c79e826b5c2cdefcb8fa30c2590b03fc33` (CLI SHA-256
