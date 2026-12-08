@@ -3401,6 +3401,21 @@ failure, not the successor-writer EIO. The failed disks were retained;
 console archive SHA-256
 `a8d4a3fc545486d59ae825c58f3758ff49ab3a47a30c68fc0b3fb13112fe4f88`.
 
+**Taken — session nine (within #2719):** isolate the canonical frame
+source's control failure before a peer SEND. Scope: source pair/witness
+requests and voter control refusal, not Pool/journal apply, frame residency,
+or the guest block carrier. Keep fresh quorum checks and never retry a
+posted receive or SEND.
+
+A diagnostics-only build completed three 800-block issuance-cut runs and
+failed on the fourth before the cut: the source logged a quorum-control
+TLS EOF before SEND; the sink received EOF before posting the first half
+of block 2435 and Linux reported EIO at sector 19480. The switch logged
+no forwarding errors. The source currently reports the same error for
+pair and block-witness lookups, so this does not distinguish the two or
+explain the original writer EIO. Console archive SHA-256
+`7a9196f88c0755c01b916edbb5d19bf3e011ebca83428d8b521ffa9e326ff767`.
+
 The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
 passed all ten rows of the clustered ublk matrix in one serial run on
 Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the
