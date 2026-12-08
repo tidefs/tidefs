@@ -146,7 +146,7 @@ This gate exercises guest interruption; it is not a physical power cut.
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-export
 ```
 
-Keep the Linux block disk open while requesting export. The command must
+In a KVM guest, keep the Linux block disk open while requesting export. The command must
 return busy without initiating shutdown, unmounting FUSE, or replacing the
 disk. Both carriers must accept and sync another write. After closing the
 block descriptor and stopping the foreground attach, export normally, boot

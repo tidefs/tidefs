@@ -95,7 +95,8 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    machine, cpu = ('q35,accel=kvm', 'host') if members else ('q35,accel=tcg', 'max')
+    kvm = bool(members) or opts.mixed_export
+    machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
             '-nic', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot',

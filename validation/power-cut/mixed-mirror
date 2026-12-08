@@ -94,9 +94,20 @@ kill -TERM "$client"
 wait "$client" || [ "$?" = 143 ]
 i=0
 while [ -e /dev/ublkb0 ] || [ -e /sys/class/ublk-char/ublkc0 ]; do
-    kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+    kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
 done
-[ "$mode" != seed ]; tidefsctl pool export "$pool"
+[ "$mode" != seed ]
+# Device deletion precedes return of the reservation. Retry only its exact
+# busy refusal; any other failure is visible and fails the gate.
+i=0
+until tidefsctl pool export "$pool" >/export.log 2>&1; do
+    i=$((i+1))
+    if [ "$i" -ge 60 ] || ! $bb grep -Fq "block attachment 'v' is busy" /export.log; then
+        $bb cat /export.log; exit 1
+    fi
+    $bb sleep .05
+done
+$bb cat /export.log
 wait "$owner"
 [ ! -e /dev/ublkb0 ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
 echo 'M2:mixed-clean-export'
