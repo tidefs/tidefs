@@ -2,7 +2,10 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/aio_abi.h>
 #include <linux/fs.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <stdio.h>
@@ -198,13 +201,39 @@ static void fence_pages(int fd, unsigned char first)
     for (size_t i = 0; i < sizeof(page); ++i) CHECK(page[i] == 0x67);
 }
 
+// QD1: each asynchronous synchronous-write completion precedes the next
+// submission. There is deliberately no post-write fsync by the test client.
+static void volume_aio_dsync(int fd, void *aligned_page)
+{
+    aio_context_t ctx = 0;
+    struct timespec begin, finish;
+    CHECK(syscall(SYS_io_setup, 1, &ctx) == 0);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &begin) == 0);
+    for (unsigned i = 0; i < 48; ++i) {
+        struct iocb cb = { .aio_lio_opcode = IOCB_CMD_PWRITE, .aio_fildes = (unsigned)fd,
+                          .aio_buf = (uintptr_t)aligned_page, .aio_nbytes = FRAME };
+        struct iocb *request = &cb;
+        struct io_event event;
+        CHECK(syscall(SYS_io_submit, ctx, 1, &request) == 1);
+        CHECK(syscall(SYS_io_getevents, ctx, 1, 1, &event, NULL) == 1);
+        CHECK(event.obj == (uintptr_t)&cb && event.res == FRAME && event.res2 == 0);
+    }
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &finish) == 0);
+    CHECK(syscall(SYS_io_destroy, ctx) == 0);
+    printf("M2:ublk-aio-dsync writes=48 elapsed_ms=%.3f\n",
+           (finish.tv_sec - begin.tv_sec) * 1000.0 + (finish.tv_nsec - begin.tv_nsec) / 1e6);
+}
+
 static void volume_fence(const char *phase, const char *path)
 {
     const int dsync = strncmp(phase, "volume-fence-fua-", 17) == 0;
     int fd = open(path, O_RDWR | O_DIRECT | (dsync ? O_DSYNC : 0));
     CHECK(fd >= 0);
     _Alignas(FRAME) unsigned char page[FRAME];
-    if (strcmp(phase, "volume-fence-fua-write") == 0 || strcmp(phase, "volume-fence-fua-fail") == 0) {
+    if (strcmp(phase, "volume-fence-fua-aio") == 0) {
+        memset(page, 0x57, sizeof(page));
+        volume_aio_dsync(fd, page);
+    } else if (strcmp(phase, "volume-fence-fua-write") == 0 || strcmp(phase, "volume-fence-fua-fail") == 0) {
         memset(page, 0x57, sizeof(page));
         errno = 0;
         ssize_t result = pwrite(fd, page, FRAME, 0);

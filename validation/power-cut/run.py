@@ -380,6 +380,8 @@ def main():
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
+    modes.add_argument('--ordinary-ublk-aio', action='store_true',
+                       help='measure and cut after 48 asynchronous direct synchronous writes')
     modes.add_argument('--ordinary-ublk-fua', action='store_true',
                        help='cut local ublk after a native FUA and after a failed barrier')
     modes.add_argument('--ordinary-ublk-fence', action='store_true',
@@ -405,6 +407,7 @@ def main():
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
     opts.mixed_loss |= opts.mixed_retire
+    opts.ordinary_ublk_fua |= opts.ordinary_ublk_aio
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication
     if not opts.ordinary_fuse and opts.ublk is None:
@@ -437,8 +440,11 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
-        boot(opts, 'volume-fence-fua-write', disk, cut_when=('M2:ublk-fua-write-and-zero-acked',))
+        workload = 'aio' if opts.ordinary_ublk_aio else 'write'
+        boot(opts, f'volume-fence-fua-{workload}', disk, cut_when=('M2:ublk-fua-write-and-zero-acked',))
         boot(opts, 'volume-fence-fua-verify', disk, expect=('M2:ublk-fua-reopened-exact',))
+        if opts.ordinary_ublk_aio:
+            return
         failed = dst / 'failed.raw'
         with failed.open('xb') as image:
             image.truncate(128 << 20)

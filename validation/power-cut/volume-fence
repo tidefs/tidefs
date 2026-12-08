@@ -9,7 +9,7 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=00000000000000000000000000000000000000
 pool=volfence
 volume="$pool/live"
 case "$phase" in
-inject|fua-write|fua-fail)
+inject|fua-write|fua-fail|fua-aio)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     tidefsctl volume create "$pool/sibling" --size 8388608 --devices /dev/vda
@@ -28,11 +28,11 @@ mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
 if [ "$phase" = retired-reopen ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
 attach
 case "$phase" in
-fua-write|fua-fail)
+fua-write|fua-fail|fua-aio)
     # Keep kernel I/O error printk from splitting structured serial markers.
     $bb dmesg -n 1
     m2-consumer volume-fence-seed /dev/ublkb0
-    if [ "$phase" = fua-write ]; then m2-consumer volume-fence-zero /dev/ublkb0; fi
+    if [ "$phase" != fua-fail ]; then m2-consumer volume-fence-zero /dev/ublkb0; fi
     before=$($bb awk '{ print $16 }' /sys/block/vda/stat)
     if [ "$phase" = fua-fail ]; then : > /fail-named-final-sync; fi
     m2-consumer "volume-fence-$phase" /dev/ublkb0
@@ -40,7 +40,7 @@ fua-write|fua-fail)
     echo "M2:ublk-queue-fua $($bb cat /sys/block/ublkb0/queue/fua)"
     $bb grep -F 'UBLK_BARRIER_AUDIT' /owner.log
     echo "M2:ublk-fua-member-flushes $((after-before))"
-    if [ "$phase" = fua-write ]; then
+    if [ "$phase" != fua-fail ]; then
         echo M2:ublk-fua-write-and-zero-acked
     else
         echo M2:ublk-fua-sync-eio
