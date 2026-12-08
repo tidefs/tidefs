@@ -803,6 +803,10 @@ was 1.49 s and 2.37 s, respectively. Peak mount-owner RSS stayed around
 reopen. These diagnostic runs do not establish a performance regression
 or a useful memory saving. Leave the candidate unshipped.
 
+**Taken — adaptive storage, sealed label checksum flags:** reconcile the
+format bits returned by label sealing with the serialized header. Keep the
+wire encoding and checksum verification unchanged.
+
 **One redundant label selection.** Import and administrative label
 updates derive copy offsets and roster entries from the same reading of
 the redundant labels. Partial backup staging still selects the predecessor;
