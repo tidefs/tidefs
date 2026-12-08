@@ -1821,11 +1821,18 @@ from 26% to 37%, and baseline p95 varied from 4.00 to 26.40 ms. Keep
 refusal check and a timing diagnostic, not a measured improvement against
 OpenZFS or evidence of lower member I/O.
 
-**Taken — Pool cache delivery, canonical local read spans:** combine only
-adjacent, selected data frames in a single replayable ublk read. Preserve
-per-frame verification, holes, and the original read path on a failed span.
-Measure requested member bytes and calls. Do not change mounted extent-map
-retention, auxiliary pack routing, quorum reads, or checkpoint policy.
+The canonical local read-span candidate combined consecutive data frames
+only after checking the live map and still authenticated every frame. For
+one Linux direct 128 KiB read covering 64 KiB of data and 64 KiB of holes,
+member calls fell from 25 to 11 and requested bytes stayed at 102,400.
+A direct 4 KiB read went from 10 calls to nine at the same 40,960 bytes.
+Both builds rejected damage to a later data frame with EIO and reopened
+exact after restoration. The candidate kept pack and recovery routes
+unchanged. Three alternating pairs of 384 direct 128 KiB reads had median
+p95 of 4.48 ms on the baseline and 7.39 ms on the candidate, with 15–33%
+guest CPU steal. Keep `experiment/local-verified-read-spans` (`117d719b9`)
+unmerged. The trace establishes fewer calls for this layout, not lower
+latency or OpenZFS parity.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
