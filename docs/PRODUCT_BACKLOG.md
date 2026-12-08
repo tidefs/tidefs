@@ -1928,6 +1928,20 @@ workload. Model and verify ordered intent receipts, bounded checkpoint
 capacity, error fencing, and restart on the same member before enabling
 writes. This handoff is neither a performance result nor release acceptance.
 
+### M3/M7: share the replayable block intent receipt before native writes
+
+**Taken — release integration agent:** move the existing aligned-write
+intent receipt onto a shared bounded I/O contract. Cover exact slot bounds,
+ordered stores to the two mirrors, the stability barrier, exact readback,
+and the rule that uncertainty cannot advance the acknowledged prefix.
+Switch the live local replayable ublk writer to that contract and exercise
+it through the existing cold VM cuts. Add coverage of returned backing
+errors if the current witness does not cover them. Scope: portable intent
+publication, the local member caller, and that replayable carrier fixture.
+No new profile, queue capability, native write permission, or change to
+standalone flush semantics in this increment. Native checkpoint projection
+and the matched performance test remain separate prerequisites.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
