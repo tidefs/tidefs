@@ -144,11 +144,14 @@ birth, framed length, payload length and stored-payload digest. Bind the
 view through the root that selects the mapping. Do not copy the logical
 identity into a physical record shared by snapshots: keep it in the mapping.
 
-1. Prepare the payload hash and frame description with the immutable write
-   image. The publisher selects the mapping only after the existing
-   publication rules establish that the exact frame is durable and verified.
-   A digest from an unselected write or from the frame being read cannot
-   supply the expected digest.
+1. Prepare the expected payload hash and frame description with the immutable
+   write image. The publisher accepts that digest for the mapping only when
+   the member barrier covers the completed write and a readback matches the
+   exact frame and digest. Use the same owner epoch and install attempt for
+   both observations. Submit the readback after the barrier succeeds; receiving
+   a read's completion later does not prove that the read started later.
+   Do not substitute staging bytes or let the frame supply its own expected
+   digest. A certified mapping is eligible for selection, not selected.
 2. Admit the read under that view and pin the exact member extent. Verify
    the returned frame's structure, lengths and required completion markers.
    Bind every field that changes interpretation to the selected mapping or
@@ -165,11 +168,15 @@ identity into a physical record shared by snapshots: keep it in the mapping.
 [AuthenticatedExtentRead.v](../../proofs/local-root/AuthenticatedExtentRead.v)
 checks the whole-extent read. Success needs the exact selected mapping,
 observed source and header, complete plain envelope, lengths and digest.
-Returning the published bytes also depends on the publisher binding the
-expected digest to those bytes and on no applicable digest collision. The
-proof does not establish those premises, the framing decoder, durability,
-or that a worker actually held a lease. An incomplete frame, wrong source,
-stale birth or withdrawn view cannot become a successful read in the model.
+[AuthenticatedExtentBinding.v](../../proofs/local-root/AuthenticatedExtentBinding.v)
+connects that read to the publisher's evidence. It rejects a missing seal or
+readback, a seal for another frame, evidence from a prior attempt, and a
+readback submitted at or before barrier completion. If the commit selects
+the certified reference, a successful later read returns the readback bytes
+under the explicit no-collision premise for those two payloads. The model
+assumes the provider reports real barrier coverage and post-barrier member
+bytes. It does not prove those facts, the decoder, lease validity, or durable
+commit selection.
 
 The existing raw trailer's two digests cover different transcripts. Neither
 can be substituted for the Pool's logical payload digest. This proposal
@@ -186,9 +193,14 @@ On wide hosts, verify exact extents in parallel and amortize authenticated
 map lookups over adjacent reads. Do not require a separate mapping read or
 cache entry for each small chunk if it erases the gain. Before proposing a
 format change, count payload bytes hashed and metadata bytes fetched under
-both designs. The real-carrier trial must account for the added publication
-and scrub work, preserve exact recovery and corruption refusal, and include
-first and repeat reads. No parity or scale claim follows from the model.
+both designs. Carry the digest check in the required readback; do not add a
+second barrier or readback just to certify the mapping. For independent
+extents covered by a shared barrier, track which completed writes it covers,
+not which requests happen to finish first. Reject a design that saves time
+on reads by increasing total write-and-drain cost beyond the workload's
+budget. The real-carrier trial must account for publication and scrub work,
+preserve exact recovery and corruption refusal, and include first and repeat
+reads. No parity or scale claim follows from the model.
 
 ### Host execution and ownership
 

@@ -1,0 +1,140 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool List.
+Require Import AuthenticatedExtentRead.
+
+(* The provider tags both successful member barrier coverage and its
+   later media readback. A retry or ownership change gets a new ticket,
+   even if the intended frame and payload have not changed. *)
+Record install_ticket := InstallTicket { owner_epoch : nat; attempt : nat }.
+Definition ticket_eq (a b : install_ticket) : {a = b} + {a <> b}.
+Proof. decide equality; apply Nat.eq_dec. Defined.
+
+Section Binding.
+  Context {Byte Digest : Type}.
+  Variable hash_stored : list Byte -> Digest.
+  Variable digest_eq : forall a b : Digest, {a = b} + {a <> b}.
+
+  Record barrier_evidence := Barrier {
+    covered : install_ticket;
+    sealed_frame : frame;
+    (* Successful barrier completion, not submission. *)
+    seal_order : nat;
+  }.
+
+  Record media_readback := Readback {
+    read_for : install_ticket;
+    (* Read submission, not the later delivery of its completion. *)
+    read_order : nat;
+    observed : @observation Byte;
+  }.
+
+  (* A successful barrier witness must cover the completed immutable write,
+     not just share a device with it. The provider also establishes that
+     the observation came from the member after that barrier, not from
+     the staging buffer. The publisher checks provider event order within
+     a ticket; neither provenance nor persistence follows from numbers. *)
+  Definition certify_for_publication (ticket : install_ticket)
+      (planned : @reference Digest) (barrier : option barrier_evidence)
+      (readback : option media_readback) : option (@reference Digest) :=
+    match barrier, readback with
+    | Some seal, Some media =>
+        if ticket_eq ticket (covered seal) then
+        if frame_eq (expected_frame planned) (sealed_frame seal) then
+        if ticket_eq ticket (read_for media) then
+        if seal_order seal <? read_order media then
+          match read_extent hash_stored digest_eq (requested_range planned)
+              planned (Some planned) (observed media) with
+          | Some _ => Some planned
+          | None => None
+          end
+        else None else None else None else None
+    | _, _ => None
+    end.
+
+  Theorem staging_without_a_barrier_cannot_certify ticket planned readback :
+    certify_for_publication ticket planned None readback = None.
+  Proof. reflexivity. Qed.
+
+  Theorem a_barrier_without_media_readback_cannot_certify ticket planned barrier :
+    certify_for_publication ticket planned barrier None = None.
+  Proof. now destruct barrier. Qed.
+
+  Theorem a_late_readback_cannot_certify_a_new_attempt ticket planned seal media :
+    ticket <> read_for media ->
+    certify_for_publication ticket planned (Some seal) (Some media) = None.
+  Proof.
+    intros Different. unfold certify_for_publication.
+    destruct (ticket_eq ticket (covered seal)),
+      (frame_eq (expected_frame planned) (sealed_frame seal)),
+      (ticket_eq ticket (read_for media)); try reflexivity; contradiction.
+  Qed.
+
+  Theorem a_late_barrier_cannot_certify_a_new_attempt ticket planned seal media :
+    ticket <> covered seal ->
+    certify_for_publication ticket planned (Some seal) (Some media) = None.
+  Proof.
+    intros Different. unfold certify_for_publication.
+    destruct (ticket_eq ticket (covered seal)); [contradiction | reflexivity].
+  Qed.
+
+  Theorem a_readback_at_or_before_the_barrier_cannot_certify ticket planned seal media :
+    read_order media <= seal_order seal ->
+    certify_for_publication ticket planned (Some seal) (Some media) = None.
+  Proof.
+    intros TooEarly. unfold certify_for_publication.
+    destruct (ticket_eq ticket (covered seal)),
+      (frame_eq (expected_frame planned) (sealed_frame seal)),
+      (ticket_eq ticket (read_for media)); try reflexivity.
+    apply Nat.ltb_ge in TooEarly. now rewrite TooEarly.
+  Qed.
+
+  Theorem a_seal_for_another_frame_cannot_certify ticket planned seal media :
+    sealed_frame seal <> expected_frame planned ->
+    certify_for_publication ticket planned (Some seal) (Some media) = None.
+  Proof.
+    intros Wrong. unfold certify_for_publication.
+    destruct (ticket_eq ticket (covered seal)),
+      (frame_eq (expected_frame planned) (sealed_frame seal)); congruence.
+  Qed.
+
+  Theorem certification_binds_the_exact_observed_payload ticket planned seal media certified :
+    certify_for_publication ticket planned (Some seal) (Some media) = Some certified ->
+    certified = planned /\
+    ticket = covered seal /\
+    ticket = read_for media /\
+    seal_order seal < read_order media /\
+    sealed_frame seal = expected_frame certified /\
+    source (observed media) = place (expected_frame certified) /\
+    header (observed media) = expected_frame certified /\
+    complete_plain_envelope (observed media) = true /\
+    hash_stored (payload (observed media)) = confirmed_digest certified.
+  Proof.
+    unfold certify_for_publication.
+    destruct (ticket_eq ticket (covered seal)),
+      (frame_eq (expected_frame planned) (sealed_frame seal)),
+      (ticket_eq ticket (read_for media)),
+      (seal_order seal <? read_order media) eqn:Order; try discriminate.
+    destruct (read_extent hash_stored digest_eq (requested_range planned)
+      planned (Some planned) (observed media)) as [bytes|] eqn:ReadbackResult;
+      try discriminate.
+    intros [= <-]. apply read_extent_exact in ReadbackResult.
+    apply Nat.ltb_lt in Order. intuition congruence.
+  Qed.
+
+  (* Selection is still an input from the authenticated commit chain.
+     Having a valid dependency is not permission to publish a successor. *)
+  Theorem a_selected_certified_read_matches_media_readback
+      ticket planned seal media certified later bytes :
+    certify_for_publication ticket planned (Some seal) (Some media) = Some certified ->
+    read_extent hash_stored digest_eq (requested_range certified)
+      certified (Some certified) later = Some bytes ->
+    (hash_stored (payload later) = hash_stored (payload (observed media)) ->
+      payload later = payload (observed media)) ->
+    bytes = payload (observed media).
+  Proof.
+    intros Bound Read NoCollision.
+    apply certification_binds_the_exact_observed_payload in Bound as
+      [_ [_ [_ [_ [_ [_ [_ [_ DigestMatches]]]]]]]].
+    eapply success_returns_the_published_payload; eassumption.
+  Qed.
+End Binding.

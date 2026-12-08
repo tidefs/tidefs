@@ -1530,13 +1530,11 @@ The [authenticated extent read design](design/foreground-storage-redesign.md#aut
 models one stored-payload digest for a plain extent. The selected mapping
 binds the digest to the file range and exact physical birth. The model
 refuses a stale view, wrong source, incomplete frame or digest mismatch.
-The publisher binding, framing and carrier tests remain open. No runtime,
+The publisher model requires a barrier covering the exact install attempt
+and a matching readback submitted after that barrier completes. It binds the
+selected reference's digest to those bytes, not to staged bytes or a previous
+attempt. Provider evidence, framing and carrier tests remain open. No runtime,
 format or receipt checks changed.
-
-**Taken — adaptive storage, authenticated extent digest binding:** refine
-the authenticated read model's publisher input. Check that the selected
-reference binds the digest of exact post-barrier evidence. Leave the raw
-installer, allocator, and commit protocol with their owners.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
