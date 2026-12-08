@@ -343,6 +343,13 @@ OpenZFS slice reached extract plus fsync in 10.16 s; these separate runs
 establish a large remaining gap, not a repeatable speed ratio. The full
 archive remains gated.
 
+**Taken — session eight, small raw record reads on mounted close:** extend
+coalesced indexed reads to small filesystem and Pool authority records on
+bound raw members. Keep the existing decoder, range checks, independent
+receipt observations and split-read fallback. Count real member reads on
+the fixed 4,096-file Linux archive slice and repeat acknowledged-write
+recovery. Session three retains the protection walk and raw-window policy.
+
 **Taken — session eight, mounted reclaim-queue cost after paging:** measure
 queue reads, hashing and publication on the installed archive workload.
 The index avoids rewriting unchanged pages, but planning still scans the
