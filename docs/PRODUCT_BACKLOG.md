@@ -522,6 +522,12 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
+**Taken — shared raw read pins for mounted ublk and FUSE (snajpagent):**
+a clean read of one volume allocation can take one of the existing two
+shared pins. Hold the block payload read and a separate FUSE member sync;
+check that the cold child read still finishes. Leave exclusive readers,
+saturated admission, and raw reuse fencing unchanged.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
