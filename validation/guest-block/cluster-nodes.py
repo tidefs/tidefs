@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Run the installed clustered vhost-user-blk path against three Linux kernels."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+STAGING = runpy.run_path(str(HERE.parent / 'clustered-ublk-cut/run.py'))
+RUNTIME = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
+BYTES = 64 << 20
+VOTERS = (1, 2, 3)
+WRITERS = [f'{n:02x}' * 16 for n in (71, 72, 73, 74)]
+
+
+def require(pred, msg):
+    if not pred:
+        raise RuntimeError(msg)
+
+
+def run(*args, **kw):
+    return sp.run(args, check=True, **kw)
+
+
+def links():
+    return {link['ifname'] for link in json.loads(sp.check_output(['ip', '-j', 'link', 'show']))}
+
+
+def network():
+    require(os.geteuid() == 0 and links() == {'lo'}, 'require root in a fresh private network namespace')
+    require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+            'require a private mount namespace')
+    require(Path('/run/tidefs/import').is_dir(), 'need /run/tidefs/import mountpoint')
+    run('mount', '--make-rprivate', '/')
+    run('mount', '-t', 'tmpfs', '-o', 'mode=0700', 'tmpfs', '/run/tidefs/import')
+    run('ip', 'link', 'set', 'lo', 'up')
+    run('ip', 'link', 'add', 'nodebr', 'type', 'bridge')
+    run('ip', 'address', 'add', '192.0.2.254/24', 'dev', 'nodebr')
+    run('ip', 'link', 'set', 'nodebr', 'up')
+    for i in VOTERS:
+        run('ip', 'tuntap', 'add', 'dev', f'nodetap{i}', 'mode', 'tap')
+        run('ip', 'link', 'set', f'nodetap{i}', 'master', 'nodebr')
+        run('ip', 'link', 'set', f'nodetap{i}', 'up')
+
+
+def stage(opts, tmp):
+    seed = tmp / 'seed'
+    with seed.open('xb') as f:
+        f.truncate(128 << 20)
+    target = 'guestseed/test'
+    run(opts.cli, 'pool', 'create', 'guestseed', '--no-mount', '--file-devices', '--devices', seed)
+    run(opts.cli, 'volume', 'create', target, '--size', str(BYTES), '--devices', seed)
+    report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', seed]))
+    require(report['volume_bytes'] == BYTES, 'wrong seeded volume size')
+    certs = tmp / 'certs'
+    certs.mkdir()
+    STAGING['certificates'](certs)
+    base = tmp / 'base'
+    for d in ('bin', 'dev', 'proc', 'sys', 'run', 'state'):
+        (base / d).mkdir(parents=True)
+    for src, dst in ((opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'), (HERE / 'voter-init', 'init')):
+        shutil.copyfile(src, base / dst)
+        (base / dst).chmod(0o755)
+    for name in ('sh', 'mount', 'grep', 'cat', 'ip', 'poweroff', 'mkdir', 'chmod'):
+        (base / 'bin' / name).symlink_to('busybox')
+    for path in RUNTIME(opts.cli):
+        dst = base / path.relative_to('/')
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dst)
+        dst.chmod(0o755)
+    common = tmp / 'common.gz'
+    STAGING['archive'](base, common)
+    for i in VOTERS:
+        role = tmp / f'role{i}'
+        keys = role / 'cert'
+        keys.mkdir(parents=True)
+        public = ['ca.der'] + [f'{r}{j}.der' for r in 'vs' for j in VOTERS]
+        public += [f'w{j}.der' for j in range(1, len(WRITERS) + 1)]
+        for name in public:
+            shutil.copyfile(certs / name, keys / name)
+        for name, dst in ((f'v{i}.key', 'peer.key'), (f's{i}.key', 'service.key')):
+            shutil.copyfile(certs / name, keys / dst)
+        (role / 'role.env').write_text(
+            f'slot={i}\npool={report["pool_id"]}\ndataset={report["dataset_id"]}\ngenesis={report["root"]}\n'
+            + ''.join(f'writer{n}={WRITERS[n-1]}\n' for n in range(1, len(WRITERS) + 1)))
+        overlay = tmp / f'role{i}.gz'
+        STAGING['archive'](role, overlay)
+        with (tmp / f'boot{i}.gz').open('xb') as out:
+            for path in (common, overlay):
+                with path.open('rb') as src:
+                    shutil.copyfileobj(src, out)
+        with (tmp / f'journal{i}').open('xb') as f:
+            f.truncate(384 << 20)
+        run('mkfs.ext4', '-q', '-F', tmp / f'journal{i}')
+        run('cp', '--sparse=always', seed, tmp / f'member{i}')
+    return report
+
+
+class Lab:
+    def __init__(self, opts, tmp, stack, report):
+        self.opts, self.tmp, self.stack, self.report = opts, tmp, stack, report
+        self.jobs, self.nodes = {}, {}
+
+    @staticmethod
+    def stop(p):
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        p.wait(timeout=10)
+        p.stdin.close()
+
+    def spawn(self, name, argv):
+        log = self.opts.logs / (name + '.log')
+        with log.open('xb') as f:
+            p = sp.Popen(argv, stdin=sp.PIPE, stdout=f, stderr=sp.STDOUT, start_new_session=True)
+        self.stack.callback(self.stop, p)
+        self.jobs[name] = p, log
+        return p
+
+    def lines(self, name):
+        log = self.jobs[name][1].read_bytes()
+        # Serial output is written a few bytes at a time. Never accept a
+        # half-printed marker or treat a bare CR as a finished line.
+        return log.rpartition(b'\n')[0].decode(errors='replace').splitlines()
+
+    def wait(self, name, prefix, seconds=60):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            for line in self.lines(name):
+                if line.startswith(prefix):
+                    return line
+            if self.jobs[name][0].poll() is not None:
+                break
+            time.sleep(.025)
+        raise RuntimeError(f'{name}: missing {prefix!r}; inspect its log')
+
+    def send(self, name, value):
+        stream = self.jobs[name][0].stdin
+        stream.write((value + '\n').encode())
+        stream.flush()
+
+    def voter(self, slot, mode, suffix=''):
+        opts, tmp = self.opts, self.tmp
+        name = f'voter{slot}-{mode}{suffix}'
+        argv = ['qemu-system-x86_64', '-nodefaults', '-no-user-config', '-no-reboot',
+                '-machine', 'q35,accel=kvm', '-cpu', 'host', '-m', '640M', '-smp', '2',
+                '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
+                '-kernel', opts.voter_kernel, '-initrd', tmp / f'boot{slot}.gz',
+                '-append', f'console=ttyS0 rdinit=/init panic=-1 loglevel=3 tidefs_node={mode}',
+                '-netdev', f'tap,id=lan,ifname=nodetap{slot},script=no,downscript=no',
+                '-device', f'virtio-net-pci,netdev=lan,mac=02:00:00:00:0c:{slot:02x}']
+        for disk in ('journal', 'member'):
+            argv += ['-drive', f'if=none,id={disk},file={tmp / (disk + str(slot))},format=raw,cache=none',
+                     '-device', f'virtio-blk-pci,drive={disk},serial=tidefs-node-{disk}']
+        self.nodes[slot] = name
+        self.spawn(name, argv)
+
+    def booted(self, slot):
+        name = self.nodes[slot]
+        boot_id = self.wait(name, f'NODE-BOOT {slot} ').split()[-1]
+        require(re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', boot_id),
+                f'{name}: invalid Linux boot id')
+        self.wait(name, f'cluster voter {slot}: holder service on')
+        return boot_id
+
+    def cut(self, slot):
+        name = self.nodes[slot]
+        p, log = self.jobs[name]
+        require(p.poll() is None, f'{name} died before scheduled cut')
+        p.kill()
+        require(p.wait(timeout=10) == -signal.SIGKILL, f'{name}: QEMU did not stop')
+        with log.open('ab') as out:
+            out.write(b'\nHOST: SIGKILL QEMU\n')
+
+    def elected(self, slots):
+        deadline = time.monotonic() + 50
+        while time.monotonic() < deadline:
+            hits = [i for i in slots if f'cluster voter {i}: confirmed a fresh majority'
+                    in self.lines(self.nodes[i]) and self.jobs[self.nodes[i]][0].poll() is None]
+            if hits:
+                require(len(hits) == 1, 'ambiguous leader evidence')
+                return hits[0]
+            time.sleep(.05)
+        raise RuntimeError('no voter confirmed a fresh majority')
+
+    def holder(self, n, suffix=''):
+        home = self.tmp / f'h{n}{suffix}'
+        home.mkdir()
+        sock, certs = home / 's', self.tmp / 'certs'
+        cfg = dict(genesis=self.report['root'], volume_bytes=BYTES, ca=str(certs / 'ca.der'),
+                   peers=[dict(address=f'192.0.2.{i}:19202', name=f's{i}', incarnation=1,
+                               certificate=str(certs / f's{i}.der')) for i in VOTERS],
+                   writer_id=WRITERS[n-1], writer_incarnation=1,
+                   writer_certificate=str(certs / f'w{n}.der'), writer_key=str(certs / f'w{n}.key'),
+                   state_dir=str(home), socket=str(sock))
+        p = home / 'config.json'
+        p.write_text(json.dumps(cfg))
+        target = self.report['pool_id'] + '/' + self.report['dataset_id']
+        name = f'holder{n}{suffix}'
+        self.spawn(name, [self.opts.cli, 'block', 'cluster-guest', target, '--quorum-config', p])
+        return name, sock
+
+    def guest(self, n, mode):
+        owner, sock = self.holder(n)
+        self.wait(owner, 'cluster guest block: writer serving; voter=')
+        deadline = time.monotonic() + 10
+        while not sock.is_socket() and self.jobs[owner][0].poll() is None and time.monotonic() < deadline:
+            time.sleep(.025)
+        require(sock.is_socket(), 'no bound guest socket')
+        vm = f'guest{n}'
+        self.spawn(vm, [HERE / 'run-vmm.sh', self.opts.guest_kernel, self.opts.initrd, sock,
+                        f'tidefs_probe={mode}'])
+        return vm, owner, sock
+
+    def guest_exit(self, vm):
+        require(self.jobs[vm][0].wait(timeout=45) == 0, 'VMM did not exit cleanly')
+        require(self.wait(vm, 'guest-block probe exit=') == 'guest-block probe exit=0', 'guest probe failed')
+
+    def return_grant(self, vm, owner, sock):
+        self.guest_exit(vm)
+        marker = 'Confirm consumer fencing on stdin: '
+        token = self.wait(owner, marker)[len(marker):]
+        require(not sock.exists(), 'old socket still present after drain')
+        self.send(owner, token)
+        require(self.jobs[owner][0].wait(timeout=45) == 0, 'grant was not returned')
+        print(self.wait(owner, 'cluster guest block: writer grant returned at committed index'), flush=True)
+
+    def history(self):
+        for i in VOTERS:
+            self.voter(i, 'create')
+        boot = {i: self.booted(i) for i in VOTERS}
+        require(len(set(boot.values())) == 3, 'voters did not boot distinct Linux kernels')
+        leader = self.elected(VOTERS)
+        vm, owner, sock = self.guest(1, 'cluster-write')
+        print(self.wait(vm, 'cluster guest: first write and flush completed'), flush=True)
+        self.cut(leader)
+        print(f'voter {leader}: killed QEMU ({boot[leader]})', flush=True)
+        self.send(vm, 'VOTER STOPPED')
+        print(self.wait(vm, 'cluster guest: second write and flush completed'), flush=True)
+        print(self.wait(vm, 'cluster guest: driver rebind verified'), flush=True)
+        self.return_grant(vm, owner, sock)
+        survivors = [i for i in VOTERS if i != leader]
+        new_leader = self.elected(survivors)
+        self.voter(leader, 'reopen')
+        reopened = self.booted(leader)
+        require(reopened not in boot.values(), 'reopened voter did not boot a fresh kernel')
+        boot[leader] = reopened
+        vm, owner, sock = self.guest(2, 'cluster-reopen')
+        print(self.wait(vm, 'cluster guest: fresh attachment verified'), flush=True)
+        self.return_grant(vm, owner, sock)
+        vm, owner, sock = self.guest(3, 'cluster-minority')
+        self.wait(vm, 'cluster guest: armed minority write')
+        # Each affected TAP is a single private voter cable. The holder
+        # keeps a live network path to the remaining voter, not zero routes.
+        isolated = [i for i in VOTERS if i != new_leader]
+        for i in isolated:
+            require(self.jobs[self.nodes[i]][0].poll() is None, 'voter dead before partition')
+            run('ip', 'link', 'set', f'nodetap{i}', 'down')
+        ports = {p['ifname']: p['flags'] for p in json.loads(sp.check_output(['ip', '-j', 'link', 'show']))}
+        require('UP' in ports[f'nodetap{new_leader}'] and all('UP' not in ports[f'nodetap{i}'] for i in isolated),
+                'private bridge does not have exactly one running voter port')
+        print(f'voter {new_leader}: only reachable voter before direct write', flush=True)
+        self.send(vm, 'MINORITY ONLY')
+        print(self.wait(vm, 'cluster guest: minority write returned EIO'), flush=True)
+        self.guest_exit(vm)
+        require(self.jobs[owner][0].wait(timeout=20) == 1, 'faulted writer did not fail closed')
+        self.wait(owner, 'tidefsctl block cluster-guest: unsettled or failed block write')
+        require(not sock.exists(), 'faulted writer left a socket')
+        # A transport error during a new election cannot establish grant
+        # retention. Boot all voters on their unchanged journals and members,
+        # then require an authenticated reply from a confirmed majority.
+        for i in VOTERS:
+            self.cut(i)
+        for i in isolated:
+            run('ip', 'link', 'set', f'nodetap{i}', 'up')
+        for i in VOTERS:
+            self.voter(i, 'reopen', '-after-minority')
+        healed = {self.booted(i) for i in VOTERS}
+        require(len(healed) == 3 and not healed.intersection(boot.values()), 'not three fresh voter boots')
+        self.elected(VOTERS)
+        successor, refused = self.holder(4)
+        self.wait(successor, 'tidefsctl block cluster-guest: writer grant busy; no device attached')
+        require(self.jobs[successor][0].wait(timeout=10) == 1 and not refused.exists(),
+                'faulted grant exposed another socket')
+        print('cluster guest: healed majority retained faulted grant', flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for arg in ('cli', 'voter_kernel', 'busybox', 'guest_kernel', 'initrd', 'logs'):
+        p.add_argument(arg, type=lambda s: Path(s).resolve())
+    opts = p.parse_args()
+    os.umask(0o077)
+    require(',' not in str(opts.logs), 'image paths cannot contain comma')
+    require(shutil.disk_usage(opts.logs.parent).free > (2048 << 20), 'insufficient image space')
+    network()
+    opts.logs.mkdir()
+    with (opts.logs / 'inputs.sha256').open('x') as out:
+        for file in (opts.cli, opts.voter_kernel, opts.busybox, opts.guest_kernel, opts.initrd):
+            with file.open('rb') as f:
+                print(hashlib.file_digest(f, 'sha256').hexdigest(), file.name, file=out)
+    with tempfile.TemporaryDirectory(prefix='node-', dir=opts.logs.parent) as tmp, ExitStack() as stack:
+        tmp = Path(tmp)
+        Lab(opts, tmp, stack, stage(opts, tmp)).history()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin
+umask 077
+trap 'rc=$?; echo "NODE-FAIL: voter exited ($rc)"; poweroff -f' EXIT
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+. /role.env
+[ "$(cat /sys/block/vda/serial)" = tidefs-node-journal ]
+[ "$(cat /sys/block/vdb/serial)" = tidefs-node-member ]
+mount -t ext4 /dev/vda /state
+mkdir -p /state/private /run/tidefs/import
+chmod 0700 /state/private
+set -- /sys/class/net/en* /sys/class/net/eth*
+iface=
+for link do
+    [ -e "$link" ] || continue
+    [ -z "$iface" ]
+    iface=${link##*/}
+done
+[ -n "$iface" ]
+ip link set lo up
+ip address add "192.0.2.$slot/24" dev "$iface"
+ip link set "$iface" up
+printf 'NODE-BOOT %s %s\n' "$slot" "$(cat /proc/sys/kernel/random/boot_id)"
+case " $(cat /proc/cmdline) " in
+    *' tidefs_node=create '*) set -- --create;;
+    *' tidefs_node=reopen '*) set --;;
+    *) exit 2;;
+esac
+tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
+    --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
+    --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
+    192.0.2.1:19201 192.0.2.2:19201 192.0.2.3:19201 --peer-name v1 v2 v3 \
+    --peer-incarnation 1 1 1 --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
+    --holder-service-address "192.0.2.$slot:19202" --holder-service-certificate "/cert/s$slot.der" \
+    --holder-service-incarnation 1 --holder-service-key /cert/service.key \
+    --writer-id "$writer1" "$writer2" "$writer3" "$writer4" --writer-incarnation 1 1 1 1 \
+    --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der /cert/w4.der
+exit 1

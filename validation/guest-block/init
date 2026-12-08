@@ -34,7 +34,7 @@ device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
 case "${tidefs_probe:-read-only}" in
-cluster-write|cluster-reopen)
+cluster-write|cluster-reopen|cluster-minority)
     [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 131072 ]
     [ "$(cat "$sys/queue/logical_block_size")" = 4096 ]
     [ "$(cat "$sys/queue/max_segments")" = 1 ]
@@ -52,6 +52,22 @@ cluster-write|cluster-reopen)
         set -- $(cat "$sys/stat"); [ "${16}" -gt "$flushes" ]
     }
     exec 7<>/dev/vda
+    if [ "$tidefs_probe" = cluster-minority ]; then
+        check_cluster /first 1; check_cluster /second 2; check_cluster /hole 0
+        echo 'cluster guest: armed minority write'
+        IFS= read -r line && [ "$line" = 'MINORITY ONLY' ]
+        # Use a direct aligned write without fsync: a later flush failure
+        # cannot conceal a false successful DATA completion.
+        if LC_ALL=C dd_direct if=/first of=/dev/vda seek=0 oflag=direct conv=notrunc >/write.out 2>&1; then
+            cat /write.out
+            echo 'cluster guest: minority write unexpectedly succeeded'
+            exit 1
+        fi
+        cat /write.out
+        /bin/busybox grep -F 'Input/output error' /write.out
+        echo 'cluster guest: minority write returned EIO'
+        exit 0
+    fi
     if [ "$tidefs_probe" = cluster-write ]; then
         write_cluster /first 1
         echo 'cluster guest: first write and flush completed'

@@ -167,3 +167,29 @@ both sides of a leader process kill, driver rebind, exact blocks and a hole
 in a fresh VMM, and committed grant return. `--no-confirm` instead checks
 that a second holder is refused with no socket. This does not substitute for
 cross-kernel voter cuts, clustered guest performance, or in-flight QMP reset.
+
+### Independent voter kernels and minority refusal
+
+Run in a disposable x86-64 Linux host with KVM, a writable ext4-backed test
+directory, `ip` with bridge/TAP support, and `/run/tidefs/import` present.
+Use an x86-64 voter kernel with built-in virtio-net, virtio-blk, and ext4,
+and build the guest initramfs above with an ARM64 static BusyBox. Give the
+harness an empty private network namespace and a private mount namespace:
+
+```sh
+sudo unshare --mount --propagation private --net \
+    python3 validation/guest-block/cluster-nodes.py \
+    CLI X86_VOTER_KERNEL X86_STATIC_BUSYBOX ARM64_KERNEL ARM64_INITRD NEW_LOG_DIR
+```
+
+Each voter has its own journal, member, and Linux boot ID. The harness kills
+the elected voter's QEMU after a guest flush. It checks a second flush and
+driver rebind, then checks the exact two pages and zero hole from a fresh
+guest after the failed voter reopens. In the minority phase it disables two
+voter links before sending the guest's direct write. The write itself must
+return `EIO`; a failed subsequent flush would not suffice. The voters then
+restart on their original media. The recovered majority must deny a new
+holder specifically because the old grant is busy, not because of a stale
+activation or a transport error. This drill does not resolve that grant,
+read the failed range after the partition, or inject a lost reply after
+commit.

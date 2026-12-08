@@ -1197,13 +1197,31 @@ cumulative release candidate.
 
 ### M5: clustered guest block on independent voter kernels
 
-**Taken — release integration agent:** extend the installed `block
-cluster-guest` gate to three independent Linux voter kernels. Cut the elected
-voter, then isolate the single survivor and check that a direct guest write
-cannot complete successfully. Recover the voters and verify the acknowledged
-pages and unwritten hole in a fresh guest. This covers the vhost-user-blk
-failure boundary only; it does not change ublk, the read cache, or performance
-work and does not stand in for the separate lost-reply-after-commit gate.
+`validation/guest-block/cluster-nodes.py` passed twice on the installed
+`b64d642273798fe33a21bc8dfb96762ba6d2b2f9` Nix package (CLI SHA-256
+`340394b2335067ef0f4f4ff6b7751cc78e0a88f363a46d088cd1974d4cd4d735`).
+The fixture ran three independent Linux 7.0.0 voter kernels, each with its
+own journal and canonical member, and Linux 6.8.0-31 ARM64 guest kernels.
+The first guest flushed on either side of the elected voter's whole-VM
+kill, then read the exact two pages and hole after driver rebind. A fresh
+holder and guest verified those bytes after the failed voter reopened.
+
+With only one voter reachable, a direct write returned `EIO` without a
+successful data completion. The faulted holder removed its socket and did
+not return the grant. After all three voters restarted on their original
+media, a confirmed majority refused a new authenticated writer with
+`writer grant busy`; a transport failure or stale activation cannot pass
+that assertion. Run-log SHA-256:
+`86f3e7e82de0a469004aaca95303bdf09077ccb4817f4529ea85701c7e322958`,
+`80cac91b097ba7f01e3780d96a75ea35c891cb34318c71367f3a6aba241ec890`.
+The same package also passed after rebasing the runner to include the
+independent ublk fixture changes at `1347ff46e`:
+`0817477e0f4a0df2d3164e36146b065a47c9e58b58e047bbf87ef1fe1caa347d`.
+
+This covers VM cuts and the minority's observable failure, not a physical
+power cut. Lost reply after commit and recovering the unresolved guest
+writer's grant for a new attachment remain open. No ublk or storage behavior
+changed. The minority drill does not inspect the failed range after recovery.
 
 ### Clustered block: durable recovery and write cost
 
