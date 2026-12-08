@@ -546,6 +546,12 @@ it waited. The write did not reply early; its exact bytes were readable
 before block `fsync` and after reopen. A capacity refusal still leaves
 earlier dirty bytes and sibling claims intact. Flush and replay are unchanged.
 
+**Taken — classify small mounted ublk writes before Pool entry (snajpagent):**
+move zero-block detection for at most 64 KiB before the mounted owner lock,
+without admitting or copying data early. Keep guarded admission and larger
+writes unchanged. Hold the scan and check FUSE sync plus mixed zero/data
+readback and reopen.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
