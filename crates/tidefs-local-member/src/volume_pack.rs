@@ -95,12 +95,15 @@ impl PackedVolume {
         &'a self,
         reader: &mut crate::pack::PackRead<'a>,
         ord: u64,
-        expected: &FrameRef,
+        last: u64,
+        current: &FrameRef,
+        expected: impl Fn(u64) -> Option<FrameRef>,
     ) -> Option<Result<Vec<u8>, Error>> {
-        self.rows
-            .get(&ord)
-            .filter(|p| &p.frame == expected)
-            .map(|p| reader.read(p))
+        let row = self.rows.get(&ord).filter(|p| &p.frame == current)?;
+        Some(reader.read_ahead(row, |delta| {
+            let q = ord.checked_add(delta).filter(|q| *q <= last)?;
+            self.rows.get(&q).filter(|p| expected(q) == Some(p.frame))
+        }))
     }
     pub(crate) fn set_read_mirror(&mut self, mirror: Option<Arc<crate::S3Mirror>>) {
         self.remote = mirror;

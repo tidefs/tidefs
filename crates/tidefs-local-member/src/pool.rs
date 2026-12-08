@@ -2176,12 +2176,15 @@ impl AttachedVolume {
                 end,
             )?;
             let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader()));
+            let last = end.saturating_sub(1) / CHUNK;
             read_data(v.capacity, offset, len, |q| {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(None);
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
-                    if let Some(result) = copy.read_matching(pack_reader, q, &p.frame) {
+                    if let Some(result) = copy.read_matching(pack_reader, q, last, &p.frame, |ord| {
+                        v.chunks.get(&ord).map(|place| place.frame)
+                    }) {
                         if let Ok(bytes) = result {
                             self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
                             return Ok(Some(bytes));

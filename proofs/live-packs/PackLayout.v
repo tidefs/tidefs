@@ -40,6 +40,22 @@ Proof.
   rewrite !andb_true_iff, !Nat.eqb_eq, Nat.ltb_lt in H.
   intro R. apply copy_read_sound in R. tauto.
 Qed.
+(* A prefetched position names the exact next logical row and its slot.
+   Each consumer still runs checked_pack_read_exact. *)
+Definition span_row first ord last start count i :=
+  i < 8 /\ ord = first+i /\ ord <= last /\ start+i < count.
+Theorem span_row_is_requested_and_inside first ord last start count i :
+  span_row first ord last start count i ->
+  first <= ord <= last /\
+  offset start <= offset (start+i) /\ offset (start+i)+4096 <= offset count.
+Proof. unfold span_row, offset; lia. Qed.
+
+Definition span_read (complete:bool) pin pack opened slot body expected verify :=
+  if complete then read_checked pin pack opened slot body expected verify else None.
+Theorem failed_span_supplies_no_bytes pin pack opened slot body expected verify :
+  span_read false pin pack opened slot body expected verify = None.
+Proof. reflexivity. Qed.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

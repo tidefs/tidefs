@@ -69,6 +69,13 @@ pub struct PackDirectory {
 pub(super) struct PackRead<'a> {
     dir: &'a PackDirectory,
     opened: Option<CheckedPack<'a>>,
+    span: Option<PackSpan>,
+}
+const SPAN_FRAMES: usize = 8;
+struct PackSpan {
+    bytes: Box<[u8; SPAN_FRAMES * FRAME_BYTES]>,
+    start: u32,
+    count: u32,
 }
 struct CheckedPack<'a> {
     pin: &'a PackPin,
@@ -78,12 +85,23 @@ struct CheckedPack<'a> {
 }
 impl<'a> PackRead<'a> {
     pub(super) fn read(&mut self, p: &'a PackedFrame) -> Result<Vec<u8>, Error> {
+        self.read_ahead(p, |_| None)
+    }
+
+    pub(super) fn read_ahead(
+        &mut self,
+        p: &'a PackedFrame,
+        next: impl Fn(u64) -> Option<&'a PackedFrame>,
+    ) -> Result<Vec<u8>, Error> {
         if self
             .opened
             .as_ref()
             .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
         {
             self.opened = None;
+            if let Some(span) = &mut self.span {
+                span.count = 0;
+            }
             if !self.dir.owns_pin(&p.pin) {
                 return Err(Error::WriterFenced);
             }
@@ -96,6 +114,48 @@ impl<'a> PackRead<'a> {
             });
         }
         let opened = self.opened.as_ref().unwrap();
+        if p.slot >= opened.count {
+            return Err(Error::InvalidPack);
+        }
+        if let Some(span) = &self.span {
+            if let Some(index) = p.slot.checked_sub(span.start).filter(|i| *i < span.count) {
+                let at = index as usize * FRAME_BYTES;
+                return Ok(verify(&p.frame, &span.bytes[at..at + FRAME_BYTES])?.to_vec());
+            }
+        }
+        let count = (1..SPAN_FRAMES as u32)
+            .take_while(|&i| {
+                p.slot + i < opened.count
+                    && next(u64::from(i)).is_some_and(|following| {
+                        std::ptr::eq(opened.pin, Arc::as_ref(&following.pin))
+                            && following.id == p.id
+                            && following.slot == p.slot + i
+                    })
+            })
+            .count()
+            + 1;
+        if count > 1 {
+            let span = self.span.get_or_insert_with(|| PackSpan {
+                bytes: Box::new([0; SPAN_FRAMES * FRAME_BYTES]),
+                start: 0,
+                count: 0,
+            });
+            span.count = 0;
+            if opened
+                .file
+                .read_exact_at(
+                    &mut span.bytes[..count * FRAME_BYTES],
+                    (u64::from(p.slot) + 1) * BLOCK,
+                )
+                .is_ok()
+            {
+                span.start = p.slot;
+                span.count = count as u32;
+                return Ok(verify(&p.frame, &span.bytes[..FRAME_BYTES])?.to_vec());
+            }
+            // A failed span doesn't identify the failed slot. Retry the
+            // current row alone so later faults cannot change its routing.
+        }
         let bytes = PackDirectory::raw(&opened.file, opened.count, p)?;
         Ok(bytes[tidefs_canonical_frame::HEADER_BYTES..][..p.frame.payload_len as usize].to_vec())
     }
@@ -302,6 +362,7 @@ impl PackDirectory {
         PackRead {
             dir: self,
             opened: None,
+            span: None,
         }
     }
     pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
