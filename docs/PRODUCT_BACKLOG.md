@@ -4154,14 +4154,33 @@ so they do not establish a stable ratio or pass the performance limit.
 The comparison log SHA-256 is
 `abe5e6e1d6de5042763f1b9da928f664eb3dd9289e52db974176b846c49f3000`.
 
-**Taken — session six, bounded singleton dependency and checkpoint prepare:**
-check whether the immutable dependency prefix, canonical root and its
-unselected receipt can use one bounded raw prepare on the existing append
-path. Require the exact dependency frontier and all three readbacks before
-selection. Preserve ordinary-data admission (no use of commit reserve by
-volume leaves), independent selectors, final owner sync and original fallback
-on other paths. This does not claim replayable/native intent, owner-barrier
-removal, mounted file fan-in, or multi-member publication.
+**Landed at `81116e91d`: bounded singleton dependency and checkpoint prepare.**
+The direct singleton verifies the exact immutable dependency and root receipt
+prefix in the active raw epoch before selection. Data admission, both
+selectors, the final owner sync and ineligible-carrier fallback are unchanged.
+The exact release CLI (`2b7539667e5e707c6c576c8dfb770da699e92893da48e7ef9dab86226a957b36`)
+passed 18 closed proof checks, 15 targeted Store tests, 55 fault-enabled Runtime
+tests, 11 VM crash scenarios, and three real named ublk checks. The default
+Nix package (CLI `8949d919ed38fe304e48ba56c1d96920763ed5f29ea50df844ca7f01aea016bc`)
+passed ext4 clean shutdown and exact reopen, wrong-member refusal without
+media changes, ordinary FUSE receipt cuts and corruption refusal, explicit
+ublk corrupt-read `EIO`, and a named ublk cut after shared prepare but before
+selection. After the cut, a new owner recovered the prior acknowledged bytes,
+accepted a distinct rewrite, and recovered it exactly again. These are VM and
+process tests, not physical power-loss evidence.
+
+With the same Linux `7.0.0-44-generic` guest, 1 GiB loop member, 64 MiB volume
+and queue-depth-one 4 KiB direct overwrite plus `fsync`, four interleaved pairs
+against exact pre-change `e4159a164` used **640 vs 800** backing flushes and
+**9,016 vs 10,328** written 512-byte sectors per 160 overwrites. TideFS reached
+113.0, 128.4, 92.6 and 87.4 ops/s, versus 89.9, 72.1, 87.3 and 95.7; p95 was
+12.944, 10.850, 15.440 and 17.955 ms, versus 15.118, 19.949, 17.451 and 16.856.
+The two OpenZFS `sync=standard` arms reached 303.9 and 342.2 ops/s (p95 5.885
+and 5.364 ms; 162 flushes each). All ten arms verified all 32 pages and an
+independent guard after reopen. Log SHA-256:
+`1017c19aa0bd9a625c27735949345b7688a6f4c5ddf111088f4088d7605e4d76`.
+Timing varies by arm; the flush reduction is repeatable and OpenZFS parity
+remains unmet. This change does not implement replayable intent.
 
 **Taken — session six, ordinary named block owner fence:** a canonical
 publication requiring reopen must not let a local volume accept another
