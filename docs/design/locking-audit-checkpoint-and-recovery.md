@@ -24,6 +24,11 @@ does not show that unrelated request preparation needs that same guard.
 | Finish and acknowledge | `finish_root_publication` calls `sync_written_root` (`Pool::sync_all`), then installs the in-memory successor. Only after the runtime returns success does volume flush advance its read pin and clear the dirty ranges/claim. A mounted file sync may still have its own additional barrier or guarantee wait before FUSE replies. | Once the root attempt has started, publication or final-sync error can mean **unknown**, not clean rollback. The runtime sets `publication_requires_reopen`. The combined filesystem path reports pre-root dependency failure separately when `root_write_started` is still false; lower-layer append/receipt uncertainty may independently fence the Pool. [Runtime finish and fencing](../../crates/tidefs-pool-runtime/src/lib.rs), [filesystem sync](../../crates/tidefs-local-filesystem/src/lib.rs) |
 | Recover | `PoolRuntime::open` loads the strict current receipt and its exact bytes before decoding the catalog; checks member frontiers, typed root content, snapshot/clone lineage and any replicated binding; only a genuinely empty composition is opened without a root. The canonical-root read can recover the exact retained raw predecessor when an indexed replacement has a different length/digest or known checksum mismatch under the supported raw-read conditions. | Still-old receipt resolves to the retained predecessor, even if a different successor payload reached media. All required new receipt copies plus exact data can select a successor whose reply never arrived. Unverifiable authorities fail closed: do not infer an empty catalog, ordinary retry, or acknowledged loss from a refusal. [Strict raw predecessor read](../../crates/tidefs-local-object-store/src/pool/mod.rs), [runtime reopen](../../crates/tidefs-pool-runtime/src/lib.rs) |
 
+Follow-up `35ed08746` lets the strict receipt barrier reuse the synchronous
+receipt append's own flush on a quiet singleton at the exact frontier.
+It retains receipt readback, rollback on failure, and the final consumer
+barrier. It does not merge preparation, selection, and acknowledgement.
+
 The [ordinary singleton fixture](../../validation/power-cut/README.md#ordinary-fuse-cut-before-the-pool-root-receipt)
 kills the guest after actual root-payload sync but before the placement receipt.
 Reopen verifies both predecessor files, accepts another file, and checks all
@@ -34,7 +39,11 @@ It does not cover every interruption inside receipt publication. In the
 [recorded interrupted-mirror file retry](../PRODUCT_BACKLOG.md#local-filesystem-repeat-the-source-tree-gate)
 (`15afda328`), acknowledged file and volume bytes remained readable; a later
 file sync refused a conflicting receipted object key while the volume synced.
-That is a progress/refusal case, not evidence of acknowledged data loss. The
+That was a progress/refusal case, not evidence of acknowledged data loss.
+Follow-up `796f8ba91` chooses a new version on that exact conflict without
+overwriting the earlier birth or retrying unsafe I/O errors; `afb298b60`
+records writable mirror recovery on the original reproducer and fresh cuts.
+This does not settle degraded, deduplicated, or physical-power-loss cases. The
 [receipt model](../../proofs/local-root/ReceiptedCheckpoint.v) distinguishes the
 old and new state with an exact receipt. The mirrored-prepare theorem assumes
 a common valid receipt and retained predecessor on both members. It does not

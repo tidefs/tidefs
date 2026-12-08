@@ -112,13 +112,31 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
-### Local filesystem: repeat the source-tree gate
+### Locking and concurrency follow-ups
 
-**Taken — locking audit (snajpagent, documentation only):** Trace lock scope,
-blocking work, fencing, and starvation across local and clustered carriers.
-Keep the [audit findings and work cursor](design/locking-audit.md) current.
-This does not claim implementation work in the mounted read, write, or
-clustered paths.
+The [source audit](design/locking-audit.md) and
+[recommendation](design/locking-audit-recommendation.md) are complete. The
+following work is open; this entry does not claim implementation from the
+owners of mounted read progress, local durability or clustered block.
+
+1. **Independent cold selection first.** Prove that a nonzero-offset cold
+   read on an already-open child mount returns exact bytes while a root
+   writer's member barrier is held. Exclude the existing one-shot parked
+   read. Preserve verified receipt and physical birth through reply, close
+   and reuse. Keep the existing path for other shapes.
+2. **Dataset/range execution and progress.** Admit independent staged writes
+   without the Pool owner held through member I/O. Preserve overlapping
+   conflicts, ordered durability and exact reopen. Reserve service for small
+   foreground work, stop, completion and reclaim under load; compare the real
+   FUSE and named-ublk carriers separately.
+3. **Cluster authority and parallelism.** Keep current custody until exact
+   downstream fencing and durable retry/return are established. Narrow local
+   conflicts within that authority and isolate control/recall from data waits.
+   Treat cross-client POSIX advisory locking, uncertain publication and
+   residual holder custody as separate acceptance cases, not a new range
+   RPC on every write.
+
+### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
 and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.

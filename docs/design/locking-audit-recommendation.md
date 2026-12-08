@@ -1,0 +1,220 @@
+# TideFS concurrency: recommendation and acceptance
+
+This concludes the source passes in the [locking audit](locking-audit.md).
+**Remove Pool-wide exclusion from ordinary work; keep an ordered Pool
+selection frontier for the current format.** Use dataset-scoped admission
+and byte-range conflicts inside a fenced owner. Neither adding an interval
+table under the current owner mutex nor adding queues in front of it meets
+that goal. This is a proposed implementation order, not a feature claim or
+approval to change the media format.
+
+## Native and guest boundaries
+
+Source pin `0a5a073cb`. The shared canonical member format is not evidence
+that these carriers share a dispatcher or authority protocol.
+
+| Carrier | Actual path and custody | Limit |
+| --- | --- | --- |
+| Native Linux block, read-only canonical member | [`queue_rq`](../../crates/tidefs-block-kmod/tidefs_block_main.rs) branches on `queue_data.image` before the mutable-device mutex. [Admission](../../crates/tidefs-block-kmod/src/canonical_volume.rs) verifies a selected immutable root and retains the member source and required pages. The read uses checked offsets, request-local scratch, and verified graph bytes in the callback. | This is bounded verified volume read admission, not ordinary dirty-mounted named-volume reads; there is no quorum or write path behind that branch. More hardware queues are not a benchmark. |
+| Native Linux block, writable canonical member | The [writable route](../../crates/tidefs-block-kmod/canonical_rw.c) uses one blk-mq queue and ordered workqueue; the callback submits work and the worker owns completion. Writer custody outlives queue work; teardown drains the workqueue. This is a bounded append-only local profile, not the general volume engine. | Existing synchronous write, FUA and flush ordering must survive moving any completion. Use the actual Kbuild route, not a Cargo-side `BlockBackend` fixture, to qualify it. |
+| Native Linux VFS, read-only canonical member | The [tested handoff](../../crates/tidefs-kmod-posix-vfs/README.md#canonical-read-only-handoff) selects an exact root over the supplied private file. The native mount pins the backing inode against writes until unmount. | A read-only native handoff does not establish a native writer, shared mounted VFS/ublk engine, or clustered native mount. The broader kernel entry points are not evidence of such a route. |
+| Guest vhost-user-blk | [`run`](../../crates/tidefs-guest-block/src/lib.rs) owns one socket and mutable disk export, polls control and kicks, and executes `serve_one` inline. Control is checked between requests; it cannot complete stop while that thread is inside synchronous storage. Read-only holds a selected view; the writable path uses exact root admission and exclusive local member custody. | A negotiated flush rechecks the held root. A lost reply does not roll back a successful publication. [Guest reset and host handback](../../validation/guest-block/README.md) are named histories, not transparent migration, reconnect or hardware DMA fencing. |
+| Guest virtiofs | The [worker](../../crates/tidefs-guest-ring/src/bin/virtiofs-worker/linux.rs) accepts an authorized socket and bound RAM window. [Activation](../../crates/tidefs-guest-ring/src/file_activation.rs) builds one `FileExport` over an exact `AttachedNamespace`. [The synchronous turns](../../crates/tidefs-guest-ring/src/lookup_reply.rs) transfer the binding and credits and return stop cursors after the turn; distinct request and forget queues are not parallel filesystem engines. | Keep setup timeout, request completion, queue stop, guest RAM lifetime, and member handback distinct. [Mounted guest histories](../../validation/guest-virtiofs/README.md) qualify named behaviors only. |
+
+`e37b7e40f` adds a completed virtiofs sync/reset and FUSE handback witness,
+not an off-thread commit or authority change. For clustered ublk, `04692a48a`
+and `50fd18b9f` distinguish a failed pre-receive lookup (refuse that block
+and recheck on the next request) from uncertain posted work (drain first).
+Neither changes the requirement for a fresh majority. The bounded exact
+return retry in `ecf1522ec` and lost-return witness in `abf25b0b2` improve
+reconciliation, not the proof needed to return an undrained grant.
+
+## Keep four boundaries separate
+
+1. **Admission and custody.** Identify work by Pool and stable dataset ID,
+   plus mount/export incarnation. Acquire the short-lived right to enqueue
+   while that incarnation is live. Charge pinned bytes and descriptors and,
+   for mutation, reserve placement and publication space. On shortage, wait
+   or refuse *before* taking conflict guards. If a later reservation changes,
+   release and re-admit, or fail without partial edits. Capacity ownership is
+   a reservation, not a lock held during I/O. Stop, completion, final commit
+   and recovery must be able to run when new-work credits are exhausted.
+2. **Logical conflicts.** Shard by dataset and inode/volume incarnation. Use
+   half-open byte intervals for overlapping data operations; expand only to
+   the unit the implementation must update atomically, such as a dirty page
+   or indivisible read-modify-write record. Append conflicts at EOF, truncate
+   affects EOF and the removed tail, and resize takes a volume geometry gate.
+   Use parent/name keys plus inode identity for link, unlink and rename;
+   order keys by dataset, object identity, and range, or reserve the entire
+   set before holding any part. Retain the namespace cycle and lifetime
+   checks. Rollback/destroy close one dataset to new work and advance its
+   incarnation. Do not equate POSIX advisory locks with these conflicts.
+3. **Views and execution.** A read that can linearize on an immutable view
+   captures the exact logical generation, authenticated placement and raw
+   birth before releasing its guard. If dirty bytes are visible to the
+   caller, capture the appropriate dirty overlay or stay on the guarded
+   route. Run codec, positional member work, notifications and reply copies
+   outside unrelated state mutexes. Publish or discard the completion under
+   the correct cache/handle generation. A versioned pin may live until
+   completion; a mutex that another completion needs must not. Device
+   timeout is not completion. Protect against release, relocation, reset
+   and repeated physical address reuse as well as same-file writes.
+4. **Commit order.** A ready delta owns its exact dependencies and a
+   scope-specific version/sequence. An ordered per-Pool publisher composes
+   disjoint deltas against the currently selected predecessor, not against
+   entire old catalog images; stale conflicts revalidate or fail. Only ready
+   work may occupy the selection lane. If an earlier operation is not ready,
+   a later independent operation may pass only when its required frontiers
+   exclude that operation. Preserve each file's fsync/datasync and directory
+   guarantees, and each volume's flush and preflush/FUA order across queues.
+   Release conflict reservations before the caller's durability wait **only
+   if** an immutable intent or visible version now carries ordering through
+   sync and replay. No new early acknowledgement is proposed.
+
+The cross-boundary wait rule is simple: admit or close under short registry
+state; obtain bounded reservations without holding conflict locks; capture
+or install the version under its own conflict set; perform only the exact
+physical work under its lifetime pin; then publish and reply. A reservation
+may transfer to the publisher, but it may not depend on a request slot that
+is waiting for it. Never take a frontend or registry mutex from a completion
+path while its caller holds that mutex waiting for completion. Keep a Pool
+quiescence transition for export, media/custody change, or format surgery.
+Even there, close admission with a short transition record and drain off the
+registry lock. Do not require ordinary I/O to acquire a Pool-wide read lock
+whose waiting writer can gate every dataset.
+
+Reject a Pool-wide `RwLock` as the end state: a queued writer can make all
+new readers wait, and taking its write side through member I/O preserves the
+original bottleneck. Also reject per-dataset complete root replacement under
+the existing format: two concurrent replacements can discard each other's
+deltas. Preserve one selector and move work before it. If that selector is
+later the measured limit across independent datasets, revisit sharded commit
+ordering as a media/recovery design, not as the first lock change.
+
+## Fairness and failure
+
+- **Conflicts:** queue by age among overlapping requests. Once an older
+  writer is waiting, newer overlapping readers cannot bypass it indefinitely;
+  readers of disjoint ranges remain eligible. Grant a multiple-key operation
+  only once it can acquire its entire set. Cancel or expire queued work by
+  removing the reservation, not by leaving a ghost blocker. Measure smallest
+  and oldest runnable jobs; strict FIFO across disjoint datasets is unnecessary.
+- **Shared resources:** reserve credits for control/recall, completion,
+  commit and reclaim, all the way through CPU, descriptors, transport, member
+  dispatch and free-space accounting. Account in bytes and requests so large
+  streaming I/O cannot exhaust every slot. Start with one bounded executor or
+  a small worker set; schedule turns among runnable datasets and work classes
+  and reserve a bounded service share for reclaim as append credit falls.
+  A job parked on pins, a failed device, or quorum cannot consume the last
+  slot needed for unrelated work or for the event that would unblock it.
+  Queue age must be reported separately from device/peer latency.
+- **Unknown outcome:** stop new conflicting work on that authority; preserve
+  operation identity, exact operands and outstanding custody until completed,
+  reconciled, or fenced. Refuse boundedly where independence cannot be proved.
+  One physical device, a required replica, or a selecting receipt may really
+  be unavailable. Report what cannot progress instead of promising successful
+  completion on a failed dependency. For independent ready work, the acceptance
+  condition is completion or an explicit resource refusal, not silence behind
+  that failed lane. Reopen chooses exact admissible history, not the newest
+  in-memory state. Do not silently downgrade guarantees to meet a latency gate.
+
+## Cluster scope: fence the dataset, not each request over the network
+
+Use one fenced mutation authority per dataset or volume as the initial
+**design target**. Under that authority, the same local namespace/byte-range
+rules apply. Use the current Pool lease or voter domain until safe scoping is
+implemented; a dataset field in an RPC header is not a dataset lease. A
+shared raw member cannot accept independent cross-host appends simply because
+the datasets differ: its allocation births, placement receipts and Pool root
+still share authority. Before splitting writers across nodes, either route
+those mutations through one accepting authority with exact epoch checks, or
+partition placement and prove how its publication and allocator fences compose.
+Preserve the current fail-closed behavior until either is established.
+
+A grant needs the exact pool, dataset, generation/term and holder incarnation.
+Apply and publication must reject stale authority, including work delayed
+between verify and write. An orderly return proves admitted work, consumers
+and provider completions drained. A forced handoff needs a downstream fence
+that invalidates retained work before a successor can be acknowledged; no
+amount of timer checking at ingress supplies this. Persist or reconcile an
+operation's exact outcome across reconnect when the carrier promises that
+behavior. Keep clustered ublk's committed grant/replay semantics distinct
+from POSIX frontend custody, and keep advisory lock forwarding separate from
+ordinary data I/O. Clustered POSIX advisory locks must be wired and tested or
+explicitly refused at the advertised boundary.
+
+Later remote range grants are an option only if contention *inside one hot
+dataset* remains a demonstrated limit after local parallelism and multiple
+datasets can scale. Batch or delegate grants for repeated work instead of a
+lease RPC per small I/O. Compare the cost of revocation, exact-epoch reject,
+disjoint merge and crash recovery against simpler ownership before adopting
+that scheme. Start with a separate bounded control/completion path and safe
+read-check cohorts for clustered ublk; do not cache majority authority past
+its checked cohort or let a warm read pass on a known minority.
+
+## Earliest safe work, in order
+
+| Slice | Exact pass/fail boundary | Deliberately unchanged |
+| --- | --- | --- |
+| 1. Independent cold selection and read | In `validation/local-read-progress`, open an eligible file on an attached `noatime` child before the cut, but request a cold nonzero range that cannot use the one-shot parked first-read plan. Hold an unrelated root writer's actual member barrier. The child read must complete with exact bytes before that barrier is released. Check both stall orders, same-inode rewrite, cancellation, and a reclaim/rotation attempt while pinned. | Single plain raw member first, existing FUSE fallback for other shapes; no new writer, no new media records, no early ack. This targets a wait not already covered by the parked-first-read fix. Explicitly coordinate with the existing mounted read-progress owner. |
+| 2. Dataset/range admission and staged local writes | On ordinary FUSE and named ublk, demonstrate disjoint work prepares while another dataset's barrier is held; exact overlapping results, older-writer progress, and no lost dirty edit on ENOSPC. Hold a ready reclaim or control turn under continuous load and check admission separately from device time. | One durable selecting Pool frontier and existing mirror receipt verification. Add real frontend execution only when reply lifetime and ordering are checked. Increasing kernel tags alone does not count. |
+| 3. Clustered POSIX and canonical ublk | Two mounted peers prove unrelated data/control progress under a held apply, exact overlapping conflicts, no stale apply during custody transfer, and correct same-incarnation retry or explicit failure. Managed block tests must preserve warm and cold refusal after majority loss, exact write receipt recovery, and withheld handoff with an unresolved provider or opener. | No forced handoff on timeout; no new remote range grant until downstream fencing is proved. Native/guest results are not substitutes for these carriers. |
+
+The first slice is deliberately bounded by the current detached-read shape:
+one read lease per member, up to 1 MiB of file data and 2 MiB of planned
+payload and receipts. Bound any added version index and retained physical
+bytes separately; do not silently make them proportional to history. Preserve
+the other shapes' existing fallback and exercise the new route before adding
+worker count. The first success metric is completion before the held barrier
+is released, not a percent improvement on a warm throughput test.
+
+Use [existing models](../../proofs/local-root/LeasedRawRead.v) for leased raw reads, held
+Pool views, dirty volume maps, receipt selection, and retirement; extend them
+rather than creating unrelated proof islands. Before a behavior change,
+check the production transition and failure branches for: conflict ordering
+and no lost wakeup, complete admission/release accounting, exact view and
+birth lifetime, scope-correct fsync/FLUSH, no stale mutation, exact replay and
+no double apply. Use a separate liveness property with explicit finite-work,
+nonfailed-resource and fair-service assumptions. Model crash at every durable
+boundary used by the changed route and compare the affected implementation to
+that transition. For cluster custody use the [delegation models](../../proofs/cluster-delegation/README.md)
+and test the actual carrier on a lost reply, failed drain, or held apply. A
+proof here does not verify a storage device, kernel, or network provider.
+
+Roll out the narrow compatible branch first. The trigger to withdraw it is
+stale data, an acknowledgement the recovered root cannot explain, early reuse,
+loss of the control/reclaim service share, or a repeatable small-host regression
+without the expected independence. Use the existing guarded path for unchanged
+shapes. If state is already uncertain, require quiescence/reopen; do not attempt
+a live fallback that retries or runs the same mutation twice.
+
+## Matched performance judgment
+
+| Compare against | What its sources establish | What TideFS must match before claiming a win |
+| --- | --- | --- |
+| OpenZFS 2.3.4 filesystem and Linux zvol | The [Linux filesystem locking notes](https://github.com/openzfs/zfs/blob/zfs-2.3.4/module/os/linux/zfs/zfs_vnops_os.c#L72-L120) separate range locks, transaction assignment and log commit; held ZPL locks require nonblocking assignment. [Zvol write](https://github.com/openzfs/zfs/blob/zfs-2.3.4/module/os/linux/zfs/zvol_os.c#L267-L305) can wait on transaction assignment inside a range, then drops it before synchronous log commit. [TXG](https://github.com/openzfs/zfs/blob/zfs-2.3.4/module/zfs/txg.c) has open, quiescing and syncing work. | FUSE versus filesystem for namespace and file durability, named ublk versus zvol for durable block I/O. Match sync points, bytes/replay, media topology, sized working set, queue depth, cache state, checksums and compression; report the actual block sizes and whether VFS or kernel dispatch changes the claim. |
+| Ceph Squid CephFS | [Inode capabilities](https://docs.ceph.com/en/squid/cephfs/mdcache/) separate metadata arbitration from client access to data objects. The [epoch barrier](https://docs.ceph.com/en/squid/cephfs/eviction/#background-blocklisting-and-osd-epoch-barrier) prevents reassignment from racing an evicted client's access. | Compare multiple clients at the same coherence and fsync/failover guarantees. Keep the network hop and server-side placement in the measurement; record cache warmup, recall, progress during a held client and failure behavior. |
+| Ceph Squid RBD | [Image exclusive lock](https://docs.ceph.com/en/squid/rbd/rbd-exclusive-locks/) orders holder transitions; a forced break waits for storage-side blocklisting. [Data placement](https://docs.ceph.com/en/squid/architecture/#calculating-pg-ids) distributes objects among placement groups. | Compare clustered ublk against one and many images, same writer custody, replicas/failure domains, acknowledged durability, fresh-read contract and settings. If a Ceph configuration does not promise the same minority or cached-read behavior, show it separately rather than hiding the mismatch in throughput. |
+
+Do not treat prior results as a current scorecard. For example, the
+[single-member ublk baseline](pool-writeback-and-reuse.md#ordinary-single-member-checkpoint-publication)
+recorded 92.1–93.1 durable 4 KiB operations/s against 560.3–572.1 on OpenZFS
+before later barrier reductions. The warm shared-volume gap in the
+[backlog](../PRODUCT_BACKLOG.md#shared-pool-read-cost) had no timed member
+reads and cannot be blamed on media. These are different bottlenecks and
+both need a current matched rerun before claiming faster service.
+The opportunities are less repeated map and receipt work, batched verified
+member work, and less contention between independent datasets. A new cohort
+or lock is worthwhile only if it reduces measured work or tail wait at the
+same durability and fencing; it is not an advantage merely because it moves
+work to recovery or adds more runnable threads.
+
+Keep a software-only small-host row and a scale row with disjoint datasets,
+ranges, queues and nodes. Report throughput **at an agreed tail-latency
+budget**, not just peak IOPS; include p50/p95/p99, oldest runnable age,
+completion versus refusal, CPU, peak retained bytes, member and network
+work, and recovery time. Separate cold versus warm and same-range versus
+independent traffic. Set the workload and regression tolerance before running
+comparisons. The held-barrier cut is a causal gate, not a benchmark. Existing
+TideFS timings include substantial gaps; this audit ran no new performance or
+carrier campaign and makes no parity claim.

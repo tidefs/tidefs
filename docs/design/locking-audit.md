@@ -7,7 +7,10 @@ performance evidence. The first source pass is pinned to `a6f37ae9d`; the
 admission and recovery rules. This audit does not change those rules or claim a
 new supported mode.
 
-## Findings so far
+## Findings
+
+For the proposed lock boundaries, implementation order, and acceptance gates,
+see the [recommendation](locking-audit-recommendation.md).
 
 **Ordinary mounted I/O does take an exclusive, per-Pool owner mutex.** It is
 not a global lock across unrelated pools, nor is it only a short lock at
@@ -444,8 +447,8 @@ These examples guide the investigation; they are not performance evidence.
   synchronous `zil_commit`. It can wait for DMU transaction assignment under
   the range lock. The zvol suspend lock has a distinct lifetime.
   Separate range exclusion, transaction assignment, log durability, and final
-  checkpointing in the comparison. The OpenZFS filesystem path and TXG
-  saturation behavior still need a separate source pass.
+  checkpointing in the comparison. The recommendation also compares the
+  OpenZFS filesystem path and TXG handoff; matched saturation remains untested.
 - [CephFS Squid metadata cache](https://docs.ceph.com/en/squid/cephfs/mdcache/):
   clients access data in RADOS, with MDS metadata authority and revocable inode
   capabilities. Different clients can conflict at the inode or metadata lock;
@@ -471,22 +474,23 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Next: design synthesis and acceptance.** Build a single proposed order of
-admission, conflict, lifetime, and publication boundaries from the traced
-carriers. Close the native-local and guest carrier inventory, then choose the
-smallest safe first slice; specify fairness, fencing, failure behavior, formal
-obligations and real-carrier acceptance against matched OpenZFS and Ceph
-semantics. Put prioritized follow-ups in the backlog, not implementation.
+**Audit complete; implementation and qualification remain open.** The next
+proposed slice is a cold child read at a nonzero offset during an unrelated
+root writer's held member barrier. It must not depend on the plan parked at
+open. Coordinate with the mounted read-progress owner before implementation.
+Use the [backlog](../PRODUCT_BACKLOG.md#locking-and-concurrency-follow-ups) for
+the ordered work and the [recommendation](locking-audit-recommendation.md)
+for the conflict, fencing, formal model, and matched acceptance requirements.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |
-| Local FUSE and named ublk | Dispatch and main lock paths traced at `9bb266863` | Validate range/frontier and reissue ordering before parallelizing. Close reverse admin/cache edges and parked-plan pin lifetime in later passes. Trace native local entry paths separately. |
-| Clustered POSIX | Main mounted RPC and advisory paths traced at `284e04985` | Local-only advisory locks and serial RPC are established. Close peer handle retirement, authority/teardown progress and expiry during publication in later passes. |
-| Canonical clustered block and native | Holder, voter and read routes traced at `e71d082a3` | Current fixed roster, receipt/replay, and local-native boundary recorded. Finish native read and teardown details and checkpoint expiry/reuse in their respective passes. |
+| Local FUSE and named ublk | Dispatch and main lock paths traced at `9bb266863` | Validate range/frontier and reissue ordering before parallelizing. The cache and maintenance passes trace parked-plan and reverse control waits. |
+| Clustered POSIX | Main mounted RPC and advisory paths traced at `284e04985` | Local-only advisory locks and serial RPC are established. Peer handle retirement and expiry during publication have explicit acceptance gaps. |
+| Canonical clustered block, local native, and guest | Holder/voter paths at `e71d082a3`; [native and guest inventory](locking-audit-recommendation.md#native-and-guest-boundaries) at `0a5a073cb` | Fixed roster, exact receipt/replay, local and guest custody and queue-stop boundaries traced. A native or guest history does not qualify cluster fencing. |
 | Caches, allocator, and members | [Main paths traced](locking-audit-cache-and-allocation.md) at `305c1b2b0` | Parked and active pins, volume root pins, Pool credit, and synchronous raw member scans are distinct. Follow notification/drain reversals in maintenance; trace precise reuse authority in checkpoint/recovery. |
-| Checkpoint and recovery | [Raw publication and reuse traced](locking-audit-checkpoint-and-recovery.md) at `0199be249` | Exact receipt selection, final sync, and two-copy raw selector are distinct. Lease expiry during in-flight mounted publication still lacks downstream fencing evidence; mirror retry refusal is a separate progress gap. |
+| Checkpoint and recovery | [Raw publication and reuse traced](locking-audit-checkpoint-and-recovery.md) at `0199be249` | Exact receipt selection, final sync, and two-copy raw selector are distinct. Lease expiry during mounted publication lacks downstream fencing evidence. Later exact mirrored retry recovery is recorded separately. |
 | Maintenance and control | [Main routes traced](locking-audit-maintenance-and-control.md) at `ea2908768` | Scrub, reclaim, topology, snapshots, status and stop waits mapped. Keep outstanding-custody versus completed-with-error and remote orphan retirement as explicit acceptance cuts. |
-| Design synthesis and acceptance | Provisional | Check lock order and fairness across all passes; compare sources at matched guarantees, scope proofs, and record the smallest real-carrier tests for implementation. |
+| Design synthesis and acceptance | [Recommendation delivered](locking-audit-recommendation.md) | Source-backed comparators, ordered slices, formal obligations and focused causal gates; no implementation, parity, or wider carrier qualification claimed. |
 
 A pass is complete only when it names the carrier, conflict key, lock/queue
 scope, waits held across it, downstream authority check, release/cancellation,
