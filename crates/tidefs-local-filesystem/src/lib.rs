@@ -2770,6 +2770,9 @@ pub struct LocalFileSystemOpenConfig<'a> {
 /// Read-only inputs for resolving mounted access policy before filesystem
 /// recovery authority is selected.
 pub struct MountedAccessReadonlyProbeConfig<'a> {
+    /// Supplies filesystem root authentication for writable mount recovery
+    /// preflight. Offline policy inspection leaves this unset.
+    pub pending_removal_recovery_key: Option<RootAuthenticationKey>,
     /// Read-only object-store options used during canonical catalog loading.
     pub options: StoreOptions,
     /// Capacity geometry needed to locate a development Pool image.
@@ -4902,6 +4905,27 @@ impl PoolDatasetOwner {
         options: &StoreOptions,
         recovery_policy: RecoveryPolicy,
     ) -> Result<Pool> {
+        let (config, properties) = Self::block_device_pool_config(
+            metadata_dir, block_devices, pool_name, pool_redundancy_policy, encryption, compression,
+        )?;
+        let pool = if recovery_policy.allows_device_rebuild() {
+            Pool::open_missing_member_rebuild_existing(config, properties, options)?
+        } else if recovery_policy.allows_any_mutation() {
+            Pool::create(config, properties, options)?
+        } else {
+            Pool::open_read_only_existing(config, properties, options)?
+        };
+        Ok(pool)
+    }
+
+    fn block_device_pool_config(
+        metadata_dir: &std::path::Path,
+        block_devices: &[std::path::PathBuf],
+        pool_name: &str,
+        pool_redundancy_policy: PoolRedundancyPolicy,
+        encryption: Option<EncryptionConfig>,
+        compression: Option<CompressionConfig>,
+    ) -> Result<(PoolConfig, PoolProperties)> {
         let mut devices: Vec<DeviceConfig> = Vec::with_capacity(block_devices.len());
         for dev_path in block_devices.iter() {
             let backing = Self::byte_addressable_device_backing(dev_path)?;
@@ -4926,14 +4950,7 @@ impl PoolDatasetOwner {
             redundancy_policy: pool_redundancy_policy,
             ..PoolProperties::default()
         };
-        let pool = if recovery_policy.allows_device_rebuild() {
-            Pool::open_missing_member_rebuild_existing(config, properties, options)?
-        } else if recovery_policy.allows_any_mutation() {
-            Pool::create(config, properties, options)?
-        } else {
-            Pool::open_read_only_existing(config, properties, options)?
-        };
-        Ok(pool)
+        Ok((config, properties))
     }
 
     pub fn byte_addressable_device_backing(path: &std::path::Path) -> Result<DeviceBacking> {
@@ -5269,6 +5286,7 @@ impl PoolDatasetOwner {
         config: MountedAccessReadonlyProbeConfig<'_>,
     ) -> Result<MountedAccessReadonlyProbe> {
         let MountedAccessReadonlyProbeConfig {
+            pending_removal_recovery_key,
             options,
             allocator_policy,
             encryption,
@@ -5282,16 +5300,14 @@ impl PoolDatasetOwner {
         )?;
         let root_path = root.as_ref().to_path_buf();
         let pool = if let Some(devices) = block_devices {
-            Self::block_device_pool_with_recovery_policy(
-                &root_path,
-                devices,
-                pool_name,
-                pool_redundancy_policy,
-                encryption,
-                compression,
-                &options,
-                RecoveryPolicy::ReadOnly,
-            )?
+            let (config, properties) = Self::block_device_pool_config(
+                &root_path, devices, pool_name, pool_redundancy_policy, encryption, compression,
+            )?;
+            if pending_removal_recovery_key.is_some() {
+                Pool::open_for_mount_access_probe(config, properties, &options)?
+            } else {
+                Pool::open_read_only_existing(config, properties, &options)?
+            }
         } else {
             let min_image_bytes = Self::hidden_regular_file_dev_image_bytes_for_content_capacity(
                 allocator_policy.content_capacity_bytes,
@@ -5311,7 +5327,13 @@ impl PoolDatasetOwner {
                     .into(),
             });
         }
+        let pending_removal = pool.pending_device_removal_path()?.is_some();
         let runtime = PoolRuntime::open(pool)?;
+        if pending_removal && (runtime.is_unpublished() || !runtime.dataset_catalog().contains("root")) {
+            return Err(FileSystemError::CorruptState {
+                reason: "pending device removal requires an existing canonical filesystem root",
+            });
+        }
         if runtime.is_unpublished() {
             return Ok(MountedAccessReadonlyProbe::NoPublishedCatalog);
         }
@@ -5340,6 +5362,13 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::CorruptState {
                 reason: "mounted filesystem dataset is not active",
             });
+        }
+        if pending_removal {
+            let key = pending_removal_recovery_key.ok_or(FileSystemError::CorruptState {
+                reason: "pending device removal requires mount root authentication",
+            })?;
+            let bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
+            validate_root_authentication_record(&decode_root_commit(&bytes)?, key)?;
         }
         mounted_access_readonly_from_catalog(runtime.dataset_catalog(), dataset_path)
             .map(MountedAccessReadonlyProbe::Resolved)

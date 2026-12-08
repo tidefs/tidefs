@@ -1839,6 +1839,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
                 config.pool_redundancy_policy,
                 selected_dataset_path,
                 MountedAccessReadonlyProbeConfig {
+                    pending_removal_recovery_key: (!config.rebuild_only).then_some(root_auth_key),
                     options: store_options_for_mode(property_read_only_mode),
                     allocator_policy,
                     encryption: config.encryption.clone(),

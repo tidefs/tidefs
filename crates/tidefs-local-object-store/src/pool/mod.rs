@@ -1828,12 +1828,13 @@ enum ReceiptPublicationDurability {
 enum PoolOpenMode {
     Writable,
     ReadOnlyExisting,
+    MountAccessProbe,
     MissingMemberRebuild,
 }
 
 impl PoolOpenMode {
     const fn has_read_only_namespace(self) -> bool {
-        matches!(self, Self::ReadOnlyExisting | Self::MissingMemberRebuild)
+        !matches!(self, Self::Writable)
     }
 
     const fn opens_writable_devices(self) -> bool {
@@ -3825,6 +3826,17 @@ impl Pool {
         Self::open_with_mode(config, properties, options, PoolOpenMode::ReadOnlyExisting)
     }
 
+    /// Inspect the committed access policy before a writable filesystem
+    /// mount. Only this read-only projection may inspect a fully present
+    /// predecessor under a pending removal; it cannot replay or publish.
+    pub fn open_for_mount_access_probe(
+        config: PoolConfig,
+        properties: PoolProperties,
+        options: &StoreOptions,
+    ) -> Result<Self> {
+        Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe)
+    }
+
     /// Open one surviving member of an exact two-copy Pool for a scoped
     /// missing-member rebuild.
     ///
@@ -4308,7 +4320,17 @@ impl Pool {
             selected_topology_generation,
             selected_lifecycle.as_ref(),
         )?;
-        if mode == PoolOpenMode::ReadOnlyExisting {
+        let probing_removal = mode == PoolOpenMode::MountAccessProbe
+            && selected_lifecycle.as_ref().is_some_and(|record| {
+                record.kind == pool_label::PoolLifecycleKindV1::DeviceRemoval
+            });
+        if probing_removal {
+            if device_guids != durable_device_guids || device_guids.len() < 2 {
+                return Err(StoreError::InvalidOptions {
+                    reason: "mount access probe requires the complete predecessor topology for pending removal",
+                });
+            }
+        } else if matches!(mode, PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountAccessProbe) {
             validate_read_only_lifecycle_state(
                 &durable_device_guids,
                 selected_topology_generation,
@@ -4380,7 +4402,7 @@ impl Pool {
             .collect();
         let mut devices = match mode {
             PoolOpenMode::Writable => open_devices_existing(&config, options, &identities)?,
-            PoolOpenMode::ReadOnlyExisting => {
+            PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountAccessProbe => {
                 open_devices_read_only_existing(&config, options, &identities)?
             }
             PoolOpenMode::MissingMemberRebuild => {
@@ -4416,6 +4438,7 @@ impl Pool {
             }
             PoolOpenMode::Writable
             | PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::MissingMemberRebuild => 0,
         };
         let raw_store_mutation_allowed = install_pool_raw_mutation_guard(
@@ -4548,6 +4571,12 @@ impl Pool {
             pool.persist_bootstrap_topology_roster()?;
         } else if mode == PoolOpenMode::MissingMemberRebuild {
             restore_missing_member_rebuild_evidence(&mut pool)?;
+        } else if probing_removal {
+            restore_device_removal_evidence(&mut pool)?;
+            // Match the writable owner's receipt projection, not its
+            // lifecycle replay: publication and mutation remain disabled.
+            pool.allocation_fenced_device_guid = pool.device_removal_marker.as_ref()
+                .map(|marker| marker.target_guid);
         }
 
         Ok(pool)
