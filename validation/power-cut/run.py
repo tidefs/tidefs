@@ -56,7 +56,7 @@ def stage(opts, dst):
             if opts.mixed_receipt:
                 (out / 'mixed-receipt').write_text(opts.mixed_receipt)
             if opts.mixed_erasure:
-                (out / 'mixed-erasure').touch()
+                (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
             files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
@@ -88,9 +88,9 @@ def stage(opts, dst):
         run('gzip', '-1', dst / 'boot.cpio')
 
 
-def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), mirror=None):
+def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    machine, cpu = ('q35,accel=kvm', 'host') if mirror else ('q35,accel=tcg', 'max')
+    machine, cpu = ('q35,accel=kvm', 'host') if members else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
             '-nic', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot',
@@ -98,13 +98,10 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), mirror=None):
             '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode}',
             '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
-    if mirror:
-        argv.extend(['-drive', f'if=none,id=b,format=raw,file={mirror},cache=none',
-                     '-device', 'virtio-blk-pci,drive=b,serial=tidefs-mirror-b'])
-        if opts.mixed_erasure:
-            parity = mirror.with_name(mirror.name.removesuffix('-b.raw') + '-c.raw')
-            argv.extend(['-drive', f'if=none,id=c,format=raw,file={parity},cache=none',
-                         '-device', 'virtio-blk-pci,drive=c,serial=tidefs-ec-c'])
+    for name, path in zip('bcd', members):
+        serial = 'tidefs-mirror-b' if name == 'b' else f'tidefs-ec-{name}'
+        argv.extend(['-drive', f'if=none,id={name},format=raw,file={path},cache=none',
+                     '-device', f'virtio-blk-pci,drive={name},serial={serial}'])
     seen = []
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
@@ -241,20 +238,19 @@ def ordinary_receipt_damage(opts):
 
 def mixed_mirror(opts):
     for order in ('file-first', 'volume-first'):
-        a, b = [opts.artifacts / f'{order}-{suffix}.raw' for suffix in ('a', 'b')]
-        roster = [a, b]
-        if opts.mixed_erasure:
-            roster.append(opts.artifacts / f'{order}-c.raw')
+        names = {None: 'ab', '2+1': 'abc', '3+1': 'abcd'}[opts.mixed_erasure]
+        roster = [opts.artifacts / f'{order}-{name}.raw' for name in names]
+        a, b = roster[:2]
         for path in roster:
             with path.open('xb') as image:
                 image.truncate(128 << 20)
-        boot(opts, 'mixed-seed:' + order, a, mirror=b, cut_when=('M2:mixed-file-volume-acked',))
+        boot(opts, 'mixed-seed:' + order, a, members=roster[1:], cut_when=('M2:mixed-file-volume-acked',))
         marker = {
-            None: 'M2:fuse-root-payload-durable ',
+            None: 'M2:mixed-root-shard-durable ' if opts.mixed_erasure else 'M2:fuse-root-payload-durable ',
             'prepare': 'M2:mixed-all-prepared-before-selector ',
             'select': 'M2:mixed-first-member-selected ',
         }[opts.mixed_receipt]
-        lines = boot(opts, 'mixed-interrupt:' + order, a, mirror=b,
+        lines = boot(opts, 'mixed-interrupt:' + order, a, members=roster[1:],
                      cut_when=('M2:mixed-sync-issued', marker),
                      forbid=('M2:mixed-unexpected-ack',))
         if opts.mixed_receipt == 'select' and order == 'file-first':
@@ -295,7 +291,7 @@ def mixed_mirror(opts):
                             result.append(hashlib.file_digest(f, 'sha256').digest())
                     return result
                 damaged = media_hashes()
-                boot(opts, 'mixed-refuse:' + order, a, mirror=b,
+                boot(opts, 'mixed-refuse:' + order, a, members=roster[1:],
                      expect=('M2:mixed-damaged-prepare-refused',), forbid=('M2:mixed-unexpected-mount',))
                 if media_hashes() != damaged:
                     raise RuntimeError('read-only refusal modified a Pool member')
@@ -303,9 +299,9 @@ def mixed_mirror(opts):
                 media.flush()
                 os.fsync(member.fileno())
         mode = 'selected' if opts.mixed_receipt == 'select' else 'advance'
-        boot(opts, f'mixed-{mode}:' + order, a, mirror=b,
+        boot(opts, f'mixed-{mode}:' + order, a, members=roster[1:],
              expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
-        boot(opts, 'mixed-final:' + order, a, mirror=b,
+        boot(opts, 'mixed-final:' + order, a, members=roster[1:],
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
 
 
@@ -329,11 +325,14 @@ def main():
                        help='cut the first writable Pool mount before a catalog is selected')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
-    p.add_argument('--mixed-erasure', action='store_true',
-                   help='use a three-member 2+1 stripe in the mixed-carrier test')
+    erasure = p.add_mutually_exclusive_group()
+    erasure.add_argument('--mixed-erasure', action='store_const', const='2+1',
+                         help='use a three-member 2+1 stripe in the mixed-carrier test')
+    erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
+                         help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
-        p.error('--mixed-receipt and --mixed-erasure require --mixed-mirror')
+        p.error('mixed receipt and erasure options require --mixed-mirror')
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication
     if not opts.ordinary_fuse and opts.ublk is None:

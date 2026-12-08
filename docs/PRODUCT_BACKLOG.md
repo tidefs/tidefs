@@ -1045,12 +1045,17 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two:** check the ordinary `erasure=3+1` Pool across whole-guest
-loss with four present devices. Sync a sparse mounted file and a named volume
-in both orders. Recover every byte on a new kernel, make another durable
-write to both carriers and verify it after a second import. Existing erasure
-capacity tests stopped the owner, not the kernel. This is separate from
-missing-member repair and the matched performance runs.
+On release build `21360834`, a sparse mounted file and a named 8 MiB ublk
+volume survived whole-guest loss on four present `3+1` members in either
+sync order. A second cut after the root-header shard reached disk but before
+`fsync` returned recovered the previous bytes. Cutting instead after the
+first member selected the successor recovered exactly the new edit. With a
+required prepare damaged, read-only import refused without changing any of
+the four members. After restoring the prepare, both carriers accepted new
+writes, exported and reopened with exact contents, including the holes.
+The [mixed-carrier test](../validation/power-cut/README.md#cut-at-the-receipt-decision)
+also passed the shard cut on `2+1` and the existing payload cut on a mirror.
+These are KVM guest cuts, not physical power loss or missing-member recovery.
 
 A healthy two-member Pool now accepts a new file write after a guest stops
 inside `fsync`. On `286a4461`, a sparse file reused a data version left

@@ -39,11 +39,22 @@ ssize_t write(int fd, const void *buf, size_t count)
     if (!real) _exit(20);
     ssize_t n = real(fd, buf, count);
     if (n >= 0 && is_pool_root(buf, n) && access("/arm", F_OK) == 0) {
-        struct stat target, opened;
-        const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
-        if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
-            _exit(21);
-        if (opened.st_rdev != target.st_rdev) return n;
+        struct stat opened;
+        if (fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(21);
+        if (access("/mixed-erasure", F_OK) == 0) {
+            // Placement, not the sync order, chooses the member containing
+            // the start of the encoded root. Require a framed data shard.
+            unsigned char header[96];
+            off_t offset = lseek(fd, 0, SEEK_CUR) - n - (off_t)sizeof(header);
+            if (pread(fd, header, sizeof(header), offset) != sizeof(header) ||
+                memcmp(header, "VLOSREC1", 8) || header[15] != 0 ||
+                memcmp(header + 56, "TFSPSHRD", 8)) _exit(41);
+        } else {
+            struct stat target;
+            const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
+            if (stat(member, &target)) _exit(21);
+            if (opened.st_rdev != target.st_rdev) return n;
+        }
         if (root_fd != -1) _exit(21);
         root_fd = fd;
         root_offset = lseek(fd, 0, SEEK_CUR) - n;
@@ -194,6 +205,7 @@ int fdatasync(int fd)
     memcpy(&generation, header + 10, sizeof(generation));
     if (le64toh(generation) != root_generation) _exit(25);
     if (shared_prepare) mark("fuse-shared-prepare-durable", root_offset, root_generation);
-    mark("fuse-root-payload-durable", root_offset, root_generation);
+    mark(access("/mixed-erasure", F_OK) == 0 ? "mixed-root-shard-durable" : "fuse-root-payload-durable",
+         root_offset, root_generation);
     for (;;) pause();
 }

@@ -172,6 +172,10 @@ any member. It then restores the byte and verifies recovery. Both phases
 advance both carriers and verify exact data after export and a new kernel.
 
 Add `--mixed-erasure` to run the same boundaries on a three-member `2+1`
-Pool. Build the tested CLI with `block-volume,tidefs-local-object-store/distributed-repair`
+Pool, or use `--mixed-erasure-3plus1` for four members with `3+1`.
+Before recovery the guest checks the layout on every member label. Without
+`--mixed-receipt`, the erasure test cuts after the root-header shard reaches
+its placement-selected device and its data barrier returns, not after a full
+root is written to a particular mirror member. Build the tested CLI with `block-volume,tidefs-local-object-store/distributed-repair`
 for the erasure arm. These are QEMU interruption tests, not physical power-cut
 or missing-member acceptance.

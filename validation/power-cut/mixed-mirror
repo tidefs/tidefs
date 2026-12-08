@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /client.log; do if [ -e "$f" ]; then $bb tail -40 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /layout.log /owner.log /client.log; do if [ -e "$f" ]; then $bb tail -40 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
@@ -16,7 +16,13 @@ redundancy=replicated=2
 if [ -f /mixed-erasure ]; then
     [ "$($bb cat /sys/block/vdc/serial)" = tidefs-ec-c ]
     set -- "$@" /dev/vdc
-    redundancy=erasure=2+1
+    width=$($bb cat /mixed-erasure)
+    case "$width" in
+        2+1) :;;
+        3+1) [ "$($bb cat /sys/block/vdd/serial)" = tidefs-ec-d ]; set -- "$@" /dev/vdd;;
+        *) exit 2;;
+    esac
+    redundancy=erasure=$width
 fi
 if [ "$mode" = refuse ]; then
     if tidefsctl pool mount "$pool" /mnt --devices "$@" --read-only >/owner.log 2>&1; then
@@ -29,11 +35,18 @@ if [ "$mode" = seed ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
 fi
+# After a cut the owner is gone. Check the actual layout from every label
+# without asking for live status or importing the pool for inspection.
+tidefsctl pool scan --devices "$@" >/layout.log
+for field in "pool_name=$pool" "device_count=$#" "redundancy_policy=$redundancy" label_valid=true; do
+    [ "$($bb grep -Fxc "  $field" /layout.log)" = "$#" ]
+done
+echo "M2:mixed-layout $redundancy $#"
 if [ "$mode" = interrupt ]; then
     if [ -f /mixed-receipt ]; then
         : > /cut-selector; : > /observe-receipt
         if [ "$($bb cat /mixed-receipt)" = prepare ]; then : > /cut-before-selection; fi
-    elif [ "$order" = file-first ]; then
+    elif [ ! -f /mixed-erasure ] && [ "$order" = file-first ]; then
         : > /cut-on-b
     fi
     export LD_PRELOAD=/checkpoint-cut.so
