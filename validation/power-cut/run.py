@@ -523,13 +523,16 @@ def main():
         # Only the first old page is damaged; the other old page and
         # both live pages carry different bytes. Require one exact hit.
         import mmap
-        with disk.open('r+b') as image, mmap.mmap(image.fileno(), 0) as writer:
+        with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
             needle = b'G' * 4096
-            offset = writer.find(needle)
-            if offset < 0 or writer.find(needle, offset + 1) != -1:
+            offset = media.find(needle)
+            if offset < 0 or media.find(needle, offset + 1) != -1:
                 raise RuntimeError('retained volume payload does not have one exact raw location')
-            writer[offset + 2048] ^= 1
-            writer.flush()
+        with disk.open('r+b') as image:
+            image.seek(offset + 2048)
+            image.write(bytes([needle[0] ^ 1]))
+            image.flush()
+            os.fsync(image.fileno())
         boot(opts, 'volume-fence-snapshot-scrub-damaged', disk,
              expect=('M2:volume-snapshot-scrub-damaged-standalone',
                      'M2:volume-snapshot-scrub-damaged-fuse'))
