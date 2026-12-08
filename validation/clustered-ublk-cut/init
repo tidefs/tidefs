@@ -102,6 +102,7 @@ fi
 case "$mode" in
 create|reopen|source)
     [ -b /dev/vdb ] || fail pool-disk
+    if [ "$pool_read_timing" = 1 ]; then export TIDEFS_TRACE_CANONICAL_POOL_READ=1; fi
     if [ "$mode" = create ]; then set -- --create; else set --; fi
     if [ "$rxe" = 1 ]; then
         set -- "$@" --reader-id "$reader1" "$reader2" --reader-incarnation 1 1 \

@@ -175,6 +175,7 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
+                                      f'pool_read_timing={int(opts.pool_read_timing)}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.reader_host_ram.startswith("fuse-"))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
         overlay = tmp / f'role-{slot}.gz'
@@ -734,10 +735,14 @@ def run(opts, tmp):
             if opts.read_timing:
                 orders = ((('hot', 'miss'), ('miss', 'hot'), ('hot', 'miss'))
                           if opts.reader_cache_frames else (('miss',),) * 3)
+                if opts.pool_read_timing:
+                    orders = (('hot',),) * 3
                 for order in orders:
                     for arm in order:
                         rx, tcp = lab.roce.copy(), lab.traffic.copy()
                         start = len(lab.lines[6])
+                        if opts.pool_read_timing:
+                            voter_start = {s: len(lab.lines[s]) for s in votes}
                         commands.write(f'time-{arm}\n'.encode())
                         commands.flush()
                         marker = f'CUT-TIMING {arm} 32 '
@@ -750,6 +755,8 @@ def run(opts, tmp):
                         require(any(lab.traffic[s, 6] > tcp[s, 6] for s in votes),
                                 f'{marker}: no voter response')
                         print(f'TIMING {arm}: {fwd}/{rev} RXE datagrams (includes conditioning)', flush=True)
+                        if opts.pool_read_timing:
+                            check_pool_read_batch(lab, voter_start, marker)
                 # With retention enabled the last measured read warmed the last block again.
             if opts.reader_cache_frames is None:
                 commands.write(b'READ-WARM\n')
@@ -1015,6 +1022,25 @@ def run(opts, tmp):
             print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
 
 
+def check_pool_read_batch(lab, starts, marker):
+    def rows():
+        return [re.fullmatch(r'CUT-POOL-READ (\d+) (\d+) (\d+) true', line)
+                for slot, start in starts.items() for line in lab.lines[slot][start:]
+                if line.startswith('CUT-POOL-READ ')]
+
+    # Each timed read has one exact conditioning read, with no RXE staging.
+    lab.wait('voter Pool-read console records', lambda: len(rows()) >= 64, 5)
+    observed = rows()
+    require(len(observed) == 64 and all(observed), f'{marker}: unexpected Pool-read records')
+    require(len({m[1] for m in observed}) == 1, f'{marker}: more than one Pool block')
+    phases = [(int(m[2]), int(m[3])) for m in observed]
+    for name, samples in (('open', (a for a, _ in phases)), ('read', (b for _, b in phases)),
+                          ('combined', (a + b for a, b in phases))):
+        ns = sorted(samples)
+        print(f'POOL-READ {name} {len(ns)} median={(ns[31] + ns[32])/2e6:.3f}ms '
+              f'p95={ns[60]/1e6:.3f}ms total={sum(ns)/1e6:.3f}ms', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('cli', 'kernel', 'busybox', 'ublk', 'out'):
@@ -1039,6 +1065,8 @@ def main():
     parser.add_argument('--peer-cache-slots', type=int, choices=[1], help='enable one ordered allowance')
     parser.add_argument('--read-timing', action='store_true',
                         help='time paired RAM hits and RXE misses on the same live device')
+    parser.add_argument('--pool-read-timing', action='store_true',
+                        help='time voter Pool reads during exact warm ublk probes (diagnostic binary only)')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
@@ -1109,6 +1137,8 @@ def main():
             opts.reader_cache_frames == 0 or
             (opts.reader_cache_frames == 2 and opts.reader_host_ram == 'free'))),
             '--read-timing needs zero frames or a two-frame reader with a free host slot')
+    require(not opts.pool_read_timing or (opts.read_timing and opts.reader_cache_frames == 2),
+            '--pool-read-timing requires retained warm read timing')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),
