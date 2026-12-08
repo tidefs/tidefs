@@ -2633,6 +2633,12 @@ IOPS, but the slower reader's median p95 rose from 7.4 to 9.2 ms. Guest CPU
 steal and individual timings varied. Fewer calls did not establish a
 representative consumer win; the receipt-only window remains in place.
 
+**Taken — Pool cache delivery, clustered reader residency:** bound retained
+peer-read payloads on the actual managed reader, including a zero-residency
+control. Verify which exact blocks miss or hit over RXE under a smaller
+budget and keep fresh quorum checks in both cases. This covers one reader's
+RAM payload cache, not the node aggregate, remote tiers or writer handoff.
+
 The paired durable-write comparison on release build `afd3a1521` missed
 the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote
 1,024 distinct 4 KiB blocks at queue depth one (`O_DIRECT|O_DSYNC`) on
