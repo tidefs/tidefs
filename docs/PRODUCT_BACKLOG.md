@@ -7009,13 +7009,27 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, clustered FUSE EOF after replay:**
-The installed resize fixture on Linux `7.0.0-44-generic` exposed an
-incorrect append offset after `fsync` recovered an uncertain growth:
-`pwritev2(RWF_APPEND)` overwrote bytes at the kernel's old EOF unless a
-stat refreshed the attributes first. Keep the mount fenced until an
-operation that can publish the selected inode size resolves the reply.
-Do not enable `O_APPEND` until the pinned Linux behavior is qualified.
+On Linux `7.0.0-44-generic`, a lost reply to a committed growth left the
+kernel's old inode size in place even after `fsync` resolved the edit.
+`pwritev2(RWF_APPEND)` then overwrote bytes at the old EOF. The regression
+fails with the old installed CLI and passes with the fix: after an ambiguous
+size change the attachment refuses further mutation with `EIO`. Exact
+`fsync` recovery still permits verified reads and clean grant return; a new
+mount loads the committed size. A failed delivery on the FUSE request
+channel also fences mutation when it would leave the size stale.
+This does not qualify atomic append on the clustered mount.
+
+The packaged candidate passed both mounted reply-cut paths and all six
+separate-VM resize, overwrite and rename cuts. Each reopened journal
+contained exactly one committed mutation. The lost-resize VM test checked
+that further writes were refused before reading back the exact committed
+contents. These are VM cuts, not physical power-loss tests.
+
+- Tested package source: `6a7b64c7a84a704d0558009279be9330b3d63c09`.
+- Installed CLI SHA-256: `f6b8c37a8e81078fdf71d2f6f51a5a5ee347d7c26035470cf7a80c54b408ceed`.
+- Before-fix regression log SHA-256: `4359fd594ea0122c03dc1ff0cb7eae457b19b67be0ea91c1d2ec9c73f3335516`.
+- Installed regression log SHA-256: `f4e82da3c3e9b411fd08530eacafd4eb9b08a7640d91bd2bdafaa4b4c7858fcb`.
+- Lost resize reply VM-cut log SHA-256: `b18aeb39c43cc39a25032d5aa467432b7fcd61e2d124ac93f4f70f8e282d44c7`.
 
 A clustered FUSE writer can extend an existing file with `pwrite` or
 `truncate`, shrink it through a path or descriptor, and open it with atomic
