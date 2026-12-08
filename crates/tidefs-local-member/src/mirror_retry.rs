@@ -6,6 +6,8 @@ use crate::PackReceipt;
 use std::collections::VecDeque;
 const FIRST: Duration = Duration::from_millis(250);
 const MAX: Duration = Duration::from_secs(30);
+// PackTarget also caps the frame count in each retained receipt.
+const MAX_QUEUED_RETRIES: usize = 8;
 #[derive(Default)]
 pub(super) struct Repairs {
     queue: VecDeque<PackReceipt>,
@@ -13,7 +15,11 @@ pub(super) struct Repairs {
     delay: Duration,
 }
 impl Repairs {
+    pub(super) fn has_room(&self) -> bool {
+        self.queue.len() < MAX_QUEUED_RETRIES
+    }
     pub(super) fn enqueue(&mut self, receipt: PackReceipt) {
+        debug_assert!(self.has_room());
         if self.queue.is_empty() {
             self.delay = FIRST;
             self.not_before = Some(Instant::now() + FIRST)

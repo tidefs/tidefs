@@ -27,6 +27,7 @@ pub struct PackProgress {
     pub remote_verified_bytes: u64,
     pub remote_failures: u64,
     pub remote_retries: u64,
+    pub remote_retries_omitted: u64,
     pub remote_last_error: Option<String>,
     pub retired_packs: u64,
     pub retired_bytes: u64,
@@ -158,10 +159,14 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            let retry = (self.follow && matches!(remote, Some(Err(_)))).then(|| receipt.clone());
+            let failed_mirror = self.follow && matches!(remote, Some(Err(_)));
+            let retry = (failed_mirror && self.repairs.has_room()).then(|| receipt.clone());
             plan.accept(&o, receipt)?;
             if let Some(receipt) = retry {
                 self.repairs.enqueue(receipt);
+            } else if failed_mirror {
+                let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                p.remote_retries_omitted = p.remote_retries_omitted.saturating_add(1);
             }
             r.processed = count;
             r.items_consumed = count;

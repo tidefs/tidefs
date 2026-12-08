@@ -10,7 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tidefs_canonical_frame::DatasetId;
+use tidefs_canonical_frame::{volume_wire::CHUNK, DatasetId};
 use tidefs_local_member::{
     AttachedVolume, LocalPool, MemberIdentity, PackDirectory, PackProgress, PackTarget, PackWorker,
     S3Mirror, LABEL_AREA_BYTES,
@@ -156,6 +156,76 @@ fn a_lost_put_receipt_requires_complete_exact_get_not_just_success() {
     assert_eq!(v.lock().unwrap().remote_read_counts(), (0, 0)); // mirror without opt-in
 
     assert_eq!(v.lock().unwrap().read(0, 12288).unwrap(), [0x4a; 12288]);
+}
+
+#[test]
+#[ignore = "requires /usr/bin/curl with SigV4 and a local TCP listener"]
+fn mirror_outage_bounds_retries_without_blocking_local_pack_install() {
+    const PACKS: usize = 11;
+    const RETRIES: usize = 8;
+    let d = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let cred = d.path().join("netrc");
+    netrc(&cred, &key(), &key());
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let proxy = thread::spawn(move || {
+        let mut initial = Vec::new();
+        for _ in 0..PACKS {
+            let (put, conditional, body, mut stream) = request(&l);
+            assert!(conditional && put.starts_with("PUT /bucket/") && body.len() == 8192);
+            assert!(!initial.contains(&put));
+            initial.push(put);
+            stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        }
+        for expected in &initial[..RETRIES] {
+            let (put, conditional, body, mut stream) = request(&l);
+            assert!(conditional && &put == expected && body.len() == 8192);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            drop(stream);
+            let (get, _, _, mut stream) = request(&l);
+            assert_eq!(get.strip_prefix("GET "), put.strip_prefix("PUT "));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    let id = MemberIdentity { pool: [7; 16], member: [8; 16] };
+    let dataset = DatasetId([4; 16]);
+    let member = d.path().join("member");
+    let data: Vec<u8> = (1..=PACKS)
+        .flat_map(|i| std::iter::repeat_n(i as u8, CHUNK as usize))
+        .collect();
+    let mut pool = LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
+    pool.create_volume(dataset, (data.len() as u64).next_multiple_of(4096)).unwrap();
+    pool.write_volume(dataset, 0, &data).unwrap();
+    drop(pool);
+    let v = Arc::new(Mutex::new(AttachedVolume::open(&member, id, dataset, 0).unwrap()));
+    let local = d.path().join("packs");
+    fs::DirBuilder::new().mode(0o700).create(&local).unwrap();
+    let w = PackWorker::start_mirrored(
+        &v,
+        Arc::new(PackDirectory::open(&local).unwrap()),
+        PackTarget::from_bytes(8192).unwrap(),
+        true,
+        Some(Arc::new(S3Mirror::new(&format!("http://{addr}/bucket"), "us-east-1", &cred).unwrap())),
+    ).unwrap();
+    let st = wait(&w, |p| p.installed);
+    assert_eq!(st.sealed_packs, PACKS as u64);
+    assert_eq!(st.remote_failures, PACKS as u64);
+    assert_eq!(st.remote_retries_omitted, (PACKS - RETRIES) as u64);
+    assert_eq!(v.lock().unwrap().mapped_pack_frames(), PACKS);
+    assert_eq!(fs::read_dir(local).unwrap().count(), PACKS);
+    assert_eq!(AttachedVolume::read_shared(&v, 0, data.len()).unwrap(), data);
+    v.lock().unwrap().flush().unwrap();
+    let st = wait(&w, |p| p.remote_verified_bytes == RETRIES as u64 * 8192);
+    assert_eq!(st.remote_retries, RETRIES as u64);
+    w.finish().unwrap();
+    proxy.join().unwrap();
+    drop(v);
+    let mut reopened = AttachedVolume::open(&member, id, dataset, 0).unwrap();
+    assert_eq!(reopened.read(0, data.len()).unwrap(), data);
 }
 
 #[test]

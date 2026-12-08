@@ -4447,11 +4447,14 @@ import recovered both live byte sets and both pins, then exported cleanly.
 The regression still waits for the named production series to land; this is
 not a result on `master` or a throughput comparison.
 
-**Taken — adaptive pool delivery, S3 mirror retry memory:** bound failed
-receipt retention in the optional canonical pack mirror. Verify that a
-local pack map can install across more failed uploads than the retry budget
-holds. Report omitted retries. No remote occupancy, durability, or named
-volume retirement changes.
+The optional canonical pack mirror retains at most eight failed receipts
+for retry per worker. The initial uploads and local pack installation still
+run when the queue is full. Detach diagnostics report omitted retries. In
+the Linux loopback mirror test, all 11 initial uploads failed; the local map
+installed all 11 packs, eight exact-key retries verified, and three retries
+were omitted. Live and reopened volume bytes matched. This bounds retry
+memory, not remote occupancy or durability; the test used the canonical
+volume owner and signed HTTP requests, not a mounted ublk device.
 
 **Taken — live-packs delivery agent, named retirement witness retention:**
 on the shared raw inventory path, keep exact evidence for held old views
