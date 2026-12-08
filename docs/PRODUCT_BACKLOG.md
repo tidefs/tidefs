@@ -1502,6 +1502,15 @@ run log `1b14222166374eee81d853fd75bb2ad2c6b654843ce3fefc95aea2eed02ae43d`.
 This is a demonstrated diagnostic failure, not representative release
 performance, pinned-kernel qualification, or physical-power evidence.
 
+### M3/M7: account for native block flushes and deferred zvol work
+
+**Taken — release integration agent:** measure lower work in the existing
+native-block/zvol fixture after acknowledgment, separately from the VM-cut
+trials. Determine whether the native controller's standalone flush can use
+an already stable publication without suppressing a fenced-writer or lower
+writeback error. Keep selector/data barriers intact. This is native block
+only; ordinary and clustered ublk and FUSE claims are separate.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
