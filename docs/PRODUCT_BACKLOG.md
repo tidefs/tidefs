@@ -1508,9 +1508,12 @@ These are medians. Repeat-pass owner CPU time and p95 also changed direction
 between batches. Keep the existing path. This trial neither changes the
 format or integrity checks nor establishes an OpenZFS comparison.
 
-**Taken — adaptive storage, authenticated extent read design:** model
-one stored-payload digest composed with exact placement and selected view.
-Design only; no change to the existing raw format, topology, or receipt checks.
+The [authenticated extent read design](design/foreground-storage-redesign.md#authenticate-an-exact-extent-with-one-payload-hash)
+models one stored-payload digest for a plain extent. The selected mapping
+binds the digest to the file range and exact physical birth. The model
+refuses a stale view, wrong source, incomplete frame or digest mismatch.
+The publisher binding, framing and carrier tests remain open. No runtime,
+format or receipt checks changed.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)

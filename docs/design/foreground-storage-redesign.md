@@ -31,10 +31,12 @@ reduce the durability contract or change deployed Pools.
   same 20,532-byte manifest. Payload fetch and verification consumed
   423–493 ms summed per pass, the two surrounding receipt checks 21–24 ms,
   and acquiring the Pool owner less than one millisecond. These times are
-  nested and instrumented; they do not split backing I/O from verification.
-  Remove repeated manifest work under an exact live view and investigate
-  payload costs first. This does not justify removing checks or moving the
-  same work to a host executor unchanged.
+  nested and instrumented. The follow-up at `6134ace5c` measured 13–16 ms
+  in positioned backing reads and 395–510 ms in three integrity scopes per
+  pass, without dropping caches. The extra-copy candidate at `1e06f66db`
+  did not improve reads consistently. Remove repeated work only under an
+  exact live view; moving the same work to a host executor would not address
+  the largest measured cost.
 - **Space can be logically free yet unallocatable.** Foreground reclaim
   on an earlier mixed source-tree run spent 152.24 of 153.58 measured
   seconds in protection walks. That is not a current-head profile. It is
@@ -110,10 +112,9 @@ required predecessor. Unrelated requests may continue to prepare and read.
    overlay and read-your-writes. A range invalidation changes whether the
    bytes may be returned; it does not transfer custody of the physical
    address. Cheap authoritative cache hits can avoid media jobs; normal
-   I/O does not compete with a per-mount executor. Resolve current
-   payload-stage attribution before changing verification or selecting the
-   new data transport. An unknown reference, incorrect checksum, wrong target,
-   or stale generation cannot be turned into a successful cache hit.
+   I/O does not compete with a per-mount executor. A match against the
+   [authenticated extent reference](#authenticate-an-exact-extent-with-one-payload-hash)
+   must precede any reply from newly read media.
 5. **Account reachability at commit; audit it in scrub.** Persist protection
    changes with the roots they describe, including retained predecessors
    and snapshots. Queue bounded retirement and reclaim deltas; compute wide
@@ -133,6 +134,61 @@ should adopt that separation, not copy its on-disk format or add a second
 recovery authority to imitate its intent log. The current TideFS
 contract remains the test oracle for ordinary close vs. explicit sync,
 atomic namespace operations, snapshots, redundancy and recovery.
+
+### Authenticate an exact extent with one payload hash
+
+Start with a whole, plain data extent on one raw member. The authenticated
+mapping in the selected commit binds the dataset, inode, file version and
+logical range to the Pool incarnation, topology, member, offset, allocation
+birth, framed length, payload length and stored-payload digest. Bind the
+view through the root that selects the mapping. Do not copy the logical
+identity into a physical record shared by snapshots: keep it in the mapping.
+
+1. Prepare the payload hash and frame description with the immutable write
+   image. The publisher selects the mapping only after the existing
+   publication rules establish that the exact frame is durable and verified.
+   A digest from an unselected write or from the frame being read cannot
+   supply the expected digest.
+2. Admit the read under that view and pin the exact member extent. Verify
+   the returned frame's structure, lengths and required completion markers.
+   Bind every field that changes interpretation to the selected mapping or
+   require its one canonical plain-frame value. Compare the physical
+   reference and birth against both the admitted source and the observed
+   header. Hash the stored payload once and compare
+   it with the authenticated digest. Equal bytes at another location do not
+   validate that placement.
+3. Reply from that verified buffer only if the pinned view still authorizes
+   delivery or the owner revalidates the exact reference. Check the dirty
+   overlay and clipping at the same authority boundary. A retired address
+   remains unavailable for reuse until all existing custody rules pass.
+
+[AuthenticatedExtentRead.v](../../proofs/local-root/AuthenticatedExtentRead.v)
+checks the whole-extent read. Success needs the exact selected mapping,
+observed source and header, complete plain envelope, lengths and digest.
+Returning the published bytes also depends on the publisher binding the
+expected digest to those bytes and on no applicable digest collision. The
+proof does not establish those premises, the framing decoder, durability,
+or that a worker actually held a lease. An incomplete frame, wrong source,
+stale birth or withdrawn view cannot become a successful read in the model.
+
+The existing raw trailer's two digests cover different transcripts. Neither
+can be substituted for the Pool's logical payload digest. This proposal
+moves trust to the selected mapping; it is not permission to remove any
+check from today's reader. Compressed or encrypted extents, reconstructed EC
+ranges, and redundancy or repair decisions require their own stored-to-logical
+binding and failure tests. With no verified selected mapping, do not recover
+or repair from a self-consistent frame alone.
+
+**Is this good enough?** On a small host, a single payload scan can cut
+verification work without another queue or dedicated hardware, if the
+authenticated mapping is already available or cheap to fetch.
+On wide hosts, verify exact extents in parallel and amortize authenticated
+map lookups over adjacent reads. Do not require a separate mapping read or
+cache entry for each small chunk if it erases the gain. Before proposing a
+format change, count payload bytes hashed and metadata bytes fetched under
+both designs. The real-carrier trial must account for the added publication
+and scrub work, preserve exact recovery and corruption refusal, and include
+first and repeat reads. No parity or scale claim follows from the model.
 
 ### Host execution and ownership
 
