@@ -4519,22 +4519,44 @@ mod tests {
     fn fragmented_volume_read_loads_each_exact_reference_once_and_preserves_holes() {
         use volume_ranges::{BLOCK, Span};
         let object_key = ObjectKey::from_bytes32([1; 32]);
-        let a = ImmutableObjectRef { object_key, digest: [1; 32] };
-        let b = ImmutableObjectRef { object_key, digest: [2; 32] };
-        let outside = ImmutableObjectRef { object_key, digest: [3; 32] };
-        let span = |start, offset, reference| Span {
-            start, count: 1, offset, object_blocks: 3, reference,
+        let a = ImmutableObjectRef {
+            object_key,
+            digest: [1; 32],
         };
-        let spans = [span(0, 0, outside), span(1, 0, a), span(2, 0, b),
-                     span(4, 2, a), span(5, 1, b), span(6, 2, outside)];
+        let b = ImmutableObjectRef {
+            object_key,
+            digest: [2; 32],
+        };
+        let outside = ImmutableObjectRef {
+            object_key,
+            digest: [3; 32],
+        };
+        let span = |start, offset, reference| Span {
+            start,
+            count: 1,
+            offset,
+            object_blocks: 3,
+            reference,
+        };
+        let spans = [
+            span(0, 0, outside),
+            span(1, 0, a),
+            span(2, 0, b),
+            span(4, 2, a),
+            span(5, 1, b),
+            span(6, 2, outside),
+        ];
         let mut output = vec![0; 5 * BLOCK];
         let mut loaded = Vec::new();
         copy_volume_spans(&spans, BLOCK, &mut output, |span| {
             assert_ne!(span.reference, outside);
             loaded.push(span.reference);
             let base = if span.reference == a { 10 } else { 20 };
-            Ok((0..3).flat_map(|i| std::iter::repeat_n(base + i, BLOCK)).collect())
-        }).unwrap();
+            Ok((0..3)
+                .flat_map(|i| std::iter::repeat_n(base + i, BLOCK))
+                .collect())
+        })
+        .unwrap();
         assert_eq!(loaded, [a, b]);
         for (page, byte) in output.chunks_exact(BLOCK).zip([10, 20, 0, 12, 21]) {
             assert!(page.iter().all(|&b| b == byte));
@@ -4542,8 +4564,13 @@ mod tests {
         let mut inconsistent = spans;
         inconsistent[3].object_blocks = 4;
         assert!(matches!(
-            copy_volume_spans(&inconsistent, BLOCK, &mut output, |_| Ok(vec![0; 3 * BLOCK])),
-            Err(PoolRuntimeError::InvalidVolume("inconsistent span payload length"))
+            copy_volume_spans(&inconsistent, BLOCK, &mut output, |_| Ok(vec![
+                0;
+                3 * BLOCK
+            ])),
+            Err(PoolRuntimeError::InvalidVolume(
+                "inconsistent span payload length"
+            ))
         ));
     }
 
