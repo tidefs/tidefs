@@ -273,7 +273,7 @@ class Lab:
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
-                                    'read-fragment-cut', 'write-leader-cut')
+                                    'read-fragment-cut', 'write-leader-cut', 'read-source-kill')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -602,9 +602,9 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
-        if opts.leader_cut:
+        if opts.leader_cut or opts.rxe_source_kill:
             # Elect with the two voters that do not host the source. Keep
-            # the source alive when the elected voter's kernel is killed.
+            # a non-source majority for either kernel cut.
             other = next(s for s in votes if s not in (first, source))
             lab.spawn(other, 'reopen')
             lab.wait('majority before source startup', lambda: leader() is not None, 90)
@@ -618,7 +618,9 @@ def run(opts, tmp):
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
         mode = 'read'
-        if opts.rxe_cut:
+        if opts.rxe_source_kill:
+            mode = 'read-source-kill'
+        elif opts.rxe_cut:
             mode = 'read-cut'
         elif opts.leader_cut:
             mode = 'read-leader-cut'
@@ -776,10 +778,17 @@ def run(opts, tmp):
             commands = lab.vm[6].stdin
             commands.write(b'READ-COLD\n')
             commands.flush()
+            if opts.rxe_source_kill:
+                lab.wait('first blocked SEND during the direct cold read',
+                         lambda: lab.dropped_rxe[source, 6] > 0, 15)
+                require(not lab.has(6, 'CUT-COLD-REFUSED'), 'read refused before the source was killed')
+                lab.take_down(source, cut=True)
+                print(f'HOST: source kernel {source} killed after its first blocked RoCE packet', flush=True)
             lab.wait('cold read refusal and sink return', lambda: lab.has(6, 'CUT-SINK-DONE'), 30)
             require(lab.has(6, 'CUT-COLD-REFUSED') and lab.roce == before and
                     lab.dropped_rxe[source, 6] > 0, 'did not refuse a posted SEND across the cut')
-            lab.wait('source reports unsettled SEND', lambda: lab.has(source, 'grant retained'), 15)
+            if not opts.rxe_source_kill:
+                lab.wait('source reports unsettled SEND', lambda: lab.has(source, 'grant retained'), 15)
             require(not lab.has(source, 'grant returned at committed index'), 'source returned an unsettled SEND')
             with commands:
                 commands.write(b'TRY-WRITER\n')
@@ -904,6 +913,9 @@ def run(opts, tmp):
             print('PASS: previously issued grant returned after reply loss; distinct writer verified exact I/O', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
+        elif opts.rxe_source_kill:
+            print('PASS: direct cold read refused without payload after source kernel loss; '
+                  'sink returned and dead source still fenced the writer', flush=True)
         elif opts.rxe_cut:
             print('PASS: cold read refused, no RoCEv2 payload forwarded during cut, source retained, competing writer refused',
                   dict(lab.dropped_rxe), flush=True)
@@ -924,6 +936,8 @@ def main():
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
+    parser.add_argument('--rxe-source-kill', action='store_true',
+                        help='with --rxe-cut, kill the source kernel at its first blocked SEND')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
@@ -949,6 +963,9 @@ def main():
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
     require(not opts.rxe_cut or opts.rxe_root, '--rxe-cut requires --rxe-root')
+    require(not opts.rxe_source_kill or (opts.rxe_cut and not (
+            opts.minority_read or opts.write_cut or opts.return_cut)),
+            '--rxe-source-kill requires --rxe-cut alone or with --withdraw')
     require(not opts.handoff or (opts.rxe_root and not opts.rxe_cut and opts.blocks < 1024),
             '--handoff requires healthy RXE and room for one additional test block')
     require(not opts.withdraw or opts.rxe_cut, '--withdraw requires --rxe-cut')

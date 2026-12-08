@@ -109,6 +109,27 @@ static void direct_block(int fd, uint64_t block, int write, const unsigned char 
         fail("direct readback differs", block);
     }
 }
+static int dead_source_read(const char *disk) {
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", FIRST);
+    const unsigned char hole[BLOCK] = {0};
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    puts("CUT-FAULT-ARM");
+    if (fflush(stdout)) fail("publish cold read marker", FIRST);
+    char command[16];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-COLD\n"))
+        return 2;
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    memset(page, 0x55, sizeof(page));
+    ssize_t n = pread(fd, page, sizeof(page), (off_t)(FIRST * BLOCK));
+    if (n != -1 || errno != EIO) fail("expected direct Linux EIO", FIRST);
+    for (unsigned i = 0; i < BLOCK; ++i) {
+        if (page[i] != 0x55) { errno = EILSEQ; fail("refused read changed the destination", FIRST); }
+    }
+    if (close(fd)) fail("close direct Linux reader", FIRST);
+    puts("CUT-COLD-REFUSED");
+    return 0;
+}
 static void *read_after_election(void *arg) {
     int fd = *(const int *)arg;
     const unsigned char hole[BLOCK] = {0};
@@ -169,6 +190,8 @@ int main(int argc, char **argv) {
         return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
     if (argc == 3 && !strcmp(argv[1], "writer-leader-cut"))
         return writer_leader_cut(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "dead-source-read"))
+        return dead_source_read(argv[2]);
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");

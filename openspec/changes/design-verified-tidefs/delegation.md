@@ -95,10 +95,10 @@ An empty report is different: the ticket was current and had no blockers at
 that index. Only the ordinary queue operation can activate it. Inspection
 never proposes a command, cancels a ticket or changes admission.
 
-In the [five-guest source-loss test](five-guest-rxe.md), the report changes
-from two recalled readers to the source alone after the sink's committed
-return. The fixture knows the source VM was stopped; the quorum only knows
-that its reservation remains. The node-drain fence token is not a revision-2
+The canonical two-reader quorum test verifies that returning one reader
+removes only its row from the same waiting ticket. In the
+[installed source-loss test](five-guest-rxe.md), the fixture knows the source
+VM was stopped; the quorum only knows that its reservation remains. The node-drain fence token is not a revision-2
 return, and neither a timeout nor removal from enrollment releases a row.
 There is no administrative force-release RPC in this profile.
 

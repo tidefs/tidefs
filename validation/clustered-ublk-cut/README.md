@@ -139,6 +139,14 @@ busy decision for a distinct enrolled writer while the source retains its
 unsettled SEND. It does not interpret a provider error as completion or
 qualify recovery from the retained grant.
 
+Add `--rxe-source-kill` to kill the source kernel after its first blocked
+RoCEv2 packet, while the two other voters retain quorum. The reader must get
+`EIO` on the original `O_DIRECT` descriptor with an unchanged destination,
+then retire its disk and return its own grant. A distinct writer must get an
+explicit busy decision. With `--withdraw`, another writer must queue and
+withdraw without attaching. This tests the fence, not how to recover a dead
+source's retained grant or qualify a physical RNIC.
+
 ## Request an orderly writer handoff
 
 ```sh

@@ -225,24 +225,17 @@ fences the dead holder or grants its authority to a replacement.
 
 ### Read the block device while the source stops
 
-Use the same `provision_loss` bundles and `--rxe-loss` switch. In guest 4,
-run `process_trio::four_guest::rxe::transfer::loss::block_source`. In guest 5,
-use the `native-reader-tests` adapter binary and ublk setup described above;
-run `remote_reader::five_guest::source_loss::sink`. Guest 5 holds separate
-writer and reader credentials, but not the source's reader key.
+Use `--rxe-cut --rxe-source-kill --withdraw` with the
+[installed canonical ublk runner](../../../validation/clustered-ublk-cut/README.md).
+The reader checks a hole on its `O_DIRECT` descriptor and issues a cold read.
+The host withholds the first RoCEv2 packet and kills the source kernel. The
+read must return `EIO` without changing the destination. The sink retires its
+device and commits its own return. A distinct writer is refused, and another
+can queue and withdraw without acquiring a device: sink teardown cannot
+release the dead source's grant.
 
-The child first reads a hole through its read-only `O_DIRECT` descriptor. It
-then reads an allocated 4 KiB block. The source asks the host to stop it only
-after the sink has posted the corresponding receive; it never submits a SEND.
-The child must report `EIO` without changing any destination byte, and the
-verified cache must still lack the requested frame. The adapter deletes the
-device before a writer requests recall. The sink cannot return its own grant
-until the owner confirms the consumer has exited. Even after that return
-commits, the writer must see the **same waiting ticket**: local teardown
-cannot return the dead source's grant.
-
-These profiles use software RDMA on one physical host. Source loss tests
-one pending receive with no matching send, not a physical NIC reset, host
+These profiles use software RDMA on one physical host. The tests withhold delivery of
+a pending receive, not a physical NIC reset, host
 power loss, or a peer dying during hardware DMA. The successful-completion
 race and untrusted or ambiguous completion cases are scripted checks, not
 physical-device evidence.

@@ -854,6 +854,16 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
     let Q::Waiting(ticket) = wc.queue_writer(id, &w, Nz::MIN).await.unwrap() else {
         panic!("writer bypassed readers")
     };
+    let blocker = |g: GrantOffer| tidefs_delegation_rpc::authority::BlockingGrant {
+        holder: g.scope.holder,
+        incarnation: g.scope.incarnation,
+        serial: g.serial,
+        mode: Access::Read,
+        recall_requested: true,
+    };
+    let before = wc.writer_wait(id, &w, ticket).await.unwrap().unwrap();
+    assert_eq!(before.blockers.len(), 2);
+    assert!(before.blockers.contains(&blocker(ga)) && before.blockers.contains(&blocker(gb)));
     assert_eq!(
         wc.try_acquire(id, &w, Access::Write, Nz::MIN)
             .await
@@ -870,7 +880,10 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         panic!("reader B not recalled")
     };
     assert_eq!(pb.binding().0.correlation, ticket);
-    bc.finish_return(id, &pb).await.unwrap();
+    let index = bc.finish_return(id, &pb).await.unwrap();
+    let after = wc.writer_wait(id, &w, ticket).await.unwrap().unwrap();
+    assert!(after.applied_index >= index && after.applied_index > before.applied_index);
+    assert_eq!(after.blockers, [blocker(ga)]);
     assert_eq!(
         bc.try_acquire(id, &b, Access::Read, inc(2)).await.unwrap(),
         TryGrant::Busy

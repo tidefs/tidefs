@@ -149,8 +149,6 @@ async fn run(early: bool) {
 #[path = "guest_holder.rs"]
 mod guest_holder;
 use guest_holder::GuestHolder;
-#[path = "block_source_loss.rs"]
-mod source_loss;
 async fn source_control() -> tokio::net::TcpStream {
     timeout(BUDGET, async {
         loop {
