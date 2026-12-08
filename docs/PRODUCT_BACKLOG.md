@@ -473,11 +473,14 @@ credit was released, the queued volume synced while the first hash was
 still paused. All bytes matched after reopen. Ineligible flushes keep
 the guarded path; no standalone, intent or on-disk change.
 
-**Taken — cold FUSE reads during a mounted ublk member barrier (snajpagent):**
-keep already admitted attached-filesystem views during the small, append-only
-singleton volume publication. Withdraw before the unscoped fallback and on
-error. Hold the actual member sync and check exact cold bytes and reopen.
-No change to the allocator, receipt selection, or standalone ublk.
+**Cold FUSE reads during a mounted ublk member barrier:** the small,
+append-only singleton volume publication keeps admitted views of attached
+filesystems. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+the child returned its exact 1 MiB range at offset 1 MiB while ublk was
+held at member sync. It waited on `3c5829cc8` and still waited on the larger,
+guarded flush. The file and volume reopened byte-for-byte. The general
+fallback and failures still withdraw views; placement, receipt selection,
+and standalone ublk are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
