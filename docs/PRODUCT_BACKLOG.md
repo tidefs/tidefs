@@ -1478,6 +1478,13 @@ append credit; its content, transaction manifest, extent maps, reclaim queue
 and publication receipts all used the same member. The fix must account for
 publication costs as well as payload before acknowledging competing growth.
 
+**Taken — session two, reject competing file reservations at `fallocate`:**
+On a 96 MiB member, a synced 56 MiB reservation did not prevent a
+second 56 MiB `fallocate` from succeeding. Only `fsync` returned `ENOSPC`,
+both within one filesystem and in a separately mounted child dataset.
+Reject the impossible request before changing the file. This is separate
+from funding data writes and their publication after a reservation succeeds.
+
 **Recovery of selected file reservations.** Mounted recovery restores the
 filesystem's unwritten byte count from the selected Pool root before replay
 can publish another root. On a single 96 MiB member, a process exit after
