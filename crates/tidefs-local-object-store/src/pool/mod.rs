@@ -6979,7 +6979,8 @@ impl Pool {
                 &mut receipt,
                 durability,
                 None,
-                old_receipt.filter(|_| key == Self::canonical_root_key()),
+                old_receipt.filter(|old| key == Self::canonical_root_key()
+                    || self.can_read_ordinary_raw_predecessor(old, 0)),
             ),
             PoolRedundancyPolicy::Erasure { .. } => self.put_erasure_with_receipt(
                 key,
@@ -7199,7 +7200,39 @@ impl Pool {
         }
     }
 
-    // A cold import can select an older receipted root while a newer,
+    // No relaxed receipt resolution on this path. The ordinary receipt and
+    // its payload must share the same ordered member log; two independent
+    // members cannot use one another's physical birth as a cutoff.
+    fn can_read_ordinary_raw_predecessor(&self, receipt: &PlacementReceipt, idx: usize) -> bool {
+        idx == 0
+            && receipt.object_key != Self::canonical_root_key()
+            && self.has_single_raw_checkpoint_inventory()
+            && self.device_guids == self.durable_device_guids
+            && receipt.epoch == self.placement_epoch
+            && receipt.policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && !self.pending_deletions.values().any(|d| d.receipt.object_key == receipt.object_key)
+    }
+
+    fn read_replicated_append_predecessor(
+        &self,
+        idx: usize,
+        receipt: &PlacementReceipt,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let key = receipt.object_key;
+        let ordinary = if key == Self::canonical_root_key() {
+            None
+        } else if self.can_read_ordinary_raw_predecessor(receipt, idx)
+            && self.load_current_placement_receipt_strict(&[0], key)?.as_ref() == Some(receipt)
+        {
+            Some(placement_receipt_object_key(key))
+        } else {
+            return Ok(None);
+        };
+        self.devices[idx].read_receipted_append_predecessor(key, len, &receipt.payload_digest, ordinary)
+    }
+
+    // A cold import can select an older receipted payload while a newer,
     // unselected append is indexed. Preserve the same exact acknowledged
     // bytes if a later prepare fails before it can select its own receipt.
     fn replicated_rollback_payload(
@@ -7230,16 +7263,12 @@ impl Pool {
         }
         self.ensure_receipt_replay_authority(receipt)?;
         self.verify_strict_receipt_target_copies(receipt)?;
-        if let Some(previous) = self.devices[idx].read_receipted_append_predecessor(
-            key,
-            len,
-            &receipt.payload_digest,
-        )? {
+        if let Some(previous) = self.read_replicated_append_predecessor(idx, receipt, len)? {
             return Ok(Some(previous));
         }
         match current {
             Ok(_) => Err(StoreError::InvalidOptions {
-                reason: "strict read could not verify canonical rollback payload",
+                reason: "strict read could not verify receipted rollback payload",
             }),
             Err(error) => Err(error),
         }
@@ -9761,6 +9790,11 @@ impl Pool {
             let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else {
                 return Ok(None);
             };
+            if !payload.precedes(&copy) {
+                // The ordinary locked reader can recover the receipted
+                // predecessor. A detached plan cannot select raw history.
+                return Ok(None);
+            }
             let Some(remaining) = budget.checked_sub(
                 payload.stored_len().max(receipt.payload_len).saturating_add(copy.stored_len()),
             ) else {
@@ -10286,8 +10320,7 @@ impl Pool {
                     (bytes, digest)
                 })
             });
-            if receipt.object_key == Self::canonical_root_key()
-                && target.stored_digest == receipt.payload_digest
+            if target.stored_digest == receipt.payload_digest
                 && match &read {
                     Ok(Some((bytes, digest))) => {
                         bytes.len() != expected_len || *digest != receipt.payload_digest
@@ -10298,11 +10331,7 @@ impl Pool {
             {
                 // Raw replay can index an unreceipted replacement by its intact
                 // framing even when its payload did not survive.
-                if let Some(predecessor) = self.devices[idx].read_receipted_append_predecessor(
-                    receipt.object_key,
-                    expected_len,
-                    &receipt.payload_digest,
-                )? {
+                if let Some(predecessor) = self.read_replicated_append_predecessor(idx, receipt, expected_len)? {
                     read = Ok(Some((predecessor, receipt.payload_digest)));
                 }
             }
@@ -10379,9 +10408,18 @@ impl Pool {
                 Ok(Some(payload)) if digest32(&payload) == receipt.payload_digest => {
                     return Ok(Some(payload));
                 }
-                Ok(Some(_)) => continue,
-                Ok(None) => continue,
-                Err(_) => continue,
+                Ok(Some(_)) | Err(StoreError::ChecksumMismatch { .. })
+                    if target.stored_digest == receipt.payload_digest
+                        && self.can_read_ordinary_raw_predecessor(receipt, idx) =>
+                {
+                    let len = usize::try_from(receipt.payload_len).map_err(|_| StoreError::InvalidOptions {
+                        reason: "placement receipt payload length exceeds platform usize",
+                    })?;
+                    if let Some(bytes) = self.read_replicated_append_predecessor(idx, receipt, len)? {
+                        return Ok(Some(bytes));
+                    }
+                }
+                _ => continue,
             }
         }
         Ok(None)
@@ -10410,7 +10448,7 @@ impl Pool {
             Ok(Some(_)) | Err(StoreError::ChecksumMismatch { .. }) => {}
             Err(error) => return Err(error),
         }
-        self.devices[idx].read_receipted_append_predecessor(shard_key, len, &target.stored_digest)
+        self.devices[idx].read_receipted_append_predecessor(shard_key, len, &target.stored_digest, None)
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
@@ -19092,9 +19130,9 @@ mod tests {
         assert_eq!(reissued.payload, original.payload);
         assert_ne!(reissued, original, "identical receipt bytes are a new birth");
         pool.devices[0].put(key, payload).unwrap();
-        let replaced = pool.raw_receipt_identity(class, key).unwrap();
-        assert_eq!(replaced.receipt, reissued.receipt);
-        assert_ne!(replaced, reissued, "identical payload bytes are a new birth");
+        // Even identical bytes do not make a newly indexed birth a
+        // published payload for the earlier receipt.
+        assert_eq!(pool.raw_receipt_identity(class, key), None);
         pool.devices[0].delete_pool_internal(receipt_key).unwrap();
         assert_eq!(pool.raw_receipt_identity(class, key), None);
         assert_eq!(pool.raw_receipt_identity(class, Pool::canonical_root_key()), None);
@@ -27279,6 +27317,73 @@ mod tests {
         let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
         assert_eq!(bytes.as_deref(), Some(&payload[..]));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn ordinary_raw_replacement_recovers_the_selected_payload_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "ordinary-raw-replacement", 8 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"ordinary mutable data");
+        let old = b"acknowledged metadata";
+        let shadow = b"a larger unreceipted replacement";
+        let successor = b"successfully retried";
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, receipt) = pool.put_with_receipt(class, key, old).unwrap();
+        pool.sync_all().unwrap();
+        // Persist an earlier complete protocol prefix but no successor
+        // receipt. Reopen must read the old receipt, not the indexed shadow.
+        let generation = pool.allocate_placement_receipt_generation().unwrap();
+        let pending = pool.persist_pending_obsolete_placements(&receipt, generation).unwrap();
+        assert_eq!(pending.len(), 1);
+        pool.devices[0].sync_strict_pool_authority().unwrap();
+        pool.devices[0].put(key, shadow).unwrap();
+        pool.devices[0].sync_strict_pool_authority().unwrap();
+        drop(pool);
+
+        let pool = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.devices[0].get(key).unwrap().as_deref(), Some(&shadow[..]));
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(&old[..]));
+        assert_eq!(pool.raw_receipt_identity(class, key), None);
+        assert!(pool.prepare_member_reads(&[(key, receipt.generation, old.len() as u64)]).unwrap().is_none());
+        assert_eq!(pool.get_with_current_receipt(class, key).unwrap(), Some((old.to_vec(), receipt.clone())));
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let (_, completed) = pool.put_with_receipt(class, key, successor).unwrap();
+        pool.sync_all().unwrap();
+        assert!(completed.generation > generation);
+        drop(pool);
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(class, key).unwrap(), Some((successor.to_vec(), completed)));
+    }
+
+    #[test]
+    fn ordinary_raw_replacement_does_not_hide_damage_to_a_selected_payload() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "ordinary-cold-damage", 8 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let key = ObjectKey::from_name(b"ordinary mutable data");
+        let bytes = b"identical in a historical lifetime";
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, key, bytes).unwrap();
+        let before = pool.raw_primary_store().location_of(key).unwrap();
+        pool.put(IoClass::Data, key, bytes).unwrap();
+        pool.sync_all().unwrap();
+        let after = pool.raw_primary_store().location_of(key).unwrap();
+        assert!(after.sequence > before.sequence);
+        drop(pool);
+        let disk = std::fs::OpenOptions::new().write(true).open(&config.devices[0].path).unwrap();
+        disk.write_all_at(b"x", after.payload_offset).unwrap();
+        disk.sync_data().unwrap();
+        drop(disk);
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(pool.raw_primary_store().get_at_location(before).unwrap(), bytes);
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
     }
 
     #[test]

@@ -3557,11 +3557,12 @@ impl Device {
         key: ObjectKey,
         len: usize,
         digest: &[u8; 32],
+        ordinary_receipt: Option<ObjectKey>,
     ) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Single(device) => device
                 .store
-                .read_receipted_append_predecessor(key, len, digest),
+                .read_receipted_append_predecessor(key, len, digest, ordinary_receipt),
             _ => Ok(None),
         }
     }

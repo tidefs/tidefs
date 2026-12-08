@@ -731,6 +731,10 @@ impl LeasedRawRecord {
     pub(crate) fn stored_len(&self) -> u64 {
         self.location.payload_len
     }
+
+    pub(crate) fn precedes(&self, other: &Self) -> bool {
+        self.location.sequence < other.location.sequence
+    }
 }
 
 impl RawReadLease {
@@ -6323,11 +6327,14 @@ impl LocalObjectStore {
 
     /// Recover exact receipted bytes shadowed by a later append on a Pool
     /// member. A movable or compactable store cannot promise this history.
+    /// An ordinary receipt is an exact, previously checked slot in this
+    /// member's log. Only a strictly later indexed birth permits recovery.
     pub(crate) fn read_receipted_append_predecessor(
         &self,
         key: ObjectKey,
         len: usize,
         digest: &[u8; 32],
+        ordinary_receipt: Option<ObjectKey>,
     ) -> Result<Option<Vec<u8>>> {
         if !self.requires_append_only_raw_member() {
             return Ok(None);
@@ -6335,8 +6342,21 @@ impl LocalObjectStore {
         let Some(current) = self.index_location(&key) else {
             return Ok(None);
         };
+        let older_than = if let Some(receipt_key) = ordinary_receipt {
+            let Some(receipt) = self.index_location(&receipt_key) else { return Ok(None); };
+            if receipt.sequence >= current.sequence {
+                // A failed read of the selected payload is not a newer,
+                // unreceipted append and must not fall back to history.
+                return Ok(None);
+            }
+            receipt.sequence
+        } else {
+            current.sequence
+        };
         for &location in self.history.get(&key).into_iter().flatten().rev() {
-            if location.sequence >= current.sequence {
+            if location.sequence >= older_than
+                || (ordinary_receipt.is_some() && self.retired_raw_births.contains(&location.sequence))
+            {
                 continue;
             }
             let bytes = match self.read_location(location) {
@@ -8074,7 +8094,9 @@ impl LocalObjectStore {
         {
             return None;
         }
-        Some((self.location_of(key)?, self.location_of(receipt)?))
+        let payload = self.location_of(key)?;
+        let copy = self.location_of(receipt)?;
+        (payload.sequence < copy.sequence).then_some((payload, copy))
     }
 
     /// Pool has committed a logical deletion backed by a complete
