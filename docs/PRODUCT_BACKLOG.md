@@ -1523,6 +1523,13 @@ singleton write path do not qualify it to land. The design separates physical
 placement, read verification and ordered durability; it does not claim their
 implementation or take over adjacent allocator/reclaim work.
 
+**Taken — snajpagent, independent raw install and selection:** test exact
+singleton data-frame reservations and positioned installation independently
+of the replay cursor; publish an authenticated reference only after exact
+readback and the member barrier. Use disposable raw members first. This
+owns the installer/commit handshake, not append-range search and reuse,
+mounted admission retries, or the authenticated read design.
+
 **Local import waits for delegated member custody.** On disposable Linux
 FUSE, release `631354e63` refused both writable and read-only mounts after
 owner kill while a separate open description held the exact import record.
