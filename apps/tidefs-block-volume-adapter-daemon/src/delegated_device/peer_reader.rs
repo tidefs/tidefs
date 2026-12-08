@@ -79,6 +79,7 @@ pub(super) fn serve_canonical_with_ready<'a>(
             prepared
                 .map(|block| {
                     block.publish_owned().map_err(|e| {
+                        eprintln!("RAM-TIMING publish error={e:?}");
                         io::Error::other(format!("delegated canonical read: {e:?}"))
                     })
                 })

@@ -180,8 +180,11 @@ impl<'a> FrameSink<'a> {
         }));
         let (slot, refs) = match witness {
             Ok(witness) => witness,
-            Err(e) if interrupted(&e) => return Ok(None),
-            Err(e) => return Err(e),
+            Err(e) => {
+                eprintln!("RAM-TIMING witness block={block} kind={:?} error={e}", e.kind());
+                if interrupted(&e) { return Ok(None); }
+                return Err(e);
+            }
         };
         self.slot = slot;
         match self.cache
@@ -190,8 +193,11 @@ impl<'a> FrameSink<'a> {
                 // receive completed. This lookup is before the next post.
                 let (slot, pair) = match rt.block_on(client.locate_read_pair(self.slot, self.lookup)) {
                     Ok(pair) => pair,
-                    Err(e) if interrupted(&e) => return Err(FillError::Unavailable),
-                    Err(e) => return Err(FillError::Stop(e)),
+                    Err(e) => {
+                        eprintln!("RAM-TIMING pair block={block} kind={:?} error={e}", e.kind());
+                        if interrupted(&e) { return Err(FillError::Unavailable); }
+                        return Err(FillError::Stop(e));
+                    }
                 };
                 self.slot = slot;
                 DemandEndpoint {
@@ -208,13 +214,17 @@ impl<'a> FrameSink<'a> {
                 )
                 .map_err(|e| {
                     let (cause, drain) = e.into_parts();
+                    eprintln!("RAM-TIMING receive block={block} drain={} kind={:?} error={cause}", drain.is_some(), cause.kind());
                     self.pending = drain;
                     FillError::Stop(cause)
                 })
             }) {
             Ok(block) => Ok(Some(block)),
             Err(FillError::Unavailable) => Ok(None),
-            Err(FillError::Stop(e)) => Err(e),
+            Err(FillError::Stop(e)) => {
+                eprintln!("RAM-TIMING assembly block={block} kind={:?} error={e}", e.kind());
+                Err(e)
+            }
         }
     }
     /// Require a definite discard before an owner can confirm teardown. If
