@@ -162,7 +162,12 @@ void tidefs_rw_release(struct file *file)
 
 int tidefs_rw_sync(struct file *file)
 {
-	return vfs_fsync(file, 0);
+	/* Flush member bytes and their retrieval metadata, not incidental
+	 * inode timestamps. This is still a full-file persistence barrier:
+	 * the lower filesystem must commit newly allocated extents, report
+	 * writeback errors and honor the backing device's cache ordering.
+	 */
+	return vfs_fsync(file, 1);
 }
 
 int tidefs_rw_sector(struct file *file, u64 offset, u8 *bytes, bool write)

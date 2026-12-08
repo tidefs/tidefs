@@ -78,10 +78,22 @@ static int checkpoint(char **cmd)
     return 0;
 }
 
+static void trace_mark(int fd, const char *label)
+{
+    size_t n = strlen(label);
+    if (fd >= 0 && write(fd, label, n) != (ssize_t)n) fail("trace marker");
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2);
-    if (argc != 4) return 2;
+    int trace = -1;
+    if (argc == 5 && !strcmp(argv[1], "measure")) {
+        trace = open(argv[4], O_WRONLY | O_CLOEXEC);
+        if (trace < 0) fail("open trace marker");
+    } else if (argc != 4) {
+        return 2;
+    }
     unsigned blocks = !strcmp(argv[3], "small") ? 80 : !strcmp(argv[3], "large") ? 240 : 0;
     if (!blocks) return 2;
     int seed = !strcmp(argv[1], "seed"), measure = !strcmp(argv[1], "measure");
@@ -99,6 +111,7 @@ int main(int argc, char **argv)
         if (fdatasync(fd)) fail("seed fdatasync");
         verify(fd, blocks, 0x80);
     } else if (measure) {
+        trace_mark(trace, "tidefs-timed-writes");
         uint64_t latency[TRIALS], start = stamp();
         for (unsigned i = 0; i < TRIALS; ++i) {
             uint64_t before = stamp();
@@ -106,7 +119,9 @@ int main(int argc, char **argv)
             put(fd, CROSS, (unsigned char)(0x81 + i));
             latency[i] = stamp() - before;
         }
+        trace_mark(trace, "tidefs-final-fdatasync");
         if (fdatasync(fd)) fail("timed fdatasync");
+        trace_mark(trace, "tidefs-ack");
         uint64_t elapsed = stamp() - start;
         qsort(latency, TRIALS, sizeof(*latency), cmp);
         printf("M3B:write-cost seeds=%u operations=%d elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
@@ -115,6 +130,7 @@ int main(int argc, char **argv)
         verify(fd, blocks, 0x80 + TRIALS);
         printf("M3B:write-cost-exact seeds=%u blocks=%u\n", blocks, CAPACITY / BLOCK);
     }
+    if (trace >= 0 && close(trace)) fail("trace close");
     if (close(fd)) fail("close");
     return 0;
 }

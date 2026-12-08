@@ -90,7 +90,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt'))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace'))
     opts = p.parse_args()
     if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
@@ -161,7 +161,7 @@ def measure_indexed(opts, dst):
 
 def exercise(opts, dst, profile):
     disk = dst / f'{profile}.raw'
-    disk_mib = 128 if profile.startswith('compare-') else 96 if profile.startswith('cost-') else 64
+    disk_mib = 128 if profile.startswith('compare-') or profile == 'native-flush-trace' else 96 if profile.startswith('cost-') else 64
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
@@ -201,6 +201,9 @@ def boot(opts, dst, disk, profile):
                    'M3B-host: SIGKILL QEMU after block flush']
         if any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
+    if profile == 'native-flush-trace':
+        markers = ['M3B:trace-begin', 'M3B:trace-end', 'M3B:write-cost-exact seeds=240 blocks=2048',
+                   'M3B:native-writer-excludes-alternate-name', 'M3B:exit=0']
     if profile == 'native-indexed-corrupt':
         markers = ['M3B:ublk-seeded-indexed-volume', 'M3B:native-writer-excludes-alternate-name',
                    'M3B:native-rejected-retained-corruption-before-publication', 'M3B:exit=0']

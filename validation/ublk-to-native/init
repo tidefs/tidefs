@@ -25,14 +25,14 @@ mode=flat
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
 case "$mode" in
     flat|native-rw|native-cut|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
-    compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
+    native-flush-trace|compare-*) space=67108864; capacity=8388608; sectors=16384 ;;
     cost-small-*|cost-large-*) space=50331648; capacity=8388608; sectors=16384 ;;
     indexed|native-indexed-cut|native-indexed-corrupt|indexed-recovery) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
 esac
 case "$mode" in
     cost-small-*) cost=small ;;
-    cost-large-*|compare-*) cost=large ;;
+    native-flush-trace|cost-large-*|compare-*) cost=large ;;
     *) cost= ;;
 esac
 pool=07070707070707070707070707070707
@@ -78,6 +78,29 @@ measure_lower() {
     [ "$#" -ge 17 ]; reads=$3 writes=$7 flushes=${16}
     set -- $($bb cat /sys/class/block/vda/stat)
     printf 'M3B:%s-lower sectors_read=%s sectors_written=%s flushes=%s\n'         "$phase" "$(( $3 - reads ))" "$(( $7 - writes ))" "$(( ${16} - flushes ))"
+}
+trace_native_flush() {
+    t=/sys/kernel/tracing
+    $bb mount -t tracefs tracefs "$t"
+    echo 0 > "$t/tracing_on"
+    echo mono > "$t/trace_clock"
+    echo 2048 > "$t/buffer_size_kb"
+    printf '%s\n' tidefs_rw_sync ext4_sync_file blkdev_issue_flush jbd2_journal_commit_transaction > "$t/set_ftrace_filter"
+    for fn in tidefs_rw_sync ext4_sync_file blkdev_issue_flush jbd2_journal_commit_transaction; do
+        $bb grep -Eq "^$fn([[:space:]]|$)" "$t/set_ftrace_filter"
+    done
+    echo function > "$t/current_tracer"
+    echo 1 > "$t/events/block/block_rq_issue/enable"
+    : > "$t/trace"
+    echo 1 > "$t/tracing_on"
+    measure_lower write-cost indexed-cost measure /dev/tidefs "$cost" "$t/trace_marker"
+    echo 0 > "$t/tracing_on"
+    echo M3B:trace-begin
+    $bb cat "$t/trace"
+    echo M3B:trace-end
+    echo 0 > "$t/events/block/block_rq_issue/enable"
+    echo nop > "$t/current_tracer"
+    $bb umount "$t"
 }
 if [ "${mode#compare-zvol-}" != "$mode" ]; then
     # Only the disposable ext4 member is visible to either runner.
@@ -185,6 +208,13 @@ if [ "$mode" = native-rw ] || [ "$mode" = native-cut ] || [ "$mode" = native-ind
         check_volume corrupt-write /dev/tidefs
         [ "$(descriptors)" = "$before" ]
         echo M3B:native-rejected-retained-corruption-before-publication
+        $bb rmmod tidefs_block_kmod
+        $bb umount /work
+        exit 0
+    fi
+    if [ "$mode" = native-flush-trace ]; then
+        trace_native_flush
+        indexed-cost verify /dev/tidefs "$cost"
         $bb rmmod tidefs_block_kmod
         $bb umount /work
         exit 0
