@@ -8,7 +8,7 @@ use std::{
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
 };
 
 // SigV4 must sign the actual payload even on curl versions that do not
@@ -20,6 +20,10 @@ pub struct S3Mirror {
     base: String,
     region: String,
     netrc: PathBuf,
+}
+pub(crate) enum RangeReply {
+    Frame(Vec<u8>),
+    TimedOut,
 }
 fn bad(reason: &'static str) -> Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason).into()
@@ -103,7 +107,7 @@ impl S3Mirror {
         self.read_fallback = true;
         self
     }
-    pub(crate) fn fetch_frame(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
+    pub(crate) fn fetch_frame(&self, p: &PackedFrame) -> Result<RangeReply, Error> {
         let start = (u64::from(p.slot()) + 1) * FRAME_BYTES as u64;
         let mut get = self.command(p.pack())?;
         get.args([
@@ -117,11 +121,18 @@ impl S3Mirror {
             &FRAME_BYTES.to_string(),
         ])
         .stdin(Stdio::null());
-        let (ok, code, got) = Self::response(get, FRAME_BYTES)?;
+        let (exit, code, got) = Self::response(get, FRAME_BYTES)?;
+        // curl exit 28 is an operation timeout, not an HTTP status.
+        if exit.code() == Some(28) {
+            return Ok(RangeReply::TimedOut);
+        }
+        let ok = exit.success();
         if !include!("remote_read_get.in") {
             return Err(Error::InvalidPack);
         }
-        Ok(tidefs_canonical_frame::verify(&p.expected(), &got)?.to_vec())
+        Ok(RangeReply::Frame(
+            tidefs_canonical_frame::verify(&p.expected(), &got)?.to_vec(),
+        ))
     }
     fn command(&self, id: PackId) -> Result<Command, Error> {
         Self::check_credentials(&self.netrc)?;
@@ -158,7 +169,7 @@ impl S3Mirror {
     }
     /// Return the status suffix and at most the allowed response bytes. No
     /// diagnostic includes credentials, URLs, response content or subprocess stderr.
-    fn response(mut cmd: Command, limit: usize) -> Result<(bool, u16, Vec<u8>), Error> {
+    fn response(mut cmd: Command, limit: usize) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
         let mut child = cmd.stdout(Stdio::piped()).spawn()?;
         let mut data = Vec::new();
         let read = child
@@ -172,18 +183,18 @@ impl S3Mirror {
             let _ = child.wait();
             return Err(bad("oversized or unreadable S3 response"));
         }
-        let success = child.wait()?.success();
+        let exit = child.wait()?;
         if data.len() < 3 {
-            return Ok((false, 0, vec![]));
+            return Ok((exit, 0, vec![]));
         }
         let suffix = data.split_off(data.len() - 3);
         let status = std::str::from_utf8(&suffix)
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        Ok((success, status, data))
+        Ok((exit, status, data))
     }
-    fn full_get(&self, id: PackId, limit: usize) -> Result<(bool, u16, Vec<u8>), Error> {
+    fn full_get(&self, id: PackId, limit: usize) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
         let mut get = self.command(id)?;
         get.args([
             "--header",
@@ -220,7 +231,8 @@ impl S3Mirror {
         }
         // Also resolve an ambiguous PUT or a collision by a fresh GET. No HEAD,
         // ETag or upload response alone is evidence of verified bytes.
-        let (ok, code, got) = self.full_get(id, expected.len())?;
+        let (exit, code, got) = self.full_get(id, expected.len())?;
+        let ok = exit.success();
         if !include!("mirror_get.in") {
             return Err(bad("S3 object readback did not match the sealed pack"));
         }

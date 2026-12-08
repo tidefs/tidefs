@@ -2,7 +2,14 @@
 //! One frame, from a pinned immutable object. A delayed reply cannot supply
 //! a byte until the entire request is assembled again on a verified cut.
 use super::*;
-use std::{ops::ControlFlow, sync::Mutex};
+use crate::pack_s3::RangeReply;
+use std::{
+    ops::ControlFlow,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+const TIMEOUT_PREFERENCE: Duration = Duration::from_secs(5);
 
 struct Probe {
     cut: Arc<Cut>,
@@ -15,12 +22,16 @@ impl AttachedVolume {
     pub fn read_shared(owner: &Mutex<Self>, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
         let lock = || owner.lock().map_err(|_| Error::WriterFenced);
         let mut v = lock()?;
-        if v.remote_busy.strong_count() != 0
-            || !v.packed.as_ref().is_some_and(|p| p.remote.is_some())
-        {
+        let Some(remote) = v.packed.as_ref().and_then(|p| p.remote.as_ref()) else {
+            return v.read(offset, len);
+        };
+        if v.remote_busy.strong_count() != 0 {
             return v.read(offset, len);
         }
-        let probe = match v.read_using(offset, len, |p, root, q, f| {
+        let prefer_member = v.remote_timeout.as_ref().is_some_and(|(endpoint, deadline)| {
+            Instant::now() < *deadline && endpoint.as_ptr() == Arc::as_ptr(remote)
+        });
+        let probe = match v.read_using(offset, len, prefer_member, |p, root, q, f| {
             if root == p.cut.root {
                 if let (Some(row), Some(remote)) =
                     (p.rows.get(&q).filter(|r| r.frame == *f), &p.remote)
@@ -40,8 +51,19 @@ impl AttachedVolume {
         let permit = Arc::new(());
         v.remote_busy = Arc::downgrade(&permit);
         drop(v);
-        let mut bytes = probe.remote.fetch_frame(&probe.row).ok();
+        let reply = probe.remote.fetch_frame(&probe.row);
         let mut v = lock()?;
+        let mut bytes = match reply {
+            Ok(RangeReply::Frame(bytes)) => Some(bytes),
+            Ok(RangeReply::TimedOut) => {
+                v.remote_timeout = Some((
+                    Arc::downgrade(&probe.remote),
+                    Instant::now() + TIMEOUT_PREFERENCE,
+                ));
+                None
+            }
+            Err(_) => None,
+        };
         let mut used = false;
         let out = v.read_completed(offset, len, |map, root, _, frame| {
             let same_map = Arc::ptr_eq(&map.cut, &probe.cut);

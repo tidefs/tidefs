@@ -306,6 +306,100 @@ fn changed_root_with_a_retry_in_flight_discards_old_work() {
 
 #[test]
 #[ignore = "requires /usr/bin/curl with SigV4 and a local TCP listener"]
+fn recent_range_timeout_prefers_member_but_keeps_exact_remote_rescue() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+
+    let d = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let cred = d.path().join("netrc");
+    netrc(&cred, &key(), &key());
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    let (first_frame, captured) = std::sync::mpsc::channel();
+    let proxy = thread::spawn(move || {
+        let mut packs = std::collections::BTreeMap::new();
+        for _ in 0..2 {
+            let (put, cond, body, mut stream) = request(&l);
+            assert!(cond && put.starts_with("PUT /bucket/") && body.len() == 12288);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            drop(stream);
+            let (get, _, _, mut stream) = request(&l);
+            assert_eq!(get.strip_prefix("GET "), put.strip_prefix("PUT "));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12288\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(&body).unwrap();
+            packs.insert(get, body);
+        }
+        let (get, _, _, stalled) = request(&l);
+        let frame = &packs[&get][FRAME_BYTES..2 * FRAME_BYTES];
+        first_frame.send(frame.to_vec()).unwrap();
+        // Do not reply or close the first connection before curl gives up.
+        gate.recv_timeout(Duration::from_secs(8)).unwrap();
+        drop(stalled);
+        // The damaged member and then the expired preference each issue a GET.
+        for _ in 0..2 {
+            let (probe, _, _, mut stream) = request(&l);
+            assert_eq!(probe, get);
+            stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes 4096-8191/12288\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(frame).unwrap();
+        }
+    });
+    let local = d.path().join("packs");
+    fs::DirBuilder::new().mode(0o700).create(&local).unwrap();
+    let member = d.path().join("member");
+    let v = volume(&member);
+    let w = PackWorker::start_mirrored(
+        &v,
+        Arc::new(PackDirectory::open(&local).unwrap()),
+        PackTarget::from_bytes(12288).unwrap(),
+        false,
+        Some(Arc::new(S3Mirror::new(&format!("http://{addr}/bucket"), "us-east-1", &cred)
+            .unwrap().with_read_fallback())),
+    ).unwrap();
+    let st = wait(&w, |p| p.installed);
+    assert_eq!(st.remote_verified_bytes, 24576);
+    for path in fs::read_dir(local).unwrap() {
+        fs::remove_file(path.unwrap().path()).unwrap();
+    }
+    let start = Instant::now();
+    assert_eq!(AttachedVolume::read_shared(&v, 17, 4300).unwrap(), [0x4a; 4300]);
+    assert_eq!(v.lock().unwrap().remote_read_counts(), (0, 1));
+    eprintln!("first_timeout_us={}", start.elapsed().as_micros());
+    let start = Instant::now();
+    for _ in 0..3 {
+        assert_eq!(AttachedVolume::read_shared(&v, 17, 4300).unwrap(), [0x4a; 4300]);
+    }
+    assert_eq!(v.lock().unwrap().remote_read_counts(), (0, 1));
+    eprintln!("three_member_reads_us={}", start.elapsed().as_micros());
+
+    // Fault the unique exact data sector, leaving its mapping and root intact.
+    let frame = captured.recv_timeout(Duration::from_secs(2)).unwrap();
+    let image = fs::read(&member).unwrap();
+    let offsets: Vec<_> = image.chunks_exact(FRAME_BYTES).enumerate()
+        .filter_map(|(i, sector)| (sector == frame).then_some(i * FRAME_BYTES))
+        .collect();
+    assert_eq!(offsets.len(), 1);
+    let media = fs::OpenOptions::new().write(true).open(member).unwrap();
+    let at = (offsets[0] + HEADER_BYTES + 17) as u64;
+    media.write_all_at(&[0x5b], at).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(AttachedVolume::read_shared(&v, 17, 4300).unwrap(), [0x4a; 4300]);
+    assert_eq!(v.lock().unwrap().remote_read_counts(), (1, 1));
+    media.write_all_at(&[0x4a], at).unwrap();
+    media.sync_all().unwrap();
+    v.lock().unwrap().flush().unwrap();
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(AttachedVolume::read_shared(&v, 17, 4300).unwrap(), [0x4a; 4300]);
+    assert_eq!(v.lock().unwrap().remote_read_counts(), (2, 1));
+    assert!(w.finish().unwrap().error.is_none());
+    proxy.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires /usr/bin/curl with SigV4 and a local TCP listener"]
 fn late_valid_range_does_not_mix_old_and_new_rows() {
     let d = tempfile::Builder::new()
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))

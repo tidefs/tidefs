@@ -19,6 +19,27 @@ Definition checks := [Success;Partial;ExactSize].
 Definition reply (h:transport->bool):=forallb h checks.
 Lemma response_bound h : reply h=true -> h Success=true /\ h Partial=true /\ h ExactSize=true.
 Proof. unfold reply,checks;simpl;rewrite !andb_true_iff;tauto. Qed.
+
+Inductive source := RefuseBinding | Member | Probe | MemberError.
+(* The choice runs at a local pack miss after the binding check. Only a
+   verified member frame can replace an otherwise eligible probe. *)
+Definition choose (bound eligible recent member_ok : bool) :=
+  if negb bound then RefuseBinding else
+  if eligible && negb (recent && member_ok) then Probe else
+  if member_ok then Member else MemberError.
+
+Theorem bad_binding_cannot_probe eligible recent ok :
+  choose false eligible recent ok = RefuseBinding.
+Proof. reflexivity. Qed.
+Theorem recent_timeout_does_not_remove_damaged_member_fallback :
+  choose true true true false = Probe.
+Proof. reflexivity. Qed.
+Theorem verified_member_avoids_recent_timeout eligible :
+  choose true eligible true true = Member.
+Proof. destruct eligible; reflexivity. Qed.
+Theorem ineligible_request_never_probes recent ok :
+  choose true false recent ok <> Probe.
+Proof. destruct recent, ok; discriminate. Qed.
 Local Open Scope string_scope.
 Definition cut c := match c with Map=>"same_map"|Root=>"current"|Verified=>"verified" end.
 Definition wire t:=match t with Success=>"ok"|Partial=>"code == 206"|ExactSize=>"got.len() == FRAME_BYTES" end.

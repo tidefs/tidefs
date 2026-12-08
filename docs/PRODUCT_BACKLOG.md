@@ -4653,18 +4653,22 @@ volume test installed a refreshed map after a write and reopened with
 exact bytes. Both live-pack tests and all four signed loopback mirror
 cases passed. This checks worker pacing, not installed ublk throughput.
 
-**Taken — adaptive pool delivery, S3 read fallback timeout:** avoid paying
-repeated transport timeouts when the verified member can serve the range.
-Keep the exact remote opportunity for a failed member frame. Covers only
-the opt-in canonical volume range fallback, not mounted FUSE or Pool authority.
-
 In the Linux signed loopback test on `tidefs/tidefs@67f010af4`, two
 consecutive reads after a local pack miss each issued a range GET to an
 endpoint that withheld its response. The reads took 2.07 s and 2.02 s,
 versus 1.45 ms for a member-only read of the same range. All three
 returned exact bytes. This shows a repeated timeout in the canonical
-volume owner, not a mounted ublk latency measurement. Retrieval order
-and authority are unchanged.
+volume owner, not a mounted ublk latency measurement.
+
+The opt-in range fallback now prefers verified member data for five
+seconds after a transport timeout for that endpoint. A failed member
+frame can still use the original remote probe, and completion still
+rechecks the selected view. In signed Linux loopback tests the first
+read took 2.02 s, and three subsequent reads took 2.01 ms combined
+without another GET. A damaged member frame still got its exact remote
+bytes during the preference window; a healthy member allowed another
+probe after it expired. The mirror remains non-authoritative. These are
+canonical volume owner results, not mounted ublk timings.
 
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still

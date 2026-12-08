@@ -1912,6 +1912,7 @@ impl ReadOnlyVolume {
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
+    remote_timeout: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
     remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
@@ -2053,6 +2054,7 @@ impl AttachedVolume {
                 packed: None,
                 pack_reads: (0, 0),
                 remote_busy: Default::default(),
+                remote_timeout: None,
                 remote_reads: (0, 0),
             },
             geometry,
@@ -2077,7 +2079,7 @@ impl AttachedVolume {
         let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
             Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
         };
-        match self.read_using(offset, len, with)? {
+        match self.read_using(offset, len, false, with)? {
             std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
             std::ops::ControlFlow::Break(never) => match never {},
         }
@@ -2087,6 +2089,7 @@ impl AttachedVolume {
         &mut self,
         offset: u64,
         len: usize,
+        prefer_member: bool,
         mut miss: impl FnMut(
             &PackedVolume,
             RootStamp,
@@ -2125,18 +2128,34 @@ impl AttachedVolume {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(None);
                 };
-                if let Some((copy, reader)) = &mut packed {
-                    if let Some(result) = copy.read_matching(reader, q, &p.frame) {
+                if let Some((copy, pack_reader)) = &mut packed {
+                    if let Some(result) = copy.read_matching(pack_reader, q, &p.frame) {
                         if let Ok(bytes) = result {
                             self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
                             return Ok(Some(bytes));
                         }
+                        // This member read is only a source candidate. A failure
+                        // is final only if the optional remote probe cannot help.
+                        let member_error = if prefer_member {
+                            match reader.read_frame(p) {
+                                Ok(bytes) => {
+                                    self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
+                                    return Ok(Some(bytes));
+                                }
+                                Err(error) => Some(error),
+                            }
+                        } else {
+                            None
+                        };
                         if let Some(bytes) =
                             miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
                         {
                             return Ok(Some(bytes));
                         }
                         self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
+                        if let Some(error) = member_error {
+                            return Err(Stop::Storage(error));
+                        }
                     }
                 }
                 reader.read_frame(p).map(Some).map_err(Stop::Storage)
