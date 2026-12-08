@@ -3524,28 +3524,50 @@ fn read_volume_spans(
     within: usize,
     output: &mut [u8],
 ) -> Result<()> {
+    copy_volume_spans(spans, within, output, |span| load_volume_span(pool, span))
+}
+
+fn copy_volume_spans(
+    spans: &[volume_ranges::Span],
+    within: usize,
+    output: &mut [u8],
+    mut load: impl FnMut(volume_ranges::Span) -> Result<Vec<u8>>,
+) -> Result<()> {
+    if output.is_empty() {
+        return Ok(());
+    }
     let end = within + output.len();
     let block = volume_ranges::BLOCK;
-    let mut last = None;
-    for &span in spans {
-        let origin = usize::from(span.start) * block;
-        let start = within.max(origin);
-        let stop = end.min(usize::from(span.end()) * block);
-        if start >= stop {
-            continue;
+    // Leaf validation and dirty edits preserve increasing, disjoint ranges.
+    let first = spans.partition_point(|span| usize::from(span.end()) * block <= within);
+    let spans = &spans[first..];
+    let stop = spans.partition_point(|span| usize::from(span.start) * block < end);
+    let spans = &spans[..stop];
+    let mut grouped = Vec::new();
+    let mut ordered = spans.iter();
+    if spans.len() > 2 {
+        grouped.extend_from_slice(spans);
+        grouped.sort_unstable_by_key(|span| (span.reference.object_key, span.reference.digest));
+        ordered = grouped.iter();
+    }
+    let mut reference = None;
+    let mut payload = Vec::new();
+    for &span in ordered {
+        // Group the reads only: each slice still targets its original offset.
+        // At most one authenticated payload is kept, and never across requests.
+        if reference != Some(span.reference) {
+            drop(payload);
+            payload = load(span)?;
+            reference = Some(span.reference);
         }
-        if last
-            .as_ref()
-            .is_none_or(|(reference, _)| *reference != span.reference)
-        {
-            last = Some((span.reference, load_volume_span(pool, span)?));
-        }
-        let (_, payload) = last.as_ref().expect("overlapping span has a payload");
         if payload.len() != usize::from(span.object_blocks) * block {
             return Err(PoolRuntimeError::InvalidVolume(
                 "inconsistent span payload length",
             ));
         }
+        let origin = usize::from(span.start) * block;
+        let start = within.max(origin);
+        let stop = end.min(usize::from(span.end()) * block);
         let source = usize::from(span.offset) * block + start - origin;
         output[start - within..stop - within]
             .copy_from_slice(&payload[source..source + stop - start]);
@@ -4491,6 +4513,38 @@ mod tests {
             )
             .unwrap();
         id
+    }
+
+    #[test]
+    fn fragmented_volume_read_loads_each_exact_reference_once_and_preserves_holes() {
+        use volume_ranges::{BLOCK, Span};
+        let object_key = ObjectKey::from_bytes32([1; 32]);
+        let a = ImmutableObjectRef { object_key, digest: [1; 32] };
+        let b = ImmutableObjectRef { object_key, digest: [2; 32] };
+        let outside = ImmutableObjectRef { object_key, digest: [3; 32] };
+        let span = |start, offset, reference| Span {
+            start, count: 1, offset, object_blocks: 3, reference,
+        };
+        let spans = [span(0, 0, outside), span(1, 0, a), span(2, 0, b),
+                     span(4, 2, a), span(5, 1, b), span(6, 2, outside)];
+        let mut output = vec![0; 5 * BLOCK];
+        let mut loaded = Vec::new();
+        copy_volume_spans(&spans, BLOCK, &mut output, |span| {
+            assert_ne!(span.reference, outside);
+            loaded.push(span.reference);
+            let base = if span.reference == a { 10 } else { 20 };
+            Ok((0..3).flat_map(|i| std::iter::repeat_n(base + i, BLOCK)).collect())
+        }).unwrap();
+        assert_eq!(loaded, [a, b]);
+        for (page, byte) in output.chunks_exact(BLOCK).zip([10, 20, 0, 12, 21]) {
+            assert!(page.iter().all(|&b| b == byte));
+        }
+        let mut inconsistent = spans;
+        inconsistent[3].object_blocks = 4;
+        assert!(matches!(
+            copy_volume_spans(&inconsistent, BLOCK, &mut output, |_| Ok(vec![0; 3 * BLOCK])),
+            Err(PoolRuntimeError::InvalidVolume("inconsistent span payload length"))
+        ));
     }
 
     #[test]
