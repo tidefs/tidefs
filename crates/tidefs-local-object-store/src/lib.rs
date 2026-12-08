@@ -952,6 +952,8 @@ pub use encrypt::{decrypt_object, encrypt_object, EncryptionConfig, StoreEncrypt
 pub use error::*;
 
 pub mod store;
+#[cfg(target_os = "linux")]
+pub mod host_foreground_io;
 pub mod worker_budget;
 pub mod xattr;
 pub use scrub::{ScrubCursor, ScrubOutcome, ScrubReport, SegmentIntegrityScrubber};
