@@ -3313,6 +3313,19 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+**Taken — session five, mounted `generic/077` space reuse:** finish both
+copy passes on the full 256 MiB carrier, including the first replacement
+write after truncate releases space. Preserve the inode, ACL and unrelated
+files through the rewrite and owner-loss recovery. At `6cc3fcf7` both FUSE
+profiles synced a successful truncate but refused the next 4 KiB write.
+The zero-length rewrite queued 33 obsolete content objects on each profile.
+In a disposable trace, the strict raw checkpoint could project 981 removals,
+but its largest successor was 6,336,512 bytes versus a 6,776,645-byte current
+tail; it refused to select the shorter window. Neither window had data
+credit. Keep admission on real credit and coordinate the release/geometry
+boundary with session three; this claim does not replace raw selector or
+protection ownership, or session two's retained partial-chunk work.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
