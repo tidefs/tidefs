@@ -1804,8 +1804,19 @@ Session three owns filesystem transaction metadata retirement. Derive exact
 candidates from authenticated predecessor/successor roots, retain root and
 snapshot protection, and give the Pool checkpoint only the lifetimes it may
 omit after selecting the new inventory. Do not infer death from a magic
-string, a physical address, or a gap in a transaction counter. Named-volume
-retirement and replicated retry keep their existing owners.
+string, a physical address, or a gap in a transaction counter. The named-volume
+owner and session three are converging on one Pool API for exact pair omission;
+the filesystem supplies only candidates excluded by its authenticated roots and
+keeps dedup redirects on their refcount path. Replicated retry keeps its owner.
+
+The 512 MiB guest rerun on `ea290876` explicitly acknowledged 483 MiB before
+`ENOSPC`. The per-object metadata handoff was worse (85 MiB); its failure copy
+had appended 1,166 delete-authority records. A separate inventory experiment
+omitted the obsolete manifests (2 remained selected rather than 966) but ran
+out of append credit at 203 MiB with about 22 MiB of obsolete file chunks still
+in the selected inventory. Neither experiment was shipped. The next guest run
+batches verified immutable file payloads as well as metadata; a snapshot, live
+guard, and the final synced file must still survive a cold guest restart.
 
 Named-volume overwrites still do not retire superseded payloads. Sustained
 mixed workloads need bounded retirement and reclaim work before this can
