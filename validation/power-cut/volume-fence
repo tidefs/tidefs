@@ -8,12 +8,14 @@ if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
 pool=volfence
 volume="$pool/live"
-if [ "$phase" = inject ]; then
+case "$phase" in
+inject|fua-write|fua-fail)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     tidefsctl volume create "$pool/sibling" --size 8388608 --devices /dev/vda
     export LD_PRELOAD=/checkpoint-cut.so
-fi
+    ;;
+esac
 attach() {
     tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
     unset LD_PRELOAD
@@ -26,6 +28,29 @@ mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
 if [ "$phase" = retired-reopen ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
 attach
 case "$phase" in
+fua-write|fua-fail)
+    m2-consumer volume-fence-seed /dev/ublkb0
+    before=$($bb awk '{ print $16 }' /sys/block/vda/stat)
+    : > /before-fua-count
+    if [ "$phase" = fua-fail ]; then : > /fail-named-final-sync; fi
+    m2-consumer "volume-fence-$phase" /dev/ublkb0
+    after=$($bb awk '{ print $16 }' /sys/block/vda/stat)
+    $bb cat /sys/block/ublkb0/queue/fua
+    $bb grep -F 'UBLK_BARRIER_AUDIT' /owner.log
+    echo "M2:ublk-fua-member-flushes $((after-before))"
+    if [ "$phase" = fua-write ]; then
+        m2-consumer volume-fence-zero /dev/ublkb0
+        echo M2:ublk-fua-write-and-zero-acked
+    else
+        echo M2:ublk-fua-sync-eio
+    fi
+    while :; do $bb sleep 30; done
+    ;;
+fua-verify)
+    m2-consumer volume-fence-zero-verify /dev/ublkb0
+    kill -TERM "$owner"; wait "$owner"
+    echo M2:ublk-fua-reopened-exact
+    ;;
 inject)
     m2-consumer volume-fence-seed /dev/ublkb0
     : > /fail-named-final-sync

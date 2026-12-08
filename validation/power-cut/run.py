@@ -60,7 +60,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_fence:
+        elif opts.ordinary_ublk_fence or opts.ordinary_ublk_fua:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
@@ -95,7 +95,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=()):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_loss
+    kvm = bool(members) or opts.mixed_export or opts.mixed_loss or opts.ordinary_ublk_fua
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -380,6 +380,8 @@ def main():
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
     modes.add_argument('--mixed-export', action='store_true',
                        help='test export with FUSE and a delegated block disk still open')
+    modes.add_argument('--ordinary-ublk-fua', action='store_true',
+                       help='cut local ublk after a native FUA and after a failed barrier')
     modes.add_argument('--ordinary-ublk-fence', action='store_true',
                        help='test named ublk I/O after a sibling publication requires a fresh owner')
     modes.add_argument('--ordinary-fuse', action='store_true',
@@ -430,6 +432,18 @@ def main():
         return
     if opts.mixed_export:
         mixed_export(opts)
+        return
+    if opts.ordinary_ublk_fua:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'volume-fence-fua-write', disk, cut_when=('M2:ublk-fua-write-and-zero-acked',))
+        boot(opts, 'volume-fence-fua-verify', disk, expect=('M2:ublk-fua-reopened-exact',))
+        failed = dst / 'failed.raw'
+        with failed.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'volume-fence-fua-fail', failed,
+             cut_when=('M2:ublk-fua-sync-eio', 'M2:ublk-final-pool-sync-injected '))
         return
     if opts.ordinary_ublk_fence:
         ordinary_ublk_fence(opts)

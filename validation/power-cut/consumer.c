@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
+#include <stdint.h>
+#include <sys/ioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,12 +200,28 @@ static void fence_pages(int fd, unsigned char first)
 
 static void volume_fence(const char *phase, const char *path)
 {
-    int fd = open(path, O_RDWR | O_DIRECT);
+    const int dsync = strncmp(phase, "volume-fence-fua-", 17) == 0;
+    int fd = open(path, O_RDWR | O_DIRECT | (dsync ? O_DSYNC : 0));
     CHECK(fd >= 0);
     _Alignas(FRAME) unsigned char page[FRAME];
-    if (strcmp(phase, "volume-fence-seed") == 0) {
+    if (strcmp(phase, "volume-fence-fua-write") == 0 || strcmp(phase, "volume-fence-fua-fail") == 0) {
+        memset(page, 0x57, sizeof(page));
+        errno = 0;
+        ssize_t result = pwrite(fd, page, FRAME, 0);
+        if (strcmp(phase, "volume-fence-fua-write") == 0) CHECK(result == FRAME);
+        else CHECK(result == -1 && errno == EIO);
+    } else if (strcmp(phase, "volume-fence-zero") == 0) {
+        uint64_t range[] = { FRAME, FRAME };
+        CHECK(ioctl(fd, BLKZEROOUT, range) == 0);
+        CHECK(fsync(fd) == 0);
+    } else if (strcmp(phase, "volume-fence-zero-verify") == 0) {
+        fence_pages(fd, 0x57);
+        CHECK(pread(fd, page, FRAME, FRAME) == FRAME);
+        for (size_t i = 0; i < sizeof(page); ++i) CHECK(page[i] == 0);
+    } else if (strcmp(phase, "volume-fence-seed") == 0) {
         memset(page, 0x35, sizeof(page));
         CHECK(pwrite(fd, page, FRAME, 0) == FRAME);
+        CHECK(pwrite(fd, page, FRAME, FRAME) == FRAME);
         memset(page, 0x67, sizeof(page));
         CHECK(pwrite(fd, page, FRAME, 8 * FRAME) == FRAME);
         CHECK(fsync(fd) == 0);
