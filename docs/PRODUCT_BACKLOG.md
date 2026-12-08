@@ -5729,10 +5729,23 @@ transaction and canonical member as the local carrier. Scope the first
 history to one writable attachment, one supported durable mutation, and
 refusal while a replacement lacks fence evidence. Do not change clustered
 block or RDMA routes.
-First qualify `cluster filesystem-seed` on the canonical read-only member
-path: identical namespace and file bytes yield one logical identity across
-independent physical placements; changed or unverified data never reports
-that identity. This report grants no mount or storage authority.
+The read-only `cluster filesystem-seed` prerequisite is complete. Next bind
+one voter-local canonical member to the exact committed filesystem history,
+so root publication and its apply stamp recover together without letting an
+ordinary local editor bypass the voter. The seed report itself stays read-only.
+
+The locked Nix package from `6d969d538a5f3ac4e67d37f705d89d5b0ae67c66` passed
+`validation/clustered-filesystem/seed.py` on Linux `7.0.0-44-generic`. Two
+independent FUSE mounts created one name plus a hard link to the same inode;
+an extra write-and-restore history produced different physical roots but
+identical logical identity. Changing just data or just a name changed the
+report. A live writer, wrong dataset, and corrupt payload were refused;
+offline inspections did not change media. Rocq 9.3 rechecked the delegation
+suite, including the seed transcript. No voter or distributed write was
+started by this test.
+
+- Installed CLI SHA-256: `98245673b60a6308733db781d9807790ef8c72a86322afcc616f72b6658fc025`.
+- Installed seed test log SHA-256: `a1e3f8e5cbfa6c1e4bc7763ddc67585c61f9ab926b83dc2242ff85b3ae61ea31`.
 
 The locked Nix package from `e340fff1a0f6add12d2eb4e605fbdd781e36f1a2`
 installed into a fresh profile. On Linux `7.0.0-44-generic`, the installed
