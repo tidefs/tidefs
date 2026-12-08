@@ -3116,6 +3116,12 @@ committed, not during persistence. The delegation Rocq checks passed;
 console archive SHA-256
 `eff1f2578eb81969c0c3081fd691ab8276cc8e25e85205febc1408ba0981bba8`.
 
+**Taken — session nine:** exercise a direct clustered Linux ublk write after
+quorum is cut, while the original voter is still reachable. Require explicit
+refusal, retired local device and no fabricated grant return; restart the
+voters and require a distinct writer to be refused by the restored majority.
+Scope: `validation/clustered-ublk-cut`, not journal apply or guest block.
+
 The same installed CLI missed the matched OpenZFS gate. Both paths used
 Linux `7.0.0-44-generic`, fresh 64 MiB volumes on three ext4-backed member
 files, and the same 1,024 shuffled 4 KiB direct synchronous writes at queue
