@@ -271,6 +271,17 @@ report for the damaged capture, unchanged member hashes across scrub, exact
 live block bytes without replacing the Linux disk, and a passing filesystem
 snapshot on the same Pool. No repair is attempted.
 
+## Mixed low-space refusal and reopen
+
+Run `--mixed-pressure` on the default installed CLI. FUSE and named ublk
+share one 16 MiB singleton member. The guest cycles through 32 pages per
+carrier, syncing each write, with one FUSE write per eight ublk writes. It
+stops at a write-time `ENOSPC` or 4,096 volume syncs and checks the exact
+acknowledged bytes, holes and guards on both open descriptors. It then drains
+and exports the Pool, checks the exported label, and verifies the same data
+in a fresh guest. This is a safe-refusal gate, not evidence that the Pool
+reused space or that the workload can run indefinitely.
+
 ## Local import after PID reuse
 
 Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged
