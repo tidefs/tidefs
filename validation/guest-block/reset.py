@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import select
+import shutil
 import socket
 import subprocess as sp
 import tempfile
@@ -86,6 +88,61 @@ def qmp_reset(qmp, log, release):
             else:
                 raise RuntimeError('system_reset did not return and send RESET')
             yield lambda: send('quit')
+
+
+def handback(opts, scratch, member, tip, digest):
+    """Boot an isolated Linux host; it has ublk, but the development VM need not."""
+    here = Path(__file__).resolve().parent
+    dst = opts.artifacts
+    with member.open('rb') as f:
+        diskhash = hashlib.file_digest(f, 'sha256').hexdigest()
+    fs = scratch / 'handback-fs'
+    fs.mkdir()
+    shutil.copyfile(member, fs / 'member')
+    disk = scratch / 'handback.raw'
+    with disk.open('xb') as f:
+        f.truncate(32 << 20)
+    sp.run(['mkfs.ext4', '-q', '-F', '-d', fs, disk], check=True)
+    out = scratch / 'handback-tree'
+    out.mkdir()
+    for name in ('bin', 'dev', 'sys', 'proc', 'work'):
+        (out / name).mkdir()
+    files = [(here / 'handback-init', 'init'), (opts.cli, 'bin/tidefsctl'),
+             (opts.busybox, 'bin/busybox')]
+    if isinstance(opts.handback_ublk, Path):
+        files.append((opts.handback_ublk, 'ublk.ko'))
+    runtime = runpy.run_path(str(here.parent / 'power-cut/run.py'))['elf_runtime_paths']
+    files.extend((lib, lib.relative_to('/')) for lib in runtime(opts.cli))
+    for src, name in files:
+        dest = out / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        dest.chmod(0o755)
+    (out / 'bin/sh').symlink_to('busybox')
+    (out / 'handoff').write_text(f'{POOL} {MEMBER} {VOLUME} {tip["generation"]} '
+                                 f'{tip["root_digest"]} {BYTES} {diskhash}\n')
+    names = ['./' + str(p.relative_to(out)) for p in sorted(out.rglob('*'))]
+    archive = scratch / 'handback.cpio'
+    with archive.open('xb') as f:
+        sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=out,
+               input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
+    sp.run(['gzip', '-1', archive], check=True)
+    argv = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-m', '768',
+            '-nodefaults', '-no-user-config', '-display', 'none', '-monitor', 'none', '-nic', 'none',
+            '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel, '-initrd', f'{archive}.gz',
+            '-append', 'console=ttyS0 rdinit=/init panic=-1 loglevel=3',
+            '-drive', f'if=none,id=member,format=raw,file={disk},readonly=on',
+            '-device', 'virtio-blk-pci,drive=member,serial=tidefs-handoff']
+    console = dst / 'handback.console'
+    with child(argv, console) as guest:
+        if guest.wait(timeout=55) != 0:
+            raise RuntimeError('ublk handback VM failed; check handback.console')
+    markers = [line for line in lines(console) if line.startswith('guest-block handback-')]
+    expected = ['guest-block handback-stale-refused', f'guest-block handback-sha256={digest}',
+                'guest-block handback-detached', 'guest-block handback-exit=0']
+    if markers != expected:
+        raise RuntimeError(f'wrong ublk handback history: {markers}; check handback.console')
+    print('host ublk recovered the exact volume and refused a stale root')
 
 
 def run(opts, scratch):
@@ -214,9 +271,15 @@ def run(opts, scratch):
         raise RuntimeError('fresh guest did not finish its read and driver rebind')
     if status() != tip:
         raise RuntimeError('read-only attachment changed the committed member status')
+    inputs = [opts.cli, opts.kernel, opts.busybox, console, dst / 'reopen.console',
+              dst / 'qmp.log', dst / 'contender.log', writer_log, member]
+    if opts.handback_ublk is not None:
+        handback(opts, scratch, member, tip, digest)
+        inputs.append(dst / 'handback.console')
+        if isinstance(opts.handback_ublk, Path):
+            inputs.append(opts.handback_ublk)
     with (dst / 'sha256.txt').open('x') as out:
-        for path in (opts.cli, opts.kernel, opts.busybox, console, dst / 'reopen.console',
-                     dst / 'qmp.log', dst / 'contender.log', writer_log, member):
+        for path in inputs:
             with path.open('rb') as f:
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
     print('guest flush, system reset, writer custody and exact fresh read-only attachment passed')
@@ -227,6 +290,8 @@ def main():
     for key in ('cli', 'kernel', 'busybox', 'artifacts'):
         p.add_argument(key, type=lambda s: Path(s).resolve())
     p.add_argument('--inflight', action='store_true', help='hold a second guest write across queue stop initiation')
+    p.add_argument('--handback-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
+                   help="also verify through host ublk: matching module file or 'builtin'")
     opts = p.parse_args()
     os.umask(0o077)
     opts.artifacts.mkdir(mode=0o700)

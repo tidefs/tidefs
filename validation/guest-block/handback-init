@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C
+[ "$$" = 1 ] || exit 2
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "guest-block handback-exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t sysfs sys /sys
+$bb mount -t proc proc /proc
+[ "$($bb cat /sys/block/vda/serial)" = tidefs-handoff ]
+if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
+[ -c /dev/ublk-control ] || { echo 'guest-block missing-ublk-control'; exit 3; }
+$bb mount -t ext4 -o ro /dev/vda /work
+read -r pool member target generation root bytes diskhash < /handoff
+v=/work/member
+before=$($bb sha256sum "$v")
+[ "${before%% *}" = "$diskhash" ]
+set -- block attach "$pool/$target" --canonical-member "$member" --read-only \
+    --minimum-generation "$generation" --queue-depth 8 --devices "$v"
+if tidefsctl "$@" --expected-root-digest "$($bb printf '%064d' 0)" > /stale.log 2>&1; then
+    echo 'guest-block stale-root-unexpectedly-attached'; exit 4
+fi
+$bb cat /stale.log
+$bb grep -Fq 'RootDigestMismatch' /stale.log
+[ ! -e /dev/ublkb0 ]
+echo 'guest-block handback-stale-refused'
+tidefsctl "$@" --expected-root-digest "$root" > /carrier.log 2>&1 & srv=$!
+for n in $($bb seq 1 200); do
+    if $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /carrier.log && [ -b /dev/ublkb0 ]; then break; fi
+    if ! kill -0 "$srv"; then $bb cat /carrier.log; exit 5; fi
+    $bb sleep 0.05
+done
+$bb cat /carrier.log
+$bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /carrier.log
+[ -b /dev/ublkb0 ]
+sys=/sys/class/block/ublkb0
+[ "$($bb cat "$sys/ro")" = 1 ]
+[ "$($bb cat "$sys/queue/logical_block_size")" = 4096 ]
+[ "$($bb cat "$sys/size")" -eq "$((bytes / 512))" ]
+$bb dd if=/dev/ublkb0 of=/volume bs=4096 iflag=direct
+[ "$($bb stat -c %s /volume)" -eq "$bytes" ]
+result=$($bb sha256sum /volume)
+echo "guest-block handback-sha256=${result%% *}"
+kill -TERM "$srv"
+wait "$srv"
+[ ! -e "$sys" ]
+[ "$($bb sha256sum "$v")" = "$before" ]
+$bb umount /work
+echo 'guest-block handback-detached'

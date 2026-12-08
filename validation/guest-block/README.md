@@ -88,8 +88,16 @@ released. The write can commit without returning to the old guest. Fresh
 readback requires both pages exactly; the root must advance once per write,
 not twice for the interrupted request.
 
+To verify handback through Linux ublk, add `--handback-ublk MODULE` with the
+matching uncompressed module, or `--handback-ublk builtin` if the kernel has
+built-in ublk. The runner boots a separate Linux VM with a read-only ext4
+image containing an exact copy of the recovered member. The CLI must refuse
+a stale root digest, then attach read-only with the correct digest. The
+runner compares a direct read of the entire ublk device against the same
+expected byte pattern and requires clean detach and unchanged member bytes.
+
 This exercises synchronous drain before a new queue. It does not inject a
-stale callback after stop acknowledgment, cut the host, or test ublk handback.
+stale callback after stop acknowledgment or cut the host.
 
 ## Live slot reuse on a guest block device
 

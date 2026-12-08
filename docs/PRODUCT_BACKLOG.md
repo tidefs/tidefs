@@ -720,13 +720,18 @@ rejected. The run used installed `5670024d0` and QEMU 8.2.2; reset console
 SHA-256: `07fb4c73b3f510cd5748cb4f4c3ed1329a9c0228b284c25b8705b8bd8313b1ed`.
 The checked queue model excludes old effects after stop acknowledgment;
 this guest run observes the synchronous drain order, not a deliberately
-injected post-stop completion. Host handback, virtiofs and exact release
-acceptance remain open.
+injected post-stop completion.
 
-**Taken — release integration agent:** use the canonical guest block
-reset fixture to return the committed volume to a read-only Linux ublk
-consumer after disconnect. Keep the verification VM isolated and pin the
-root before reading; this does not cover virtiofs or clustered ownership.
+After guest reset and detach, the installed `5670024d0` CLI also reopened
+a byte-identical copy of that canonical member through Linux ublk. A stale
+digest returned `RootDigestMismatch` without exposing a device. With the
+correct digest, a read-only ublk export returned both pages and all holes;
+detach removed the device and left the member unchanged. The handback test
+failed explicitly without a usable ublk driver. Reproduce with
+`validation/guest-block/reset.py --inflight --handback-ublk MODULE`.
+Handback console SHA-256:
+`8e838b82ddef64321b4fb1bf5f0907a0ff2936d413a8ee79b15263e798980ea5`.
+This still does not qualify virtiofs or the pinned release package.
 
 ### M3: exact-package native handoff gate
 
