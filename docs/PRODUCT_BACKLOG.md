@@ -5481,6 +5481,12 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Cluster custody, operator services and recovery
 
+**Taken — release integration agent:** reproduce the installed clustered
+FUSE owner admission failure through `pool mount --cluster` on disposable
+media. Separate label/import routing from protection against writes by a
+retired owner; never allow a new writer on the strength of the lease alone.
+Do not change clustered block or RDMA routes.
+
 Clustered POSIX advisory locking is open: remote FUSE mounts keep separate
 advisory lock tables. Before claiming cross-client `fcntl` or `flock`, either
 wire a fenced, cancellable shared lock path and verify it through two mounted
