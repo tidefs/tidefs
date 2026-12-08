@@ -273,14 +273,23 @@ write and full range check as in orderly handoff. No production binary hooks
 or voter failures are used to cut the reply. This does not test loss of an
 acknowledged write.
 
-Add `--successor-read-probe-cut` to withhold the first voter confirmation
-round on the distinct successor writer's first read, after the unused
-writer grant has returned. That single ublk read must return the exact old
-block through the elected voter, without switching holder routes or using
-RDMA. The successor then checks the whole old range, writes and flushes one
-new block, checks the expanded range, and returns its grant. This injects
-a missed confirmation; it does not explain an unexpected EIO on a healthy
-link.
+Add `--successor-read-probe-cut` to withhold one voter confirmation on a
+selected direct read after the unused writer grant returns. With eight
+blocks the successor reads three guards, then probes block 2055 on the
+same Linux descriptor. The read must return the exact old block through
+the elected voter without switching holder routes or using RDMA. The
+successor then verifies the whole old range, writes and flushes one new
+block, checks the expanded range, and returns its grant. This injects a
+missed confirmation; it does not explain an unexpected EIO on a healthy link.
+
+In the comparison on Linux 7.0.0-44-generic, the installed `8170da11`
+CLI completed block 2055 with one holder RPC despite both first follower
+response streams being dropped. A private build from the same revision
+with only the second quorum check removed returned `EIO` at block 2055.
+The elected voter logged insufficient quorum for that read; the two
+other voters rejected the holder's subsequent requests as followers.
+The comparison isolates this failure mode without attributing the earlier
+untraced error to it.
 
 Use `--return-cut --blocks 8 --member-mib 192` to lose the first return
 reply from each voter after the original writer drains. The switch leaves

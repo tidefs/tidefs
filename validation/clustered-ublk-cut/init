@@ -520,10 +520,8 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     fi
     if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ]; then
         if [ "$successor_probe" = 1 ]; then
-            echo 'CUT-SUCCESSOR-READ-ARM'
-            IFS= read -r action </dev/ttyS0 && [ "$action" = READ-AFTER-PROBE-CUT ] || fail 'missing successor read command'
-            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact successor read after voter probe cut'; }
-            echo 'CUT-SUCCESSOR-READ-RECOVERED'
+            consumer successor-read-probe /dev/ublkb0 "$count" </dev/ttyS0 ||
+                { cat /holder.log; fail 'exact direct successor read after voter probe cut'; }
             IFS= read -r action </dev/ttyS0 && [ "$action" = VERIFY-SUCCESSOR ] || fail 'missing successor verification command'
         fi
         consumer read "$socket" "$count" || { cat /holder.log; fail 'successor did not recover exact existing data'; }

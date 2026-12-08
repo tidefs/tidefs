@@ -1079,8 +1079,9 @@ def run(opts, tmp):
             print('Dropped writer service reply packets:', dict(lab.dropped_issues), flush=True)
             lab.spawn(8, 'after-issue-cut')
             if opts.successor_read_probe_cut:
-                lab.wait('successor with live ublk device before first read',
-                         lambda: lab.has(8, 'CUT-SUCCESSOR-READ-ARM'), 60, holders=(8,))
+                target = 2049 + max(0, opts.blocks - 2)
+                lab.wait('successor with a live direct descriptor before the selected read',
+                         lambda: lab.has(8, f'CUT-SUCCESSOR-READ-ARM {target}'), 60, holders=(8,))
                 elected = leader()
                 lab.read_probe_origin = (8, b'tidefs-writer-read/1')
                 lab.read_probe_leader = elected
@@ -1089,8 +1090,9 @@ def run(opts, tmp):
                     commands.write(b'READ-AFTER-PROBE-CUT\n')
                     commands.flush()
                     try:
-                        lab.wait('exact successor writer read after one failed voter check',
-                                 lambda: lab.has(8, 'CUT-SUCCESSOR-READ-RECOVERED'), 30, holders=(8,))
+                        lab.wait('exact direct successor read after one failed voter check',
+                                 lambda: lab.has(8, f'CUT-SUCCESSOR-READ-RECOVERED {target}'),
+                                 30, holders=(8,))
                     finally:
                         print('Dropped successor peer response packets:', dict(lab.dropped_probe_replies),
                               'holder read flows:', sorted(lab.read_probe_calls), flush=True)
@@ -1213,7 +1215,7 @@ def main():
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
     parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
     parser.add_argument('--successor-read-probe-cut', action='store_true',
-                        help='withhold one voter confirmation round on the distinct successor writer’s first ublk read')
+                        help='withhold one voter confirmation round on a selected direct successor writer read')
     parser.add_argument('--source-return', action='store_true',
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--source-connect-cut', action='store_true',

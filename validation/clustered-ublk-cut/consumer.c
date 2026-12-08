@@ -118,6 +118,25 @@ static void refuse_direct_read(int fd, uint64_t block) {
         if (page[i] != 0x55) { errno = EILSEQ; fail("refused read changed the destination", block); }
     }
 }
+static int successor_read_probe(const char *disk, unsigned long count) {
+    uint64_t target = FIRST + (count > 1 ? count - 2 : 0);
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct successor", target);
+    for (uint64_t block = FIRST; block < target && block < FIRST + 3; ++block) {
+        pattern(block);
+        direct_block(fd, block, 0, expected);
+    }
+    printf("CUT-SUCCESSOR-READ-ARM %llu\n", (unsigned long long)target);
+    if (fflush(stdout)) fail("publish successor read marker", target);
+    char command[32];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-PROBE-CUT\n"))
+        return 2;
+    pattern(target);
+    direct_block(fd, target, 0, expected);
+    if (close(fd)) fail("close direct successor", target);
+    printf("CUT-SUCCESSOR-READ-RECOVERED %llu\n", (unsigned long long)target);
+    return 0;
+}
 static int cold_fault_read(const char *disk, int warm_guard) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
@@ -311,15 +330,18 @@ int main(int argc, char **argv) {
     int sweep = !strcmp(argv[1], "read-sweep");
     int direct_one = !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
+    int successor_probe = !strcmp(argv[1], "successor-read-probe");
     int minority_write = !strcmp(argv[1], "minority-write");
     int minority_read = !strcmp(argv[1], "minority-reader");
-    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read && !direct_one && !direct_sweep &&
+    if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read &&
+        !direct_one && !direct_sweep && !successor_probe &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
+    if (successor_probe) return successor_read_probe(path, count);
     if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
     if (direct_one || direct_sweep) {
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
