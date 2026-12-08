@@ -16050,6 +16050,16 @@ impl PoolDatasetOwner {
                 .has_pending_namespace_for_dir(inode_id)
     }
 
+    fn finish_scoped_sync(&mut self) -> Result<()> {
+        if let Err(error) = self.store.pool_mut().sync_all() {
+            // Commit may already have cleared dirty tracking. An uncertain
+            // final barrier cannot be retried through the clean shortcut.
+            self.arm_mutation_reopen_fence();
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     fn record_fsync_stats(&self, started: Instant) {
         self.filesystem
             .fsync_stats
@@ -16104,11 +16114,7 @@ impl PoolDatasetOwner {
             // ReplayEngine::replay_intent_log) provides an additional safety net.
         }
         self.do_commit()?;
-        let result = self
-            .store
-            .pool_mut()
-            .sync_all()
-            .map_err(FileSystemError::from);
+        let result = self.finish_scoped_sync();
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -16357,11 +16363,7 @@ impl PoolDatasetOwner {
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
         self.do_commit()?;
-        let result = self
-            .store
-            .pool_mut()
-            .sync_all()
-            .map_err(FileSystemError::from);
+        let result = self.finish_scoped_sync();
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -16467,10 +16469,7 @@ impl PoolDatasetOwner {
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
         self.do_commit()?;
-        self.store
-            .pool_mut()
-            .sync_all()
-            .map_err(FileSystemError::from)?;
+        self.finish_scoped_sync()?;
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::Fdatasync,
             LocalAckReceiptTarget::inode(inode_id.get()),
@@ -16544,10 +16543,7 @@ impl PoolDatasetOwner {
         // dirty parent entries, and the target inode.  For now, do_commit()
         // syncs all dirty state. Review debt TFR-008 tracks true scoped sync.
         self.do_commit()?;
-        self.store
-            .pool_mut()
-            .sync_all()
-            .map_err(FileSystemError::from)?;
+        self.finish_scoped_sync()?;
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
