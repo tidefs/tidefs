@@ -5779,6 +5779,11 @@ files. Exact foreground reads and writes continued on the existing device,
 and the member reopened with the latest data. This does not impose a byte
 ceiling or reconcile files left by a previous process.
 
+**Taken — Pool cache delivery, kernel-backed auxiliary limit:** test
+whether the canonical ublk follow worker can operate under a real ext4
+project limit while a second dataset keeps its own allocation. This is
+an external backing-store test, not a TideFS quota option or NVMe claim.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
