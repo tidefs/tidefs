@@ -6633,6 +6633,20 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+The clustered FUSE mount can enumerate the verified root. An already-open
+directory retains its captured name order and cookies across a rename;
+a fresh open sees the new name. Each page still requires a fresh majority.
+The installed mount refused both open and fresh directories after losing
+two voters, then resumed both views after the voters reopened. The focused
+Rust and Rocq suites passed, as did both separate-VM rename cut cases with
+this package.
+
+- Tested package source: `85649fc59ac0af3e4c71c2226af45c8ac76277c6`.
+- Installed CLI SHA-256: `fc25c7779cfeefb8ef013e2f76102c30811ac34ab5c3f3e6c58031f56fb0604e`.
+- Mounted directory log SHA-256: `c05c5d675d2d30160cc24d85b30975dcaa14784a1caac2dcd0521d141dcaa3d2`.
+- Acknowledged rename cut log SHA-256: `7ae94df9d7f2f0fd7902468fb01c11860a21804353283470886bb52126424018`.
+- Lost rename reply cut log SHA-256: `2fc780eeec764a0541111f82718a3c86a2608e1beffec475328ee5e85b02dc36`.
+
 Three separate Linux voter VMs each owned a canonical member file and
 its journal on a private raw ext4 disk (`cache=none`); a fourth Linux VM
 held the mounted descriptor. The runner killed the leader after the
@@ -6695,8 +6709,8 @@ and cluster-delegation Rocq suites passed too.
 - Installed CLI SHA-256: `695e34d838bce561490cab8c9ddf9b5fb022595ef37ca183323853e7c0e531da`.
 - Mounted workload log SHA-256: `b07f61fb08ffb264ff4a4af02856cadf79350a2c3097042f36242a8c41ad9161`.
 
-This is not full clustered POSIX: directory enumeration, writes, and
-rename over a different live inode are not admitted by this mount.
+This baseline did not yet include directory enumeration. The current
+mount still does not admit file writes or rename over a different live inode.
 This baseline predates the reply-loss checks above. The full clustered
 and FPGA gates remain open.
 
