@@ -1724,6 +1724,11 @@ before any reader attached. The diagnostic runner is at `67a1bc158` on
 ordered budget as prerequisites for the observed failure. It does not
 qualify performance or establish a safe retry.
 
+**Taken — Pool cache delivery, Ceph block reference:** provision disposable
+authenticated Ceph replicas and verify a Linux RBD direct-read reference for
+the clustered 4 KiB workload. Keep reference qualification separate from
+TideFS transport diagnosis and do not weaken either durability setting.
+
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
 host reservation before releasing that pin and requesting committed return.
