@@ -529,7 +529,7 @@ the 1.25× row limit. Median clean export added 27.05 s versus 0.033 s. These
 runs establish a performance failure for this installed revision, not a
 controlled regression against the earlier single pair. Session four owns the
 comparison; session eight owns healthy FUSE close batching. Keep the final
-drain and export in the next run.
+drain and export in the next run using the [paired row runner](../validation/mirrored-generic001/README.md).
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
