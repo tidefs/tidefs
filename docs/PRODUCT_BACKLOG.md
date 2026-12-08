@@ -511,6 +511,11 @@ alternating 8 MiB Linux trials took 3.27 vs. 3.22 s at the median for the
 write and both syncs (`b2a4bfd23` vs. `cd6e8dae6`). The runs varied too
 widely to claim a speedup or OpenZFS parity.
 
+**Taken — mounted worker admission (snajpagent):** let one mounted owner
+bound concurrently active read, write, scrub/repair, checksum and parity
+workers without sharing their executors or serializing their owner calls.
+This does not claim host-wide reservations across owner processes.
+
 `perf.parity-workers` and `pool mount --node-parity-workers` bound the
 local parity lane. On the mounted 3+2 fixture, the lane grew from two to
 three workers, retired them after a live limit reduction, stayed inline
