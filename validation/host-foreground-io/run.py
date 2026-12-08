@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exercise the shared host lanes through two disposable mounted Pool owners."""
 
+import errno
+import mmap
 import os
 from pathlib import Path
 import random
@@ -15,13 +17,19 @@ import time
 
 
 if sys.argv[1] == 'actor':
-    import mmap
     fd = os.open(sys.argv[2], os.O_RDONLY | (os.O_DIRECT if sys.argv[3] == 'direct' else 0))
     with mmap.mmap(-1, 1 << 20) as buffer:
         print('open', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
-        size = os.preadv(fd, [buffer], 0)
-        sys.stdout.buffer.write(buffer[:size])
+        try:
+            size = os.preadv(fd, [buffer], 0)
+        except OSError as error:
+            if sys.argv[4:] != ['eio'] or error.errno != errno.EIO:
+                raise
+            sys.stdout.buffer.write(b'EIO')
+        else:
+            assert sys.argv[4:] != ['eio'], 'corrupt receipt served data'
+            sys.stdout.buffer.write(buffer[:size])
     os.close(fd)
     raise SystemExit(0)
 
@@ -29,7 +37,9 @@ if sys.argv[1] == 'actor':
 cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
 scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
 assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
-                    'mirror', 'mirror-serial-control', 'mirror-service-loss')
+                    'mirror', 'mirror-serial-control', 'mirror-service-loss',
+                    'receipt-read', 'receipt-control', 'receipt-corrupt')
+receipt_test = scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
@@ -58,6 +68,23 @@ def until(test, stopped=None):
 def mounted(path):
     targets = sp.check_output(['findmnt', '-rn', '-o', 'TARGET'], text=True, timeout=5)
     return str(path) in targets.splitlines()
+
+
+def chunk_receipt_offset(path):
+    # Locate the record carrying the first chunk of the known file. Its raw
+    # object key is also embedded in the v3 placement receipt. Choose the most
+    # recent exact key if an older staged copy survived on the file member.
+    header, chunk_header = 96, 44
+    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        data = media.find(payload[:64])
+        start = data - chunk_header - header
+        assert start >= 0 and media[start:start + 8] == b'VLOSREC1'
+        assert media[start + header:start + header + 8] == b'VFSCHNK1'
+        key = media[start + 56:start + 88]
+        needle = b'TFSPRC3\0' + key
+        pos = media.rfind(needle)
+        assert pos >= header and media[pos - header:pos - header + 8] == b'VLOSREC1'
+        return pos - header
 
 
 class Pool:
@@ -184,8 +211,11 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                            TIDEFS_TEST_STALL_RELEASE=str(gate),
                            TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
                            TIDEFS_TEST_STALL_WORKER='tidefs-write-')
-        if scenario in ('read', 'serial-read-control'):
+        if scenario in ('read', 'serial-read-control') or receipt_test:
             service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-read-', TIDEFS_TEST_STALL_READ='1')
+        selected_receipt = row / 'receipt-offset'
+        if receipt_test:
+            service_env.update(TIDEFS_TEST_STALL_RECEIPT=str(selected_receipt))
         sibling = row / 'sibling'
         if mirror:
             service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
@@ -241,10 +271,15 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 a.put('first', payload)
                 a.put('second', payload[::-1])
                 a.export()
+                if receipt_test:
+                    position = chunk_receipt_offset(a.member)
+                    selected_receipt.write_text(str(position))
                 a.start()
-                first, second = [sp.Popen([sys.executable, __file__, 'actor', a.mount / file, mode],
-                                           stdin=sp.PIPE, stdout=sp.PIPE)
-                                 for file, mode in [('first', 'direct'), ('second', 'buffered')]]
+                first_options = ['eio'] if scenario == 'receipt-corrupt' else []
+                first = sp.Popen([sys.executable, __file__, 'actor', a.mount / 'first', 'direct',
+                                  *first_options], stdin=sp.PIPE, stdout=sp.PIPE)
+                second = sp.Popen([sys.executable, __file__, 'actor', a.mount / 'second', 'buffered'],
+                                  stdin=sp.PIPE, stdout=sp.PIPE)
                 writers.extend([first, second])
                 for child in (first, second):
                     assert select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'open\n'
@@ -254,7 +289,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 until(ready.exists, first)
                 second.stdin.write(b'g')
                 second.stdin.flush()
-                if scenario == 'serial-read-control':
+                if scenario in ('serial-read-control', 'receipt-control'):
                     try:
                         second.communicate(timeout=1)
                     except sp.TimeoutExpired:
@@ -265,12 +300,28 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     exact, _ = second.communicate(timeout=8)
                     assert second.returncode == 0 and exact == payload[::-1]
                 assert first.poll() is None
+                if scenario == 'receipt-corrupt':
+                    # No production media: the worker is held before this
+                    # exact pread on the fixture's temporary regular file.
+                    fd = os.open(a.member, os.O_RDWR)
+                    try:
+                        at = position + 96 + 8
+                        original = os.pread(fd, 1, at)
+                        assert len(original) == 1
+                        assert os.pwrite(fd, bytes([original[0] ^ 1]), at) == 1
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
                 release.write(b'g')
                 exact, _ = first.communicate(timeout=20)
-                assert first.returncode == 0 and exact == payload
+                assert first.returncode == 0 and exact == (
+                    b'EIO' if scenario == 'receipt-corrupt' else payload)
                 exact, _ = second.communicate(timeout=20)
                 assert second.returncode == 0 and exact == payload[::-1]
-                a.export()
+                if scenario == 'receipt-corrupt':
+                    a.kill()
+                else:
+                    a.export()
                 b.export()
                 print(f'{scenario}: exact same-mount responses passed')
                 raise SystemExit(0)

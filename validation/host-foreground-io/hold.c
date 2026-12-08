@@ -52,7 +52,20 @@ static void stall_member(int fd) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(196);
-    if (getenv("TIDEFS_TEST_STALL_READ") && count >= 128 * 1024) stall_member(fd);
+    if (getenv("TIDEFS_TEST_STALL_READ")) {
+        const char *selected = getenv("TIDEFS_TEST_STALL_RECEIPT");
+        if (!selected) {
+            if (count >= 128 * 1024) stall_member(fd);
+        } else if (count <= 4096) {
+            FILE *f = fopen(selected, "r");
+            if (f) {
+                long long position;
+                int matched = fscanf(f, "%lld", &position) == 1 && position == offset;
+                if (fclose(f)) _exit(199);
+                if (matched) stall_member(fd);
+            }
+        }
+    }
     return real(fd, buf, count, offset);
 }
 
