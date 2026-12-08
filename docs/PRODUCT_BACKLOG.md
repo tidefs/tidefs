@@ -1338,6 +1338,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, disposable flash reads:** test a bounded,
+direct-I/O frame cache for the local read-only canonical ublk attachment.
+Keep authoritative root, catalog and map verification on every read; only
+attempt a cache lookup for a selected local data frame. Verify cache
+damage, loss and reattachment through the Linux carrier. This does not
+change named-volume packs, canonical writers, scrub, or cluster authority.
+
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
 FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
