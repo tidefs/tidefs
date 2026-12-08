@@ -130,6 +130,11 @@ The [source audit](design/locking-audit.md) and
 following work is open; this entry does not claim implementation from the
 owners of mounted read progress, local durability or clustered block.
 
+**Taken — mounted cold-read overlap (snajpagent):** isolate and fix the
+intermittent writer-first stall of the existing parked direct read on an
+attached child. Keep physical generation and mutation refusal intact. This
+does not claim clustered RXE reads or general nonzero-offset selection.
+
 1. **Independent cold selection first.** Prove that a nonzero-offset cold
    read on an already-open child mount returns exact bytes while a root
    writer's member barrier is held. Exclude the existing one-shot parked
