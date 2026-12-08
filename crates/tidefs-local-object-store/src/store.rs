@@ -199,6 +199,10 @@ fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
 }
 /// Well-known file name for the store format manifest (JSON).
 const FORMAT_MANIFEST_FILE_NAME: &str = "format_manifest";
+const SPACE_ACCOUNTING_MANIFEST: &[u8] = b"__space_acct_manifest";
+const ROOT_SPACE_ACCOUNTING_NAME: &[u8] = b"__space_acct_00000000000000000000000000000000";
+const ROOT_SPACE_ACCOUNTING_ID_HEX: &[u8] = b"00000000000000000000000000000000";
+
 /// Well-known object name for committed compaction publication manifests.
 const COMPACTION_PUBLISH_MANIFEST_OBJECT_NAME: &str = "tidefs-compaction-publish-manifest";
 /// Hidden block-log record that preserves the globally unique physical put
@@ -1436,6 +1440,76 @@ fn compaction_read_verify_digest(payload: &[u8]) -> ObjectDigest {
 
 fn compaction_payload_digest(payload: &[u8]) -> [u8; 32] {
     *blake3::hash(payload).as_bytes()
+}
+
+pub(crate) struct RemovalSpaceProjection(DatasetSpaceUsage);
+
+impl RemovalSpaceProjection {
+    pub(crate) fn keys() -> [ObjectKey; 2] {
+        [
+            ObjectKey::from_name(ROOT_SPACE_ACCOUNTING_NAME),
+            ObjectKey::from_name(SPACE_ACCOUNTING_MANIFEST),
+        ]
+    }
+
+    pub(crate) fn read(source: &LocalObjectStore) -> Result<Option<Self>> {
+        let [record_key, manifest_key] = Self::keys();
+        let Some(manifest) = source.get(manifest_key)? else {
+            return Ok(None);
+        };
+        let invalid = StoreError::InvalidOptions {
+            reason: "removal requires an exact root-only store space accounting projection",
+        };
+        if manifest != ROOT_SPACE_ACCOUNTING_ID_HEX {
+            return Err(invalid);
+        }
+        let bytes = source.get(record_key)?.ok_or(StoreError::InvalidOptions {
+            reason: "removal space accounting manifest lacks its root usage record",
+        })?;
+        let Some(usage) = DatasetSpaceUsage::from_bytes(&bytes) else {
+            return Err(invalid);
+        };
+        if bytes.len() != DatasetSpaceUsage::ENCODED_SIZE || usage.dataset_id != [0; 16] {
+            return Err(invalid);
+        }
+        Ok(Some(Self(usage)))
+    }
+
+    pub(crate) fn persist(&self, destination: &mut LocalObjectStore) -> Result<()> {
+        let [record_key, manifest_key] = Self::keys();
+        let record_bytes = self.0.to_bytes();
+        let current_record = destination.get(record_key)?;
+        let current_manifest = destination.get(manifest_key)?;
+        if destination.space_accounting_dirty()
+            || current_record.as_deref().is_some_and(|bytes| bytes != record_bytes)
+            || current_manifest.as_deref().is_some_and(|bytes| bytes != ROOT_SPACE_ACCOUNTING_ID_HEX)
+            || (current_manifest.is_some() && current_record.is_none())
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "successor primary has conflicting store space accounting",
+            });
+        }
+        if current_record.is_none() {
+            destination.put(record_key, &record_bytes)?;
+        }
+        destination.sync_all()?;
+        if destination.get(record_key)?.as_deref() != Some(record_bytes.as_slice()) {
+            return Err(StoreError::InvalidOptions {
+                reason: "successor root usage record readback differs after sync",
+            });
+        }
+        if current_manifest.is_none() {
+            destination.put(manifest_key, ROOT_SPACE_ACCOUNTING_ID_HEX)?;
+        }
+        destination.sync_all()?;
+        if !matches!(Self::read(destination)?, Some(actual) if actual.0 == self.0) {
+            return Err(StoreError::InvalidOptions {
+                reason: "successor space accounting projection readback differs after sync",
+            });
+        }
+        destination.space_book.restore_from_record(&self.0);
+        Ok(())
+    }
 }
 
 impl LocalObjectStore {
@@ -11261,7 +11335,7 @@ impl LocalObjectStore {
 
             // These are persistence metadata writes, not raw fixture writes.
             let manifest: Vec<u8> = hex_ids.join("\n").into_bytes();
-            let _ = self.put_named(b"__space_acct_manifest", &manifest)?;
+            let _ = self.put_named(SPACE_ACCOUNTING_MANIFEST, &manifest)?;
 
             Ok(())
         })();
@@ -11284,7 +11358,7 @@ impl LocalObjectStore {
     /// highest-`commit_group` record per dataset when duplicates exist (max-TXG
     /// semantics for crash recovery).
     pub fn load_space_accounting(&mut self) -> Result<usize> {
-        let manifest_data = match self.get_named(b"__space_acct_manifest")? {
+        let manifest_data = match self.get_named(SPACE_ACCOUNTING_MANIFEST)? {
             Some(data) => data,
             None => return Ok(0),
         };

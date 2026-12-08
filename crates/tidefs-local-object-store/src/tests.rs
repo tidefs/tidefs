@@ -5170,6 +5170,60 @@ fn space_accounting_persist_empty_noop() {
 }
 
 #[test]
+fn mounted_removal_space_projection_survives_partial_copy_and_reopen() {
+    let source_dir = tempfile::TempDir::new().unwrap();
+    let destination_dir = tempfile::TempDir::new().unwrap();
+    let open = |path: &Path| LocalObjectStore::open_with_options(path, StoreOptions::test_fast()).unwrap();
+    let mut source = open(source_dir.path());
+    source.sync_dataset_counters([0; 16], 4096, 1024);
+    assert_eq!(source.persist_space_accounting().unwrap(), 1);
+    let projection = RemovalSpaceProjection::read(&source).unwrap().unwrap();
+    let [record, manifest] = RemovalSpaceProjection::keys();
+    let mut destination = open(destination_dir.path());
+    destination.put(record, &source.get(record).unwrap().unwrap()).unwrap();
+    destination.sync_all().unwrap();
+    drop(destination);
+
+    let mut destination = open(destination_dir.path());
+    assert!(destination.get(manifest).unwrap().is_none());
+    projection.persist(&mut destination).unwrap();
+    projection.persist(&mut destination).unwrap();
+    for key in [record, manifest] {
+        assert_eq!(destination.get(key).unwrap(), source.get(key).unwrap());
+    }
+    let usage = destination.get_dataset_usage([0; 16]).unwrap();
+    assert_eq!((usage.bytes_used, usage.bytes_reserved), (4096, 1024));
+    drop(destination);
+
+    let destination = open(destination_dir.path());
+    let usage = destination.get_dataset_usage([0; 16]).unwrap();
+    assert_eq!((usage.bytes_used, usage.bytes_reserved), (4096, 1024));
+}
+
+#[test]
+fn mounted_removal_space_projection_refuses_corruption_and_destination_conflict() {
+    let source_dir = tempfile::TempDir::new().unwrap();
+    let destination_dir = tempfile::TempDir::new().unwrap();
+    let mut source = LocalObjectStore::open_with_options(source_dir.path(), StoreOptions::test_fast()).unwrap();
+    source.sync_dataset_counters([0; 16], 4096, 1024);
+    source.persist_space_accounting().unwrap();
+    let projection = RemovalSpaceProjection::read(&source).unwrap().unwrap();
+    let [record, manifest] = RemovalSpaceProjection::keys();
+    let mut bytes = source.get(record).unwrap().unwrap();
+    bytes[40] ^= 1;
+    source.put(record, &bytes).unwrap();
+    assert!(RemovalSpaceProjection::read(&source).is_err());
+    source.put(manifest, b"unrelated").unwrap();
+    assert!(RemovalSpaceProjection::read(&source).is_err());
+
+    let mut destination = LocalObjectStore::open_with_options(destination_dir.path(), StoreOptions::test_fast()).unwrap();
+    destination.put(record, b"unrelated").unwrap();
+    assert!(projection.persist(&mut destination).is_err());
+    assert_eq!(destination.get(record).unwrap().unwrap(), b"unrelated");
+    assert!(destination.get(manifest).unwrap().is_none());
+}
+
+#[test]
 fn space_accounting_sync_dataset_counters_bridge() {
     let dir = tempfile::TempDir::new().unwrap();
     let mut store =

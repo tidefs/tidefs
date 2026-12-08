@@ -814,11 +814,19 @@ refused the pending marker and writable recovery found the same two
 unaccounted keys. The marker signature remained in both label areas on
 both members. Neither trial recovered a usable mount.
 
-**Taken — mounted removal of the first member (snajpagent):** qualify
-handling of the primary's exact store-local accounting projection during
-removal. Preserve mounted capacity authority and unknown-key refusal.
-Test live detach, cold recovery, and a bad or unrelated record before
-changing receipt-flush behavior.
+Mounted removal now preserves an exact root-only store accounting projection
+when retiring the primary of a two-member, single-copy raw Pool. The owner
+checks the manifest, record size, dataset identity, and checksum. After
+reconciling retained roots, it syncs the successor's usage record before
+writing and syncing its manifest. Unknown objects and conflicting projection
+records still block detach. Mounted capacity authority is unchanged.
+
+The [Linux removal fixture](../validation/mounted-removal-resume/README.md)
+checked live detach and recovery in both directions. It also killed the
+owner after the successor's usage record was durable but before its
+manifest write. Writable recovery completed the operation, and the survivor
+reopened with exact bytes and passed Pool and snapshot scrub. These are
+process cuts on disposable file-backed media, not power-loss tests.
 
 Keep the explicit barriers. A candidate may reuse an exact receipt append
 flush only when the store has no pending work for the strict barrier and

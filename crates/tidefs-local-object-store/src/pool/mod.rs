@@ -2058,6 +2058,8 @@ pub struct Pool {
     /// the target. The target remains attached until the mounted owner has
     /// advanced any receipt references embedded above Pool authority.
     pending_device_removal: Option<(PathBuf, [u8; 16], crate::device_removal::EvacuationResult)>,
+    // Set only by the mounted preparation path after exact target inventory validation.
+    pending_removal_space_projection: Option<(usize, usize)>,
     /// Device-authoritative removal intent decoded from the selected label
     /// family before receipt recovery begins.
     device_removal_marker: Option<DeviceRemovalMarker>,
@@ -3805,6 +3807,7 @@ impl Pool {
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             raw_store_mutation_allowed,
             pending_device_removal: None,
+            pending_removal_space_projection: None,
             device_removal_marker: None,
             allocation_fenced_device_guid: None,
             spare_policy: SparePolicy::Manual,
@@ -4566,6 +4569,7 @@ impl Pool {
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             raw_store_mutation_allowed,
             pending_device_removal: None,
+            pending_removal_space_projection: None,
             device_removal_marker: None,
             allocation_fenced_device_guid: None,
             spare_policy: SparePolicy::Manual,
@@ -11046,6 +11050,24 @@ impl Pool {
         &mut self,
         path: &Path,
     ) -> Result<crate::device_removal::EvacuationResult> {
+        self.prepare_device_removal(path, false)
+    }
+
+    /// Prepare a removal for a quiescent mounted owner that has authenticated
+    /// its committed capacity and snapshot roots. The owner must reconcile
+    /// its retained roots before finishing the removal.
+    pub fn prepare_mounted_device_removal(
+        &mut self,
+        path: &Path,
+    ) -> Result<crate::device_removal::EvacuationResult> {
+        self.prepare_device_removal(path, true)
+    }
+
+    fn prepare_device_removal(
+        &mut self,
+        path: &Path,
+        mounted: bool,
+    ) -> Result<crate::device_removal::EvacuationResult> {
         use crate::device_removal::EvacuationResult;
 
         self.ensure_writable("pool remove device")?;
@@ -11061,6 +11083,7 @@ impl Pool {
             }
             self.pending_device_removal = None;
         }
+        self.pending_removal_space_projection = None;
         self.validate_receipt_generation_high_water()?;
 
         let target_idx = self.devices.iter().position(|v| v.root() == path).ok_or(
@@ -11218,6 +11241,24 @@ impl Pool {
             crate::reclaim_queue::DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME.as_bytes(),
         ));
         accounted_internal_keys.insert(receipt_generation_high_water_key());
+        let projection = match surviving_indices.as_slice() {
+            [survivor]
+                if mounted
+                    && topology_len == 2
+                    && self.class_map.get(IoClass::Data).first() == Some(&target_idx)
+                    && self.redundancy_policy() == PoolRedundancyPolicy::replicated(1)
+                    && [target_idx, *survivor].into_iter().all(|index| {
+                        matches!(&self.devices[index], Device::Single(_))
+                            && self.devices[index].store().supports_raw_retirement()
+                    })
+                    && crate::store::RemovalSpaceProjection::read(self.devices[target_idx].store())?
+                        .is_some() =>
+            {
+                accounted_internal_keys.extend(crate::store::RemovalSpaceProjection::keys());
+                Some((target_idx, *survivor))
+            }
+            _ => None,
+        };
         let mut current_logical_keys = BTreeSet::new();
         let mut rewritten_logical_keys = BTreeSet::new();
         let mut placement_receipts = BTreeMap::new();
@@ -11445,6 +11486,7 @@ impl Pool {
             return Ok(result);
         }
 
+        self.pending_removal_space_projection = projection;
         // Keep the target attached until the mounted owner has durably
         // advanced receipt generations embedded in filesystem manifests.
         result.complete = false;
@@ -11471,6 +11513,19 @@ impl Pool {
             return Ok(result);
         }
 
+        if let Some((source, successor)) = self.pending_removal_space_projection {
+            let projection = crate::store::RemovalSpaceProjection::read(self.devices[source].store())?
+                .ok_or(StoreError::InvalidOptions {
+                    reason: "verified source space accounting projection disappeared before detach",
+                })?;
+            if self.usable_candidates(&[successor]).is_empty() {
+                return Err(StoreError::InvalidOptions {
+                    reason: "successor primary is unavailable for space accounting handoff",
+                });
+            }
+            projection.persist(self.devices[successor].store_mut())?;
+        }
+
         self.remove_device(path)?;
         self.set_receipt_generation_authority_state(
             ReceiptGenerationAuthorityState::RemovalTopologyCommitRequired,
@@ -11479,6 +11534,7 @@ impl Pool {
         let mut result = result;
         result.complete = true;
         result.topology_commit_pending = false;
+        self.pending_removal_space_projection = None;
         self.pending_device_removal = None;
         Ok(result)
     }
@@ -22879,6 +22935,30 @@ mod tests {
         assert_legacy_device_lifecycle_files_absent(&root);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mounted_removal_space_projection_does_not_exempt_unlisted_target_objects() {
+        let root = tempfile::TempDir::new().unwrap();
+        let config = two_regular_file_pool_config(root.path());
+        let target = config.devices[0].path.clone();
+        let mut pool = Pool::create(config, PoolProperties::default(), &test_options()).unwrap();
+        let source = pool.raw_primary_store_mut();
+        source.sync_dataset_counters([9; 16], 2048, 0);
+        assert_eq!(source.persist_space_accounting().unwrap(), 1);
+        source.sync_dataset_counters([0; 16], 4096, 1024);
+        assert_eq!(source.persist_space_accounting().unwrap(), 1);
+        source.sync_all().unwrap();
+
+        let unrelated = ObjectKey::from_name(b"__space_acct_09090909090909090909090909090909");
+        let prepared = pool.prepare_mounted_device_removal(&target).unwrap();
+        assert_eq!(prepared.failed_keys, vec![unrelated]);
+        assert!(!pool.finish_safe_remove_device(&target).unwrap().complete);
+        assert_eq!(pool.stats().device_count, 2);
+        let [record, manifest] = crate::store::RemovalSpaceProjection::keys();
+        for key in [record, manifest] {
+            assert!(pool.devices[1].store().get(key).unwrap().is_none());
+        }
     }
 
     #[test]

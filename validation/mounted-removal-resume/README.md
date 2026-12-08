@@ -18,3 +18,10 @@ exact file bytes and clean Pool and snapshot scrub results.
 Pass `--reference /path/to/old/tidefsctl` to confirm that the old build
 refuses ordinary mount on the same pending-removal media before the fixed
 build recovers it. This is a process cut, not a power-loss test.
+
+Pass `--retire 0` to retire the primary member. Add `--cut-projection` to
+kill the owner after the survivor has synced the exact root usage record
+but before it writes the space-accounting manifest. The test checks for both
+physical record headers at the cut, then checks the same refusal and recovery
+paths. To test uninterrupted detach, use `--live`; `--chunks 160` uses a
+20 MiB file and two 256 MiB members.

@@ -4749,7 +4749,7 @@ impl PoolDatasetOwner {
         let preparation = self
             .store
             .pool_mut()
-            .prepare_safe_remove_device(device_path)
+            .prepare_mounted_device_removal(device_path)
             .map_err(FileSystemError::from);
         if preparation.is_err() && self.store.pool().pending_device_removal_path()?.is_none() {
             return preparation;
