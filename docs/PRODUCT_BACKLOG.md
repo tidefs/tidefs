@@ -2012,6 +2012,17 @@ writer custody before enabling writes. One intent currently writes two
 8 KiB copies per 4 KiB request before checkpointing. Sharing the receipt
 removes no standalone flush and is not evidence of OpenZFS parity.
 
+### M3/M7: reserve the indexed native block checkpoint footprint
+
+**Taken — release integration agent:** account for distinct data chunks
+and index paths of aligned overwrites under exclusive native custody.
+Verify that shared pages cost one frame, and that lack of checkpoint room
+refuses before touching the member. Use the existing native indexed writer
+and a tight-suffix same-member test to exercise the planner before enabling
+replayable writes. Scope: portable overwrite geometry, native existing
+indexed writes, and the Linux block carrier test. Leave local-member
+allocator/reclaim, ordinary named ublk, and write queue capabilities alone.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
