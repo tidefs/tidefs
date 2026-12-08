@@ -3065,32 +3065,48 @@ CLI comparison, TideFS reached 107.4–114.6 durable ops/s (p95 13.83–15.06 ms
 versus OpenZFS 382.2–410.3 (p95 4.54–5.21 ms). All four arms reopened exact.
 OpenZFS-class performance is not met.
 
-**Taken — session six:** an independent exact canonical receipt selection
-on raw members. The [carrier regression](../validation/power-cut/README.md#ordinary-fuse-damage-the-selecting-receipt)
-landed in `d2d1c624`. `35ed08746` refused import for the identical receipt
-key and generation both when damage was injected during receipt append and
-when it was injected after successful client `fsync`. Only the latter should
-refuse; the earlier cut must recover the exact predecessor and guard. Keep
-all other receipt types and placement policy out of this change.
+The raw canonical receipt selector and mirror rollback are on `master`
+(`630b08d90`, `6b7feaaf6`). A record append no longer selects a root. Each
+raw member verifies its prepared receipt before changing its member-bound
+selector copies. A split selection on a complete unchanged roster needs
+an exact prepared successor and the same exact predecessor, not the greatest
+receipt generation. The unreleased raw layout changes in place; regenerate
+development media. See the [writeback design](design/pool-writeback-and-reuse.md#separate-the-canonical-receipts-identity-from-its-selection).
 
-The raw selector candidate is not on `master`. On a real first-mount cut
-at root generation 1, the retry initially refused the receiptless payload.
-Once the Pool recognized its verified virgin roster, filesystem creation
-still hit an occupied immutable transaction key. The candidate then used the
-same vacant ring identity as later commits; the fresh VM published its
-catalog, synced two files, exported, and opened their exact bytes read-only.
+Before the fix, `35ed08746` refused import for the same receipt key and
+generation both when the [regression](../validation/power-cut/README.md#ordinary-fuse-damage-the-selecting-receipt)
+damaged a prepare and when it damaged a checkpoint after client `fsync`.
+First mount also hit a receiptless root and then an occupied transaction
+key on intermediate builds. A later mirror candidate refused a split
+roster after the first selector had persisted. These are historical failures,
+not descriptions of the landed protocol.
 
-A later mixed file/volume mirror cut is still red. On the candidate CLI
-SHA-256 `188da19f1f2647547bf1d28c3c21a76a628d498ce3778ea25519fd295710a0e2`,
-the guest had already acknowledged both carriers. The next file sync wrote
-canonical receipt generation 8207, synced the first member's new selector
-copy (member-local selector generation 5), and was interrupted before any
-client acknowledgement. A fresh kernel refused to mount the complete mirror:
-`strict read found heterogeneous placement receipt versions`. Distinguish an
-interrupted roster publication from corruption of an acknowledged checkpoint.
-Do not choose by receipt generation or weaken strict reads for other objects.
-Session six owns this recovery boundary with the selector series.
+The integrated candidate `57dabdaf0` passed nine Linux 7.0.0-44 VM gates:
+ordinary FUSE; first publication; pre- and post-acknowledgement receipt damage;
+explicit-member FUSE and ublk; the mixed mirror payload cut; and mixed mirror
+and `2+1` erasure cuts on either side of first selection in each carrier
+order. The damaged lagging prepare refused read-only mount without changing
+any image. It also passed nine focused Store tests, 55 fault-enabled Runtime
+tests, and the three real named ublk recovery tests. The default Nix install
+(CLI SHA-256 `070f7c26815c0da92683d922e67a6806ff72bddb809b741a8bef35de194c4d76`)
+passed the ordinary and explicit-member VM suites and the named ublk ext4
+shutdown and fresh-owner reopen gate. Exact `6b7feaaf6` package and gates
+are tracked separately from this candidate evidence.
 
+That installed candidate measured 95.6–105.7 durable overwrites/s, p95
+14.22–15.24 ms, versus the matched OpenZFS zvol's 334.1–428.8/s, p95
+4.37–6.32 ms. All four 160-operation arms reopened with all 32 pages and the
+guard exact. TideFS wrote 11,648 512-byte sectors and issued 960 backing
+flushes per arm; OpenZFS wrote 3,408–3,432 sectors and issued 162 flushes.
+This does not meet throughput or latency parity. These are VM/process tests,
+not physical power-cut qualification.
+
+**Taken — session six, selector flush cost:** model and test a change that
+persists redundant selector copies in one barrier without overwriting the
+live selection, even if every write in the updating pair tears. Keep the
+verified prepare, strict restart checks and owner acknowledgement. This
+claim does not cover dependency/owner-flush attribution, EC readback, or
+native ZFS comparisons.
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
