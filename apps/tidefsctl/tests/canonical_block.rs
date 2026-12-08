@@ -1396,6 +1396,87 @@ fn read_only_volume_beside_retirement_returns_live_bytes_and_holes() {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn auxiliary_pack_body_failure_leaves_no_named_partial_file() {
+    use std::{
+        os::{
+            fd::AsRawFd,
+            unix::fs::{DirBuilderExt, OpenOptionsExt},
+        },
+        process::Stdio,
+    };
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    #[repr(align(4096))]
+    struct Pages([u8; 12288]);
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let packs = t.path().join("packs");
+    fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+    let library = t.path().join("fail_pack_body.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/canonical_block/fail_pack_body.c"))
+        .arg("-ldl")
+        .status()
+        .unwrap()
+        .success());
+    let sent = Pages([0x19; 12288]);
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
+    pool.create_volume(VOL, 4 * 4096).unwrap();
+    let floor = pool.write_volume(VOL, 0, &sent.0).unwrap().generation.get();
+    drop(pool);
+
+    let notice = t.path().join("body-failed");
+    let log = t.path().join("attach.log");
+    let mut command = export_command(&member, VOL, floor, None);
+    command
+        .arg("--pack-copy-dir")
+        .arg(&packs)
+        .args(["--pack-bytes", "12288", "--pack-follow"])
+        .env("LD_PRELOAD", &library)
+        .env("TIDEFS_TEST_AUX_PACK_DIR", packs.canonicalize().unwrap())
+        .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice)
+        .stderr(Stdio::from(File::create(&log).unwrap()));
+    let (server, dev, _) = wait_for_device(Server(command.spawn().unwrap()), true);
+    let end = Instant::now() + Duration::from_secs(8);
+    while !notice.exists() {
+        assert!(
+            Instant::now() < end,
+            "fault not reached: {}",
+            fs::read_to_string(&log).unwrap()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let direct = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    let mut got = Pages([0; 12288]);
+    direct.read_exact_at(&mut got.0, 0).unwrap();
+    assert!(got.0 == sent.0);
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    let events = fs::read_to_string(log).unwrap();
+    assert!(events.contains("Input/output error"), "{events}");
+    assert_eq!(
+        fs::read_dir(&packs).unwrap().count(),
+        0,
+        "a failed prepare left a named partial pack"
+    );
+    let view = tidefs_local_member::MemberReader::open(&member, ID)
+        .unwrap()
+        .recover_pool(floor)
+        .unwrap();
+    assert!(view.read_volume(VOL, 0, sent.0.len()).unwrap() == sent.0);
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
 fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
     use std::{
         io::Read,
