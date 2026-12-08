@@ -1467,6 +1467,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, dataset peer RAM cap:** bind a fixed peer
+RAM allowance to the canonical voter domain. Assign whole reader-cache
+allowances in ordered grant apply and keep them charged through recall;
+readers without one still attach and read through the verified uncached
+path. This is separate from the inline-volume migration, data apply,
+transport scheduling, and writer admission.
+
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
 host reservation before releasing that pin and requesting committed return.
