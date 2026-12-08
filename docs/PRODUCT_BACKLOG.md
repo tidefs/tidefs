@@ -728,6 +728,11 @@ payloads and receipts for rollback took under 2 ms in every profiled
 20 MiB run. The write and append timings include any flushes within those
 calls. The diagnostic build does not qualify a speedup or a worker change.
 
+**Taken — mounted evacuation receipt-flush eligibility (snajpagent):**
+measure whether an actual survivor receipt append satisfies the existing
+store predicate for covering the explicit strict barrier. Keep the
+barrier and all removal decisions unchanged in this measurement.
+
 Investigate reusing an exact, successful receipt append flush for this
 single-survivor path only if that flush covers all pending authority work
 that the explicit barrier would persist. The final survivor barrier,
