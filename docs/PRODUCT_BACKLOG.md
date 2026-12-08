@@ -248,6 +248,27 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Where the small-file placement batch spends time.** On a QA-only build
+from `d688dc0d`, every 67th eligible one-member data batch timed placement,
+append, the existing member barrier, and strict readback separately. All 488
+sampled completed batches had one new leaf and one new immutable parent. The
+member barrier took 0.719 of 0.884 sampled seconds (81%), with a 1.265 ms
+median and 3.162 ms p95. Record preparation took 0.066 s; loading and decoding
+the written span and comparing the exact payload and receipt took 0.043 s
+combined. These figures cover only the sampled batch, not the whole unpack,
+and the member barrier includes any selector work and I/O wait on that path.
+
+The 32,768-file run took 202.79 s through file and directory fsyncs. The
+name, metadata, byte and symlink oracle matched on both passes after the
+immediate owner kill and again after clean export and reopen. The timing
+probe does not change the default product. Reducing checks or wait time
+for the next close would not fix serial extraction: one tar process cannot
+submit its next close while the current close waits. Keep the existing
+failure boundary. Separate the cost of the same barriers on sparse and
+preallocated backing files before choosing a storage-level change; attribute
+the remaining callback time separately rather than assuming this batch
+accounts for the entire gap.
+
 The raw write batch already includes its final zero scan header. A
 successful coalesced write of that exact header no longer writes it a second
 time. The member still reads the header back, takes the same storage barrier,
