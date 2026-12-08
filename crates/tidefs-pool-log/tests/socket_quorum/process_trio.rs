@@ -790,7 +790,8 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
     use tidefs_pool_log::write_rpc::{QueueResult as Q, RecallPoll as P};
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -801,9 +802,22 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         )
         .unwrap()
     };
-    let w = holder(scope(), 6);
-    let a = holder(reader_scope(), 7);
-    let b = holder(second_scope(), 8);
+    let writer = scope_for(&d);
+    let w = holder(writer, 6);
+    let a = holder(
+        Scope {
+            holder: [44; 16],
+            ..writer
+        },
+        7,
+    );
+    let b = holder(
+        Scope {
+            holder: [45; 16],
+            ..writer
+        },
+        8,
+    );
     let wc = trio.client(&roots, &c[6]);
     let ac = trio.client(&roots, &c[7]);
     let bc = trio.client(&roots, &c[8]);
@@ -834,9 +848,19 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
     ));
     assert!(ac.queue_writer(id, &a, inc(2)).await.is_err());
     let cache = tidefs_delegation_rpc::VolumeCache::default();
-    let staged = ac
-        .prepare_read(id, &cache, &a, ga.serial, 0, 4)
-        .await
+    let block = holder_process::BLOCK;
+    let at = block * 4096;
+    let refs = ac.canonical_block_witness(id, &a, ga, block).await.unwrap();
+    let staged = cache
+        .prepare_witnessed_block::<tidefs_delegation_rpc::CacheReadError>(
+            &a,
+            ga,
+            refs,
+            |_, part| {
+                part.fill(0);
+                Ok(())
+            },
+        )
         .unwrap();
     let Q::Waiting(ticket) = wc.queue_writer(id, &w, Nz::MIN).await.unwrap() else {
         panic!("writer bypassed readers")
@@ -893,9 +917,9 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         panic!("second B grant not recalled")
     };
     assert_eq!(old.binding().0.correlation, next);
-    let mut dst = [0x55; 4];
+    let mut dst = [0x55; 4096];
     assert!(staged.publish(&mut dst).is_err());
-    assert_eq!(dst, [0x55; 4]);
+    assert_eq!(dst, [0x55; 4096]);
     let P::Ready(ra) = ac.poll_recall(id, &a, ga.serial).await.unwrap() else {
         panic!("A did not drain")
     };
@@ -946,7 +970,7 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         }
     }
     drop(trio);
-    let cold = Trio::start(dir.path(), 2, &ca, &c);
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
     let wc = cold.client(&roots, &c[6]);
     let bc = cold.client(&roots, &c[8]);
     let id = find_waiter(&wc, &w, next).await;
@@ -964,19 +988,20 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         Q::Granted(g)
     );
     assert_eq!(wc.cancel_writer(id, &w, next).await.unwrap(), Q::Stale);
-    let mut write = domain()
-        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, 0, b"done")
+    let expected = holder_process::expected_block();
+    let mut write = d
+        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, at, &expected)
         .unwrap();
     let ack = wc.write(id, write.request()).await.unwrap();
     let root = write.resolve(&ack).unwrap().root;
-    wc.read_writer(id, &w, g.serial, root, 0, &mut dst)
+    wc.read_writer(id, &w, g.serial, root, at, &mut dst)
         .await
         .unwrap();
-    assert_eq!(&dst, b"done");
+    assert_eq!(dst, expected);
     // Queue against a writer as well as against readers. Its local gate has
     // not yet heard the recall, but fresh mutations must already fail at apply.
-    let mut late = domain()
-        .prepare_write(&w, g.serial, inc(2), root, 0, b"late")
+    let mut late = d
+        .prepare_write(&w, g.serial, inc(2), root, at, &[0x33; 4096])
         .unwrap();
     let Q::Waiting(t) = bc.queue_writer(id, &b, inc(4)).await.unwrap() else {
         panic!("competing writer was admitted")
@@ -1003,10 +1028,10 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         panic!("last writer did not activate")
     };
     dst.fill(0x55);
-    bc.read_writer(id, &b, last.serial, root, 0, &mut dst)
+    bc.read_writer(id, &b, last.serial, root, at, &mut dst)
         .await
         .unwrap();
-    assert_eq!(&dst, b"done");
+    assert_eq!(dst, expected);
 }
 
 #[path = "process_trio/recall_worker.rs"]
