@@ -70,3 +70,5 @@ Extraction "xattr_restore.ml" XattrRestore.fixture XattrRestore.steps XattrResto
 Require ShiftRoundtrip.
 Extraction "shift_roundtrip.ml" ShiftRoundtrip.original ShiftRoundtrip.schedule
   ShiftRoundtrip.observations ShiftRoundtrip.acceptable_extents.
+Require NestedReplay.
+Extraction "nested_replay.ml" NestedReplay.images_065 NestedReplay.payload_065 NestedReplay.images_066.

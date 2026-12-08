@@ -52,7 +52,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **57 rows to observation models** and leaves **1,833 unmapped**.
+The TSV maps **59 rows to observation models** and leaves **1,831 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1376,3 +1376,28 @@ without relying on a successful earlier shift and verified unchanged
 bytes, EOF, inode, block count, mtime, and ctime after each refusal.
 These checks do not qualify shift success or FIEMAP on TideFS, native K7,
 or a full pinned-row run.
+
+## Nested hardlink and xattr replay: generic/065 and generic/066
+
+`NestedReplay.v` separates a recorded deletion from an unmentioned key.
+For an acknowledged edit sequence, replay takes the last recorded binding,
+including a deletion, and applying it twice has the same result as applying
+it once. Removing one name cannot change the inode bound to another name.
+The model computes link counts from names instead of storing a count per
+name. It covers the required recovered view, not how the carrier chooses
+which updates an `fsync` commits.
+
+On strict and writeback TideFS FUSE at `tidefs@acb808a`, the `065` companion
+recovered the nested directory tree after `fsync(mydir)`, `fsync(hello)`,
+and an owner `SIGKILL`. All five `foo` names pointed to the original inode
+and returned the exact 8 KiB image. Removing the original name left four
+working aliases. Both `hello` names returned the exact 64 KiB image, and
+cleanup left only the original `hello` with link count one.
+
+For `066`, the first owner kill followed file `fsync` after deleting the
+middle attribute. The second followed `fsync` on a separate new file after
+deleting the first attribute and adding a hardlink. Both profiles recovered
+exact attribute sets; deleted keys returned `ENODATA`, and both aliases
+returned the same surviving value and file bytes on the original inode.
+Neither companion injects `dm-flakey` faults or qualifies power-loss replay,
+native K7, or the full pinned rows.

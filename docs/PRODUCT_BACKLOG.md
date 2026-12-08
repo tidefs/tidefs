@@ -1904,6 +1904,13 @@ values. The ext4 reference matched all 100 intermediate images and the
 pinned FIEMAP count checks. Both TideFS FUSE profiles instead refused each
 shift without mutation. TideFS shift success and native K7 remain open.
 
+The [nested replay model](../proofs/xfstests/README.md#nested-hardlink-and-xattr-replay-generic065-and-generic066)
+for `generic/065` and `066` checks exact hardlink graphs, payloads, and
+surviving xattrs. Both FUSE profiles recovered the modeled states after
+owner `SIGKILL`, including correct link counts after unlink and no
+resurrection of deleted attributes. The pinned `dm-flakey` and native K7
+checks remain open.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
