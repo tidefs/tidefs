@@ -1632,6 +1632,16 @@ keeps one Pool root and uses bounded changed mapping and allocation pages.
 It does not take over append-range search and reuse, mounted admission
 retries, or the authenticated read design. No ordinary writes switched.
 
+A second Linux release test (`ccad5ddef`, landed as `2c08389fb`) used the
+existing Pool root receipt to select a 96-byte test mapping after installing,
+syncing and verifying the exact detached frame. The raw sequence and old
+root were unchanged before selection. Reopen followed the selected mapping
+and returned the exact bytes; the detached body was never visible by raw key,
+and a damaged body refused verification. The member inventory epoch did not
+change during publication. The fixture reserves its own body range and
+interprets its own mapping; it is not an implemented allocator, filesystem
+mapping, or executor.
+
 **Local import waits for delegated member custody.** On disposable Linux
 FUSE, release `631354e63` refused both writable and read-only mounts after
 owner kill while a separate open description held the exact import record.
