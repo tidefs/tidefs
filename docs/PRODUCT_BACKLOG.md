@@ -7009,6 +7009,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered directory sync:** Verify Linux
+`fsync` on a retained directory descriptor against lost rename replies and
+minority; replace the currently inherited immediate success with the exact
+retry and fresh majority barrier. Scope: canonical quorum FUSE only.
+
 On Linux `7.0.0-44-generic`, a lost reply to a committed growth left the
 kernel's old inode size in place even after `fsync` resolved the edit.
 `pwritev2(RWF_APPEND)` then overwrote bytes at the old EOF. The regression
