@@ -470,11 +470,6 @@ placements for eligible closes at the existing Pool boundary, then keep
 per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
-**Taken — adaptive storage, serial last-write-to-close window:** measure
-whether background work on the final accepted version can earn enough time
-to hide its placement barrier before the existing close reply. No change
-to close batching, worker admission, or durability.
-
 **Serial extraction waits on the Pool close barrier.** In an instrumented
 repeat of the early 8,192-file Linux archive slice, extraction took 41.187 s.
 Its 8,192 `FLUSH` callbacks occupied 26.091 s, including 18.212 s in the Pool
@@ -487,6 +482,20 @@ passes and a third clean-reopen pass matched all 8,597 paths, file bytes,
 and the symlink. This is diagnostic timing, not a speedup or an OpenZFS
 comparison. Reducing predecessor reads or gathering only concurrent closes
 cannot remove the serial wait. Serial close phase-log SHA-256: `32d5d97712087379ebed8a4a1f514ed8d888e70dc1b0afd87da24ea8c127c4ca`.
+
+**Do not speculate on the last write to hide the serial close barrier.**
+Three instrumented Linux FUSE runs extracted the same 512 small files on
+fresh single-member images. Each run found 511 close intervals with one
+logged member sync. The median time from the final WRITE reply to entry
+into FLUSH was 3.5–4.0 ms; the median sync was 7.7–8.2 ms. The gap was at
+least as long as that close's sync in 123–128 of the 511 intervals.
+Even assuming an immediate start and no new contention, summing the
+smaller of the gap and sync for each pair accounted for only 9.2–10.4%
+of extraction time. This is diagnostic arithmetic, not a measured
+speedup. All runs preserved exact names, modes and bytes after explicit
+file and directory fsync, owner loss, and clean reopen. Keep close-time
+error reporting and the existing barrier; do not add a per-write worker
+or a second payload copy on this evidence. No runtime change.
 
 **Retire Pool payload claims with verified write buffers.** Grouped writeback
 kept reservations after retiring its overlays, withholding usable capacity
