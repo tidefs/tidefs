@@ -183,44 +183,41 @@ across several Pools, and is not a cluster-wide reservation.
 
 ## Shared node worker budget
 
-`--active-worker-limit` limits one mounted owner. A node limit must use
-one host-local policy and one slot set across participating owners. Do not
-key that set by Pool UUID, lease epoch, or cluster node credential: those
-identify storage authority, not a separate CPU budget. An owner that moves
-to another host uses that host's policy. Proxy FUSE clients do not run the
-owner's worker lanes.
+`--active-worker-limit` limits one mounted owner. On Linux, ordinary local
+FUSE owners also share a host budget if they open the same
+`/run/tidefs/worker-slots` directory. The host policy is independent of
+Pool UUIDs. Snapshot exports, rebuild-only mounts, clustered owners,
+remote FUSE clients and standalone block owners do not join this roster.
 
-For the first implementation, use fixed numbered slots backed by exclusive
-nonblocking locks on stable host-local files. No worker service, CPU affinity,
-or peer protocol is needed. The administrator owns the canonical directory
-and policy; individual mounts cannot choose another limit. Start with a
-fixed limit for the lifetime of the participating owners. Do not replace
-slot files, change the mount namespace that resolves them, or reload the
-policy under live owners. To change it, drain and stop the participating
-owners before replacing the policy. Only owners using the same slot set
-are covered; mixed binaries and isolated runtime directories are not.
+Before starting participating owners, configure the directory as follows:
 
-Keep the existing per-Pool reservation. Each eligible batch must also acquire
-its whole node reservation before dispatch. If any slot is unavailable, drop
-all partial reservations and run the existing inline path. Keep reservations
-until the worker results join, not until the caller starts publication. Slot
-locks must not survive owner exit or be inherited by a helper. An unavailable
-configured budget must not fall through to unbounded workers. None of these
-checks grants a Pool lease, replaces import exclusion, or authorizes a
-publish or recovery transition.
+1. Create `/run/tidefs/worker-slots` as root on a host-local filesystem.
+2. Write the desired count, `0..=32`, to `limit`. Create that many empty
+   regular files named `slot-0`, `slot-1`, and so on. The directory and
+   files must be owned by root and not writable by group or others. Do not
+   use symlinks or hard links for slots.
+3. Start the owners with the same `/run/tidefs` visible to all of them.
+   Recreate the policy before mounting after a reboot if `/run` is volatile.
 
-Extend the [two-owner Linux fixture](../../validation/local-read-progress/README.md#two-owners-on-one-node):
-with one shared two-slot limit, hold the first owner's read on a named
-worker and verify the second owner reads exact bytes inline before the
-first is released. Check that the second owner can use extra workers after
-an ordinary join and after a separate run that kills the first owner while
-it holds the slots. Also test zero slots, a malformed policy, and a missing
-slot file without granting extra workers. Measure admission overhead and
-foreground throughput and p95 on the mounted path; a low-level lock test
-cannot qualify a worker default. Repeat at the clustered CLI owner boundary
-once that carrier can mount and its storage fencing is independently
-verified. Do not count idle workers, inline callbacks, or queued bytes as
-part of this active-worker limit.
+A missing directory leaves owner-local behavior unchanged. A zero limit,
+unreadable or invalid policy, or missing slot keeps extra work inline for
+that owner. The owner reads the policy at startup and keeps the slot
+files open. To change it, drain and stop all participating owners before
+editing it. Do not replace slot files or the directory while owners are
+running. Older binaries and owners in isolated mount namespaces are not
+covered by this limit.
+
+An eligible batch gets its per-Pool reservation and tries to lock its full
+set of node slots before dispatch. If it cannot get enough slots without
+waiting, it drops its partial reservation and runs inline. Worker slots
+release when the work joins or the owner exits. These locks do not grant
+Pool leases, replace import exclusion, or authorize publication. The budget
+counts admitted extra workers, not idle threads, inline callers or bytes.
+
+The [two-owner Linux fixture](../../validation/local-read-progress/README.md#two-owners-on-one-node)
+checks contention, inline fallback, normal return and return after owner
+loss. Clustered coverage requires its own CLI owner test after the
+[storage fencing prerequisite](locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
 
 ## How to measure and qualify it
 

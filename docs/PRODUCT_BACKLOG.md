@@ -637,16 +637,20 @@ held. After killing the held owner, both Pools reopened with their exact
 committed bytes. This tests local FUSE, not a clustered mount or a
 node-wide limit.
 
-**Taken — local mounted node worker admission (snajpagent):** close the
-measured cross-process admission gap for local FUSE owners enrolled in the
-same host policy. Verify inline fallback and worker slot return on join
-and owner loss. Keep defaults, Pool publication, and clustered imports
-unchanged.
+On Linux, ordinary local mounted owners can share a fixed
+[host worker budget](design/local-fuse-concurrency.md#shared-node-worker-budget).
+The two-owner fixture verified that one owner read exact bytes inline while
+the other held both node slots. The second owner then used those slots after
+both a normal join and, in a separate run, an owner kill. Both Pools reopened
+with exact data. A zero limit, malformed policy and missing slot also kept
+both owners inline. With no host policy, the two owners kept their independent
+limits. Clustered mounts and other carriers do not use this policy.
 
-The [shared node budget design](design/local-fuse-concurrency.md#shared-node-worker-budget)
-keeps one host policy across participating owners. First test contention,
-inline fallback and slot recovery through the two-owner local FUSE
-fixture. Qualify the clustered CLI owner separately.
+Three alternating 8 MiB mounted scrub comparisons on the same release build
+used two workers in both modes. Without and with host slots, the medians of
+run p50s were 326 and 414 ms, respectively. Individual p50s varied from 206 to
+502 ms, so the comparison does not isolate lock overhead or qualify a
+performance improvement or a new default.
 
 The cluster-enabled CLI built on Linux `6.8.0-147-generic`, and
 `authenticated_remote_mount_reopens_committed_pool_on_successor_owner`

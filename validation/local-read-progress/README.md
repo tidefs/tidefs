@@ -69,3 +69,21 @@ batches are in flight at once. The test releases the second read and checks
 its exact bytes while the first read is still held. It kills the first
 owner and checks both files after reopening. This is the owner-local
 baseline; it does not exercise a clustered mount or enforce a node limit.
+
+To test the configured node budget, run each policy in a fresh private
+mount namespace. The fixture writes only the scratch `tmpfs` at
+`/run/tidefs`, not the live host policy. Use an absolute binary path.
+
+```sh
+for policy in join kill zero invalid missing; do
+  sudo unshare --mount --propagation private sh -ec '
+    mount -t tmpfs -o mode=0755,size=4m tmpfs /run/tidefs
+    exec python3 validation/local-read-progress/two-owners.py "$1" /var/tmp --node-policy "$2"
+  ' sh /path/to/tidefsctl "$policy"
+done
+```
+
+`join` and `kill` verify that the second owner finishes inline during
+contention and starts workers only after the first owner's slots are
+returned. `zero`, `invalid`, and `missing` verify that both owners stay
+inline. All five verify committed bytes after reopen.
