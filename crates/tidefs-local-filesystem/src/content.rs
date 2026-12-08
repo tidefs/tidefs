@@ -569,7 +569,9 @@ pub(crate) fn verify_scrub_chunk(
         });
     }
 
-    let validated = try_validate_chunk_bytes_with_get(inode_id, chunk_ref, encoded, canonical)?;
+    // The checksum used by the report was calculated over this exact
+    // encoded slice. Preserve that comparison without hashing it twice.
+    let validated = try_decode_checked_chunk(inode_id, chunk_ref, encoded, canonical)?;
     let (chunk, resolved_via_dedup) = validated.ok_or(FileSystemError::CorruptState {
         reason: "mounted content scrub authority chunk decode mismatch",
     })?;
@@ -1217,6 +1219,15 @@ fn try_validate_chunk_bytes_with_get(
     if checksum64(raw_bytes) != chunk_ref.checksum {
         return Ok(None);
     }
+    try_decode_checked_chunk(inode_id, chunk_ref, raw_bytes, read_canonical)
+}
+
+fn try_decode_checked_chunk(
+    inode_id: InodeId,
+    chunk_ref: &ContentChunkRef,
+    raw_bytes: &[u8],
+    read_canonical: impl FnOnce(ObjectKey) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<(ContentChunkObject, bool)>> {
     let resolved_vec;
     let mut resolved_canonical_key = None;
     let (chunk_bytes, resolved_via_dedup) = if is_dedup_redirect(raw_bytes) {
