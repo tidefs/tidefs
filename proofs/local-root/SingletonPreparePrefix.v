@@ -78,3 +78,32 @@ Print Assumptions complete_prefix_excludes_both_selector_inputs.
 Print Assumptions bad_dependency_cannot_satisfy_bound.
 Print Assumptions shared_prefix_selection_requires_exact_readbacks.
 Print Assumptions attempted_prefix_with_wrong_frontier_fences.
+
+(* The two selector sync/readbacks remain ordered and independent. This
+   only subsumes the final member sync of the enclosing Pool barrier. The
+   Store observes other work and the Pool still validates its authority. *)
+Inductive Completion := RefuseCompletion | FullPoolBarrier | CoveredMemberBarrier.
+
+Definition complete_publication first second authority direct quiet : Completion :=
+  if first && second && authority then
+    if direct && quiet then CoveredMemberBarrier else FullPoolBarrier
+  else RefuseCompletion.
+
+Theorem coverage_requires_both_selectors_and_no_other_work first second authority direct quiet :
+  complete_publication first second authority direct quiet = CoveredMemberBarrier ->
+  first = true /\ second = true /\ authority = true /\ direct = true /\ quiet = true.
+Proof. destruct first, second, authority, direct, quiet; simpl; intuition discriminate. Qed.
+
+Theorem work_or_new_carrier_requires_full_barrier direct quiet :
+  direct = false \/ quiet = false ->
+  complete_publication true true true direct quiet = FullPoolBarrier.
+Proof. destruct direct, quiet; simpl; intuition discriminate. Qed.
+
+Theorem selection_or_authority_failure_refuses first second authority direct quiet :
+  first = false \/ second = false \/ authority = false ->
+  complete_publication first second authority direct quiet = RefuseCompletion.
+Proof. destruct first, second, authority; simpl; intuition discriminate. Qed.
+
+Print Assumptions coverage_requires_both_selectors_and_no_other_work.
+Print Assumptions work_or_new_carrier_requires_full_barrier.
+Print Assumptions selection_or_authority_failure_refuses.
