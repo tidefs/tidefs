@@ -259,6 +259,13 @@ and stop the foreground attach before retrying. This is separate from the
 single-device stop below: Linux does not offer a single atomic stop over all
 mounted and block carriers.
 
+A named ublk disk attached through FUSE has no same-disk recovery route.
+It does not request Linux recovery or request reissue. After the owner dies,
+old block descriptors cannot serve data. Unmount the disconnected FUSE
+mount, mount the Pool again with the same devices and key, and start a fresh
+`block attach`. Do not reuse the old descriptor or remove an old control slot
+based on its number. Linux may retain a dead slot until the next boot.
+
 Normal `tidefsctl pool export` asks the standalone ublk queue to stop its
 own disk with Linux `TRY_STOP_DEV`. The queue continues serving until Linux
 decides. If the disk is open, export returns busy and leaves the owner and

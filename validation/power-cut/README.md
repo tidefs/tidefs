@@ -152,6 +152,20 @@ disk. Both carriers must accept and sync another write. After closing the
 block descriptor and stopping the foreground attach, export normally, boot
 a second guest, and verify both changed pages and all untouched bytes.
 
+## FUSE-owned ublk: recover after the shared owner is killed
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-loss
+```
+
+In a KVM guest, sync both carriers, hold the old block descriptor open, then
+kill the shared owner. A timed read through that descriptor must return `EIO`
+or observe a retired zero-capacity disk; neither a hung read nor a successful
+read of data passes. Without deleting the old slot, unmount the disconnected
+FUSE mount, mount the Pool and attach a fresh disk in the same boot. Check
+both acknowledged datasets, make another durable update on each, and export.
+A second boot verifies both updates and the untouched bytes.
+
 ## Named ublk: refuse I/O on a fenced Pool owner
 
 ```sh
