@@ -159,7 +159,8 @@ def stage(opts, pool, dataset, genesis, tmp):
             (role / 'writer.json').write_text(json.dumps(config))
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
-                                      f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
+                                      f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
+                                      f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -607,6 +608,9 @@ def run(opts, tmp):
                     'no cross-kernel RoCEv2 delivered after election')
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
+            if opts.reader_host_ram != 'none':
+                outcome = 'bypassed' if opts.reader_host_ram == 'full' else 'reserved'
+                require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
@@ -617,7 +621,8 @@ def run(opts, tmp):
                 require(lab.roce == before, 'warm sweep sent RoCEv2 packets')
             else:
                 for command, marker, hit in (
-                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', opts.reader_cache_frames == 2),
+                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST',
+                     opts.reader_cache_frames == 2 and opts.reader_host_ram != 'full'),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
                     (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
                 ):
@@ -788,7 +793,9 @@ def run(opts, tmp):
         elif opts.minority_read:
             print('PASS: live reader refused a cold read without RoCEv2 while one voter survived', flush=True)
         elif opts.warm_minority_read:
-            if opts.reader_cache_frames is None:
+            if opts.reader_host_ram != 'none':
+                print(f'PASS: host RAM {opts.reader_host_ram} routed exact reads and refused in minority', flush=True)
+            elif opts.reader_cache_frames is None:
                 print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
             else:
                 print(f'PASS: reader with {opts.reader_cache_frames} cache frames routed exact reads and refused in minority', flush=True)
@@ -823,6 +830,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
+    parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full'], default='none',
+                        help='probe one free or exclusively held host RAM slot on the reader guest')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
@@ -858,6 +867,8 @@ def main():
             '--read-probe-cut requires --warm-minority-read with the default cache and no other reader fault')
     require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
+    require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
+            '--reader-host-ram requires --reader-cache-frames 2')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),

@@ -143,7 +143,7 @@ impl PeerReadReservation {
         hash.update(&pool);
         hash.update(&dataset);
         let offset = u32::from_le_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) >> 1;
-        if !try_cell(&key, offset.into())? {
+        if !try_cell(&key, offset as libc::off_t)? {
             return Ok(Self::without_slot(Admission::Full));
         }
         for slot in slots {
@@ -179,5 +179,45 @@ fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
         Ok(_) => Ok(true),
         Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EACCES) => Ok(false),
         Err(error) => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires root ownership of a disposable cache policy"]
+    fn whole_pool_and_peer_cells_share_one_host_slot() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("cache-ram");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("limit"), b"1\n").unwrap();
+        File::create(dir.join("slot-0")).unwrap();
+        let open_peer = |id: u16| {
+            let mut dataset = [0; 16];
+            dataset[..2].copy_from_slice(&id.to_le_bytes());
+            PeerReadReservation::open(parent.path(), [1; 16], dataset).unwrap()
+        };
+
+        let whole = reserve(parent.path()).unwrap();
+        assert!(matches!(whole, Admission::Reserved(_)));
+        assert!(!open_peer(0).permits_retention());
+        drop(whole);
+
+        let first = open_peer(0);
+        assert_eq!(first.status(), "reserved");
+        assert!(!open_peer(0).permits_retention());
+        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        let count = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as u16;
+        let peers: Vec<_> = (1..count).map(open_peer).collect();
+        assert!(peers.iter().all(PeerReadReservation::permits_retention));
+        assert!(!open_peer(count).permits_retention());
+
+        drop(first);
+        assert_eq!(open_peer(0).status(), "reserved");
+        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        drop(peers);
+        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Reserved(_)));
     }
 }

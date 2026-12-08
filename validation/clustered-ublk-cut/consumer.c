@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -104,6 +105,9 @@ static void flush(const char *path) {
     if (code) { errno = (int)code; fail("flush refused", 0); }
 }
 int main(int argc, char **argv) {
+    /* FD 4 belongs to init, so its slot stays held after this helper exits. */
+    if (argc == 2 && !strcmp(argv[1], "hold-cache-slot"))
+        return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");

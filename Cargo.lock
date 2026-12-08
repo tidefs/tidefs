@@ -2433,6 +2433,7 @@ dependencies = [
  "nix",
  "proptest",
  "rustix",
+ "tempfile",
  "tidefs-background-scheduler",
  "tidefs-cache-coherency",
  "tidefs-incremental-job-core",

@@ -130,7 +130,16 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
     elif [ "$source" = 0 ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
     else
-        tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" >/holder.log 2>&1 &
+        if [ "$host_ram" != none ]; then
+            mkdir -p /run/tidefs/cache-ram
+            printf '1\n' > /run/tidefs/cache-ram/limit
+            : > /run/tidefs/cache-ram/slot-0
+            if [ "$host_ram" = full ]; then
+                exec 4<>/run/tidefs/cache-ram/slot-0
+                consumer hold-cache-slot || fail 'could not occupy host cache slot'
+            fi
+        fi
+        tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
     i=0
@@ -181,6 +190,15 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
     fi
     if [ "$mode" = read-warm-minority ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        if [ "$host_ram" != none ]; then
+            outcome=reserved
+            [ "$host_ram" != full ] || outcome=bypassed
+            grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
+                cat /holder.log
+                fail 'wrong cache host admission'
+            }
+            echo "CUT-HOST-RAM $outcome"
+        fi
         consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'

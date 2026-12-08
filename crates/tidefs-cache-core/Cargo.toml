@@ -24,6 +24,7 @@ nix = { version = "0.27.1", default-features = false, features = ["fs"] }
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tidefs-types-cache-lattice-core = { workspace = true }
 tidefs-cache-coherency = { workspace = true }
 tidefs-types-incremental-job-core = { workspace = true }
