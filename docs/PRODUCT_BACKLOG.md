@@ -5497,6 +5497,21 @@ synced all 128 KiB in both profiles. Accumulating releases hides the
 single-file failure: ordinary copy truncates and writes one file at a time.
 Check the one-file path before the six-pass copy and cold-reopen gates.
 
+Session three is testing disjoint raw control and payload allocation under
+one checkpoint selector. A private two-ended layout that still shared a
+single interval passed the immediate write and recovery in both FUSE
+profiles on a 256 MiB Linux loop member. It restored every length on pass
+two and left seven files short on pass three in both profiles (31 with
+the tested workspace alone). At the first refusal, the projected free
+runs totaled 4,096,000 bytes, but the largest run outside the checkpoint
+workspace was 405,504 bytes. The placement path offered only 12,192 bytes
+after publication reserve and the stop header. Trying more relocation
+candidates did not change the result, and a cap based on live payload
+bytes increased the short count to 18. None of those candidates is a
+fix. Test separate staging, control and data runs before reducing reserve
+again. The selected checkpoint must bind both runs and the one replay
+sequence, and staging must preserve both predecessor prefixes.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
