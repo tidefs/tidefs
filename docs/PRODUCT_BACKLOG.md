@@ -185,6 +185,11 @@ layout candidate. It belongs to the shared Pool payload-admission path:
 project dirty coverage at the requested EOF before pricing the retained tail.
 Do not mask the refusal or mark the truncate test green.
 
+Session four will independently check this sequence through installed FUSE:
+write beyond the proposed EOF on an open file, shrink it, then write within
+its new extent. Check live length and bytes, and exact recovery after the
+acknowledged fsync. Session two retains ownership of payload admission.
+
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
 those caps also bound the number of encoded chunks and manifests. The first
