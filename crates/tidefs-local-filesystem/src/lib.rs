@@ -2095,6 +2095,7 @@ pub struct FilesystemDatasetEngine {
     idle_reclaim_protection: Option<IdleReclaimProtection>,
     idle_reclaim_preparation: Option<IdleReclaimPreparation>,
     idle_reclaim_error: Option<FileSystemError>,
+    idle_reclaim_turn_owed: bool,
     #[cfg(feature = "quorum-write")]
     quorum_store: Option<QuorumObjectStore>,
     state: FileSystemState,
@@ -5952,6 +5953,7 @@ impl PoolDatasetOwner {
             idle_reclaim_protection: None,
             idle_reclaim_preparation: None,
             idle_reclaim_error: None,
+            idle_reclaim_turn_owed: false,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,
             state,
@@ -6882,9 +6884,16 @@ impl PoolDatasetOwner {
             self.filesystem.idle_reclaim_protection = None;
             return Ok(IdleReclaimSlice::default());
         }
-        if self.store.pool().has_raw_online_checkpoint_work() {
+        let queue_pending = self.reclaim_queue_depth() != 0;
+        // A checkpoint can make modest progress on each new append while
+        // carrying the same unreachable payload forward. Give an authenticated
+        // unlink handoff its turn before staging another raw inventory.
+        if !(queue_pending && self.filesystem.idle_reclaim_turn_owed)
+            && self.store.pool().has_raw_online_checkpoint_work()
+        {
             match self.store.pool_mut().checkpoint_one_raw_member_online() {
                 Ok(checkpoint_bytes) if checkpoint_bytes != 0 => {
+                    self.filesystem.idle_reclaim_turn_owed = queue_pending;
                     return Ok(IdleReclaimSlice {
                         checkpoint_bytes,
                         ..IdleReclaimSlice::default()
@@ -6901,12 +6910,14 @@ impl PoolDatasetOwner {
                 }
             }
         }
-        if self.reclaim_queue_depth() == 0 {
+        if !queue_pending {
+            self.filesystem.idle_reclaim_turn_owed = false;
             return Ok(IdleReclaimSlice::default());
         }
         let pool_generation = self.store.generation();
         if let Some(protection) = &self.filesystem.idle_reclaim_protection {
             if protection.pool_generation == pool_generation {
+                self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
                 return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys))
                 {
@@ -6936,6 +6947,7 @@ impl PoolDatasetOwner {
                 // No partial result is authoritative. Do not lose or mutate
                 // a queued obligation when a protected read is uncertain.
                 self.filesystem.idle_reclaim_preparation = None;
+                self.filesystem.idle_reclaim_turn_owed = false;
                 eprintln!("background-reclaim: root protection is uncertain; keeping obligations pending: {error}");
                 Ok(IdleReclaimSlice::default())
             }
