@@ -6273,6 +6273,27 @@ not remove the two waits from a single durable overwrite. Do not combine
 those two in-place copy updates behind one flush: a cut can tear both and
 be indistinguishable from losing both copies after an acknowledgement.
 
+The local batch experiment `5b1278f50` kept the two ordered writes and
+published up to 16 distinct pages behind the same two barriers. On Linux
+named ublk, a cut during the backup wave discarded the entire incomplete
+batch; a cut during the primary wave recovered all pages. A fresh guest
+recovered an acknowledged batch, refused a batch with both copies of one
+row damaged, and verified snapshot rollback in the successful cases.
+The batch passed `generic/263` and `generic/647` in both timed ext4 rounds,
+but took 46.43/46.52 seconds versus OpenZFS's 25.11/22.67 seconds (6,044/6,053
+backing flushes versus 2,434/2,432). Timed parity remains open. The matched
+4 KiB direct loop reported zero atomic-write capacity and rejected 4, 8,
+and 16 KiB atomic synchronous writes with `EOPNOTSUPP`. Do not substitute
+FUA advertisement or a single unordered flush for ordered receipt custody.
+
+A separate local recovery fix `74ce27932` checks the other receipt after a
+localized member read `EIO`. The Linux ublk VM retest from an acknowledged
+cut recovered exact bytes and snapshot rollback with a transient read
+failure on either copy and the failed image erased. Permanent read errors
+on both copies, or a repair that could not be read back, refused writable
+import. This is recovery evidence, not a change to the acknowledgement
+path or a parity result. Neither local candidate is on master.
+
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
 FUA without persisting the new writes; those writes may be lost in a crash.
