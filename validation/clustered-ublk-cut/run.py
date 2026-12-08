@@ -125,6 +125,8 @@ def stage(opts, pool, dataset, genesis, tmp):
             'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
                        'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
         }
+        if opts.peer_cache_slots is not None:
+            quorum['peer_cache_slots'] = opts.peer_cache_slots
         if opts.rxe_root:
             def credentials(i):
                 return {'id': READERS[i-1], 'incarnation': 1, 'certificate': f'/cert/r{i}.der',
@@ -161,7 +163,8 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check)}\n')
+                                      f'cache_return_check={int(opts.cache_return_check)}\n'
+                                      f'peer_cache_slots={opts.peer_cache_slots if opts.peer_cache_slots is not None else "unset"}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -664,6 +667,9 @@ def run(opts, tmp):
             if opts.reader_host_ram != 'none':
                 outcome = 'bypassed' if opts.reader_host_ram == 'full' else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
+            if opts.peer_cache_slots is not None:
+                outcome = 'allowed' if opts.peer_cache_slots == 1 else 'bypassed'
+                require(lab.has(6, f'CUT-CLUSTER-RAM {outcome}'), 'missing exact cluster RAM disposition')
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
@@ -675,7 +681,7 @@ def run(opts, tmp):
             else:
                 for command, marker, hit in (
                     (b'PROBE-CACHE\n', 'CUT-CACHE-LAST',
-                     opts.reader_cache_frames == 2 and opts.reader_host_ram != 'full'),
+                     opts.reader_cache_frames == 2 and opts.reader_host_ram != 'full' and opts.peer_cache_slots != 0),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
                     (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
                 ):
@@ -922,6 +928,8 @@ def main():
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
+    parser.add_argument('--peer-cache-slots', type=int, choices=[0, 1],
+                        help='compare hard zero or one dataset RAM allowance with a free host slot')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
@@ -960,6 +968,8 @@ def main():
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2,
             '--reader-host-ram requires --reader-cache-frames 2')
+    require(opts.peer_cache_slots is None or opts.reader_host_ram == 'free',
+            '--peer-cache-slots requires --reader-host-ram free')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),
