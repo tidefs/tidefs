@@ -1043,7 +1043,7 @@ impl PoolRuntime {
                 encode_pool_root(&next)
             },
         ) {
-            Ok(true) => self.finish_root_publication(next, len),
+            Ok(true) => self.finish_root_publication(next, len, true),
             Ok(false) => {
                 self.stage_immutable_dependencies(dependencies)?;
                 self.publish_root(next)
@@ -2323,7 +2323,7 @@ impl PoolRuntime {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
-        self.finish_root_publication(next, len)
+        self.finish_root_publication(next, len, false)
     }
 
     fn validate_root_publication(&self, next: &CanonicalPoolRoot) -> Result<()> {
@@ -2363,15 +2363,16 @@ impl PoolRuntime {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
-        self.finish_root_publication(next, bytes.len())
+        self.finish_root_publication(next, bytes.len(), false)
     }
 
     fn finish_root_publication(
         &mut self,
         next: CanonicalPoolRoot,
         encoded_len: usize,
+        pool_barrier_complete: bool,
     ) -> Result<()> {
-        if let Err(error) = self.sync_written_root() {
+        if let Err(error) = self.sync_written_root(pool_barrier_complete) {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
@@ -2388,7 +2389,7 @@ impl PoolRuntime {
         self.next_root_sync_failure = Some(error);
     }
 
-    fn sync_written_root(&mut self) -> tidefs_local_object_store::Result<()> {
+    fn sync_written_root(&mut self, pool_barrier_complete: bool) -> tidefs_local_object_store::Result<()> {
         #[cfg(feature = "root-sync-fault")]
         if let Some(source) = self.next_root_sync_failure.take() {
             return Err(StoreError::Io {
@@ -2397,7 +2398,11 @@ impl PoolRuntime {
                 source,
             });
         }
-        self.pool.sync_all()
+        if pool_barrier_complete {
+            Ok(())
+        } else {
+            self.pool.sync_all()
+        }
     }
 
     fn ensure_metadata_candidate(&mut self) {
