@@ -6604,6 +6604,18 @@ on both copies, or a repair that could not be read back, refused writable
 import. This is recovery evidence, not a change to the acknowledgement
 path or a parity result. Neither local candidate is on master.
 
+On matched Linux nested NVMe, a diagnostic build replaced each receipt's
+write-plus-`fdatasync` with an ordered direct asynchronous sync write and
+kept exact readback. With two 160-write rounds through named ublk, this
+reduced standalone backing flushes from 332 to 22 per round. It reached
+149/170 writes/s at 11.14/9.27 ms p95, versus unmodified TideFS's 89/130 at
+19.86/12.90 ms and OpenZFS's 211/213 at 8.10/8.41 ms. A separate matched
+write-through virtio control showed zero standalone flushes for both,
+but unmodified TideFS still reached 251/302 at 7.72/5.84 ms versus OpenZFS's
+431/467 at 3.72/3.02 ms. Every arm reopened with exact bytes. Lowering
+the flush count alone did not close the gap. These are VM diagnostics,
+not installed backend changes or physical power-loss qualification.
+
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
 FUA without persisting the new writes; those writes may be lost in a crash.
