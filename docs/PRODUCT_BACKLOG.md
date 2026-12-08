@@ -167,6 +167,14 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+**Taken — session six, multiple named ublk attachments without mounting FUSE.**
+Reuse the existing live Pool owner and attachment admission. Keep exact
+same-boot recovery for its original standalone disk. Sibling attachments
+must refuse stale I/O after owner loss, then reopen by name after the owner
+recovers. Normal Pool export must refuse while a sibling is attached;
+owner shutdown must obtain every carrier's close result before exporting.
+Check on installed Linux ublk with two disks and exact synced data.
+
 Standalone named ublk can reopen after export fails with the original
 Linux slot already gone. The installed `adaef719b` returned `EIO` when
 the first Pool export label write failed, then tried to recover the vanished
