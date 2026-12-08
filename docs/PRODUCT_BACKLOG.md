@@ -1891,6 +1891,12 @@ until it verifies the current root and receipt, then selects their exact
 retention set. This work concerns only the checkpoint/receipt pair; named
 volume object retirement, allocator policy, and scheduling remain separate.
 
+**Taken — session six:** reuse the canonical receipt's own completed record
+flush for strict publication when the direct member has no pending raw
+selector transition, reclaim work, or sidecars. Keep the payload flush,
+strict receipt readback, rollback, and final consumer boundary. Do not
+change receipt recovery or widen the window for a torn selecting record.
+
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
