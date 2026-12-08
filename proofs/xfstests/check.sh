@@ -28,6 +28,7 @@ cp "$src/FsStress.v" "$src/check_fsstress.ml" "$src/Collapse.v" "$src/check_coll
 cp "$src/FillSpace.v" "$src/SparseTruncate.v" "$src/observe_truncate.ml" "$work/"
 cp "$src/Rename.v" "$src/observe_rename.ml" "$src/rename_syscall.c" "$work/"
 cp "$src/Xattr.v" "$src/observe_xattr.ml" "$src/xattr_syscall.c" "$work/"
+cp "$src/CwdStable.v" "$src/observe_cwd.ml" "$work/"
 cd "$work"
 rocq c -q Permname.v
 rocq c -q Symlinks.v
@@ -48,7 +49,8 @@ rocq c -q SparseTruncate.v
 rocq c -q FillSpace.v
 rocq c -q Rename.v
 rocq c -q Xattr.v
-rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr > audit 2>&1 || { cat audit >&2; exit 1; }
+rocq c -q CwdStable.v
+rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse SparseTruncate FillSpace Rename Xattr CwdStable > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
 cp "$src/compare_extraction.ml" .
@@ -126,7 +128,8 @@ if [ "$(uname -s)" = Linux ]; then
   ocamlopt -I +unix -o observe-rename unix.cmxa rename_syscall.o rename_oracle.mli rename_oracle.ml observe_rename.ml
   ocamlopt -ccopt '-std=c11 -Wall -Wextra -Werror' -c xattr_syscall.c
   ocamlopt -I +unix -o observe-xattr unix.cmxa xattr_syscall.o xattr_oracle.mli xattr_oracle.ml observe_xattr.ml
-  for observer in rename xattr; do
+  ocamlopt -I +unix -o observe-cwd unix.cmxa cwd_oracle.mli cwd_oracle.ml observe_cwd.ml
+  for observer in rename xattr cwd; do
     control="${linux_mount:-.}/$observer-control"
     mkdir "$control"
     "./observe-$observer" "$control"

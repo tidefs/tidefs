@@ -1,8 +1,8 @@
 # xfstests observation models
 
 This directory models selected observations for the thirteen default upstream
-rows (`generic/001`–`013`) and optional rows `generic/014`–`016` and
-`020`–`025`, and `486`. No mapping covers all filesystem behavior in its row.
+rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
+`020`–`025`, `028`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -45,13 +45,32 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **23 rows to observation models** and leaves **1,867 unmapped**.
+The TSV maps **24 rows to observation models** and leaves **1,866 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
 is shared, then connect each row's observed success, refusal and recovery
 conditions to the relevant properties. Keep mounted evidence separate for
 each carrier and do not infer it from static admission.
+
+## Working-directory stability: generic/028
+
+The pinned row checks the path returned by `getcwd` while a child renames a
+regular file in that directory. The helper does not require the child's
+renames to succeed. `CwdStable.v` checks a stronger finite observation:
+each round must contain an exact path and a successful child-rename receipt.
+It proves that an accepted trace makes progress, every observed path equals
+the original path, and the final occupied name follows the parity of the
+successful moves. The model assumes no actor renames the working directory
+or any ancestor, and does not prove syscall overlap or scheduling fairness.
+
+The extracted companion releases one child rename per round and checks
+`getcwd` before consuming that rename's success reply. It accepts either
+ordering of the underlying syscalls. It also checks the moved child's exact
+identity, bytes, and final name. It rejects missing receipts, zero rounds,
+wrong paths, and an incorrect final name. On strict FUSE at `63bf9a7`, the
+unmodified pinned row passed without skips; a separate fresh mount passed
+129 companion rounds and exported cleanly. Native K7 remains unverified.
 
 ## Extended attributes: generic/020 and generic/486
 

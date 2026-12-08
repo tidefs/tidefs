@@ -39,3 +39,6 @@ Require Rename.
 Extraction "rename_oracle.ml" Rename.schedule Rename.step.
 Require Xattr.
 Extraction "xattr_oracle.ml" Xattr.snapshots Xattr.replace_images.
+From Stdlib Require Import ExtrOcamlNativeString.
+Require CwdStable.
+Extraction "cwd_oracle.ml" CwdStable.accepts.

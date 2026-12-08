@@ -1238,9 +1238,15 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-23 current model mappings cover selected observations; the remaining rows
+24 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
+The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
+adds `generic/028`. The pinned row and a separate 129-round companion
+passed on strict FUSE at `63bf9a7`; the companion requires successful
+child renames and verifies that the working-directory path does not change.
+It does not cover renaming the working directory or its ancestors.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
