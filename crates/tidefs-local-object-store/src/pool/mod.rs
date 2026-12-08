@@ -9596,12 +9596,13 @@ impl Pool {
             });
         }
 
-        let reconstruct = |workers| reconstruct_receipt_stripe_with_workers(&config, &available, workers);
         let missing = available.iter().filter(|row| row.is_none()).count();
         let result = if (1..=config.parity_shards).contains(&missing) {
-            self.parity_workers.run(&config, config.data_shards, reconstruct)
+            self.parity_workers.run(&config, config.data_shards, |workers| {
+                reconstruct_receipt_stripe_with_workers(&config, &available, workers)
+            })
         } else {
-            reconstruct(None)
+            reconstruct_receipt_stripe_with_workers(&config, &available, None)
         };
         let mut reconstructed = match result {
             Ok(reconstructed) => reconstructed,
