@@ -184,6 +184,14 @@ still requires exact-disk recovery. This test injects a label-write error
 before the update, not a cut through label publication or physical power
 loss.
 
+**Taken — session six, native FUA on ordinary local named ublk:** qualify
+ordinary writes and write-zeroes against one acknowledged durability rule
+before advertising FUA. Keep explicit FLUSH and the replicated, canonical
+export and quorum paths unchanged. Compare direct synchronous write
+latency and carrier flushes against the existing post-flush profile; report
+whether backing barriers actually fall. Verify exact acknowledged writes
+and guard bytes after a cut, and refusal after an injected barrier failure.
+
 The ordinary ublk device advertises a volatile cache, not native FUA. Linux
 uses a post-flush for FUA requests on this queue. The adapter's write-zeroes
 flag handling does not establish a missing durability barrier on the ordinary
