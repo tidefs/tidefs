@@ -973,18 +973,17 @@ impl tidefs_vfs_engine::DeferredRead for DeferredFileRead {
         self.read.readiness(out);
     }
 
-    fn poll(&mut self) -> std::task::Poll<std::result::Result<Vec<u8>, tidefs_vfs_engine::Errno>> {
+    fn poll(&mut self) -> std::task::Poll<std::result::Result<Option<Vec<u8>>, tidefs_vfs_engine::Errno>> {
+        use std::task::Poll;
         let output = match self.read.poll() {
-            Ok(None) => return std::task::Poll::Pending,
-            Ok(Some(output)) => output,
-            Err(error) => return std::task::Poll::Ready(Err(crate::vfs_engine_impl::map_errno(&error.into()))),
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(None)) => return Poll::Ready(Ok(None)),
+            Poll::Ready(Ok(Some(output))) => output,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(crate::vfs_engine_impl::map_errno(&error.into()))),
         };
         let layout = self.layout.take().expect("completion is consumed once");
-        let result = MemberReadPlan::assemble(layout, self.offset, self.len, output)
-            .and_then(|bytes| bytes.ok_or(FileSystemError::CorruptState {
-                reason: "leased read found an unsupported content transform",
-            }));
-        std::task::Poll::Ready(result.map_err(|error| crate::vfs_engine_impl::map_errno(&error)))
+        let result = MemberReadPlan::assemble(layout, self.offset, self.len, output);
+        Poll::Ready(result.map_err(|error| crate::vfs_engine_impl::map_errno(&error)))
     }
 }
 
@@ -999,11 +998,9 @@ impl MemberReadPlan {
         record: &InodeRecord,
         offset: u64,
         len: usize,
-        host_request: bool,
     ) -> Result<Option<Self>> {
         let len = record.size.saturating_sub(offset).min(len as u64) as usize;
-        let minimum = if host_request { 1 } else { 256 * 1024 };
-        if !(minimum..=1024 * 1024).contains(&len) {
+        if !(256 * 1024..=1024 * 1024).contains(&len) {
             return Ok(None);
         }
         Self::prepare_layout(
@@ -1012,7 +1009,7 @@ impl MemberReadPlan {
             inode_id,
             offset,
             len,
-            host_request,
+            2,
             |keys| reader.pool.prepare_member_reads(keys),
         )
     }
@@ -1039,9 +1036,30 @@ impl MemberReadPlan {
             inode_id,
             offset,
             len,
-            false,
+            2,
             |keys| reader.prepare(keys),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_deferred(
+        reader: &MountedContentReadAuthority<'_>,
+        inode_id: InodeId,
+        record: &InodeRecord,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>> {
+        let len = record.size.saturating_sub(offset).min(len as u64) as usize;
+        if !(1..=1024 * 1024).contains(&len) {
+            return Ok(None);
+        }
+        let selected = Self::select_layout(
+            reader.read_layout(inode_id, record)?, reader.keyspace, inode_id, offset, len, 1,
+            |keys| reader.pool.begin_deferred_member_reads(keys),
+        )?;
+        Ok(selected.map(|(manifest, read)| Box::new(DeferredFileRead {
+            layout: Some(ContentLayout::Chunked(manifest)), read, offset, len,
+        }) as Box<dyn tidefs_vfs_engine::DeferredRead>))
     }
 
     fn prepare_layout(
@@ -1050,9 +1068,22 @@ impl MemberReadPlan {
         inode_id: InodeId,
         offset: u64,
         len: usize,
-        host_request: bool,
+        minimum_chunks: usize,
         prepare: impl FnOnce(&[(ObjectKey, u64, u64)]) -> tidefs_local_object_store::Result<Option<tidefs_local_object_store::pool::PreparedMemberReads>>,
     ) -> Result<Option<Self>> {
+        Ok(Self::select_layout(layout, keyspace, inode_id, offset, len, minimum_chunks, prepare)?
+            .map(|(manifest, read)| Self { manifest, read, offset, len }))
+    }
+
+    fn select_layout<T>(
+        layout: ContentLayout,
+        keyspace: FilesystemObjectKeyspace,
+        inode_id: InodeId,
+        offset: u64,
+        len: usize,
+        minimum_chunks: usize,
+        select: impl FnOnce(&[(ObjectKey, u64, u64)]) -> tidefs_local_object_store::Result<Option<T>>,
+    ) -> Result<Option<(ContentManifestObject, T)>> {
         let ContentLayout::Chunked(mut manifest) = layout else {
             return Ok(None);
         };
@@ -1082,22 +1113,14 @@ impl MemberReadPlan {
                 (keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
             })
             .collect();
-        if keys.is_empty() || (!host_request && keys.len() < 2) {
+        if keys.len() < minimum_chunks {
             return Ok(None);
         }
-        let Some(read) = prepare(&keys)? else {
+        let Some(read) = select(&keys)? else {
             return Ok(None);
         };
         manifest.chunks = manifest.chunks[range].to_vec();
-        Ok(Some(Self { manifest, read, offset, len }))
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn begin_deferred(self) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>> {
-        let Self { manifest, read, offset, len } = self;
-        Ok(read.begin_deferred()?.map(|read| {
-            Box::new(DeferredFileRead { layout: Some(ContentLayout::Chunked(manifest)), read, offset, len }) as Box<dyn tidefs_vfs_engine::DeferredRead>
-        }))
+        Ok(Some((manifest, read)))
     }
 
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {

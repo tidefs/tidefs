@@ -3056,6 +3056,12 @@ impl FusePruneNotifySink for UnsupportedFusePruneNotifySink {
 #[cfg(target_os = "linux")]
 struct DeferredFuseRead {
     pending: Box<dyn tidefs_vfs_engine::DeferredRead>,
+    ino: u64,
+    fh: u64,
+    offset: i64,
+    size: u32,
+    lock_owner: Option<u64>,
+    ctx: RequestCtx,
     reply: ReplyData,
 }
 
@@ -9493,9 +9499,16 @@ impl Filesystem for FuseVfsAdapter {
                 }
                 std::task::Poll::Ready(result) => {
                     let finished = self.deferred_reads.swap_remove(index);
+                    let DeferredFuseRead { pending, ino, fh, offset, size, lock_owner, ctx, reply } = finished;
+                    drop(pending); // Release the raw lease before normal dispatch.
+                    let result = match result {
+                        Ok(None) => self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner),
+                        Ok(Some(bytes)) => Ok(bytes),
+                        Err(error) => Err(error),
+                    };
                     match result {
-                        Ok(bytes) => finished.reply.data(&bytes),
-                        Err(error) => finished.reply.reply_errno(error),
+                        Ok(bytes) => reply.data(&bytes),
+                        Err(error) => reply.reply_errno(error),
                     }
                 }
             }
@@ -9923,7 +9936,9 @@ impl Filesystem for FuseVfsAdapter {
         if self.deferred_reads.len() < 4 {
             match self.begin_host_read(ino, fh, offset, size, lock_owner) {
                 Ok(Some(pending)) => {
-                    self.deferred_reads.push(DeferredFuseRead { pending, reply });
+                    self.deferred_reads.push(DeferredFuseRead {
+                        pending, ino, fh, offset, size, lock_owner, ctx, reply,
+                    });
                     return;
                 }
                 Ok(None) => {},

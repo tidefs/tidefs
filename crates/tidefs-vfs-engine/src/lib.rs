@@ -1883,7 +1883,9 @@ pub trait VfsEngine {}
 #[cfg(target_os = "linux")]
 pub trait DeferredRead: Send {
     fn readiness(&self, out: &mut Vec<i32>);
-    fn poll(&mut self) -> core::task::Poll<Result<Vec<u8>, Errno>>;
+    /// `Ready(Ok(None))` requests normal semantic dispatch (for example a
+    /// historical transform). Transport and integrity failures return errors.
+    fn poll(&mut self) -> core::task::Poll<Result<Option<Vec<u8>>, Errno>>;
 }
 
 /// Extension trait for filesystem statistics.

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Lia.
+From Stdlib Require Import Arith Bool Lia.
 
 (* Each lane holds at most one job per worker. The importer may take the
    writer fence only when the owner and every delegated writer drop theirs. *)
@@ -61,4 +61,20 @@ Theorem publication_requires_every_member statuses :
 Proof.
   unfold all_completed. rewrite forallb_forall. intros Joined Failed.
   specialize (Joined false Failed). discriminate.
+Qed.
+
+(* Selection captures both physical locations under one owner admission.
+   Each location remains pinned until verification; the copied receipt is
+   evidence only for the manifest generation and target selected at admission. *)
+Definition accepts_chunk expected_generation expected_target wire_generation wire_target
+    (valid_receipt valid_payload : bool) :=
+  (expected_generation =? wire_generation) && (expected_target =? wire_target)
+  && valid_receipt && valid_payload.
+
+Theorem completed_chunk_matches_admission generation target actual_generation actual_target receipt payload :
+  accepts_chunk generation target actual_generation actual_target receipt payload = true ->
+  generation = actual_generation /\ target = actual_target /\ receipt = true /\ payload = true.
+Proof.
+  unfold accepts_chunk. repeat rewrite Bool.andb_true_iff.
+  repeat rewrite Nat.eqb_eq. tauto.
 Qed.

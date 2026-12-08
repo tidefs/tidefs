@@ -2079,13 +2079,27 @@ pub struct PreparedMemberReads {
     plans: Vec<PreparedMemberRead>,
 }
 
-/// Outstanding exact member reads. Dropping this plan cancels its client;
-/// a detached host worker can only discard the result of a late read.
+#[cfg(target_os = "linux")]
+struct DeferredMemberRow {
+    key: ObjectKey,
+    generation: u64,
+    plain_len: u64,
+    payload: crate::store::LeasedRawRecord,
+    receipt: crate::store::LeasedRawRecord,
+    payload_bytes: usize,
+    receipt_bytes: usize,
+}
+
+/// Outstanding exact member reads. The owner selected both locations under
+/// the same lease; the receipt bytes do not need a separate ingress round trip.
 #[cfg(target_os = "linux")]
 pub struct DeferredMemberReads {
-    selection: PreparedMemberReads,
+    lease: crate::store::RawReadLease,
+    accounting: Arc<crate::device::SingleReadAccounting>,
+    device_guid: [u8; 16],
+    placement_epoch: u64,
+    rows: Vec<DeferredMemberRow>,
     request: crate::host_foreground_io::PendingRead,
-    lengths: Vec<(usize, usize)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2096,26 +2110,50 @@ impl DeferredMemberReads {
     }
 
     /// Check exact positioned bytes and validate the captured receipt.
-    pub fn poll(&mut self) -> Result<Option<Vec<Result<Vec<u8>>>>> {
-        let Some(bytes) = self.request.poll().map_err(|source| StoreError::Io {
-            operation: "receive leased member read",
-            path: std::path::PathBuf::new(),
-            source,
-        })? else { return Ok(None); };
+    /// An unsupported layout asks the caller to use ordinary read semantics;
+    /// an I/O failure or corrupt receipt or payload never becomes a retry.
+    pub fn poll(&mut self) -> std::task::Poll<Result<Option<Vec<Result<Vec<u8>>>>>> {
+        use std::task::Poll;
+        let bytes = match self.request.poll() {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Poll::Pending,
+            Err(source) => return Poll::Ready(Err(StoreError::Io {
+                operation: "receive leased member read",
+                path: std::path::PathBuf::new(),
+                source,
+            })),
+        };
         let mut remaining = bytes.as_slice();
-        let output = self.selection.plans.iter().zip(&self.lengths).map(|(plan, &(n, m))| {
-            let (payload, tail) = remaining.split_at(n);
-            let (copy, tail) = tail.split_at(m);
+        let mut output = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let (wire, tail) = remaining.split_at(row.receipt_bytes);
+            let (payload, tail) = tail.split_at(row.payload_bytes);
             remaining = tail;
-            let payload = self.selection.accounting.observe(self.selection.lease.finish_deferred_read(
-                &plan.payload, payload))?;
-            let copy = self.selection.accounting.observe(self.selection.lease.finish_deferred_read(
-                &plan.copy, copy))?;
-            verify_detached_read(plan, payload, copy)?.ok_or(StoreError::InvalidOptions {
-                reason: "leased read found an unsupported stored record",
-            })
-        }).collect();
-        Ok(Some(output))
+            match self.verify_row(row, wire, payload) {
+                Ok(Some(bytes)) => output.push(Ok(bytes)),
+                Err(error) => return Poll::Ready(Err(error)),
+                Ok(None) => return Poll::Ready(Ok(None)),
+            }
+        }
+        Poll::Ready(Ok(Some(output)))
+    }
+
+    fn verify_row(&self, row: &DeferredMemberRow, wire: &[u8], payload: &[u8]) -> Result<Option<Vec<u8>>> {
+        let Some(wire) = self.accounting.observe(self.lease.finish_deferred_read(&row.receipt, wire))?
+        else { return Ok(None); };
+        let receipt = decode_strict_receipt(&wire, row.key)?;
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != self.placement_epoch
+            || receipt.targets[0].device_guid != self.device_guid
+            || receipt.generation != row.generation
+            || receipt.payload_len != row.plain_len
+        {
+            return Ok(None);
+        }
+        let Some(payload) = self.accounting.observe(self.lease.finish_deferred_read(&row.payload, payload))?
+        else { return Ok(None); };
+        verify_detached_payload(&payload, &receipt)?;
+        Ok(Some(payload))
     }
 }
 
@@ -2136,21 +2174,6 @@ impl PreparedMemberReads {
     /// Member I/O uses host workers, not an owner-local executor.
     pub fn uses_host_lane(&self) -> bool {
         self.lease.uses_host_lane()
-    }
-
-    /// Submit only to the common host read lane, with no local workers.
-    #[cfg(target_os = "linux")]
-    pub fn begin_deferred(self) -> Result<Option<DeferredMemberReads>> {
-        let mut ranges = Vec::with_capacity(self.plans.len() * 2);
-        let mut lengths = Vec::with_capacity(self.plans.len());
-        for plan in &self.plans {
-            let Some(payload) = self.lease.deferred_range(&plan.payload) else { return Ok(None); };
-            let Some(copy) = self.lease.deferred_range(&plan.copy) else { return Ok(None); };
-            ranges.extend([payload, copy]);
-            lengths.push((payload.1, copy.1));
-        }
-        let request = self.lease.begin_deferred_read(&ranges)?;
-        Ok(Some(DeferredMemberReads { selection: self, request, lengths }))
     }
 
     /// Execute exact positioned reads and check the same receipt copy again.
@@ -9807,6 +9830,68 @@ impl Pool {
             device_guid: self.device_guids[0],
             placement_epoch: self.placement_epoch,
             accounting: single.read_accounting(),
+        }))
+    }
+
+    /// Submit bounded reads for an ordinary single-member manifest. The sole
+    /// receipt slot and payload index are captured under the live Pool owner.
+    /// Read and validate that exact receipt together with the payload instead
+    /// of synchronously reading the receipt during admission and again later.
+    #[cfg(target_os = "linux")]
+    pub fn begin_deferred_member_reads(
+        &self,
+        keys: &[(ObjectKey, u64, u64)],
+    ) -> Result<Option<DeferredMemberReads>> {
+        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        if self.locked
+            || self.expected_device_count != 1
+            || self.device_label_indices.as_slice() != [0]
+            || self.device_guids != self.durable_device_guids
+            || self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || self.receipt_generation_authority_state != ReceiptGenerationAuthorityState::Converged
+            || self.missing_member_rebuild_active || self.missing_member_rebuild_only
+            || self.allocation_fenced_device_guid.is_some()
+            || self.replacement.is_some() || self.replacement_evidence.is_some()
+            || self.device_removal_marker.is_some()
+            || self.class_map.get(IoClass::Data) != [0]
+            || !device.has_single_raw_receipt_slot()
+            || !(1..=8).contains(&keys.len())
+        {
+            return Ok(None);
+        }
+        let member = device.store();
+        let Some(lease) = member.lease_raw_read()? else { return Ok(None); };
+        if !lease.uses_host_lane() {
+            return Ok(None);
+        }
+        let mut budget = 2 * 1024 * 1024_usize;
+        let mut rows = Vec::with_capacity(keys.len());
+        let mut ranges = Vec::with_capacity(keys.len() * 2);
+        for &(key, generation, plain_len) in keys {
+            if self.pending_deletion_hides_generation(IoClass::Data, key, Some(generation)) {
+                return Ok(None);
+            }
+            let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+            let Some(receipt) = member.leased_raw_record(placement_receipt_object_key(key))
+            else { return Ok(None); };
+            if payload.stored_len() != plain_len || receipt.stored_len() > 4096 {
+                return Ok(None);
+            }
+            let Some(data) = lease.deferred_range(&payload) else { return Ok(None); };
+            let Some(copy) = lease.deferred_range(&receipt) else { return Ok(None); };
+            let Some(remaining) = budget.checked_sub(data.1).and_then(|left| left.checked_sub(copy.1))
+            else { return Ok(None); };
+            budget = remaining;
+            rows.push(DeferredMemberRow {
+                key, generation, plain_len, payload, receipt,
+                payload_bytes: data.1, receipt_bytes: copy.1,
+            });
+            ranges.extend([copy, data]);
+        }
+        let request = lease.begin_deferred_read(&ranges)?;
+        Ok(Some(DeferredMemberReads {
+            lease, device_guid: self.device_guids[0], placement_epoch: self.placement_epoch,
+            accounting: single.read_accounting(), rows, request,
         }))
     }
 
