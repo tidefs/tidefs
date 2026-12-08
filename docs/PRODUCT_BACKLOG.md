@@ -2832,25 +2832,31 @@ to epoch 4, and recovered the file, volume, clone and snapshot exactly. The
 idle interval is a diagnostic: timing changes the outcome, but this run does
 not isolate the cause or pass the sustained workload.
 
-**Taken — session three, singleton live-data append geometry:** check whether a
-moderately filled single raw member keeps admitting ordinary mounted overwrites
-while a large snapshot and untouched live data remain. Preserve byte-exact
-pinned and current views across owner loss. This covers physical checkpoint
-selection and member staging only, not foreground admission, queue scheduling,
-read-cost optimizations, or device-removal relocation.
+**Delivered — singleton mounted overwrite reclaim:** `8ea37b019` lets the
+shared owner run a bounded number of existing authenticated reclaim slices
+after a successful file sync when the raw member is under pressure. The
+Store selects an append window only if the gain justifies relocating the
+retained records in that window. Exact held addresses stay fixed. For a
+small surviving set, preserve the two-step retirement and idle repack so
+reclaim after a large unlink can recover nearly the whole member.
 
-On integrated VM build `a3eb575b`, ordinary FUSE synced a 16 MiB untouched
-file and an 8 MiB rotating file on a 64 MiB member, then snapshotted both.
-The unpaced overwrite refused after 34 synced MiB; runs with 700 ms and
-1,250 ms between syncs still refused after 55 and 50 MiB. All reopened
-with exact acknowledged live, guard, and snapshot bytes. The unpaced
-failure had only sealed append spans, not a selected checkpoint inventory;
-paced runs selected inventories but fell back to narrow fragmented windows.
-Better inventory-only placement did not change the refusal. Session three
-will test a bounded mounted-file reclaim turn at a clean sync boundary using
-the existing shared owner and current protection checks. Leave file write
-admission, the named-writer policy, queue representation and device removal
-with their owners.
+The matched VM control `297af7b4` refused after 34 synced 1 MiB overwrites
+on a 64 MiB raw member holding a 16 MiB guard, an 8 MiB rotating file and
+its original 8 MiB snapshot. It recovered every acknowledged byte. The
+release build of the fix (`c81bc883`, CLI SHA-256
+`1a9f767c891fc5063c1daea0a47ab7d0453239342be262ca8d7363f9bb2d09a6`)
+accepted 1,024 unpaced synced MiB on the same layout. After SIGKILL of the
+whole QEMU guest at the last acknowledgement, a fresh boot verified the
+live file, snapshot and guard byte for byte and exported normally.
+`f212c38ad` adds the mounted regression, which passed on the fixed CLI and
+failed with `ENOSPC` on the control. On the 256 MiB fill–unlink–refill gate,
+available space returned to 259,436,544 of 259,502,080 bytes in five seconds;
+both fills accepted 255,852,544 bytes and cold readback was exact.
+
+Rocq checked the staging disjointness and append-credit properties in
+`RawCheckpointWindowPacking.v`; the mounted tests exercised Rust and the
+virtual media. This does not qualify physical power loss or the OpenZFS
+throughput and p95 gate. Named retirement remains a separate delivery.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
