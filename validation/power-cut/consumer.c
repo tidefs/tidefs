@@ -186,6 +186,50 @@ static void owner_loss(const char *target, int block)
     (void)close(fd);
 }
 
+static void fence_pages(int fd, unsigned char first)
+{
+    _Alignas(FRAME) unsigned char page[FRAME];
+    CHECK(pread(fd, page, FRAME, 0) == FRAME);
+    for (size_t i = 0; i < sizeof(page); ++i) CHECK(page[i] == first);
+    CHECK(pread(fd, page, FRAME, 8 * FRAME) == FRAME);
+    for (size_t i = 0; i < sizeof(page); ++i) CHECK(page[i] == 0x67);
+}
+
+static void volume_fence(const char *phase, const char *path)
+{
+    int fd = open(path, O_RDWR | O_DIRECT);
+    CHECK(fd >= 0);
+    _Alignas(FRAME) unsigned char page[FRAME];
+    if (strcmp(phase, "volume-fence-seed") == 0) {
+        memset(page, 0x35, sizeof(page));
+        CHECK(pwrite(fd, page, FRAME, 0) == FRAME);
+        memset(page, 0x67, sizeof(page));
+        CHECK(pwrite(fd, page, FRAME, 8 * FRAME) == FRAME);
+        CHECK(fsync(fd) == 0);
+    } else if (strcmp(phase, "volume-fence-refuse") == 0) {
+        fence_pages(fd, 0x35);
+        errno = 0;
+        int flush = fsync(fd), flush_error = errno;
+        memset(page, 0x46, sizeof(page));
+        errno = 0;
+        ssize_t write_result = pwrite(fd, page, FRAME, 0);
+        int write_error = errno;
+        printf("M2:ublk-owner-fence-observation flush=%d errno=%d write=%zd errno=%d\n",
+               flush, flush_error, write_result, write_error);
+        if (flush == 0 || write_result >= 0) puts("M2:ublk-owner-fence-unexpected-success");
+        CHECK(flush == -1 && flush_error == EIO && write_result == -1 && write_error == EIO);
+        fence_pages(fd, 0x35);
+    } else if (strcmp(phase, "volume-fence-recover") == 0) {
+        fence_pages(fd, 0x35);
+        memset(page, 0x57, sizeof(page));
+        CHECK(pwrite(fd, page, FRAME, 0) == FRAME && fsync(fd) == 0);
+    } else {
+        CHECK(strcmp(phase, "volume-fence-verify") == 0);
+        fence_pages(fd, 0x57);
+    }
+    CHECK(close(fd) == 0);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
@@ -194,6 +238,8 @@ int main(int argc, char **argv)
         owner_loss(argv[2], 0);
     else if (strcmp(argv[1], "owner-loss-ublk") == 0 && argc == 3)
         owner_loss(argv[2], 1);
+    else if (strncmp(argv[1], "volume-fence-", 13) == 0 && argc == 3)
+        volume_fence(argv[1], argv[2]);
     else if (strncmp(argv[1], "fuse-", 5) == 0 && argc == 3)
         ordinary_file_case(argv[2], argv[1]);
     else if (strcmp(argv[1], "corrupt") == 0 && argc == 4)

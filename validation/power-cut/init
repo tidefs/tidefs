@@ -15,6 +15,7 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m2=*) mode=${arg#*
 case "$mode" in
 fuse-*) exec /ordinary-fuse "$mode";;
 mixed-*) exec /mixed-mirror "${mode#mixed-}";;
+volume-fence-*) exec /volume-fence "${mode#volume-fence-}";;
 esac
 $bb mount -t ext4 /dev/vda /work
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi

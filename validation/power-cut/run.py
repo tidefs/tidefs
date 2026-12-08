@@ -60,6 +60,9 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
+        elif opts.ordinary_ublk_fence:
+            files.append((here / 'volume-fence', 'volume-fence'))
+            injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
             files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
             injector = 'checkpoint-cut'
@@ -252,6 +255,17 @@ def ordinary_ublk_prefix(opts):
          expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
 
 
+def ordinary_ublk_fence(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'volume-fence-inject', disk,
+         cut_when=('M2:ublk-final-pool-sync-injected ', 'M2:ublk-owner-fence-refused'),
+         forbid=('M2:ublk-owner-fence-unexpected-success',))
+    boot(opts, 'volume-fence-recover', disk, expect=('M2:ublk-owner-fence-recovered',))
+    boot(opts, 'volume-fence-verify', disk, expect=('M2:ublk-owner-fence-reopened',))
+
+
 def mixed_mirror(opts):
     for order in ('file-first', 'volume-first'):
         names = {None: 'ab', '2+1': 'abc', '3+1': 'abcd'}[opts.mixed_erasure]
@@ -335,6 +349,8 @@ def main():
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
+    modes.add_argument('--ordinary-ublk-fence', action='store_true',
+                       help='test named ublk I/O after a sibling publication requires a fresh owner')
     modes.add_argument('--ordinary-fuse', action='store_true',
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
@@ -363,6 +379,9 @@ def main():
     stage(opts, dst)
     if opts.ordinary_ublk_prefix:
         ordinary_ublk_prefix(opts)
+        return
+    if opts.ordinary_ublk_fence:
+        ordinary_ublk_fence(opts)
         return
     if opts.mixed_mirror:
         mixed_mirror(opts)
