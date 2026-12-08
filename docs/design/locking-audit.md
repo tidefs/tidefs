@@ -155,6 +155,100 @@ cache notification, reclamation and disconnect. Preserve stale handle and
 cache-generation checks, atomic append, cross-directory rename and overlapping
 copy semantics. A source-order edge alone is not evidence of a lock cycle.
 
+## Clustered POSIX: Pool custody, synchronous RPC, and local advisory locks
+
+Source pass at `284e04985`. The `cluster` build exposes two separate
+[`pool mount` routes](../../apps/tidefsctl/src/commands/mount.rs): `--cluster`
+imports under a renewable Pool-owner lease and can host a VFS_RPC endpoint;
+`--cluster-client` mounts a remote frontend with no local import. The
+[frontend constructor](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
+authenticates the observed owner, then uses the ordinary FUSE adapter over
+`VfsDispatchEngineBridge<ClusterVfsRpcClient>`, with the Strict profile
+(forced direct I/O), kernel writeback disabled, and noatime. This is not
+the separate local canonical-member FUSE adapter. Describe the path as an
+implemented carrier, not a fully qualified clustered filesystem.
+
+| Route | Held across the wait | Authority or conflict key |
+| --- | --- | --- |
+| Read and write | Inline FUSE dispatch enters the frontend engine mutex. `ClusterVfsRpcClient::dispatch` then takes the shared `ClientState` mutex through send, receive, and any same-owner reconnect. Writes also enter via their FUSE cache reconciliation stripe. On the owner, `run_owner` walks sessions and processes a request synchronously; its dispatch takes the owner engine mutex and the local VFS borrows the Pool owner. A slow member can therefore delay other authenticated clients, even if the frontend paths and files are disjoint. | The client resolves a handle; the owner checks the request against the configured writer, dataset, term and epoch, with peer-bound credentials and handle validation. The byte range goes to the local engine, not a distributed range grant. At this pin the client only exchanges inline read/write data (128 KiB threshold); BULK protocol types do not prove a separate mounted data lane. |
+| Rename, file flush and fsync | The same client mutex covers each RPC and the frontend engine mutex also covers rename preflight and dispatch. On the owner, WRITE uses the local inode path; RENAME reaches the local namespace and mounted acknowledgement; FSYNC reaches the local intent and commit path. Responses are sent after the engine dispatch returns, not while holding its mutex. A successful buffered WRITE is not proof of durable publication. | Namespace changes need consistent parent/name and inode ordering. File durability needs the exact dependency frontier, not a distributed byte lock on the entire Pool. A slow rename publication or fsync occupies the same owner loop as unrelated reads. |
+| `GETLK`, `SETLK`, `SETLKW`, `flock` | FUSE requires POSIX/flock capabilities, but the adapter invokes its own `Arc<Mutex<DaemonLockDispatch>>`, one per frontend. Nonblocking calls take that mutex; a blocking request spawns a reply thread, registers under the mutex, and waits off it. Waking overlapping waiters makes them retry rather than awarding the lock in queue order. Interrupt/shutdown can cancel the registered waiter. | The table is keyed by local inode and advisory owner/range, not a cluster grant. Two frontends do not share it. This does not mean mandatory range exclusion for reads and writes, nor does it provide cross-client advisory conflicts. The mounted RPC client does not map `GetLk`, `SetLk`, or `SetLkw`; its unsupported operations return `ENOSYS`. The separate LOCK forwarder and server-side VFS_RPC `LockSet` arm are not reached by these FUSE callbacks. |
+
+Trace points: [FUSE handlers](../../apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs),
+[local advisory table](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lock_dispatch.rs),
+[client dispatch and pending RPC](../../apps/tidefs-posix-filesystem-adapter-daemon/src/cluster_vfs_rpc_client.rs),
+[owner loop and engine dispatch](../../apps/tidefs-posix-filesystem-adapter-daemon/src/cluster_vfs_rpc_owner.rs),
+[writer and handle validation](../../crates/tidefs-vfs-rpc/src/vfs_engine_bridge.rs),
+and the [unwired LOCK forwarder](../../apps/tidefs-posix-filesystem-adapter-daemon/src/clustered_lock_forwarder.rs).
+Synchronous handshakes run on the same owner loop that serves established
+sessions. A turn visits each eligible session, but this gives no service-time
+bound when that turn waits on a handshake, engine, or device. On the frontend,
+the idle authority observer also needs `ClientState`, so it is not independent
+of slow RPC. The pending RPC checks its deadline; that is distinct from
+off-lock progress for the observer and from unmount/join completion.
+
+### Fence and lost-reply boundary
+
+1. **Admission.** The owner loop samples the live deadline and writer fence;
+   transport checks session identity and the RPC bridge checks the writer,
+   dataset, term and epoch before dispatch. A writer change clears bridge
+   handles and replay entries. The owner selects the dataset at mount setup;
+   it does not grant inode or extent leases to frontends. Do not equate this
+   Pool lease with a per-dataset grant just because the RPC header names a
+   dataset.
+2. **Apply and publish.** The owner installs a shared
+   `ExternalMutationDeadline` in the Pool runtime. `ensure_mutation_allowed`
+   checks it at local mutation entry, and `ensure_publishable` checks it at
+   canonical root publication entry. Loss of renewal fences that shared
+   deadline before the renewal worker needs the Pool mutex to mark reopen and
+   signal shutdown. The latter steps can still wait behind member I/O. These
+   are process-local checks around a mounted owner; they do not prove each
+   write or selecting receipt is checked against an epoch at physical I/O
+   completion. Keep the expiry-during-publication cut open for the checkpoint
+   pass, together with the actual import/custody proof that prevents a new
+   owner from publishing concurrently.
+3. **Retry and release.** One reconnect attempt can resend the same pending
+   operation to the *same owner incarnation*. The owner keeps a bounded
+   in-memory response dedup window; it is not a durable outcome ledger.
+   Expiry or a conflicting incarnation fences the client, drops its local
+   handle mappings and leads to stale frontend unmount, not transparent
+   replay on a successor. Session close in the owner loop removes the
+   transport session; it does not itself call engine release for that peer's
+   logical handles. Audit how explicit release, same-owner reconnection,
+   disconnect without release and writer changes affect remote handle and
+   orphan retention. That lifetime must be bounded before multiplying
+   concurrently admitted sessions.
+
+The [loopback mounted regression](../../apps/tidefs-posix-filesystem-adapter-daemon/tests/cluster_vfs_rpc_mount.rs)
+exercises a real FUSE mount, write/fsync, rename, readback, idle stale unmount,
+and fresh mount on a successor. Its authority and Pool member are fixtures;
+it skips without `/dev/fuse`. It does not prove a two-host advisory-lock
+contract, isolation under a stalled backend, or durable reply dedup. No new
+carrier run was made for this source pass.
+
+### What to change first, if implementation is authorized
+
+Start with bounded per-peer admission, dispatch that can return to ingress,
+and a separate authority/completion path that cannot be starved by data I/O.
+Within one fenced owner, protect namespace/inode/range conflicts and pins at
+their real scope before changing distributed ownership. Do not send a remote
+lease RPC per uncontended small write. If cross-client advisory locks are
+added, use a separately budgeted waiter table keyed by stable dataset and
+inode incarnation, owner, and range. Specify cancellation, disconnect, epoch
+change, and precedence for older conflicting waiters; do not make those locks
+mandatory for ordinary I/O or wait for unlock while holding a data-plane
+guard. Test with two mounted peers: hold a barrier or stall a reply for one
+peer, show unrelated progress for the other, test overlapping advisory
+conflicts separately, and verify exact results across owner loss and a retry.
+
+[CephFS's inode capabilities](https://docs.ceph.com/en/squid/cephfs/mdcache/)
+and [OSD epoch barrier](https://docs.ceph.com/en/squid/cephfs/eviction/#background-blocklisting-and-osd-epoch-barrier)
+are useful distinctions: clients can reach data servers directly with scoped
+permissions; a forced handoff must also fence stale data-plane access. Ceph
+keeps that rare epoch barrier global rather than turning it into ordinary
+per-inode locking. This comparison does not imply TideFS has direct cluster
+data I/O or that narrower remote range grants are the first useful change.
+
 ## Boundary to test, not a decision to implement
 
 Keep one recovery-selectable checkpoint order per imported Pool under the
@@ -240,19 +334,19 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Next: clustered POSIX runtime and authority.** Start from the mounted
-adapter and follow a real read, write, rename, and advisory `setlk` into
-cluster routing. Identify which operations reach a writer grant, which check
-its epoch at application/receipt time, and which might wait on a network or
-revocation while still holding an adapter lock. Keep orphan cleanup, parked
-read pin lifetime, and native local entry paths open for the later cache,
-maintenance, and native passes. No new carrier run is needed to inventory
-these paths.
+**Next: canonical clustered block.** Follow the ordinary clustered
+`block attach` into its selected backend, voter submission and reader route.
+Trace one write and one independent cold read through range planning and data
+movement, then identify the exact authority check before apply and receipt.
+Distinguish local dispatch waits, majority read/write ordering, custody
+transfer, and what the native block path actually shares. Keep mounted POSIX
+handle retirement and expiry during publication open in the later lifetime
+and recovery passes. No new carrier run is needed to inventory these paths.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |
 | Local FUSE and named ublk | Dispatch and main lock paths traced at `9bb266863` | Validate range/frontier and reissue ordering before parallelizing. Close reverse admin/cache edges and parked-plan pin lifetime in later passes. Trace native local entry paths separately. |
-| Clustered POSIX | Not traced | Find actual dispatch for advisory locks versus ordinary reads/writes; map vnode/inode authority, revocation, retries, and actual supported carriers. |
+| Clustered POSIX | Main mounted RPC and advisory paths traced at `284e04985` | Local-only advisory locks and serial RPC are established. Close peer handle retirement, authority/teardown progress and expiry during publication in later passes. |
 | Canonical clustered block and native | Not traced | Trace per-range handoff to placement, voter logging, fresh-majority reads, membership change, old-writer fences, lost replies, and recovery. Separate real carrier evidence from models. |
 | Caches, allocator, and members | Not traced | Inventory cache guards and invalidation, allocator/shard lock scopes, pin/unpin, placement I/O queues and per-member serialization. Trace saturation, ENOSPC and stalled devices. |
 | Checkpoint and recovery | Initial boundary only | Map exact receipt, barrier and publication dependencies; distinguish immutable preparation, selection, replay, reuse, and owner reattachment. |

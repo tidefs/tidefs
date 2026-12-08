@@ -1913,6 +1913,12 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Cluster custody, operator services and recovery
 
+Clustered POSIX advisory locking is open: remote FUSE mounts keep separate
+advisory lock tables. Before claiming cross-client `fcntl` or `flock`, either
+wire a fenced, cancellable shared lock path and verify it through two mounted
+clients, or make the unsupported scope explicit at mount admission. See the
+[clustered POSIX audit](design/locking-audit.md#clustered-posix-pool-custody-synchronous-rpc-and-local-advisory-locks).
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2710 | `tidefsctl cluster voter` starts and reopens the fixed-roster control quorum. Three Linux CLI processes confirmed a majority, were killed, and reopened the same journals. One reopened voter did not confirm a majority; it returned with its peers. Canonical Pool replication and holder enrollment/attach are not wired. |
