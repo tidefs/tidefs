@@ -249,6 +249,143 @@ keeps that rare epoch barrier global rather than turning it into ordinary
 per-inode locking. This comparison does not imply TideFS has direct cluster
 data I/O or that narrower remote range grants are the first useful change.
 
+## Canonical clustered block: holder, voter, and member boundaries
+
+Source pass at `e71d082a3`. [`block attach --cluster` and `block attach-reader`](../../apps/tidefsctl/src/commands/block.rs)
+select the [delegated quorum path](../../apps/tidefsctl/src/commands/block_quorum.rs),
+not the POSIX Pool lease or the standalone named-volume runtime. Each voter
+opens its own canonical member and journal for one bound Pool/volume domain.
+The voter log admits a fixed three-voter genesis. Election within that roster
+is implemented; membership replacement is not established by that code.
+
+### Write, exact receipt, and subsequent read
+
+1. **Holder and ublk.** The [delegated device](../../apps/tidefs-block-volume-adapter-daemon/src/delegated_device.rs)
+   uses the synchronous ublk loop with one queue at depth one, 4 KiB requests,
+   and a fresh device rather than kernel reissue. The writer pins the grant
+   for the life of the device, and [`BlockQueue`](../../crates/tidefs-pool-log/src/write_rpc/block_queue.rs)
+   keeps one pending operand: grant, operation serial, predecessor root,
+   block offset, and exact bytes. It does not derive operation identity from a
+   kernel tag. The owner thread waits for `write_routed` before replying, so
+   disjoint writes do not overlap. If the result is uncertain, it checks
+   exact receipts on voter routes before any resend of that same operand.
+   A pending write also prevents a read/flush on that queue. Plain WRITE
+   completes only on a matching committed result. FLUSH checks the settled
+   queue/root rather than flushing a dirty kernel-facing device cache. The
+   queue returns its committed index internally; Linux sees success or error.
+   FUA must not succeed ahead of its own WRITE.
+   Write-zeroes is an exact zero write; discard is refused in this backend.
+2. **Journal, committed apply, and Pool receipt.** Authenticated
+   [`Voter::peer_write`](../../crates/tidefs-pool-log/src/voter.rs) checks
+   ingress identity or returns an existing exact receipt, then submits a
+   new record with `client_write`. The [`LogStore` mutex](../../crates/tidefs-pool-log/src/disk.rs)
+   encloses append and sync and durable journal-boundary updates. This is
+   separate from the [`Machine` mutex](../../crates/tidefs-pool-log/src/machine.rs),
+   which encloses a batch of committed apply operations. Under the latter,
+   [`Volume::apply`](../../crates/tidefs-pool-log/src/volume.rs) checks dedup,
+   the currently open writer grant and leaf identity, and the predecessor
+   root. A closed grant or wrong root does not authorize mutation. First-time
+   [canonical apply](../../crates/tidefs-pool-log/src/canonical.rs) prepares
+   and publishes through [`PoolRuntime`](../../crates/tidefs-pool-runtime/src/replicated_volume.rs):
+   the history receipt binds predecessor, successor, term, index and operand
+   digest, and the new Pool root selects it. Only then does apply expose the
+   write result to the RPC path. Reopen checks the retained publication
+   history against the committed log before serving, rather than applying a
+   matching already-published write again. Do not equate the grant, log
+   commit, applied Pool receipt, or kernel completion.
+3. **Cold read through the writer.** The same ublk writer device uses
+   `BlockQueue::read_routed` via its last settled root. The
+   [writer read RPC](../../crates/tidefs-pool-log/src/write_rpc/writer_read.rs)
+   requests exact bytes over TLS. The serving voter first checks a fresh
+   majority and applied read floor, then under
+   `Machine` checks the open writer grant and leaf, matches the requested
+   root and reads the block from its Pool. Read and write apply therefore
+   contend on the same per-voter state mutex while doing member I/O. A
+   read could not bypass a pending write on this holder even if the two
+   requests used different ranges; current replies and later mutations
+   carry a single volume predecessor. Giving requests range locks alone
+   would neither remove the queue wait nor preserve that predecessor rule.
+
+### Managed read-only path and authority progress
+
+The [managed reader](../../apps/tidefs-block-volume-adapter-daemon/src/delegated_device/peer_reader.rs)
+is different from the writer's read route. Each 4 KiB request obtains two
+[frame witnesses](../../crates/tidefs-pool-log/src/write_rpc/block_witness.rs)
+from a freshly authorized voter. The voter reads the exact grant/root/block
+under `Machine` to derive the frame digests. A warm cache avoids payload
+movement, not this majority check. On a miss,
+[`FrameSink::prepare_block`](../../crates/tidefs-pool-log/src/write_rpc/frame_sink.rs)
+looks up the live source/sink pair before a receive. The
+[source](../../crates/tidefs-pool-log/src/write_rpc/frame_source.rs) also
+rechecks witness and pairing and stages from its applied Pool before posting
+the verified frame. Member reads can hold `Machine`, but the guard is not
+held across the network transfer. The sink publishes the assembled
+private block only under its local grant gate. There is no TCP payload
+fallback on this managed read-only route. An uncertain SEND or receive must
+drain; a timeout alone does not release its pin.
+
+- **Two admission pools, one read-check lane.** A voter gives control and
+  data four credits each, but both await `ReadChecks::in_flight` before calling
+  OpenRaft's [`ensure_linearizable`](https://docs.rs/openraft/0.9.24/openraft/raft/struct.Raft.html#method.ensure_linearizable).
+  The two-second timeout includes waiting for the lane. Each admitted call
+  checks leadership at a fresh majority and waits for apply; there is no
+  reusable result. Control credits prevent data from occupying its slots,
+  but do not give recall priority on the shared lane. The lane is not the
+  `Machine` mutex: the checked local block copy comes afterward. Slow apply
+  can still delay both classes through the applied floor or the machine
+  mutex. This shows a shared wait, not proven indefinite starvation.
+- **Return is a protocol, not a local unlock.** The device has an independent
+  [recall poller](../../apps/tidefs-block-volume-adapter-daemon/src/delegated_device.rs),
+  but setting its stop flag cannot cancel a backend call already in progress.
+  An orderly handoff waits for device and consumer teardown, definite provider
+  completion where applicable, and a separately committed grant return.
+  An open Linux descriptor or uncertain provider work can retain the grant
+  and block a queued writer until timeout/withdrawal. Preserve that fail-closed
+  result; the performance goal is progress for unrelated work, not treating
+  an elapsed deadline as proof of return.
+- **Evidence and native boundary.** The [clustered ublk histories](../../validation/clustered-ublk-cut/README.md)
+  include installed-package restart and separate warm/cold minority cases.
+  The [warm-minority result](../PRODUCT_BACKLOG.md#cluster-custody-operator-services-and-recovery)
+  records warm reads without new RoCE traffic and refusal of a cached block
+  after losing majority; one of three runs did not reach reader attachment.
+  This is not a fairness or parallel-I/O test. The native local
+  [block writer](../../crates/tidefs-block-kmod/canonical_rw.c) uses one blk-mq
+  hardware queue and an ordered workqueue for canonical member mutations.
+  It shares the media contract, not the holder, voters, or managed read path.
+  Do not count local native flush/reset evidence as clustered native support.
+
+### Parallelism to evaluate without changing guarantees
+
+- First remove false dependencies: keep bounded request buffers and exact
+  intents ahead of the ordered publisher; take a versioned immutable read
+  handle under a short guard, then do I/O off the voter apply mutex. Charge
+  and release pins even when a client disconnects. Check whether a cohort of
+  read requests admitted before the same fresh check can safely share its
+  applied floor without letting requests that arrive later borrow stale
+  authority. Preserve the observed warm-cache minority refusal.
+- Do not pipeline multiple operations by assigning each the current root and
+  retrying conflicts. The current write ledger and apply rule expect the exact
+  predecessor. Evaluate conflict-aware staging or ordered batches against an
+  explicit root/receipt and FLUSH frontier. An uncertain write must not permit
+  a conflicting retry under a new ID or make another range's acknowledged
+  data disappear after replay. Model dedup and custody across voter restart
+  and provider cancellation before changing those semantics.
+- On a small host, measure request CPU, retained bytes, TLS/RDMA paths and
+  member flushes before adding queues. At scale, measure independent volumes
+  and ranges, and reserve service for recall, recovery and acknowledgements
+  when the device or a peer is slow. [Ceph routes objects to placement groups](https://docs.ceph.com/en/squid/architecture/#calculating-pg-ids)
+  and their respective primaries, rather than requiring one data sequencer
+  for the whole storage pool. This is a useful scale comparison, not a reason
+  to weaken one volume's observed read/write semantics or ignore the cost of
+  an exact checkpoint across shards.
+
+For acceptance, start with a held apply plus disjoint and overlapping I/O,
+bounded control and data admission under overload, and exact receipts across
+a lost reply. Then verify fresh warm and cold reads at majority loss, recall
+with an open consumer or stalled provider, and an exact successor read after
+return. Match durability, replication, media, request mix and failure domain
+for latency/throughput comparisons. No new carrier run was made here.
+
 ## Boundary to test, not a decision to implement
 
 Keep one recovery-selectable checkpoint order per imported Pool under the
@@ -334,20 +471,19 @@ fairness for the headline throughput result.
 
 ## Work cursor
 
-**Next: canonical clustered block.** Follow the ordinary clustered
-`block attach` into its selected backend, voter submission and reader route.
-Trace one write and one independent cold read through range planning and data
-movement, then identify the exact authority check before apply and receipt.
-Distinguish local dispatch waits, majority read/write ordering, custody
-transfer, and what the native block path actually shares. Keep mounted POSIX
-handle retirement and expiry during publication open in the later lifetime
-and recovery passes. No new carrier run is needed to inventory these paths.
+**Next: caches, allocator, and member I/O.** Begin with the parked-read pin,
+volume map/dirty-leaf access, shared capacity credits and per-member append
+queues. Trace what remains locked on cold read, small write, ENOSPC, stalled
+member, and reclaimed-space reuse. Separate immutable view lifetime from
+coarse mutex scope. Keep mounted POSIX handle retirement and expiry during
+publication open in the later lifetime and recovery passes. No new carrier
+run is needed to inventory these paths.
 
 | Pass | State | Boundary to establish |
 | --- | --- | --- |
 | Local FUSE and named ublk | Dispatch and main lock paths traced at `9bb266863` | Validate range/frontier and reissue ordering before parallelizing. Close reverse admin/cache edges and parked-plan pin lifetime in later passes. Trace native local entry paths separately. |
 | Clustered POSIX | Main mounted RPC and advisory paths traced at `284e04985` | Local-only advisory locks and serial RPC are established. Close peer handle retirement, authority/teardown progress and expiry during publication in later passes. |
-| Canonical clustered block and native | Not traced | Trace per-range handoff to placement, voter logging, fresh-majority reads, membership change, old-writer fences, lost replies, and recovery. Separate real carrier evidence from models. |
+| Canonical clustered block and native | Holder, voter and read routes traced at `e71d082a3` | Current fixed roster, receipt/replay, and local-native boundary recorded. Finish native read and teardown details and checkpoint expiry/reuse in their respective passes. |
 | Caches, allocator, and members | Not traced | Inventory cache guards and invalidation, allocator/shard lock scopes, pin/unpin, placement I/O queues and per-member serialization. Trace saturation, ENOSPC and stalled devices. |
 | Checkpoint and recovery | Initial boundary only | Map exact receipt, barrier and publication dependencies; distinguish immutable preparation, selection, replay, reuse, and owner reattachment. |
 | Maintenance and control | Not traced | Trace scrub, rebuild, trim, compaction, reclaim, snapshots, growth, topology, shutdown, and status; identify required progress despite foreground load. |
