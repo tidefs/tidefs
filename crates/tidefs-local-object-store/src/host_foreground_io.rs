@@ -10,12 +10,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustix::fs::{memfd_create, MemfdFlags};
 use rustix::net::{
-    recvmsg, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+    connect, recvmsg, sendmsg, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
 };
 
-const VERSION: [u8; 4] = *b"TFI1";
+const VERSION: [u8; 4] = *b"TFI2";
 const HEADER: usize = 16;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
@@ -71,15 +72,22 @@ impl Client {
         Self { directory, fence: std::sync::Arc::new(fence) }
     }
 
-    fn start(&self, lane: Lane, file: &File, fence: Option<&File>, offset: u64, len: usize) -> io::Result<UnixStream> {
+    fn start(
+        &self, lane: Lane, file: &File, other: &File, offset: u64, len: usize, deferred: bool,
+    ) -> io::Result<UnixStream> {
         let header = range_header(offset, len)?;
-        let mut stream = UnixStream::connect(self.directory.join(lane.name()))?;
+        let mut flags = SocketFlags::CLOEXEC;
+        if deferred {
+            flags |= SocketFlags::NONBLOCK;
+        }
+        let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+        connect(&fd, &SocketAddrUnix::new(self.directory.join(lane.name()))?)?;
+        let mut stream = UnixStream::from(fd);
         require_root(&stream)?;
-        let descriptors = [file.as_fd(), fence.unwrap_or(file).as_fd()];
-        let count = if fence.is_some() { 2 } else { 1 };
+        let descriptors = [file.as_fd(), other.as_fd()];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
         let mut ancillary = SendAncillaryBuffer::new(&mut space);
-        if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors[..count])) {
+        if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors)) {
             return Err(invalid("could not carry the positioned I/O descriptors"));
         }
         let sent = sendmsg(&stream, &[IoSlice::new(&header)], &mut ancillary, SendFlags::NOSIGNAL)?;
@@ -91,18 +99,22 @@ impl Client {
     }
 
     pub(crate) fn begin_read(&self, file: &File, offset: u64, len: usize) -> io::Result<PendingRead> {
-        let stream = self.start(Lane::Read, file, None, offset, len)?;
-        stream.set_nonblocking(true)?;
-        Ok(PendingRead { stream, status: [0; 4], header_read: 0, bytes: vec![0; len], received: 0 })
+        let output = read_output()?;
+        let stream = self.start(Lane::Read, file, &output, offset, len, true)?;
+        Ok(PendingRead { stream, output, len, status: [0; 4], header_read: 0 })
     }
 
     pub fn read_exact_at(&self, file: &File, out: &mut [u8], offset: u64) -> io::Result<()> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let output = read_output()?;
         for (index, chunk) in out.chunks_mut(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned read offset overflow"))?;
-            let mut stream = self.start(Lane::Read, file, None, start, chunk.len())?;
+            let mut stream = self.start(Lane::Read, file, &output, start, chunk.len(), false)?;
             status(&mut stream)?;
-            stream.read_exact(chunk)?;
+            output.read_exact_at(chunk, 0)?;
         }
         Ok(())
     }
@@ -113,7 +125,7 @@ impl Client {
         for (index, chunk) in bytes.chunks(MAX_BYTES).enumerate() {
             let start = offset.checked_add((index * MAX_BYTES) as u64)
                 .ok_or_else(|| invalid("positioned write offset overflow"))?;
-            let mut stream = self.start(Lane::Write, file, Some(&self.fence), start, chunk.len())?;
+            let mut stream = self.start(Lane::Write, file, &self.fence, start, chunk.len(), false)?;
             stream.write_all(chunk)?;
             status(&mut stream)?;
         }
@@ -121,12 +133,18 @@ impl Client {
     }
 }
 
+// A worker must not wait for the mount to drain a data socket. Ingress
+// can itself be waiting for a later member lookup on this same read lane.
+fn read_output() -> io::Result<File> {
+    Ok(memfd_create("tidefs-read-output", MemfdFlags::CLOEXEC)?.into())
+}
+
 pub(crate) struct PendingRead {
     stream: UnixStream,
+    output: File,
+    len: usize,
     status: [u8; 4],
     header_read: usize,
-    bytes: Vec<u8>,
-    received: usize,
 }
 
 impl PendingRead {
@@ -135,26 +153,19 @@ impl PendingRead {
     }
 
     pub(crate) fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
-        fn fill(stream: &mut UnixStream, out: &mut [u8], at: &mut usize) -> io::Result<bool> {
-            while *at < out.len() {
-                match stream.read(&mut out[*at..]) {
-                    Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
-                    Ok(n) => *at += n,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                    Err(error) => return Err(error),
-                }
+        while self.header_read < self.status.len() {
+            match self.stream.read(&mut self.status[self.header_read..]) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                Ok(n) => self.header_read += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) => return Err(error),
             }
-            Ok(true)
-        }
-        if !fill(&mut self.stream, &mut self.status, &mut self.header_read)? {
-            return Ok(None);
         }
         decode_status(self.status)?;
-        if !fill(&mut self.stream, &mut self.bytes, &mut self.received)? {
-            return Ok(None);
-        }
-        Ok(Some(std::mem::take(&mut self.bytes)))
+        let mut bytes = vec![0; self.len];
+        self.output.read_exact_at(&mut bytes, 0)?;
+        Ok(Some(bytes))
     }
 }
 
@@ -172,7 +183,7 @@ fn decode_status(raw: [u8; 4]) -> io::Result<()> {
     }
 }
 
-fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<Vec<u8>> {
+fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<()> {
     let mut header = [0; HEADER];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
@@ -188,8 +199,7 @@ fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<Vec<u8>> {
     if rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
         return Err(invalid("missing or truncated positioned I/O request"));
     }
-    let count = if matches!(lane, Lane::Write) { 2 } else { 1 };
-    if files.len() != count {
+    if files.len() != 2 {
         return Err(invalid("incorrect positioned I/O descriptor count"));
     }
     let member = files[0].metadata()?.file_type();
@@ -204,16 +214,18 @@ fn execute(stream: &mut UnixStream, lane: Lane) -> io::Result<Vec<u8>> {
     }
     let mut bytes = vec![0; length];
     match lane {
-        Lane::Read => files[0].read_exact_at(&mut bytes, offset)?,
+        Lane::Read => {
+            files[0].read_exact_at(&mut bytes, offset)?;
+            files[1].write_all_at(&bytes, 0)?;
+        }
         Lane::Write => {
             stream.read_exact(&mut bytes)?;
             files[0].write_all_at(&bytes, offset)?;
-            bytes.clear();
         }
     }
     // The delegated open description is held until the data syscall returns.
     drop(files);
-    Ok(bytes)
+    Ok(())
 }
 
 fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
@@ -229,8 +241,8 @@ fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
             continue;
         }
         match execute(&mut stream, lane) {
-            Ok(bytes) => {
-                let _ = stream.write_all(&0_i32.to_le_bytes()).and_then(|()| stream.write_all(&bytes));
+            Ok(()) => {
+                let _ = stream.write_all(&0_i32.to_le_bytes());
             }
             Err(error) => {
                 let errno = error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error());
