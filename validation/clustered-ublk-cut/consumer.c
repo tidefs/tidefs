@@ -210,7 +210,7 @@ static int reader_leader_cut(const char *disk, unsigned long count) {
     puts("CUT-LEADER-ARM");
     if (fflush(stdout)) fail("publish reader marker", FIRST);
     char command[32];
-    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-ELECTION\n"))
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-COLD\n"))
         return 2;
     pattern(cold);
     direct_block(fd, cold, 0, expected);

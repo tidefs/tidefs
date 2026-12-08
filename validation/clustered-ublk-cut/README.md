@@ -196,8 +196,13 @@ fresh majority, the same open Linux `O_DIRECT` descriptor must fetch a
 previously unread block over RXE and reread it without further RXE payload.
 The descriptor also verifies an end-of-volume hole, which the canonical
 reader may fetch as authenticated zero fragments. The reader then verifies
-all written blocks. Both read grants must return on the surviving quorum. This tests reads after a new election, not a read issued
-while no leader is available.
+all written blocks. Both read grants must return on the surviving quorum.
+
+Add `--fragment-leader-cut` to stop the elected voter after the first cold
+fragment transfers and before the second pair lookup reaches that voter.
+The original `O_DIRECT` read must return exact bytes, without reissuing
+that read or refetching the first fragment. The second fragment must cross
+RXE after the new election; both grants must still return.
 
 With `--rxe-root`, add `--failed-drain` to hold a real block descriptor
 outside the managed reader. A distinct writer queues and triggers recall.

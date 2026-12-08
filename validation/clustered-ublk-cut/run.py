@@ -484,7 +484,8 @@ class Lab:
                             continue
                         if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
-                        if ((self.opts.fragment_control_cut or self.opts.fragment_recall) and slot == 6 and
+                        if ((self.opts.fragment_control_cut or self.opts.fragment_recall or
+                             self.opts.fragment_leader_cut) and slot == 6 and
                                 segment and self.observe_fragment_cut(dest, segment)):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
@@ -775,19 +776,39 @@ def run(opts, tmp):
                     'the original reader did not fetch its guard over RXE')
             require({s for s in votes if lab.has(s, 'confirmed a fresh majority')} == {elected},
                     'a second voter reported leadership before the cut')
-            lab.take_down(elected, cut=True)
-            print(f'HOST: elected voter {elected} kernel cut; source {source} remains live', flush=True)
-            survivors = set(votes) - {elected}
-            lab.wait('fresh majority after leader cut',
-                     lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
             with lab.vm[6].stdin as commands:
                 before = lab.roce.copy()
-                commands.write(b'READ-AFTER-ELECTION\n')
-                commands.flush()
+                if opts.fragment_leader_cut:
+                    lab.fragment_demands.clear()
+                    lab.fragment_before = before[source, 6]
+                    lab.fragment_cut = True
+                    commands.write(b'READ-COLD\n')
+                    commands.flush()
+                    lab.wait('second pair lookup after the first fragment',
+                             lambda: lab.fragment_pairs_dropped, 20, holders=(6,))
+                    require(len(lab.fragment_demands) == 1 and
+                            {voter for voter, _ in lab.fragment_pairs_dropped} == {elected} and
+                            not lab.has(6, 'CUT-LEADER-COLD-EXACT'),
+                            'no elected-voter pair lookup between the two cold fragments')
+                    # A survivor can answer before its log reaches the switch.
+                    # Snapshot the first fragment at the cut, not at that log.
+                    before = lab.roce.copy()
+                lab.take_down(elected, cut=True)
+                print(f'HOST: elected voter {elected} kernel cut; source {source} remains live', flush=True)
+                survivors = set(votes) - {elected}
+                lab.fragment_cut = False
+                lab.wait('fresh majority after leader cut',
+                         lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
+                if not opts.fragment_leader_cut:
+                    commands.write(b'READ-COLD\n')
+                    commands.flush()
                 lab.wait('exact cold block on the original Linux descriptor',
                          lambda: lab.has(6, 'CUT-LEADER-COLD-EXACT'), 30, holders=(6,))
                 require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
-                        'no cross-kernel RoCEv2 delivered after election')
+                        'no cross-kernel RoCEv2 delivered after elected voter loss')
+                if opts.fragment_leader_cut:
+                    require(len(lab.fragment_demands) == 2, 'expected exactly two demands for the one cold read')
+                    print('One cold read: two peer demands, elected voter stopped between fragments', flush=True)
                 before = lab.roce.copy()
                 commands.write(b'READ-WARM\n')
                 commands.flush()
@@ -1150,7 +1171,9 @@ def run(opts, tmp):
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
         require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
                 f'missing independent Linux boots: {lab.boot_ids}')
-        if opts.leader_cut:
+        if opts.fragment_leader_cut:
+            print('PASS: one direct Linux read completed across elected voter loss between its RXE fragments', flush=True)
+        elif opts.leader_cut:
             print('PASS: live reader recovered exact cold RXE bytes after elected voter kernel loss', flush=True)
         elif opts.writer_leader_cut:
             print('PASS: same direct writer read and flushed after voter loss; both blocks recovered after restart',
@@ -1209,6 +1232,8 @@ def main():
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
+    parser.add_argument('--fragment-leader-cut', action='store_true',
+                        help='with --leader-cut, stop the elected voter between fragments of the same cold read')
     parser.add_argument('--rxe-source-kill', action='store_true',
                         help='with --rxe-cut, kill the source kernel at its first blocked SEND')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
@@ -1269,6 +1294,8 @@ def main():
     require(not opts.withdraw or opts.rxe_cut, '--withdraw requires --rxe-cut')
     require(not opts.leader_cut or (opts.rxe_root and not opts.rxe_cut and not opts.handoff and opts.blocks >= 2),
             '--leader-cut requires healthy RXE and at least two blocks')
+    require(not opts.fragment_leader_cut or (opts.leader_cut and not (opts.write_cut or opts.return_cut)),
+            '--fragment-leader-cut requires --leader-cut without an additional write or return cut')
     require(not opts.failed_drain or (opts.rxe_root and not (opts.rxe_cut or opts.handoff or opts.leader_cut)),
             '--failed-drain requires healthy RXE and no other fault or handoff option')
     require(not opts.cache_return_check or opts.handoff or opts.failed_drain,
