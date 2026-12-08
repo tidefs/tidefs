@@ -2786,10 +2786,15 @@ without retention. The model checks that a zero allowance leaves the
 authoritative result unchanged. This removes cache work on bypass; it
 does not quantify a latency improvement.
 
-**Taken — Pool cache delivery, strict replicated payload verification:**
-remove a repeat digest of the same owned bytes after the strict replica
-reader has authenticated them. Keep length, every target, and both
-receipt observations. No changes to placement, recovery, or retention.
+Strict replicated Pool reads no longer hash the returned payload a second
+time after verifying each replica against the receipt. The length check,
+all replica reads, and both receipt observations remain. On a two-member
+Linux FUSE mirror, a direct 4 KiB read refused corruption outside the
+requested range on either replica and returned exact bytes on the same
+descriptor after restoration. Read-only reopen verified the full file.
+The mixed FUSE/ublk guest-cut test recovered exact bytes and exported cleanly
+in both sync orders. This removes one payload hash; no throughput or
+latency improvement was measured.
 
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
