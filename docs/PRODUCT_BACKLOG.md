@@ -1838,6 +1838,17 @@ completed 162 flushes per 160 overwrites. Both used the same Linux guest and
 loop device and verified all overwritten pages and a guard after reopen.
 The throughput target is still unmet.
 
+`c5e9e2d56` reuses the completed immutable batch barrier only for the same
+quiet direct member at the exact frontier. Its exact CLI (SHA-256
+`f9074d68809ff9c2366adf25c502a2de4d44e4c8c829336505e207bcda08081d`)
+passed both VM crash suites, the 55 Runtime tests, and all three named
+ublk checks above. A focused test showed that an exact retry or a pending
+snapshot pin still takes the full barrier; both payloads and the pin
+survived reopen. In the same paired 160-overwrite runs TideFS used seven
+flushes per operation and reached 92.3–100.8 ops/s (p95 12.60–14.30 ms).
+OpenZFS reached 452.5–524.8 ops/s (p95 3.70–3.89 ms); all arms reopened with
+exact data. This removes one flush, not a demonstrated throughput gain.
+
 At `5b19f6a8`, two paired runs on Linux 7.0.0-44 measured 160 direct 4 KiB
 overwrites each, one `fsync` after every write. Both used fresh 64 MiB block
 devices, backed by equivalent 1 GiB files on the same host and loop device.
