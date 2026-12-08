@@ -44,10 +44,11 @@ static void verify(int fd, int volume, int later) {
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     const int seed = !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
-    if (!seed && !advance && strcmp(argv[1], "final")) return 2;
+    const int interrupt = !strcmp(argv[1], "interrupt");
+    if (!seed && !advance && !interrupt && strcmp(argv[1], "final")) return 2;
     const int volume_first = !strcmp(argv[2], "volume-first");
     if (!volume_first && strcmp(argv[2], "file-first")) return 2;
-    const int mode = (seed || advance ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
+    const int mode = (seed || advance || interrupt ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
     int f = open("/mnt/data", mode | (seed ? O_CREAT|O_EXCL : 0), 0600);
     if (f < 0) fail("open mounted file");
     int v = open("/dev/ublkb0", mode); if (v < 0) fail("open named volume");
@@ -62,7 +63,16 @@ int main(int argc, char **argv) {
         for (;;) pause(); /* no close, export, or unmount before the cut */
     }
     if (fstat(f, &st) || st.st_size != FILE_PAGES*PAGE) fail("file geometry");
-    verify(f,0,!advance); verify(v,1,!advance);
+    verify(f,0,!advance && !interrupt); verify(v,1,!advance && !interrupt);
+    if (interrupt) {
+        int fd = volume_first ? v : f;
+        put(fd, 47, volume_first ? 83 : 81);
+        int arm = open("/arm", O_CREAT | O_EXCL | O_WRONLY, 0600);
+        if (arm < 0 || close(arm)) fail("arm checkpoint cut");
+        puts("M2:mixed-sync-issued"); fflush(stdout);
+        barrier(fd);
+        puts("M2:mixed-unexpected-ack"); return 1;
+    }
     if (advance) {
         put(f,47,14); put(v,47,34); barrier(volume_first ? f : v); barrier(volume_first ? v : f);
         puts("M2:mixed-recovered-and-advanced");

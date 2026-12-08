@@ -20,9 +20,11 @@ ssize_t write(int fd, const void *buf, size_t count)
     ssize_t n = real(fd, buf, count);
     if (n >= 18 && memcmp(buf, "TFSPOOL1\x02\x00", 10) == 0 && access("/arm", F_OK) == 0) {
         struct stat target, opened;
-        if (stat("/dev/vda", &target) || fstat(fd, &opened) ||
-            !S_ISBLK(opened.st_mode) || opened.st_rdev != target.st_rdev || root_fd != -1)
+        const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
+        if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(21);
+        if (opened.st_rdev != target.st_rdev) return n;
+        if (root_fd != -1) _exit(21);
         root_fd = fd;
         root_offset = lseek(fd, 0, SEEK_CUR) - n;
         memcpy(&root_generation, (const char *)buf + 10, sizeof(root_generation));

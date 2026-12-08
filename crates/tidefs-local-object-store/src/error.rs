@@ -32,6 +32,9 @@ pub enum StoreError {
     InvalidOptions {
         reason: &'static str,
     },
+    /// Immutable batch preflight found valid existing authority for a different object.
+    /// No part of this batch has been staged at this point.
+    ImmutableKeyOccupied { key: ObjectKey },
     /// The stored format manifest is incompatible with the running code.
     FormatIncompatible {
         field: &'static str,
@@ -108,6 +111,7 @@ impl fmt::Display for StoreError {
             Self::Io { operation, path, source } => {
                 write!(f, "{operation} {}: {source}", path.display())
             }
+            Self::ImmutableKeyOccupied { key } => write!(f, "immutable staging key {key:?} is occupied"),
             Self::InvalidOptions { reason } => write!(f, "invalid store options: {reason}"),
             Self::FormatIncompatible { field, stored, current } => {
                 write!(f, "format incompatible: {field} stored={stored} current={current}")

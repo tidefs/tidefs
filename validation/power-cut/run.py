@@ -52,7 +52,7 @@ def stage(opts, dst):
         if opts.mixed_mirror:
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
-            injector = None
+            injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
             files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
             injector = 'checkpoint-cut'
@@ -172,6 +172,9 @@ def mixed_mirror(opts):
             with path.open('xb') as image:
                 image.truncate(128 << 20)
         boot(opts, 'mixed-seed:' + order, a, mirror=b, cut_when=('M2:mixed-file-volume-acked',))
+        boot(opts, 'mixed-interrupt:' + order, a, mirror=b,
+             cut_when=('M2:mixed-sync-issued', 'M2:fuse-root-payload-durable '),
+             forbid=('M2:mixed-unexpected-ack',))
         boot(opts, 'mixed-advance:' + order, a, mirror=b,
              expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
         boot(opts, 'mixed-final:' + order, a, mirror=b,

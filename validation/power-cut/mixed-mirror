@@ -7,7 +7,7 @@ trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /cl
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|advance|final) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|final) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -15,7 +15,12 @@ if [ "$mode" = seed ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
     tidefsctl volume create "$pool/v" --size 8388608 --devices /dev/vda /dev/vdb
 fi
+if [ "$mode" = interrupt ]; then
+    if [ "$order" = file-first ]; then : > /cut-on-b; fi
+    export LD_PRELOAD=/checkpoint-cut.so
+fi
 tidefsctl pool mount "$pool" /mnt --devices /dev/vda /dev/vdb >/owner.log 2>&1 & owner=$!
+unset LD_PRELOAD
 i=0
 until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
     kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05

@@ -10375,14 +10375,17 @@ impl PoolDatasetOwner {
             self.begin_mutation("rewrite file content")?;
             Self::advance_subtree_revision(&mut planned_record);
         }
-        let record = planned_record;
+        let mut record = planned_record;
         let prepared = (|| {
-            let content_write = {
+            // The previous owner may have sealed content but not published the inode.
+            // Retry only an immutable preflight conflict; a read or barrier error
+            // is not evidence that another version may safely be used.
+            let content_write = loop {
                 let mut dedup = self.filesystem.dedup_index.borrow_mut();
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
                 let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-                write_mounted_content_with_patch_batch(
+                let attempt = write_mounted_content_with_patch_batch(
                     WriteChunkedContentPatchBatch {
                             dedup_enabled: self.filesystem.dedup_enabled,
                             store: &mut content_store,
@@ -10398,7 +10401,22 @@ impl PoolDatasetOwner {
                             workers: Some(&mut self.write_chunk_workers),
                     },
                     &predecessor,
-                )?
+                );
+                drop(dedup);
+                match attempt {
+                    Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. }))
+                        if !self.filesystem.dedup_enabled => {}
+                    result => break result?,
+                }
+                record.data_version = self.filesystem.state.generation.max(record.data_version)
+                    .checked_add(1).ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+                record.metadata_version = record.data_version;
+                if self.filesystem.allocator_policy.content_capacity_bytes != u64::MAX {
+                    let entries = planned_chunk_allocation_entries_for_patch_batch_layout(
+                        old_layout, &record, &content_patches, true,
+                    )?;
+                    self.ensure_content_capacity_with_planned_inode(Some(inode_id), entries)?;
+                }
             };
             self.rewrite_side_state_after_content_write(
                 inode_id,
@@ -10418,10 +10436,9 @@ impl PoolDatasetOwner {
         };
         if uses_pending_version {
             self.filesystem.mutation_recorded_commit_group_write = true;
-        } else {
-            let tick = self.bump_generation();
-            debug_assert_eq!(tick, planned_tick);
         }
+        // Install the new version only after its content has been sealed.
+        self.filesystem.state.generation = self.filesystem.state.generation.max(record.data_version);
         rewrite_trim_plan.replaced_data_bytes = replaced_data_bytes;
         if dirty_allocation_bytes > 0 && !uses_pending_version {
             self.filesystem
@@ -10441,7 +10458,8 @@ impl PoolDatasetOwner {
             self.filesystem
                 .buffered_write_base_records
                 .remove(&inode_id);
-        } else {
+        }
+        if !uses_pending_version || record.data_version != planned_tick {
             self.mark_inode_metadata_dirty(inode_id);
             Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, record.clone());
             self.filesystem
@@ -10660,7 +10678,11 @@ impl PoolDatasetOwner {
         let dataset_id = self.object_keyspace().dataset_id();
         let mut store =
             FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
-        let outcomes = store.seal_small_files(&files)?;
+        let outcomes = match store.seal_small_files(&files) {
+            // The batch wrote nothing. Let the individual file recover its version.
+            Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(0),
+            result => result?,
+        };
 
         let side_state: Vec<_> = files
             .iter()

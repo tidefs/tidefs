@@ -8109,10 +8109,7 @@ impl Pool {
                     expected_receipts.insert(key, receipt);
                 }
                 Some((_current, _receipt)) => {
-                    return Err(StoreError::InvalidOptions {
-                        reason:
-                            "prepublication key already has different current receipt-backed payload",
-                    });
+                    return Err(StoreError::ImmutableKeyOccupied { key });
                 }
                 None => absent.push((key, payload, payload_checksum)),
             }
@@ -8171,10 +8168,7 @@ impl Pool {
                         true
                     }
                     Some(_) => {
-                        return Err(StoreError::InvalidOptions {
-                            reason:
-                                "dependent prepublication object conflicts with existing authority",
-                        });
+                        return Err(StoreError::ImmutableKeyOccupied { key });
                     }
                     None => false,
                 };
@@ -25099,10 +25093,10 @@ mod tests {
             ),
         ];
         let generation_before_refusal = reopened.next_placement_receipt_generation;
-        assert_invalid_options_reason_contains(
+        assert!(matches!(
             reopened.put_prepublication_metadata_batch(&conflicting_batch),
-            "different current receipt-backed payload",
-        );
+            Err(StoreError::ImmutableKeyOccupied { key }) if key == first_key
+        ));
         assert_eq!(
             reopened.next_placement_receipt_generation, generation_before_refusal,
             "whole-batch preflight must refuse before allocating a generation"
@@ -25270,10 +25264,11 @@ mod tests {
         );
         let refused = ObjectKey::from_name(b"unwritten leaf");
         let generation = pool.next_placement_receipt_generation;
-        assert!(pool
-            .pool_store_mut()
-            .put_prepublication_data_with_parent(&[(refused, b"never stage")], parent, encode)
-            .is_err());
+        assert!(matches!(
+            pool.pool_store_mut()
+                .put_prepublication_data_with_parent(&[(refused, b"never stage")], parent, encode),
+            Err(StoreError::ImmutableKeyOccupied { key }) if key == parent
+        ));
         assert_eq!(pool.next_placement_receipt_generation, generation);
         assert!(pool
             .get_with_current_receipt(IoClass::Data, refused)
@@ -25910,10 +25905,10 @@ mod tests {
             (first_key, b"conflicting immutable content chunk".to_vec()),
         ];
         let generation_before_refusal = pool.next_placement_receipt_generation;
-        assert_invalid_options_reason_contains(
+        assert!(matches!(
             pool.put_prepublication_data_batch(&conflicting_batch),
-            "different current receipt-backed payload",
-        );
+            Err(StoreError::ImmutableKeyOccupied { key }) if key == first_key
+        ));
         assert_eq!(
             pool.next_placement_receipt_generation, generation_before_refusal,
             "whole-batch preflight must refuse before allocating a generation"

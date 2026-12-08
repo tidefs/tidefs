@@ -1982,7 +1982,7 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
             &mut quorum_store,
             compression_policy,
         )?;
-        dedup_index.record_chunk_written();
+
         let checksum = checksum64(&encoded);
         chunk_descriptors.push((old_ref.chunk_index, chunk_bytes.len() as u32, checksum));
         chunk_batch.push((per_inode_key, encoded));
@@ -2040,13 +2040,14 @@ fn write_sparse_patch_batch<S: ContentWriteStore>(
             &mut quorum_store,
             compression_policy,
         )?;
-        dedup_index.record_chunk_written();
+
         let checksum = checksum64(&encoded);
         chunk_descriptors.push((chunk_index, chunk_bytes.len() as u32, checksum));
         chunk_batch.push((per_inode_key, encoded));
     }
 
     publish_sparse_patch_batch(
+        dedup_index,
         store,
         new_record,
         chunks_by_index,
@@ -2124,7 +2125,7 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
                     &mut quorum_store,
                     compression_policy,
                 )?;
-                dedup_index.record_chunk_written();
+
                 let checksum = checksum64(&encoded);
                 chunk_descriptors.push((chunk_index, chunk_bytes.len() as u32, checksum));
                 chunk_batch.push((per_inode_key, encoded));
@@ -2147,6 +2148,7 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     }
 
     publish_sparse_patch_batch(
+        dedup_index,
         store,
         new_record,
         BTreeMap::new(),
@@ -2412,6 +2414,7 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
 // Both sparse rewrite paths produce the same immutable graph. Encode its
 // parent only after placement has assigned exact identities to its leaves.
 fn publish_sparse_patch_batch<S: ContentWriteStore>(
+    dedup_index: &mut DedupIndex,
     store: &mut S,
     record: &InodeRecord,
     mut chunks: BTreeMap<u64, ContentChunkRef>,
@@ -2439,6 +2442,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
             prepared = Some(manifest);
             bytes
         })?;
+    dedup_index.record_chunks_written(chunk_batch.len() as u64);
     let manifest = prepared.expect("publishing content encodes its manifest");
     #[cfg(feature = "quorum-write")]
     if let Some(qs) = quorum_store {
@@ -2955,10 +2959,8 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
                     let (batch, descriptors) = pool.install(|| {
                         prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
                     })?;
-                    for _ in &batch {
-                        dedup_index.record_chunk_written();
-                    }
                     return publish_sparse_patch_batch(
+                        dedup_index,
                         store,
                         new_record,
                         BTreeMap::new(),

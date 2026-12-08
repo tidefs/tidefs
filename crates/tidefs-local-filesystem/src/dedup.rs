@@ -97,7 +97,11 @@ impl DedupIndex {
     }
 
     pub fn record_chunk_written(&mut self) {
-        self.stats.total_chunks += 1;
+        self.record_chunks_written(1);
+    }
+
+    pub(crate) fn record_chunks_written(&mut self, count: u64) {
+        self.stats.total_chunks += count;
     }
 
     #[cfg(feature = "data-policy")]
