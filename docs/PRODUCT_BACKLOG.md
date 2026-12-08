@@ -3509,6 +3509,12 @@ checks synchronous drain before stop, not an injected post-stop callback.
 
 ### M4: virtiofs reset and host FUSE reopen
 
+**Taken — release integration agent, virtiofs reset package evidence:** run
+QMP reset and in-flight write drain with the CLI and worker from one installed
+Nix package, recovered through fresh guest virtiofs and exact-root host FUSE.
+Use an existing x86-64 kernel where practical rather than an untracked guest
+asset. No guest protocol, cluster implementation or xfstests scope changes.
+
 The default Nix derivation now builds and installs the canonical virtiofs
 worker (`6ea21238a`). The [reset runner](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
 used a focused build of that worker and the installed `5670024d0` CLI. An
