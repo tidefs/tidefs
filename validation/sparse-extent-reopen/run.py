@@ -159,6 +159,13 @@ try:
     sync_directory(mountpoint)
     saved = f"{pool}@before"
     ctl("snapshot", "create", saved)
+    # A mount default must not reassign the offsets of committed chunk references.
+    export()
+    env["TIDEFS_CONTENT_CHUNK_SIZE"] = "4096"
+    mount("edit")
+    for i, path in enumerate(paths):
+        assert path.read_bytes() == expected(i, 0), path
+        check_seek(path, filled=False)
     for i, path in enumerate(paths):
         mutate(i, 1, path)
         check_seek(path, filled=True)

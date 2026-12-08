@@ -8,12 +8,12 @@ python3 validation/sparse-extent-reopen/run.py "$installed_tidefsctl" "$private_
 ```
 
 The runner creates a new file-backed Pool. It writes and syncs widely spaced
-blocks in 24 files, takes a snapshot, overwrites one block in each file and
+blocks in 24 files, takes a snapshot, then exports and reopens with a 4 KiB default. It checks the
+old bytes and sparse seeks before editing, overwrites one block in each file and
 writes another into a hole. After syncing the files and directories it kills
 only its FUSE owner, unmounts the disconnected filesystem and reopens the
 Pool. It checks every live and retained byte, including holes, and verifies
-live inode identity, size, and sparse allocation. With the fixture pinned to
-128 KiB chunks, `SEEK_DATA` and `SEEK_HOLE` distinguish the filled range from
+live inode identity, size, and sparse allocation. The original files use 128 KiB chunks; `SEEK_DATA` and `SEEK_HOLE` distinguish the filled range from
 holes that remain, before and after recovery. The checks include EOF errors
 and the descriptor offset after success or failure. The runner repeats the
 live checks and snapshot scrub after clean export and read-only reopen. It
