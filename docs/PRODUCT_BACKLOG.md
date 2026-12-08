@@ -752,6 +752,10 @@ raw-window work. All four runs reopened on the survivor with exact bytes
 and passed Pool and snapshot scrub. This measures eligibility, not a
 speedup or crash recovery after reusing a flush.
 
+**Taken — mounted removal of the first member (snajpagent):** identify
+the two failed objects in the single-copy removal fixture and verify cold
+recovery. Keep rollback, flush and detach gates in force.
+
 Reversing the same fixture exposed a separate correctness issue. In five
 runs that tried to retire member 0, the owner reported two failed objects
 and refused to detach it. The refusal occurred with the diagnostic probe
