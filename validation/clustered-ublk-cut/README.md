@@ -126,6 +126,23 @@ the only host slot exclusively. The reader must report bypass and fetch
 all three probes over RXE. Both still require fresh voter contact and
 refuse in minority. See [host policy](../mounted-ram-admission/README.md).
 
+On the ordered peer RAM candidate, add `--peer-cache-slots 0` or
+`--peer-cache-slots 1` to the free-host-slot run. Zero must fetch all
+three probes despite host headroom. One must keep the last-block hit.
+The runner provisions the same cluster slot count on all three voters
+and in all holder configurations; both runs still check voter contact
+and refuse in minority.
+
+To provision that candidate by hand, pass `--peer-cache-slots N`
+(`0`–`128`, in 128 KiB units) to each canonical `cluster voter` at
+creation and on reopen, and use matching `peer_cache_slots` in the
+writer JSON and in the `quorum` object for the frame source and reader.
+This setting is part of the journal and authenticated domain, not a
+live resize or a retrofit to an existing journal. A managed reader
+needs the existing host reservation as well as a granted cluster slot.
+Neither the cap nor a clean return accounts for unrelated kernel or
+in-flight transport buffers.
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer

@@ -108,6 +108,7 @@ create|reopen|source)
             --reader-certificate /cert/r1.der /cert/r2.der
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    if [ "$peer_cache_slots" != unset ]; then set -- "$@" --peer-cache-slots "$peer_cache_slots"; fi
     voter() { exec tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
         --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
         --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
@@ -311,6 +312,15 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                 fail 'wrong cache host admission'
             }
             echo "CUT-HOST-RAM $outcome"
+        fi
+        if [ "$peer_cache_slots" != unset ]; then
+            outcome=bypassed
+            [ "$peer_cache_slots" = 0 ] || outcome=allowed
+            grep -Fxq "cluster block attach-reader: cache cluster admission $outcome" /holder.log || {
+                cat /holder.log
+                fail 'wrong cluster cache admission'
+            }
+            echo "CUT-CLUSTER-RAM $outcome"
         fi
         case "$host_ram" in
             fuse-first|fuse-second) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
