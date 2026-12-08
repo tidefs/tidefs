@@ -1699,10 +1699,18 @@ explain the other failures. The runner and error attribution are on
 as a performance comparison; no Ceph run was made. Do not retry the read
 or change the drain rules on this evidence.
 
-**Taken — Pool cache delivery, sustained read baseline:** repeat the
-same direct hot/miss workload on a current installed package without
-the ordered RAM candidate. Record Linux completion and traffic; do not
-change source RPC, provider drain, or quorum behavior.
+The sustained direct-read failure also reproduced on an unmodified Linux
+package built from `1349af992`, without the ordered RAM candidate. With a
+two-frame cache, 32 exact warm direct reads sent no RXE payload (p50 92 ms,
+p95 203 ms), then the first eviction-conditioning read returned EIO. With
+retention disabled, the three-block cold sweep was exact, but the first
+timed batch failed with EIO. The source also reported a TLS shutdown error
+while establishing a read pair; that observation does not identify which
+endpoint failed first. An earlier attempt ended at lone-voter writer refusal
+before any reader attached. The diagnostic runner is at `67a1bc158` on
+`experiment/sustained-read-baseline`. This excludes retention and the
+ordered budget as prerequisites for the observed failure. It does not
+qualify performance or establish a safe retry.
 
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
