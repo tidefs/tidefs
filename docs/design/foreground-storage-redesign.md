@@ -245,6 +245,39 @@ truncate or overwrite during I/O. Count parent walks, leaf reads, and metadata
 bytes on both sides; a lower lookup count must improve end-to-end throughput
 and tail latency at the same guarantees before it qualifies the read path.
 
+#### Bound the metadata work for a fixed read window
+
+Use fixed logical leaf spans for the first prototype, not a split by the
+number of present extents. A missing sparse leaf does not shift its neighbors.
+Only authenticated parent or file metadata can establish a hole or EOF.
+For the measured 128 KiB chunks, start with 32 chunk numbers per leaf (a
+4 MiB span), parent fanout up to 64, and a 4 KiB encoded page budget. These
+are trial targets, not a wire layout. If exact references, authentication,
+and framing do not fit, reduce fanout or charge the larger page and recheck
+the bound; do not omit identity fields to meet it.
+
+[AuthenticatedMappingGeometry.v](../../proofs/local-root/AuthenticatedMappingGeometry.v)
+checks the range arithmetic. An uninterrupted sequential cursor in one view
+walks once per touched leaf, without assuming shared ancestors stay resident.
+At one parent level, the aligned 8 MiB window from 4 MiB touches two leaves:
+at most four page fetches (16 KiB at the trial page size). An equally long
+unaligned window can touch three leaves (six fetches, 24 KiB). A short read
+straddling a boundary can still need two walks. With seven parent levels,
+three walks cost at most 24 pages (96 KiB); this is a geometry bound, not a
+supported file-size limit. The calculation charges no extra selected-root
+lookup, backing-frame overhead, or retry. Measure those separately.
+
+The installed path requested 0.32–5.00 MiB of manifest payload for the
+same 8 MiB window as file size grew from 16 to 256 MiB. The page calculation
+is not an I/O or latency comparison. Keep one retained leaf per cursor and
+charge parent traversal and decoded scratch as well as encoded bytes. Admit
+new work before fetching, and split a crossing request into bounded slices
+without allowing a later slice to use an obsolete view. Under pressure or
+interleaving, count additional walks explicitly; the uninterrupted bound
+must not justify an unbounded retry loop. Start with this geometry rather
+than extra read-ahead or a full-tree cache; measure small random reads,
+wide streaming, and publication cost before retaining it.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its

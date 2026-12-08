@@ -1607,9 +1607,11 @@ cost before claiming a speedup. No runtime change or new parity result.
 Run log SHA-256:
 `042fa169d2e27a703097e692617328ff9f06f652c8f58a4ccf84ce9b03670f4e`.
 
-**Taken — adaptive storage, authenticated mapping leaf geometry:** bound
-leaf crossings and parent fetches for the measured fixed read window.
-Design only; no format, allocator, or publication change.
+The [mapping geometry model](design/foreground-storage-redesign.md#bound-the-metadata-work-for-a-fixed-read-window)
+bounds the same aligned 8 MiB window to two logical leaves and at most four
+page fetches at one parent level. An unaligned window can need three walks.
+These are design bounds, not measured page I/O. No format, allocator, or
+publication change.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
