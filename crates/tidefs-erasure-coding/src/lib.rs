@@ -380,11 +380,12 @@ pub fn reconstruct_receipt_stripe_with_workers(
         }
     }
     let available_count = available.iter().filter(|shard| shard.is_some()).count();
-    let reconstructed =
-        reconstruct_on(config, available, None, workers).ok_or(ReceiptStripeError::InsufficientShards {
+    let reconstructed = reconstruct_on(config, available, None, workers).ok_or(
+        ReceiptStripeError::InsufficientShards {
             available: available_count,
             needed: config.data_shards,
-        })?;
+        },
+    )?;
     Ok(ReceiptReconstructedStripe {
         payload: reconstructed.payload,
         rebuilt_shards: reconstructed.rebuilt_shards,
@@ -481,11 +482,15 @@ fn multiply_rows(
     let mut output = vec![vec![0; len]; coefficients.len()];
     if let Some(workers) = workers.filter(|_| len >= 2 * WINDOW) {
         workers.install(|| {
-            output.par_iter_mut().zip(coefficients).for_each(|(output, row)| {
-                output.par_chunks_mut(WINDOW).enumerate().for_each(|(window, bytes)| {
-                    evaluate(bytes, row, window * WINDOW);
+            output
+                .par_iter_mut()
+                .zip(coefficients)
+                .for_each(|(output, row)| {
+                    output
+                        .par_chunks_mut(WINDOW)
+                        .enumerate()
+                        .for_each(|(window, bytes)| evaluate(bytes, row, window * WINDOW));
                 });
-            });
         });
     } else {
         for (output, row) in output.iter_mut().zip(coefficients) {
@@ -645,7 +650,8 @@ fn rebuild_parity(
     let mat = build_cauchy_encoding(k, config.parity_shards);
     let row = &mat[k + parity_idx];
     multiply_rows(std::slice::from_ref(row), data, config.shard_len, workers)
-        .pop().expect("one parity row")
+        .pop()
+        .expect("one parity row")
 }
 
 // ---------------------------------------------------------------------------
@@ -911,6 +917,69 @@ impl ShardGroupV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_workers_preserve_shards_and_reconstruct_partial_final_window() {
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let config = StripeConfig {
+            data_shards: 3,
+            parity_shards: 2,
+            shard_len: 32 * 1024 + 17,
+        };
+        let payload = (0..config.data_capacity() - 13)
+            .map(|index| (index ^ (index >> 11)) as u8)
+            .collect::<Vec<_>>();
+        let encoded = encode_receipt_stripe(&config, &payload).unwrap();
+        assert_eq!(
+            encoded,
+            encode_receipt_stripe_with_workers(&config, &payload, Some(&workers)).unwrap()
+        );
+
+        // Check the parity against the unsplit matrix equation, not just
+        // the inline implementation of the same multiply loop.
+        let matrix = build_cauchy_encoding(config.data_shards, config.parity_shards);
+        for (row, shard) in encoded.shards.iter().enumerate().skip(config.data_shards) {
+            for (position, &byte) in shard.bytes.iter().enumerate() {
+                let expected = (0..config.data_shards).fold(0, |sum, col| {
+                    sum ^ gf_mul(matrix[row][col], encoded.shards[col].bytes[position])
+                });
+                assert_eq!(byte, expected);
+            }
+        }
+
+        let mut available = encoded.shards.iter().cloned().map(Some).collect::<Vec<_>>();
+        for missing in [[0, 3], [0, 2], [3, 4]] {
+            for index in missing {
+                available[index] = None;
+            }
+            let recovered =
+                reconstruct_receipt_stripe_with_workers(&config, &available, Some(&workers)).unwrap();
+            assert_eq!(
+                recovered,
+                reconstruct_receipt_stripe(&config, &available).unwrap()
+            );
+            assert_eq!(&recovered.payload[..payload.len()], &payload);
+            assert!(recovered.payload[payload.len()..].iter().all(|byte| *byte == 0));
+            assert_eq!(
+                recovered.rebuilt_shards,
+                missing.map(|index| encoded.shards[index].clone())
+            );
+            for index in missing {
+                available[index] = Some(encoded.shards[index].clone());
+            }
+        }
+        available[..3].fill(None);
+        assert_eq!(
+            reconstruct_receipt_stripe_with_workers(&config, &available, Some(&workers)),
+            Err(ReceiptStripeError::InsufficientShards {
+                available: 2,
+                needed: 3,
+            }),
+        );
+    }
 
     // --- GF(2^8) arithmetic ---
 

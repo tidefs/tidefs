@@ -6909,15 +6909,18 @@ impl Pool {
         if stripe.shard_len < 32 * 1024 || stripe.data_capacity() < 128 * 1024 {
             return None;
         }
-        self.parity_workers.get_or_init(|| {
-            if std::thread::available_parallelism().ok()?.get() < 2 {
-                return None;
-            }
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .thread_name(|id| format!("tidefs-parity-{id}"))
-                .build().ok()
-        }).as_ref()
+        self.parity_workers
+            .get_or_init(|| {
+                if std::thread::available_parallelism().ok()?.get() < 2 {
+                    return None;
+                }
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .thread_name(|id| format!("tidefs-parity-{id}"))
+                    .build()
+                    .ok()
+            })
+            .as_ref()
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
@@ -6946,11 +6949,12 @@ impl Pool {
             shard_len,
         };
         let encoded = encode_receipt_stripe_with_workers(
-            &stripe_config, payload, self.parity_workers(&stripe_config),
-        ).map_err(|_| {
-            StoreError::InvalidOptions {
-                reason: "erasure encoder rejected pool placement payload",
-            }
+            &stripe_config,
+            payload,
+            self.parity_workers(&stripe_config),
+        )
+        .map_err(|_| StoreError::InvalidOptions {
+            reason: "erasure encoder rejected pool placement payload",
         })?;
         receipt.shard_len = shard_len as u32;
 
@@ -9594,20 +9598,21 @@ impl Pool {
         } else {
             None
         };
-        let mut reconstructed = match reconstruct_receipt_stripe_with_workers(&config, &available, workers) {
-            Ok(reconstructed) => reconstructed,
-            Err(ReceiptStripeError::InsufficientShards { .. }) => return Ok(None),
-            Err(ReceiptStripeError::InvalidAvailableSet { .. }) => {
-                return Err(StoreError::InvalidOptions {
-                    reason: "invalid erasure placement receipt availability set",
-                });
-            }
-            Err(ReceiptStripeError::EncodeRejected) => {
-                return Err(StoreError::InvalidOptions {
-                    reason: "erasure placement receipt reconstruction rejected payload",
-                });
-            }
-        };
+        let mut reconstructed =
+            match reconstruct_receipt_stripe_with_workers(&config, &available, workers) {
+                Ok(reconstructed) => reconstructed,
+                Err(ReceiptStripeError::InsufficientShards { .. }) => return Ok(None),
+                Err(ReceiptStripeError::InvalidAvailableSet { .. }) => {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "invalid erasure placement receipt availability set",
+                    });
+                }
+                Err(ReceiptStripeError::EncodeRejected) => {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "erasure placement receipt reconstruction rejected payload",
+                    });
+                }
+            };
         reconstructed.payload.truncate(receipt.payload_len as usize);
         if digest32(&reconstructed.payload) != receipt.payload_digest {
             return Ok(None);
