@@ -93,3 +93,36 @@ Theorem same_owner_rollback_never_reuses_prepared_inode :
 Proof. unfold rollback_next; intros; lia. Qed.
 
 Print Assumptions same_owner_rollback_never_reuses_prepared_inode.
+
+(* On the same inode, a crash can leave a prepared chunk or manifest under
+   the next data version. The immutable store distinguishes an exact seal,
+   a key conflict before publication, and a failure of authority or I/O.
+   Only a conflict permits trying a higher version. *)
+Inductive seal_observation := ExactSeal | OccupiedByOther | UnsafeToUse.
+Definition next_content_version limit floor attempted : option nat :=
+  let highest := Nat.max floor attempted in
+  if highest <? limit then Some (S highest) else None.
+Definition retry_content_version limit floor attempted observation :=
+  match observation with
+  | OccupiedByOther => next_content_version limit floor attempted
+  | _ => None
+  end.
+Theorem retry_version_is_fresh limit floor attempted v obs inode :
+  retry_content_version limit floor attempted obs = Some v ->
+  obs = OccupiedByOther /\ floor < v /\ attempted < v /\ v <= limit /\
+  ~ same_identity {|identity_inode:=inode; identity_version:=attempted|}
+                  {|identity_inode:=inode; identity_version:=v|}.
+Proof.
+  destruct obs; simpl; try discriminate. unfold next_content_version.
+  destruct (Nat.max floor attempted <? limit) eqn:B; try discriminate.
+  apply Nat.ltb_lt in B. intros [= <-]. unfold same_identity; simpl; intuition lia.
+Qed.
+Theorem uncertain_or_exhausted_cannot_retry limit floor attempted obs :
+  (obs = UnsafeToUse \/ limit <= Nat.max floor attempted) ->
+  retry_content_version limit floor attempted obs = None.
+Proof.
+  intros [->|H]; [reflexivity|]. destruct obs; simpl; try reflexivity.
+  unfold next_content_version. apply Nat.ltb_ge in H. now rewrite H.
+Qed.
+Print Assumptions retry_version_is_fresh.
+Print Assumptions uncertain_or_exhausted_cannot_retry.
