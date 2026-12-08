@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 /* A test-only gate before the real member sync. Do not stop the process:
@@ -20,6 +21,11 @@ static void stall_member(int fd) {
     const char *ready = getenv("TIDEFS_TEST_STALL_READY");
     const char *release = getenv("TIDEFS_TEST_STALL_RELEASE");
     if (!member || !arm || !ready || !release || access(arm, F_OK)) return;
+    const char *worker = getenv("TIDEFS_TEST_STALL_WORKER");
+    if (worker) {
+        char name[16];
+        if (prctl(PR_GET_NAME, name) || strncmp(worker, name, strlen(worker))) return;
+    }
 
     char link[64], actual[PATH_MAX];
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);

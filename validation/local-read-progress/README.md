@@ -55,3 +55,17 @@ finish inline while that read is held, and the next write must start write
 workers after the read joins. A subsequent scrub can start its own workers.
 With a limit of zero, the same operations complete without workers in those
 lanes. An attached filesystem cannot override the live owner's limit.
+
+### Two owners on one node
+
+```sh
+python3 validation/local-read-progress/two-owners.py /path/to/tidefsctl /var/tmp
+```
+
+This test creates two Pools on separate private members in the same Linux
+FUSE guest. Both owners mount with `--active-worker-limit 2`. The interposer
+holds a member read on a named read worker in each owner, so both two-slot
+batches are in flight at once. The test releases the second read and checks
+its exact bytes while the first read is still held. It kills the first
+owner and checks both files after reopening. This is the owner-local
+baseline; it does not exercise a clustered mount or enforce a node limit.

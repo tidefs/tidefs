@@ -581,11 +581,21 @@ speedup. The limit covers admitted activity, not idle threads, total process
 threads, or multiple owners on a host. Node-wide cluster accounting remains
 open.
 
-**Taken — same-node worker admission witness (snajpagent):** exercise two
-independent mounted FUSE owners with a held worker batch in each. Show
-whether an owner-local limit can bound their combined work, and verify
-that a second owner completes independently. This is a measurement of
-the existing path, not cluster mount, a new worker policy, or publication.
+The [two-owner Linux fixture](../validation/local-read-progress/README.md#two-owners-on-one-node)
+verified the limit is per owner, not per node. In three runs on
+`tidefs/tidefs@73e19d73d`, two owners each reserved two read workers at the
+same time. One read completed while a worker in the other owner was still
+held. After killing the held owner, both Pools reopened with their exact
+committed bytes. This tests local FUSE, not a clustered mount or a
+node-wide limit.
+
+A shared node limit needs one host policy across participating owners,
+not separate `--node-*-workers` values supplied to each mount. Reserve
+node slots before dispatch and release them only after work joins or the
+owner exits. Refusal must keep the nonblocking inline path and must not
+change Pool leases, import exclusion, or publication order. Verify this
+through two configured owners competing for the same slots and test the
+clustered carrier separately.
 
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
