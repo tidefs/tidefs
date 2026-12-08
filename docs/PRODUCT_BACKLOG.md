@@ -611,6 +611,10 @@ removal refusal behavior, and verify both owner-cut and clean remount. This
 scope does not change writeback, device lifecycle, raw append geometry, or
 which committed or replayable roots recover.
 
+**Taken — adaptive storage, raw receipt inventory streaming:** test removing
+the per-member receipt candidate buffer on ordinary raw members without
+changing the validation fold, custody, or number of scans.
+
 **Repeated physical framing and receipt inventory.** A second 32,768-file
 QA-only run from `0b42150e` reached the last fsync in 189.88 s, then reopened
 in 35.15 s after owner kill and 34.64 s after clean export. All three
