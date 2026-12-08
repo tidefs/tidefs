@@ -124,6 +124,56 @@ fn block_device_pool_accepts_regular_file_dev_backing() {
 }
 
 #[test]
+fn singleton_auxiliary_tables_keep_exact_receipts_until_bytes_change() {
+    let root = temp_root("unchanged-raw-auxiliary-tables");
+    fs::create_dir_all(&root).unwrap();
+    let image = root.join("pool.img");
+    fs::File::create(&image).unwrap().set_len(16 << 20).unwrap();
+    let open = || {
+        LocalFileSystem::block_device_pool(
+            &root.join("metadata"),
+            std::slice::from_ref(&image),
+            None,
+            None,
+            &StoreOptions::test_fast(),
+        )
+        .unwrap()
+    };
+    let mut pool = open();
+    assert!(pool.has_single_raw_checkpoint_inventory());
+    let key = quota_table_object_key();
+    let mut table = QuotaTable::new();
+    let initial = table.encode();
+    persist_latest_filesystem_table(&mut pool, key, &initial).unwrap();
+    let read = |pool: &Pool| {
+        pool.get_with_current_receipt(DeviceIoClass::Data, key)
+            .unwrap()
+            .unwrap()
+    };
+    let (bytes, receipt) = read(&pool);
+    assert_eq!(bytes, initial);
+    persist_latest_filesystem_table(&mut pool, key, &initial).unwrap();
+    assert_eq!(read(&pool), (initial, receipt.clone()));
+
+    table.set_quota(
+        ROOT_INODE_ID,
+        crate::quota::QuotaConfig {
+            hard_limit_bytes: 4096,
+            ..Default::default()
+        },
+    );
+    let updated = table.encode();
+    persist_latest_filesystem_table(&mut pool, key, &updated).unwrap();
+    let (bytes, replacement) = read(&pool);
+    assert_eq!(bytes, updated);
+    assert!(replacement.generation > receipt.generation);
+    pool.sync_all().unwrap();
+    drop(pool);
+    assert_eq!(read(&open()), (updated, replacement));
+    cleanup(&root);
+}
+
+#[test]
 fn feature_tree_object_key_roots_survive_reopen() {
     use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureName, FEATURE_POSIX_ACL};
 
