@@ -23,7 +23,7 @@ def start(directory, member, ranges, old):
         [(offset, length)] = ranges
         frame = struct.pack('<4sIQ', b'TFI1', length, offset)
     else:
-        frame = struct.pack('<4sI', b'TFI3', len(ranges))
+        frame = struct.pack('<4sI', b'TFI4', len(ranges))
         frame += b''.join(struct.pack('<QQ', *row) for row in ranges)
     assert peer.sendmsg([frame], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)]) == len(frame)
     return peer, output

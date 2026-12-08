@@ -12,8 +12,17 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
-/* A test-only gate before the real member write. Do not stop the process:
- * requests on other FUSE sessions and the owner workers stay runnable. */
+static int matches_member(int fd, const char *member) {
+    if (!member) return 0;
+    char link[64], actual[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, actual, sizeof actual - 1);
+    if (n < 0) return 0;
+    actual[n] = '\0';
+    return !strcmp(member, actual);
+}
+
+/* Hold a syscall without stopping workers that can make independent progress. */
 static void stall_member(int fd) {
     static atomic_flag taken = ATOMIC_FLAG_INIT;
     const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
@@ -27,12 +36,7 @@ static void stall_member(int fd) {
         if (prctl(PR_GET_NAME, name) || strncmp(worker, name, strlen(worker))) return;
     }
 
-    char link[64], actual[PATH_MAX];
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    ssize_t n = readlink(link, actual, sizeof actual - 1);
-    if (n < 0) return;
-    actual[n] = '\0';
-    if (strcmp(member, actual) || atomic_flag_test_and_set(&taken)) return;
+    if (!matches_member(fd, member) || atomic_flag_test_and_set(&taken)) return;
 
     int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -57,5 +61,13 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(195);
     if (count >= 4096) stall_member(fd);
-    return real(fd, buf, count, offset);
+    ssize_t n = real(fd, buf, count, offset);
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *done = getenv("TIDEFS_TEST_OBSERVE_WRITE_DONE");
+    if (n >= 4096 && arm && done && !access(arm, F_OK) &&
+        matches_member(fd, getenv("TIDEFS_TEST_OBSERVE_WRITE_MEMBER"))) {
+        int marker = open(done, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+        if (marker < 0 || close(marker)) _exit(198);
+    }
+    return n;
 }

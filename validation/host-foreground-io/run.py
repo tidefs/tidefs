@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import secrets
+from select import select
 import signal
 import subprocess as sp
 import sys
@@ -27,7 +28,9 @@ if sys.argv[1] == 'actor':
 
 cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
 scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
-assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write')
+assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
+                    'mirror', 'mirror-serial-control', 'mirror-service-loss')
+mirror = scenario.startswith('mirror')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -58,18 +61,19 @@ def mounted(path):
 
 
 class Pool:
-    def __init__(self, base):
+    def __init__(self, base, mirrored=False):
         base.mkdir()
         self.name = 'qahio' + secrets.token_hex(4)
         self.member, self.mount, self.log = (base / x for x in ('member', 'mnt', 'log'))
         self.mount.mkdir()
-        with self.member.open('xb') as f:
-            f.truncate(1 << 30)
+        self.members = [self.member, base / 'replica'] if mirrored else [self.member]
+        for member in self.members:
+            with member.open('xb') as f:
+                f.truncate(1 << 30)
         self.owner = None
+        redundancy = ['--redundancy', 'replicated=2'] if mirrored else []
         self.ctl('create', self.name, '--file-devices', '--no-mount',
-                 '--devices', self.member)
-        self.start()
-        self.put('guard', guard)
+                 *redundancy, '--devices', *self.members)
 
     def ctl(self, *args):
         p = sp.run([cli, 'pool', *args], env=env, capture_output=True, timeout=30)
@@ -78,7 +82,7 @@ class Pool:
     def start(self, *flags, wait=True):
         with self.log.open('ab') as log:
             self.owner = sp.Popen([cli, 'pool', 'mount', self.name, self.mount,
-                                   *flags, '--devices', self.member],
+                                   *flags, '--devices', *self.members],
                                   env=env, stdout=log, stderr=log)
         if wait:
             until(lambda: mounted(self.mount), self.owner)
@@ -180,15 +184,56 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                            TIDEFS_TEST_STALL_RELEASE=str(gate),
                            TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
                            TIDEFS_TEST_STALL_WORKER='tidefs-write-')
-        if scenario != 'write':
+        if scenario in ('read', 'serial-read-control'):
             service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-read-', TIDEFS_TEST_STALL_READ='1')
-        worker = sp.Popen([service, directory, '2', '1'], env=service_env)
+        sibling = row / 'sibling'
+        if mirror:
+            service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
+                               TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
+        worker = sp.Popen([service, directory, '2', '2' if mirror else '1'], env=service_env)
         pools = []
         writers = []
         try:
             until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
-            for path in (row / 'a', row / 'b'):
-                pools.append(Pool(path))
+            for path in ([row / 'a'] if mirror else [row / 'a', row / 'b']):
+                pool = Pool(path, mirrored=mirror)
+                pools.append(pool)
+                pool.start()
+                pool.put('guard', guard)
+            if mirror:
+                a = pools[0]
+                arm.touch()
+                writer = sp.Popen(['dd', f'if={expected}', f'of={a.mount / "two-copies"}',
+                                   'bs=1M', 'conv=fsync', 'status=none'])
+                writers.append(writer)
+                until(ready.exists, writer)
+                if scenario == 'mirror-serial-control':
+                    time.sleep(.8)
+                    assert not sibling.exists(), 'serial member control submitted both writes'
+                else:
+                    until(sibling.exists, writer)
+                assert writer.poll() is None, 'sync acknowledged before both member writes'
+                if scenario == 'mirror-service-loss':
+                    worker.kill()
+                    assert worker.wait(timeout=10) == -signal.SIGKILL
+                    assert writer.wait(timeout=10) != 0
+                    a.kill()
+                    for endpoint in ('read', 'write'):
+                        (directory / endpoint).unlink()
+                    worker = sp.Popen([service, directory, '2', '2'], env=env)
+                    until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+                else:
+                    release.write(b'g')
+                    assert writer.wait(timeout=15) == 0
+                    assert sibling.exists()
+                    a.export()
+                a.start('--read-only')
+                a.exact()
+                if scenario != 'mirror-service-loss':
+                    assert (a.mount / 'two-copies').read_bytes() == payload
+                a.export()
+                print(f'{scenario}: member completion, publication boundary and exact reopen passed')
+                raise SystemExit(0)
             a, b = pools
             if scenario != 'write':
                 # Separate files on the same ordinary RW mount. Reopen to avoid
@@ -201,7 +246,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                            stdin=sp.PIPE, stdout=sp.PIPE)
                                  for file, mode in [('first', 'direct'), ('second', 'buffered')]]
                 writers.extend([first, second])
-                from select import select
                 for child in (first, second):
                     assert select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'open\n'
                 arm.touch()
