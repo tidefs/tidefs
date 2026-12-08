@@ -134,6 +134,17 @@ or a power cut. The [buffered truncate witness](../validation/fuse-truncate-reco
 still returned `EIO` on the in-range write with the FUSE owner alive on the
 same package. Log SHA-256: block `59a5fa1dc63b0942fd9abc16071cb8ac77c3e1fee037bef255c37af24dc620c8`, truncate `4cafd356e0989806ba3fbdeece2617623e8b20e98f56a73ee9647093efcc82a7`.
 
+The same installed package passed the named ublk synchronous-write barrier
+on Linux `7.0.0-44-generic`. The queue reported write-back caching and no
+native FUA. Each of two aligned `O_DIRECT | O_DSYNC` writes completed two
+Linux block flushes before returning. One overwrote an existing page; the
+other filled a hole. The host killed QEMU after both writes returned, before
+any explicit sync, close, or export. A fresh boot verified all 64 MiB,
+including the untouched guard pages and remaining holes, and exported
+cleanly. This checks the synchronous-write equivalent, not native FUA or
+physical power loss. Log SHA-256:
+`5adcc5828134325986406f826efdbab67d5ff362fad7ae2492ae12f87eb3eaed`.
+
 On `tidefs/tidefs@598287a8`, an exact default installation on Linux
 `7.0.0-44-generic` passed the local explicit-member and mixed FUSE/ublk
 whole-VM cuts, with both mixed sync orders; ordinary FUSE recovered the
