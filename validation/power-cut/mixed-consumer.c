@@ -33,7 +33,8 @@ static void verify(int fd, int volume, int later) {
         if (volume && p == 257) key = 32;
         if (!volume && p == 0) key = 11;
         if (!volume && p == FILE_PAGES-1) key = 12;
-        if (p == 47 && later) key = volume ? 34 : 14;
+        if (p == 47 && later == 1) key = volume ? 34 : 14;
+        if (p == 47 && later == 2) key = volume ? 83 : 81;
         fill(key);
         if (pread(fd, got, PAGE, (off_t)p * PAGE) != PAGE) fail("pread");
         if (memcmp(expected, got, PAGE)) {
@@ -45,10 +46,11 @@ int main(int argc, char **argv) {
     if (argc != 3) return 2;
     const int seed = !strcmp(argv[1], "seed"), advance = !strcmp(argv[1], "advance");
     const int interrupt = !strcmp(argv[1], "interrupt");
-    if (!seed && !advance && !interrupt && strcmp(argv[1], "final")) return 2;
+    const int selected = !strcmp(argv[1], "selected");
+    if (!seed && !advance && !interrupt && !selected && strcmp(argv[1], "final")) return 2;
     const int volume_first = !strcmp(argv[2], "volume-first");
     if (!volume_first && strcmp(argv[2], "file-first")) return 2;
-    const int mode = (seed || advance || interrupt ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
+    const int mode = (seed || advance || interrupt || selected ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW;
     int f = open("/mnt/data", mode | (seed ? O_CREAT|O_EXCL : 0), 0600);
     if (f < 0) fail("open mounted file");
     int v = open("/dev/ublkb0", mode); if (v < 0) fail("open named volume");
@@ -63,7 +65,12 @@ int main(int argc, char **argv) {
         for (;;) pause(); /* no close, export, or unmount before the cut */
     }
     if (fstat(f, &st) || st.st_size != FILE_PAGES*PAGE) fail("file geometry");
-    verify(f,0,!advance && !interrupt); verify(v,1,!advance && !interrupt);
+    if (selected) {
+        verify(f, 0, volume_first ? 0 : 2);
+        verify(v, 1, volume_first ? 2 : 0);
+    } else {
+        verify(f,0,!advance && !interrupt); verify(v,1,!advance && !interrupt);
+    }
     if (interrupt) {
         int fd = volume_first ? v : f;
         put(fd, 47, volume_first ? 83 : 81);
@@ -73,7 +80,7 @@ int main(int argc, char **argv) {
         barrier(fd);
         puts("M2:mixed-unexpected-ack"); return 1;
     }
-    if (advance) {
+    if (advance || selected) {
         put(f,47,14); put(v,47,34); barrier(volume_first ? f : v); barrier(volume_first ? v : f);
         puts("M2:mixed-recovered-and-advanced");
     } else puts("M2:mixed-successor-exact");

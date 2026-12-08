@@ -95,3 +95,17 @@ Print Assumptions selection_is_absent_and_advances.
 Print Assumptions transaction_floor_covers_sources.
 Print Assumptions canonical_selection_preserves_ring_and_follows_retained_sources.
 Print Assumptions interrupted_preparation_is_not_reused.
+
+(* There need not be a previously selected filesystem root. Dataset creation
+   starts from its initial floor and still must not overwrite staged keys. *)
+Theorem initial_preparation_skips_occupied_floor :
+  forall occupied fuel floor selected,
+    occupied floor = true -> first_absent occupied floor 4 fuel = Some selected ->
+    floor < selected /\ occupied selected = false /\ selected mod 4 = floor mod 4.
+Proof.
+  intros occupied fuel floor selected Occupied Pick.
+  apply selection_is_absent_and_advances in Pick as [Free [steps At]].
+  assert (floor <> selected) by (intro Eq; rewrite <- Eq in Free; congruence).
+  split; [lia|]. split; [exact Free|]. rewrite At. apply Nat.Div0.mod_add.
+Qed.
+Print Assumptions initial_preparation_skips_occupied_floor.

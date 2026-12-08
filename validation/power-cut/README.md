@@ -113,6 +113,19 @@ mode therefore exits nonzero on that build, even though its earlier
 `--ordinary-fuse` cut before the receipt succeeds. Do not treat refusal as
 successful crash recovery or add blind fallback to an older checkpoint.
 
+## First ordinary Pool catalog publication
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-first-publication
+```
+
+Create a labelled Pool with `--no-mount`, then cut its first writable mount
+after the initial canonical root reaches the carrier, before a catalog is
+selected. The retry must publish the catalog, accept two file writes and a
+directory sync, cleanly export, and read both expected byte strings on a fresh
+read-only mount. This is separate from tests that seed a predecessor catalog
+before cutting a later write.
+
 ## Pending host requests across owner loss
 
 ```sh
@@ -146,3 +159,19 @@ contents, sync a different edit to both carriers and export. A fourth boot
 checks all bytes again. This tests guest loss on a healthy mirror, not loss
 of a member or a physical power failure. The cut hook requires a dynamically
 linked CLI.
+
+### Cut at the receipt decision
+
+Add `--mixed-receipt prepare` to stop after durable prepares on every member,
+but before writing the first selector. Reopen must keep the previous state.
+Use `--mixed-receipt select` to stop after the first selector is durable but
+before a client sync acknowledges. Reopen must finish that exact successor.
+In the file-first selection arm, the runner first damages the other member's
+prepared receipt and checks that read-only import refuses without modifying
+any member. It then restores the byte and verifies recovery. Both phases
+advance both carriers and verify exact data after export and a new kernel.
+
+Add `--mixed-erasure` to run the same boundaries on a three-member `2+1`
+Pool. Build the tested CLI with `block-volume,tidefs-local-object-store/distributed-repair`
+for the erasure arm. These are QEMU interruption tests, not physical power-cut
+or missing-member acceptance.

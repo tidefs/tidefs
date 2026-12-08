@@ -3,6 +3,7 @@
 """Cut a disposable Linux VM after consumer acknowledgements and during takeover."""
 import argparse
 import hashlib
+import mmap
 import os
 from pathlib import Path
 import selectors
@@ -52,6 +53,10 @@ def stage(opts, dst):
         if opts.mixed_mirror:
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             (out / 'test-key').write_text(os.urandom(32).hex())
+            if opts.mixed_receipt:
+                (out / 'mixed-receipt').write_text(opts.mixed_receipt)
+            if opts.mixed_erasure:
+                (out / 'mixed-erasure').touch()
             injector = 'checkpoint-cut'
         elif opts.ordinary_fuse:
             files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
@@ -96,6 +101,10 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), mirror=None):
     if mirror:
         argv.extend(['-drive', f'if=none,id=b,format=raw,file={mirror},cache=none',
                      '-device', 'virtio-blk-pci,drive=b,serial=tidefs-mirror-b'])
+        if opts.mixed_erasure:
+            parity = mirror.with_name(mirror.name.removesuffix('-b.raw') + '-c.raw')
+            argv.extend(['-drive', f'if=none,id=c,format=raw,file={parity},cache=none',
+                         '-device', 'virtio-blk-pci,drive=c,serial=tidefs-ec-c'])
     seen = []
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
@@ -166,6 +175,15 @@ def ordinary_fuse(opts):
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
 
 
+def ordinary_first_publication(opts):
+    disk = opts.artifacts / 'unpublished.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'fuse-first-cut', disk, cut_when=('M2:fuse-root-payload-durable ',),
+         forbid=('M2:fuse-first-unexpected-mount-return',))
+    boot(opts, 'fuse-first-recover', disk, expect=('M2:fuse-first-published-and-exact',))
+
+
 def ordinary_receipt_damage(opts):
     # Compare one simulated torn selecting write with the same body damage
     # injected after the consumer's fsync returned. Both records retain their
@@ -224,14 +242,68 @@ def ordinary_receipt_damage(opts):
 def mixed_mirror(opts):
     for order in ('file-first', 'volume-first'):
         a, b = [opts.artifacts / f'{order}-{suffix}.raw' for suffix in ('a', 'b')]
-        for path in (a, b):
+        roster = [a, b]
+        if opts.mixed_erasure:
+            roster.append(opts.artifacts / f'{order}-c.raw')
+        for path in roster:
             with path.open('xb') as image:
                 image.truncate(128 << 20)
         boot(opts, 'mixed-seed:' + order, a, mirror=b, cut_when=('M2:mixed-file-volume-acked',))
-        boot(opts, 'mixed-interrupt:' + order, a, mirror=b,
-             cut_when=('M2:mixed-sync-issued', 'M2:fuse-root-payload-durable '),
-             forbid=('M2:mixed-unexpected-ack',))
-        boot(opts, 'mixed-advance:' + order, a, mirror=b,
+        marker = {
+            None: 'M2:fuse-root-payload-durable ',
+            'prepare': 'M2:mixed-all-prepared-before-selector ',
+            'select': 'M2:mixed-first-member-selected ',
+        }[opts.mixed_receipt]
+        lines = boot(opts, 'mixed-interrupt:' + order, a, mirror=b,
+                     cut_when=('M2:mixed-sync-issued', marker),
+                     forbid=('M2:mixed-unexpected-ack',))
+        if opts.mixed_receipt == 'select' and order == 'file-first':
+            # With one member selected, loss of a still-unselected exact
+            # prepare must not allow either rollback or successful import.
+            marker_line, = [line for line in lines if line.startswith(marker)]
+            selected_offset = int(marker_line.split('offset=')[1].split()[0])
+
+            def prepared_record(image, *, birth=None, generation=None):
+                prefix = b'TFSPRC3\0'
+                cursor = 0
+                locations = []
+                while (cursor := image.find(prefix, cursor)) != -1:
+                    header = image[cursor-96:cursor]
+                    if (header[:8] == b'VLOSREC1' and header[15] == 2
+                        and header[56:64] == b'TFSPRCPT'
+                        and (birth is None or int.from_bytes(header[16:24], 'little') == birth)
+                        and (generation is None or int.from_bytes(image[cursor+48:cursor+56], 'little') == generation)):
+                        locations.append(cursor)
+                    cursor += len(prefix)
+                location, = locations
+                return location
+
+            with a.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                birth = int.from_bytes(media[selected_offset+8:selected_offset+16], 'little')
+                selected = prepared_record(media, birth=birth)
+                generation = int.from_bytes(media[selected+48:selected+56], 'little')
+            with b.open('r+b') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_WRITE) as media:
+                offset = prepared_record(media, generation=generation) + 76
+                original = media[offset]
+                media[offset] ^= 0x80
+                media.flush()
+                os.fsync(member.fileno())
+                def media_hashes():
+                    result = []
+                    for path in roster:
+                        with path.open('rb') as f:
+                            result.append(hashlib.file_digest(f, 'sha256').digest())
+                    return result
+                damaged = media_hashes()
+                boot(opts, 'mixed-refuse:' + order, a, mirror=b,
+                     expect=('M2:mixed-damaged-prepare-refused',), forbid=('M2:mixed-unexpected-mount',))
+                if media_hashes() != damaged:
+                    raise RuntimeError('read-only refusal modified a Pool member')
+                media[offset] = original
+                media.flush()
+                os.fsync(member.fileno())
+        mode = 'selected' if opts.mixed_receipt == 'select' else 'advance'
+        boot(opts, f'mixed-{mode}:' + order, a, mirror=b,
              expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
         boot(opts, 'mixed-final:' + order, a, mirror=b,
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
@@ -253,9 +325,17 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-first-publication', action='store_true',
+                       help='cut the first writable Pool mount before a catalog is selected')
+    p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
+                   help='cut before any selector or after the first selector becomes durable')
+    p.add_argument('--mixed-erasure', action='store_true',
+                   help='use a three-member 2+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
+        p.error('--mixed-receipt and --mixed-erasure require --mixed-mirror')
     receipt_damage = opts.ordinary_receipt_damage
-    opts.ordinary_fuse |= receipt_damage
+    opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication
     if not opts.ordinary_fuse and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
@@ -268,7 +348,9 @@ def main():
         mixed_mirror(opts)
         return
     if opts.ordinary_fuse:
-        if receipt_damage:
+        if opts.ordinary_first_publication:
+            ordinary_first_publication(opts)
+        elif receipt_damage:
             ordinary_receipt_damage(opts)
         else:
             ordinary_fuse(opts)

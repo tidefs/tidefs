@@ -591,10 +591,8 @@ pub(crate) fn persist_state_with_pool_at_transaction(
     Ok(())
 }
 
-/// Canonical successors skip transaction keys left by interrupted staging.
-/// Initial preparation has an exact identity supplied by its caller.
+/// Canonical transactions skip keys left by interrupted staging.
 pub(crate) enum TransactionIdentity {
-    Exact(u64),
     VacantSnapshotSource(u64),
     VacantRingSuccessor(u64),
 }
@@ -768,9 +766,10 @@ fn superseded_transaction_metadata(
 }
 
 /// Write and sync a complete filesystem transaction without choosing its
-/// canonical Pool reachability. Fresh-pool creation uses the returned signed
-/// root in the same catalog/root publication.
-pub(crate) fn prepare_state_with_pool_at_transaction(
+/// canonical Pool reachability. Dataset creation publishes the returned root
+/// together with its catalog entry. An earlier unselected attempt may have
+/// left prepared objects, including on the first mount of a new Pool.
+pub(crate) fn prepare_initial_filesystem_transaction(
     pool: &mut Pool,
     state: &FileSystemState,
     transaction_id: u64,
@@ -779,7 +778,7 @@ pub(crate) fn prepare_state_with_pool_at_transaction(
     prepare_state_with_pool_at_transaction_inner(
         pool,
         state,
-        TransactionIdentity::Exact(transaction_id),
+        TransactionIdentity::VacantRingSuccessor(transaction_id),
         root_authentication_key,
         None,
     )
@@ -819,9 +818,8 @@ fn prepare_state_with_pool_at_transaction_inner(
 ) -> Result<PreparedFilesystemTransaction> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
-        TransactionIdentity::Exact(id) => (id, None),
-        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), Some(1)),
-        TransactionIdentity::VacantRingSuccessor(id) => (id, Some(FILESYSTEM_ROOT_SLOT_COUNT)),
+        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1),
+        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT),
     };
     if transaction_id < minimum {
         return Err(FileSystemError::CorruptState {
@@ -844,21 +842,19 @@ fn prepare_state_with_pool_at_transaction_inner(
             keyspace,
             prior_index.as_ref(),
         )?;
-        if let Some(stride) = stride {
-            // Probe the exact staged batch, including any independently
-            // durable manifest page of a previously interrupted attempt.
-            if !batch
-                .pool
-                .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())?
-            {
-                transaction_id =
-                    transaction_id
-                        .checked_add(stride)
-                        .ok_or(FileSystemError::CorruptState {
-                            reason: "vacant filesystem transaction id space is exhausted",
-                        })?;
-                continue;
-            }
+        // Probe the exact staged batch, including any independently
+        // durable manifest page of a previously interrupted attempt.
+        if !batch
+            .pool
+            .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())?
+        {
+            transaction_id =
+                transaction_id
+                    .checked_add(stride)
+                    .ok_or(FileSystemError::CorruptState {
+                        reason: "vacant filesystem transaction id space is exhausted",
+                    })?;
+            continue;
         }
         let signed = sign_root_commit(&root, root_authentication_key)?;
         let manifest = prior_manifest
