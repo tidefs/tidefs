@@ -735,6 +735,12 @@ median write plus both syncs at 3.27 vs. 2.51 s and the median of run read
 medians at 17.55 vs. 17.92 ms. Timings varied; the scope is verified
 worker control, not a speedup or a node-wide or cluster-wide budget.
 
+**Taken — checksum readback worker sizing (snajpagent):** let the local
+mounted checksum lane use a configured two-worker allowance on hosts with
+more CPUs. Preserve inline fallback, ordered error selection, and all
+barriers. Verify the real mounted write and reopen path; do not extend
+checksum use to other carriers or change defaults.
+
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
 borrow the lane at a time; a busy lane runs the unchanged checks inline.
