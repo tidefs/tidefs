@@ -129,6 +129,16 @@ fn recover_selected_file_reservations_before_counter_flush() {
 #[test]
 #[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
 fn sibling_file_cannot_spend_a_synced_reservation() {
+    check_file_reservation_under_pressure(None);
+}
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn child_filesystem_cannot_spend_a_synced_reservation() {
+    check_file_reservation_under_pressure(Some("child"));
+}
+
+fn check_file_reservation_under_pressure(sibling: Option<&str>) {
     use std::os::unix::{fs::FileExt, process::ExitStatusExt};
     const MIB: usize = 1 << 20;
     fn pattern(file: u8, m: u64, buf: &mut [u8]) {
@@ -147,65 +157,83 @@ fn sibling_file_cannot_spend_a_synced_reservation() {
         .unwrap();
     json(pool.create().arg("--no-mount"));
     pool.mount_again(&[]);
+    if let Some(name) = sibling {
+        json(ctl().args(["fs", "mk", &format!("{}/{name}", pool.name), "--no-mount"]));
+    }
     let a = pool.mount.join("reserved");
     let b = pool.mount.join("growth");
     let reserved = File::create(&a).unwrap();
     rustix::fs::fallocate(&reserved, rustix::fs::FallocateFlags::empty(), 0, BYTES).unwrap();
     reserved.sync_all().unwrap();
     drop(reserved);
+    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, BYTES);
+    if sibling.is_some() {
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        pool.export();
+        pool.mount_dataset_again(sibling, &[], &[]);
+        assert!(!a.exists());
+    }
     File::create(&b).unwrap().sync_all().unwrap();
     File::open(&pool.mount).unwrap().sync_all().unwrap();
     pool.export();
-    pool.mount_again(&[]);
-    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, BYTES);
+    pool.mount_dataset_again(sibling, &[], &[]);
     let mut data = vec![0; MIB];
-    let grow = File::options().write(true).open(&b).unwrap();
-    let mut end = 0u64;
-    loop {
-        assert!(end < 96 << 20, "no ENOSPC on the bounded member");
-        let i = end / MIB as u64;
-        let within = end as usize % MIB;
-        pattern(0, i, &mut data);
-        match grow.write_at(&data[within..], end) {
-            Ok(0) => panic!("growth returned zero before ENOSPC"),
-            Ok(n) => {
-                end += n as u64;
-                grow.sync_all().unwrap();
+    let mut sync_until_full = |path: &Path, tag: u8, limit: u64| {
+        let file = File::options().write(true).open(path).unwrap();
+        let mut end = 0;
+        while end < limit {
+            pattern(tag, end / MIB as u64, &mut data);
+            let within = (end % MIB as u64) as usize;
+            match file.write_at(&data[within..], end) {
+                Ok(0) => panic!("zero-length write to {path:?} at {end}"),
+                Ok(n) => {
+                    file.sync_all().unwrap();
+                    end += n as u64;
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break,
+                Err(e) => panic!("unexpected write failure on {path:?} at {end}: {e}"),
             }
-            Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => break,
-            Err(e) => panic!("unexpected growth failure at {end}: {e}"),
         }
+        end
+    };
+    let growth = sync_until_full(&b, 0, 96 << 20);
+    assert!((MIB as u64..96 << 20).contains(&growth));
+    if sibling.is_some() {
+        pool.export();
+        pool.mount_again(&[]);
     }
-    assert!(end >= MIB as u64);
-    drop(grow);
-    let reserved = File::options().write(true).open(&a).unwrap();
-    for i in 0..BYTES / (MIB as u64) {
-        pattern(1, i, &mut data);
-        reserved
-            .write_all_at(&data, i * MIB as u64)
-            .unwrap_or_else(|e| {
-                panic!("reserved write at MiB {i} after {end} bytes of sibling growth: {e}")
-            });
-        reserved.sync_all().unwrap();
-    }
-    drop(reserved);
+    assert_eq!(fs::metadata(&a).unwrap().blocks() * 512, BYTES);
+    let converted = sync_until_full(&a, 1, BYTES);
     let mut owner = pool.child.take().unwrap();
     owner.kill().unwrap();
     assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
     super::success(Command::new("umount").arg(&pool.mount).output().unwrap());
-    pool.mount_again(&[]);
+    pool.mount_again(&["--read-only"]);
+    let remaining = json(ctl().args(["fs", "get", &pool.name, "space.reserved"]))["value"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(remaining, BYTES - converted);
     let mut got = vec![0; MIB];
-    for (path, tag, len) in [(a, 1, BYTES), (b, 0, end)] {
+    for (path, tag, len, written) in [(a, 1, BYTES, converted), (b, 0, growth, growth)] {
+        if tag == 0 && sibling.is_some() {
+            pool.export();
+            pool.mount_dataset_again(sibling, &["--read-only"], &[]);
+        }
         let f = File::open(path).unwrap();
         assert_eq!(f.metadata().unwrap().len(), len);
         for start in (0..len).step_by(MIB) {
             let n = MIB.min((len - start) as usize);
             pattern(tag, start / MIB as u64, &mut data);
+            data[(written.saturating_sub(start) as usize).min(n)..n].fill(0);
             f.read_exact_at(&mut got[..n], start).unwrap();
             assert!(got[..n] == data[..n], "file {tag} at {start}");
         }
     }
     pool.export();
+    assert_eq!(
+        converted, BYTES,
+        "reserved write after {growth} bytes of sibling growth ({sibling:?})"
+    );
 }
 
 #[test]

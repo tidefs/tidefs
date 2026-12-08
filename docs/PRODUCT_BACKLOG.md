@@ -1709,6 +1709,16 @@ counter pair at checkpoint changed those results to 7,806,976 and
 4,063,232 bytes. The checkpoint change was not shipped. All four runs
 recovered the synced prefix, zero tail and sibling after a mount-owner kill.
 
+The mounted reservation test also runs with a separately mounted child as
+its competing writer. Both cases check the selected reservation, the synced
+prefix, the zero tail and the competing file on read-only reopen after a
+mount-owner kill, before requiring the full original grant to be writable.
+With a 16 MiB root grant on a 96 MiB member, a child on `1cd3a937` synced
+87 MiB and the root could not sync its first 1 MiB. Deducting the root's
+logical grant from each growing child file claim stopped the child at 72 MiB,
+but the root still synced only 15 MiB. That change was not shipped. The
+admission check needs to fund publication as well as payload.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
