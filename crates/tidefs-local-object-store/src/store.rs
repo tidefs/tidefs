@@ -1058,7 +1058,11 @@ fn verify_readback_records<T: Sync>(
     let target = budget.limit(desired);
     if target >= 2 {
         if let Ok(mut slot) = workers.pool.try_lock() {
-            if let Some(_permit) = budget.try_reserve(target) {
+            // Try smaller exact reservations after a miss. Each attempt
+            // rolls back before the next, including partially locked host slots.
+            if let Some((target, _permit)) = (2..=target).rev().find_map(|width| {
+                budget.try_reserve(width).map(|permit| (width, permit))
+            }) {
                 if slot.as_ref().is_none_or(|pool| pool.current_num_threads() != target) {
                     // The preceding batch has joined before any replacement.
                     *slot = None;
@@ -15328,13 +15332,39 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn checksum_readback_uses_spare_pool_slots_then_restores_full_width() {
+        use crate::worker_budget::WorkerBudget;
+
+        let workers = ChecksumReadbackWorkers { pool: Mutex::new(None) };
+        let budget = WorkerBudget::new(Some(4));
+        let records = [(); 64];
+        let caller = std::thread::current().id();
+        for (occupied, expected) in [(2, 2), (1, 3), (3, 0), (0, 4)] {
+            let other = budget.try_reserve(occupied).unwrap();
+            verify_readback_records(&records, |_| {
+                if expected == 0 {
+                    assert_eq!(std::thread::current().id(), caller);
+                } else {
+                    assert_eq!(rayon::current_num_threads(), expected);
+                    assert!(budget.try_reserve(1).is_none());
+                }
+                Ok(())
+            }, &workers, &budget, 4).unwrap();
+            assert!(budget.try_reserve(4 - occupied).is_some());
+            drop(other);
+            assert!(budget.try_reserve(4).is_some());
+        }
+    }
+
+    #[test]
     fn dedicated_checksum_lane_preserves_first_record_failure() {
         use crate::worker_budget::WorkerBudget;
 
         let workers = ChecksumReadbackWorkers {
             pool: Mutex::new(None),
         };
-        let budget = WorkerBudget::new(Some(2));
+        let budget = WorkerBudget::new(Some(4));
+        let _occupied = budget.try_reserve(2).unwrap();
         let records: Vec<_> = (0..72).collect();
         let verify = |&offset: &u64| {
             if [37, 55].contains(&offset) {

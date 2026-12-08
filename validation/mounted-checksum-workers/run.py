@@ -3,6 +3,8 @@
 """Check and time checksum readback through a local Linux FUSE owner."""
 
 import argparse
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -118,12 +120,48 @@ def trial(cli, scratch, cap, expected, stop, mib=12):
                 sp.run(['umount', '--lazy', '--no-canonicalize', mountpoint], check=True, timeout=10)
 
 
+def spare_slot_trials(binaries, scratch):
+    runtime = Path('/run/tidefs')
+    if (os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
+            or sp.check_output(['findmnt', '-rn', '-M', runtime, '-o', 'FSTYPE'],
+                               text=True, timeout=5).strip() != 'tmpfs'):
+        raise ValueError('mount a fresh private tmpfs at /run/tidefs')
+    directory = runtime / 'worker-slots'
+    directory.mkdir(mode=0o755)
+    (directory / 'limit').write_text('4\n')
+    slots = [directory / f'slot-{i}' for i in range(4)]
+    for slot in slots:
+        slot.touch(exist_ok=False)
+
+    def run(label, occupied, expected, stop='export'):
+        with ExitStack() as held:
+            for slot in slots[:occupied]:
+                file = held.enter_context(slot.open('rb'))
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print(json.dumps({'build': label, 'occupied_host_slots': occupied}), flush=True)
+            trial(binaries[label], scratch, 4, expected, stop)
+            # After the owner exits no slot used by a batch may remain busy.
+            for slot in slots[occupied:]:
+                with slot.open('rb') as file:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    for order in [('before', 'after'), ('after', 'before'), ('before', 'after')]:
+        for label in order:
+            run(label, 2, 2 if label == 'after' else 0)
+    run('after', 1, 3, 'kill')
+    run('after', 3, 0)
+    run('after', 0, 4)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--demand-sizing', action='store_true',
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--spare-slots', action='store_true',
+                      help='compare readback while host slots are occupied')
+    mode.add_argument('--demand-sizing', action='store_true',
                         help='compare four versus two workers for the 1 MiB batch')
     args = parser.parse_args()
     if os.geteuid() != 0 or len(os.sched_getaffinity(0)) < 4:
@@ -133,6 +171,9 @@ if __name__ == '__main__':
     binaries = {'before': args.baseline.resolve(strict=True),
                 'after': args.candidate.resolve(strict=True)}
     scratch = args.scratch.resolve(strict=True)
+    if args.spare_slots:
+        spare_slot_trials(binaries, scratch)
+        raise SystemExit(0)
     if args.demand_sizing:
         for order in [('before', 'after'), ('after', 'before'), ('before', 'after')]:
             for label in order:

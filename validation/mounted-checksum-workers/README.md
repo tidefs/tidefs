@@ -25,3 +25,11 @@ The 1 MiB write uses four checksum workers on the baseline and two on the
 candidate. The 12 MiB write still uses four without a configured limit.
 The candidate also checks the zero limit and cold reopen after killing the
 owner with a completed 1 MiB or 12 MiB write.
+
+Pass `--spare-slots` to compare builds before and after readback learned
+to use fewer available slots. Use the private namespace in the example.
+With two of four host slots held by the fixture, the baseline verifies
+inline and the candidate uses two workers. The candidate also checks
+three, one, and zero available slots, including cold reopen after killing
+the owner after both syncs. The locks simulate slot occupancy, not a
+competing CPU or storage workload.

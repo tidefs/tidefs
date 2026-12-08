@@ -62,3 +62,33 @@ Proof.
   - eapply Nat.le_trans; [apply Nat.le_min_r |].
     eapply Nat.le_trans; [apply Nat.le_min_r | apply Nat.le_min_r].
 Qed.
+
+(* Each attempt is an exact reservation under the existing Pool and host
+   admission checks. No failed attempt leaves a partial reservation. *)
+From Stdlib Require Import Bool Lia.
+
+Definition fits_spare pool_cap pool_active host_cap host_active width :=
+  (pool_active + width <=? pool_cap) && (host_active + width <=? host_cap).
+
+Fixpoint spare_width pool_cap pool_active host_cap host_active candidates :=
+  match candidates with
+  | [] => 0
+  | width :: rest =>
+      if fits_spare pool_cap pool_active host_cap host_active width then width
+      else spare_width pool_cap pool_active host_cap host_active rest
+  end.
+
+Theorem smaller_readback_preserves_active_worker_bounds
+    pool_cap pool_active host_cap host_active candidates :
+  pool_active <= pool_cap -> host_active <= host_cap ->
+  let width := spare_width pool_cap pool_active host_cap host_active candidates in
+  pool_active + width <= pool_cap /\ host_active + width <= host_cap.
+Proof.
+  intros pool_ok host_ok. induction candidates as [|candidate rest IH].
+  - simpl. lia.
+  - cbn [spare_width].
+    destruct (fits_spare pool_cap pool_active host_cap host_active candidate) eqn:fit;
+      [|exact IH].
+    unfold fits_spare in fit. apply Bool.andb_true_iff in fit as [P H].
+    now apply Nat.leb_le in P; apply Nat.leb_le in H.
+Qed.

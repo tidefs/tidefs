@@ -1321,11 +1321,6 @@ fsync went from 1.52 to 1.66 s, and median write plus both syncs went from
 speedup. The unit test preserved the first physical-record error under
 both worker and inline execution.
 
-**Taken — spare slots for raw checksum readback (snajpagent):** let a raw
-verification batch use a smaller worker group when the preferred width is
-busy. Test Pool and ordinary Linux host bounds, ordered failure and cold
-recovery. No change to other queues or clustered admission.
-
 Raw readback also limits the requested width to the independent record
 groups in the current batch, before applying CPU, Pool, and node caps.
 Batches too small for two verification tasks run inline. On matched Linux
@@ -1337,6 +1332,20 @@ two owner kills after acknowledged syncs. Median write plus both syncs was
 862 vs. 689 ms at 1 MiB and 3.27 vs. 1.98 s at 12 MiB across three paired
 runs per size. The unchanged 12 MiB worker count and timing variation
 preclude a speedup claim. Barriers and first-error order are unchanged.
+
+Raw checksum readback now tries a smaller worker group if the preferred
+width is busy. It still runs inline if fewer than two slots are available.
+On disposable Linux FUSE, locking two of four host slots changed the
+foreground write from inline verification to two checksum workers. The
+candidate also used three workers with one occupied slot, stayed inline
+with three occupied slots, and used four with none occupied. All nine runs
+reopened byte-exact, including one after killing the owner after both
+syncs. Ordered errors, barriers, and publication are unchanged.
+
+With two slots occupied, the three paired 12 MiB writes had median file
+fsync of 1.10 vs. 1.29 s and median write plus both syncs of 2.43 vs. 2.40 s
+(`tidefs/tidefs@bfe446a15` vs. `tidefs/tidefs@8a0bfb95b`). This verifies
+use of available slots, not a foreground speedup or clustered admission.
 
 Live `pool scrub` now uses a dedicated two-worker lane for bounded batches
 of plain content on a single raw member. The owner still selects and
