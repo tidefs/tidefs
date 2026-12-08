@@ -2610,6 +2610,21 @@ zero tail and competing file intact. The failed run still reported exactly
 12,992,512 reserved bytes. The shared allocator must fund repeated durable
 conversions even when no other writer spends space after the grant.
 
+In the same 96 MiB workload, a private cleaner staged whole retained records
+in multiple free runs while keeping a single append window and the existing
+recovery reserve. On a fresh Pool it synced 7,348,224 bytes, then refused
+with 9,428,992 bytes still reserved. The prefix, zero tail, competitor and
+balance survived a mount-owner kill. It is not a preallocation fix.
+
+Two copies of the exhausted public Pool distinguish write admission from
+cleaning. A clean file sync, directory sync and five seconds of idle time
+left the public build unable to write a page. On the candidate, the same
+handoff opened a 13,807,616-byte window after copying 513 records; a further
+3,678,208 bytes of the grant synced and survived the owner kill. Without
+the handoff, the candidate also refused the first page. Test an immediate
+reserved write and a fresh full conversion: an application must not need
+an extra sync, a sleep or a competing file deletion to use its grant.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
