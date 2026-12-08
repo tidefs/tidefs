@@ -521,6 +521,47 @@ and pause new moves if the current batch cannot drain. Count copy, metadata,
 barrier, and retirement work through the observed reuse in matched comparisons.
 This design does not change discard, checkpoint, or allocator behavior.
 
+### Check erasure placement against the losses the policy names
+
+A healthy stripe is not evidence that it can survive a controller, rack, or
+power-feed loss. The [local Pool admission rule](../../proofs/local-root/LocalPoolFailureDomain.v)
+permits device-level placement; it does not establish higher failure domains.
+Keep that rule. A higher-level policy needs authoritative member incarnations,
+topology, and loss scenarios. Do not infer independence from distinct device
+paths or treat unknown membership as a separate domain.
+
+For a codec that can reconstruct from any `k` verified distinct indices,
+check the exact stripe assignment against every required loss. Combine
+causes by union of their affected members. A layout with two shards in each
+of three racks can survive any one rack loss with `4+2`, but cannot survive
+a shared feed that takes one shard from each rack. Two copies of one index
+are still one decoding input. Count only eligible targets with verified
+identity and integrity. A serving copy that isn't a stripe target does not
+count toward its protection.
+
+[EcFailureEnvelope.v](../../proofs/local-root/EcFailureEnvelope.v) checks
+whether bounded loss sets leave enough distinct indices. It also checks
+that each required loss is covered by a checked loss on the stripe's member
+rows. A larger loss can cover a subset for shard counting, not for quorum
+or network availability. The model assumes the required scenarios are
+complete and the revision binds the exact topology, policy, and stripe
+assignment. It cannot discover an unknown shared controller or verify a
+physical failure. Check access to the selected root, metadata, keys, and
+serving authority separately. Also check that all affected stripes can be
+restored together; the survival test supplies neither capacity nor a
+repair deadline.
+
+Start with a bounded direct check of the named cases and no extra work on
+healthy reads. For larger layouts, compile loss masks at the policy or
+topology change and verify coverage before reusing them. Cap mask size,
+stripe width, and total validation work; a cross-product scan for every
+write is not the scalable path. If validation cannot stay within budget,
+refuse the requested guarantee rather than dropping a loss case. Rank
+eligible placements for locality or load only after this check. Compare
+with OpenZFS or Ceph at the same failure envelope, including degraded
+serving and restoration cost. File-backed fault fixtures can test the
+receipt and fail-closed paths, not independence of actual racks or feeds.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted
