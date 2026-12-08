@@ -307,12 +307,14 @@ Placement and durability publication are still serialized. Larger worker
 batches, overwrites of committed data and other ineligible shapes keep the
 existing path. This is not a throughput or power-loss result.
 
-**Taken — mounted status during a held owner (snajpagent):** ordinary FUSE
-`pool status` must return an explicit retryable refusal while live capacity
-and topology are unavailable behind a held member barrier. It must not report
-stale capacity, fall back to offline label status, or queue for the Pool owner.
-Check both CLI output formats and fresh status after release. Do not change
-stop/export completion, ublk status, or commit authority.
+**Mounted status during a held owner:** on ordinary FUSE, `pool status`
+returns a retryable `owner_busy` refusal when it cannot acquire the live
+owner. It does not report cached counters or use offline labels. The
+[held member test](../validation/local-read-progress/README.md) verified
+text and JSON refused before release (both waited on `3ed91bcbe`), then
+reported current topology, physical capacity, and FUSE counters on retry.
+The nonzero-offset child read still completed during the held writer.
+This changes neither stop/export completion nor standalone ublk status.
 
 ### Local filesystem: repeat the source-tree gate
 
