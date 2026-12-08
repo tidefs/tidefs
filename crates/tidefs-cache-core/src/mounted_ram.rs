@@ -126,6 +126,11 @@ impl PeerReadReservation {
         !matches!(self.state, Admission::Full)
     }
 
+    #[must_use]
+    pub fn is_reserved(&self) -> bool {
+        matches!(self.state, Admission::Reserved(_))
+    }
+
     fn without_slot(state: Admission) -> Self {
         Self { state, _dataset: None }
     }
