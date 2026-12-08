@@ -358,6 +358,11 @@ flush and keeps the accepted dirty overlay without selecting a new root.
 The 4,096-file Linux archive slice matched on both builds after the kill and
 clean reopen; extraction I/O counts were identical. This is not a tar speedup.
 
+**Taken — session two:** repair buffered-file space admission across shrink
+and the next in-range write. Preserve the retained prefix, account for the
+last partial chunk once, and verify file and directory sync followed by
+owner loss on the mounted carrier.
+
 A buffered write wholly beyond a new, smaller EOF followed by an in-range
 write still fails with “pending file claim omits its retained tail.” The
 existing truncate test reproduced it on the unchanged parent as well as the
