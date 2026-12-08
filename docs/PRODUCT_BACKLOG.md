@@ -1974,6 +1974,11 @@ retention, and committed source return. This tests colocated clean read
 caches, not latency, minority handling in the mixed run, or a cluster-wide
 budget. The runtime budget and quorum policy are unchanged.
 
+**Taken — Pool cache delivery, ordered RAM compatibility retest:** port the
+fixed canonical volume reader allowance to current voters and check replay,
+domain identity, and live contention. Do not change filesystem enrollment,
+frame-source routing, the carrier protocol, or production defaults.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
