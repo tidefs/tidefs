@@ -5811,6 +5811,14 @@ Pools reopened without crossing disks, and an 8 MiB Pool returned `ENOSPC`
 on write 495 and preserved the previous flushed data and guard after owner
 loss. The VM cuts do not establish physical power-loss behavior.
 
+**Taken — session six, capacity-sized named volume map.** Remove the
+fixed eight-node path from newly published volume maps. Derive a single
+canonical depth from committed geometry, including after growth and shrink;
+old snapshots retain their own geometry. Keep payload/receipt authority,
+holes and write fencing unchanged. Test exact resize, snapshot and crash
+recovery and compare I/O amplification at equal durability. This owns the
+volume tree, not the per-dataset intent, FUSE extent map or physical reuse.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
