@@ -223,6 +223,12 @@ static void volume_fence(const char *phase, const char *path)
         fence_pages(fd, 0x35);
         memset(page, 0x57, sizeof(page));
         CHECK(pwrite(fd, page, FRAME, 0) == FRAME && fsync(fd) == 0);
+    } else if (strcmp(phase, "volume-fence-after-refusal") == 0) {
+        fence_pages(fd, 0x57);
+        memset(page, 0x71, sizeof(page));
+        CHECK(pwrite(fd, page, FRAME, 0) == FRAME && fsync(fd) == 0);
+    } else if (strcmp(phase, "volume-fence-verify-after-refusal") == 0) {
+        fence_pages(fd, 0x71);
     } else {
         CHECK(strcmp(phase, "volume-fence-verify") == 0);
         fence_pages(fd, 0x57);
