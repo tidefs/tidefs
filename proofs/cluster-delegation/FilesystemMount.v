@@ -15,3 +15,15 @@ Proof. repeat split. Qed.
 Theorem pending_resolves_only_after_exact_quorum exact quorum :
   resolve Pending exact quorum = Idle -> exact = true /\ quorum = true.
 Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|discriminate]. Qed.
+
+(* The adapter captures the previously verified ordered rows at open. The
+   existing DirectoryPage theorems apply only after fresh admission. *)
+Definition directory_rows {A} s majority (captured : list A) :=
+  if may_observe s && majority then Some captured else None.
+Theorem directory_reply_is_captured {A} s majority (capture reply : list A) :
+  directory_rows s majority capture = Some reply ->
+  s = Idle /\ majority = true /\ reply = capture.
+Proof. destruct s, majority; simpl; try discriminate. intros [= <-]. auto. Qed.
+Theorem minority_never_serves_directory {A} s (capture : list A) :
+  directory_rows s false capture = None.
+Proof. now destruct s. Qed.

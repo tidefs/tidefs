@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use tidefs_delegation_rpc::{authority::WriteStatus, GrantOffer, Holder, Use};
-use tidefs_local_member::NamedFile;
 
 struct Pending {
     seq: Nz,
@@ -65,7 +64,7 @@ impl FilesystemQueue<'_> {
     pub async fn observe<T>(
         &mut self,
         req: FilesystemObservation<'_>,
-        publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
+        publish: impl FnOnce(FilesystemResult) -> T,
     ) -> io::Result<T> {
         self.open()?;
         let mut publish = Some(publish);

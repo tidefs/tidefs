@@ -511,6 +511,10 @@ impl PoolView<'_> {
         logical_root(self.reader, id, &names, &inodes).map(Some)
     }
 
+    pub(super) fn voter_entries(&self, id: DatasetId) -> Result<DirectoryEntries, Error> {
+        fs(&self.catalog, id)?.entries(self.reader, id)
+    }
+
     pub(super) fn voter_lookup(&self, id: DatasetId, name: &[u8]) -> Result<Option<NamedFile>, Error> {
         valid_name(name)?;
         fs(&self.catalog, id)?.probe(self.reader, id, name)

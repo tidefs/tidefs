@@ -5,7 +5,7 @@ use super::{
 };
 use tidefs_canonical_frame::{namespace_wire::valid_name, MAX_PAYLOAD};
 use tidefs_delegation_rpc::{Access, Holder};
-use tidefs_local_member::NamedFile;
+use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tokio::io::AsyncReadExt;
 
 pub(super) const ALPN: &[u8] = b"tidefs-filesystem-observe/1";
@@ -17,8 +17,56 @@ const RESULT: usize = 49;
 #[derive(Clone, Copy)]
 pub enum FilesystemObservation<'a> {
     Barrier,
+    Directory,
     Lookup(&'a [u8]),
     Inode { inode: Nz, offset: u64, size: u32 },
+}
+
+pub enum FilesystemResult {
+    Absent,
+    File(NamedFile, Vec<u8>),
+    Directory(DirectoryEntries),
+}
+
+// A Format-1 Names frame uses 272 bytes per row. The compact wire
+// record uses at most 264; the enclosing RPC imposes the same payload cap.
+fn directory_bytes(rows: DirectoryEntries, out: &mut Vec<u8>) -> io::Result<()> {
+    for (name, inode) in rows {
+        if valid_name(&name).is_err()
+            || inode == Nz::MIN
+            || out.len() + 9 + name.len() > RESULT + MAX_PAYLOAD
+        {
+            return Err(bad());
+        }
+        out.push(name.len() as u8);
+        out.extend(inode.get().to_le_bytes());
+        out.extend(name);
+    }
+    Ok(())
+}
+
+fn decode_directory(mut data: &[u8]) -> io::Result<DirectoryEntries> {
+    let mut rows: DirectoryEntries = Vec::new();
+    while !data.is_empty() {
+        let len = 9 + data[0] as usize;
+        if data.len() < len {
+            return Err(bad());
+        }
+        let (row, rest) = data.split_at(len);
+        let inode = nz(row, 1)?;
+        let name = &row[9..];
+        if valid_name(name).is_err()
+            || inode == Nz::MIN
+            || rows
+                .last()
+                .is_some_and(|(previous, _)| previous.as_slice() >= name)
+        {
+            return Err(bad());
+        }
+        rows.push((name.to_vec(), inode));
+        data = rest;
+    }
+    Ok(rows)
 }
 
 impl<'a> FilesystemObservation<'a> {
@@ -37,12 +85,14 @@ impl<'a> FilesystemObservation<'a> {
                     size,
                 })
             }
+            3 if bytes.is_empty() => Ok(Self::Directory),
             _ => Err(bad()),
         }
     }
     fn encode(self, prefix: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Barrier => prefix.push(0),
+            Self::Directory => prefix.push(3),
             Self::Lookup(name) if valid_name(name).is_ok() => {
                 prefix.push(1);
                 prefix.extend(name);
@@ -66,7 +116,7 @@ impl<'a> FilesystemObservation<'a> {
             return false;
         }
         match self {
-            Self::Barrier => false,
+            Self::Barrier | Self::Directory => false,
             Self::Lookup(_) => len == 0,
             Self::Inode {
                 inode,
@@ -133,27 +183,44 @@ impl Server {
                 leaf.as_ref(),
                 b[40..72].try_into().unwrap(),
                 |member| match request {
-                    FilesystemObservation::Barrier => member.verify_selected().map(|()| None),
-                    FilesystemObservation::Lookup(name) => {
-                        member.lookup(name).map(|p| p.map(|a| (a, Vec::new())))
+                    FilesystemObservation::Barrier => {
+                        member.verify_selected().map(|()| FilesystemResult::Absent)
                     }
+                    FilesystemObservation::Directory => {
+                        member.entries().map(FilesystemResult::Directory)
+                    }
+                    FilesystemObservation::Lookup(name) => member.lookup(name).map(|p| {
+                        p.map_or(FilesystemResult::Absent, |a| {
+                            FilesystemResult::File(a, Vec::new())
+                        })
+                    }),
                     FilesystemObservation::Inode {
                         inode,
                         offset,
                         size,
-                    } => member.read_inode(inode, offset, size),
+                    } => member.read_inode(inode, offset, size).map(|p| {
+                        p.map_or(FilesystemResult::Absent, |(a, data)| {
+                            FilesystemResult::File(a, data)
+                        })
+                    }),
                 },
             )
             .await?;
         let mut out = digest(&h, &b).to_vec();
-        if let Some((file, data)) = selected {
-            out.push(1);
-            out.extend(file.inode.get().to_le_bytes());
-            out.extend(file.size.to_le_bytes());
-            out.extend(file.links.to_le_bytes());
-            out.extend(data);
-        } else {
-            out.resize(RESULT, 0);
+        match selected {
+            FilesystemResult::File(file, data) => {
+                out.push(1);
+                out.extend(file.inode.get().to_le_bytes());
+                out.extend(file.size.to_le_bytes());
+                out.extend(file.links.to_le_bytes());
+                out.extend(data);
+            }
+            FilesystemResult::Directory(rows) => {
+                out.push(2);
+                out.resize(RESULT, 0);
+                directory_bytes(rows, &mut out)?;
+            }
+            FilesystemResult::Absent => out.resize(RESULT, 0),
         }
         send(
             stream,
@@ -183,12 +250,21 @@ impl Client {
         request: FilesystemObservation<'_>,
         publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
     ) -> io::Result<T> {
+        if matches!(request, FilesystemObservation::Directory) {
+            return Err(bad());
+        }
         self.holder_scope(holder)?;
         let pin = ReadPin(Some(
             holder.begin(grant, Access::Write).map_err(|_| denied())?,
         ));
-        self.observe_filesystem_pinned(id, pin.0.as_ref().unwrap(), root, request, publish)
-            .await
+        self.observe_filesystem_pinned(id, pin.0.as_ref().unwrap(), root, request, |result| {
+            match result {
+                FilesystemResult::Absent => Ok(publish(None)),
+                FilesystemResult::File(file, data) => Ok(publish(Some((file, data)))),
+                FilesystemResult::Directory(_) => Err(bad()),
+            }
+        })
+        .await?
     }
 
     pub(super) async fn observe_filesystem_pinned<T>(
@@ -197,7 +273,7 @@ impl Client {
         pin: &tidefs_delegation_rpc::Use<'_>,
         root: [u8; 32],
         request: FilesystemObservation<'_>,
-        publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
+        publish: impl FnOnce(FilesystemResult) -> T,
     ) -> io::Result<T> {
         let (scope, leaf) = pin.principal();
         if !self.domain.filesystem
@@ -250,7 +326,17 @@ impl Client {
                 return Err(bad());
             }
             match out[32] {
-                0 if len == RESULT && out[33..].iter().all(|&b| b == 0) => Ok(None),
+                0 if !matches!(request, FilesystemObservation::Directory)
+                    && len == RESULT
+                    && out[33..].iter().all(|&b| b == 0) =>
+                {
+                    Ok(FilesystemResult::Absent)
+                }
+                2 if matches!(request, FilesystemObservation::Directory)
+                    && out[33..RESULT].iter().all(|&b| b == 0) =>
+                {
+                    decode_directory(&out[RESULT..]).map(FilesystemResult::Directory)
+                }
                 1 => {
                     let file = NamedFile {
                         inode: nz(&out, 33)?,
@@ -260,7 +346,7 @@ impl Client {
                     if !request.matches(file, len - RESULT) {
                         return Err(bad());
                     }
-                    Ok(Some((file, out[RESULT..].to_vec())))
+                    Ok(FilesystemResult::File(file, out[RESULT..].to_vec()))
                 }
                 _ => Err(bad()),
             }
@@ -272,5 +358,28 @@ impl Client {
             pin.publish_writer_observation(|| publish(v))
                 .map_err(|_| denied())
         })
+    }
+}
+
+#[cfg(test)]
+mod directory_wire_tests {
+    use super::*;
+
+    #[test]
+    fn ordered_raw_names_share_an_inode_but_cannot_duplicate_rows() {
+        let inode = Nz::new(2).unwrap();
+        let list = vec![(b"one".to_vec(), inode), (vec![0xff], inode)];
+        let mut bytes = vec![0; RESULT];
+        directory_bytes(list.clone(), &mut bytes).unwrap();
+        let wire = &bytes[RESULT..];
+        assert_eq!(decode_directory(wire).unwrap(), list);
+        assert!(decode_directory(&wire[..wire.len() - 1]).is_err());
+        let mut dup = wire[..12].to_vec();
+        dup.extend(&wire[..12]);
+        assert!(decode_directory(&dup).is_err());
+        let mut root = wire.to_vec();
+        root[1..9].copy_from_slice(&1u64.to_le_bytes());
+        assert!(decode_directory(&root).is_err());
+        assert!(decode_directory(&[]).unwrap().is_empty());
     }
 }

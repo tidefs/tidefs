@@ -60,10 +60,10 @@ impl CanonicalMount {
 pub(super) fn run(_: CanonicalMount) -> Result<(), String> {
     Err("canonical FUSE attachment requires Linux".into())
 }
-#[cfg(all(target_os = "linux", feature = "cluster"))]
-pub(crate) use linux::file_attr;
 #[cfg(target_os = "linux")]
 pub(super) use linux::mount as run;
+#[cfg(all(target_os = "linux", feature = "cluster"))]
+pub(crate) use linux::{directory_page, file_attr};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -118,7 +118,11 @@ mod linux {
     ) -> Result<(u64, T), i32> {
         include!("canonical_mount/open_issue.inc")
     }
-    fn directory_page(names: &[(Vec<u8>, NonZeroU64)], offset: i64, mut r: ReplyDirectory) {
+    pub(crate) fn directory_page(
+        names: &[(Vec<u8>, NonZeroU64)],
+        offset: i64,
+        mut r: ReplyDirectory,
+    ) {
         let result = read_root_directory(names, usize::try_from(offset).ok(), |ino, next, name| {
             let kind = if ino == ROOT_INODE_ID {
                 FileType::Directory

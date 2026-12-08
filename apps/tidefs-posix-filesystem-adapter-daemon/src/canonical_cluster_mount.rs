@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Narrow, uncached canonical quorum attachment. No local member is opened.
 use fuser::{
-    FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
-    Request,
+    FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
+    ReplyEntry, ReplyOpen, Request,
 };
 use std::{
     collections::BTreeMap,
@@ -13,8 +13,10 @@ use std::{
     path::Path,
     time::Duration,
 };
-use tidefs_local_member::NamedFile;
-use tidefs_pool_log::write_rpc::{FilesystemObservation as Observe, FilesystemQueue};
+use tidefs_local_member::{DirectoryEntries, NamedFile};
+use tidefs_pool_log::write_rpc::{
+    FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
+};
 use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
@@ -24,18 +26,22 @@ struct Adapter<'q, 'h> {
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, u64>,
+    directories: BTreeMap<u64, DirectoryEntries>,
     last: u64,
 }
 
 impl Adapter<'_, '_> {
-    fn confirmed(&mut self, req: Observe<'_>) -> Result<Option<(NamedFile, Vec<u8>)>, i32> {
+    fn confirmed(&mut self, req: Observe<'_>) -> Result<FilesystemResult, i32> {
         self.runtime
             .block_on(self.queue.observe(req, |result| result))
             .map_err(|_| libc::EIO)
     }
     fn lookup_file(&mut self, name: &OsStr) -> Result<Option<NamedFile>, i32> {
-        self.confirmed(Observe::Lookup(name.as_bytes()))
-            .map(|v| v.map(|(file, _)| file))
+        match self.confirmed(Observe::Lookup(name.as_bytes()))? {
+            FilesystemResult::File(file, _) => Ok(Some(file)),
+            FilesystemResult::Absent => Ok(None),
+            FilesystemResult::Directory(_) => Err(libc::EIO),
+        }
     }
     fn read_file(
         &mut self,
@@ -47,12 +53,15 @@ impl Adapter<'_, '_> {
             .filter(|n| n.get() != ROOT)
             .ok_or(libc::ENOENT)?;
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
-        self.confirmed(Observe::Inode {
+        match self.confirmed(Observe::Inode {
             inode,
             offset,
             size,
-        })?
-        .ok_or(libc::ENOENT)
+        })? {
+            FilesystemResult::File(file, bytes) => Ok((file, bytes)),
+            FilesystemResult::Absent => Err(libc::ENOENT),
+            FilesystemResult::Directory(_) => Err(libc::EIO),
+        }
     }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
         super::canonical_mount::file_attr(
@@ -101,7 +110,7 @@ impl Filesystem for Adapter<'_, '_> {
         if node == ROOT {
             return reply.error(libc::EISDIR);
         }
-        if self.handles.len() >= 4096 {
+        if self.handles.len() + self.directories.len() >= 4096 {
             return reply.error(libc::EMFILE);
         }
         let Some(fh) = self.last.checked_add(1) else {
@@ -191,6 +200,47 @@ impl Filesystem for Adapter<'_, '_> {
             Err(_) => reply.error(libc::EIO),
         }
     }
+    fn opendir(&mut self, _: &Request<'_>, node: u64, flags: i32, reply: ReplyOpen) {
+        if node != ROOT {
+            return reply.error(libc::ENOTDIR);
+        }
+        if flags & libc::O_ACCMODE != libc::O_RDONLY {
+            return reply.error(libc::EISDIR);
+        }
+        // Each capture is at most one Names frame. Keep a separate small
+        // limit on retained snapshots, not just the shared handle counter.
+        if self.directories.len() >= 64 || self.handles.len() + self.directories.len() >= 4096 {
+            return reply.error(libc::EMFILE);
+        }
+        let Some(fh) = self.last.checked_add(1) else {
+            return reply.error(libc::EMFILE);
+        };
+        match self.confirmed(Observe::Directory) {
+            Ok(FilesystemResult::Directory(rows)) => {
+                self.last = fh;
+                self.directories.insert(fh, rows);
+                reply.opened(fh, 0);
+            }
+            _ => reply.error(libc::EIO),
+        }
+    }
+    fn readdir(&mut self, _: &Request<'_>, node: u64, fh: u64, offset: i64, reply: ReplyDirectory) {
+        if node != ROOT || !self.directories.contains_key(&fh) {
+            return reply.error(libc::EBADF);
+        }
+        // An open handle preserves ordering and cookies, not authority to
+        // respond from cached names after loss of the selected quorum view.
+        if let Err(e) = self.barrier() {
+            return reply.error(e);
+        }
+        super::canonical_mount::directory_page(&self.directories[&fh], offset, reply);
+    }
+    fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
+        if node != ROOT || self.directories.remove(&fh).is_none() {
+            return reply.error(libc::EBADF);
+        }
+        reply.ok();
+    }
     fn fsync(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
         if self.handles.get(&fh) != Some(&node) {
             return reply.error(libc::EBADF);
@@ -231,6 +281,7 @@ pub fn run_quorum_mount(
             rustix::process::getegid().as_raw(),
         ),
         handles: BTreeMap::new(),
+        directories: BTreeMap::new(),
         last: 0,
     };
     adapter.barrier().map_err(io::Error::from_raw_os_error)?;

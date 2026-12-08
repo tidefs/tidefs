@@ -51,10 +51,13 @@ For an enrolled filesystem, invoke `cluster voter` with
 Use `--bootstrap-filesystem` on pristine slot 1 only. Resume all other
 starts without that option. With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
-lookup, reads and rename to a vacant name. It does not open a local member.
+lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
 Pass `--mounted` to `voter.py` to run actual FUSE rename with an open file
-descriptor, minority refusal, cold readback and committed grant return. Add
+descriptor, minority refusal, cold readback and committed grant return.
+A directory kept open across rename retains its captured name order and
+cookies; a fresh open sees the new name. Both opens require quorum on every
+page, including after a voter restart. Add
 `--reply-cut retry` to withhold the encrypted rename reply, then use `fsync`
 on a retained descriptor to retry the exact pending request. It must not
 append or republish the already committed rename. `--reply-cut abandon`

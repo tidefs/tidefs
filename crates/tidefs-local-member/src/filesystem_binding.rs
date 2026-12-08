@@ -447,6 +447,12 @@ impl FilesystemVoterMember {
         self.selected.checked_view(self.reader()?).map(|_| ())
     }
 
+    pub fn entries(&self) -> Result<DirectoryEntries, Error> {
+        self.selected
+            .checked_view(self.reader()?)?
+            .voter_entries(self.selected.binding.dataset)
+    }
+
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
         self.selected
             .checked_view(self.reader()?)?

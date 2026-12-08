@@ -221,6 +221,12 @@ def main():
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
+        captured = None
+        if not args.reply_cut:
+            require(os.listdir(mount) == ['source'], 'wrong initial directory')
+            captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, captured)
+            require(os.listdir(captured) == ['source'], 'wrong initial open capture')
         with (mount / 'source').open('rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
@@ -275,6 +281,9 @@ def main():
                 print(f'lost reply {exchanges}: exact mounted retry did not republish', flush=True)
             else:
                 rename()
+            if captured is not None:
+                require(os.listdir(mount) == ['destination'], 'fresh directory missed rename')
+                require(os.listdir(captured) == ['source'], 'open directory changed its capture')
             require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / 'destination').stat().st_ino == ino, 'rename changed inode identity')
             require((mount / 'destination').read_bytes() == DATA, 'new clustered name has wrong data')
@@ -292,6 +301,9 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
+            if captured is not None:
+                fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
+                fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
         # Preserve the mounted client across a full process restart; do not
         # acquire a fresh grant until an authenticated return has committed.
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
@@ -300,6 +312,11 @@ def main():
             start('mounted-cold', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
         require((mount / 'destination').read_bytes() == DATA, 'cold mounted content mismatch')
+        if captured is not None:
+            require(os.listdir(captured) == ['source'] and os.listdir(mount) == ['destination'],
+                    'directory capture and fresh listing did not resume after cold restart')
+            stack.pop_all().close()
+            print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
         mount2, client2, log2 = start_mount(2)
