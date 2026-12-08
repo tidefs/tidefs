@@ -1212,6 +1212,16 @@ larger/indexed maps must not be inferred. Verify the exact pinned package
 and the remaining native and interoperable lifecycle paths before advancing
 the acceptance ledger.
 
+### M3: native block writing on an existing indexed volume
+
+**Taken — release integration agent:** reproduce the writable admission
+failure on the indexed canonical volume already exercised by ublk and the
+native reader. Use that same volume, with no format conversion, to test
+native direct writes and flush followed by exact ublk reopen. Keep root
+publication, writer exclusion and bounded workspace checks intact. This
+slice does not claim regular pool allocation, clustered native I/O, or
+performance parity.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
