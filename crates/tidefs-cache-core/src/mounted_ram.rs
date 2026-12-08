@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use nix::fcntl::{fcntl, FcntlArg};
+use nix::libc;
 use rustix::fs::{flock, open, openat, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
@@ -13,44 +16,47 @@ pub(super) enum Admission {
     Reserved(Reservation),
 }
 
-/// A separate open-file description per owner. The kernel drops both locks
-/// on loss of the owner; clones of its governor keep them alive during drain.
+/// The slot and shared policy lock live until the last cache reference dies.
 pub(super) struct Reservation {
     _slot: File,
     _policy: File,
 }
 
-pub(super) fn reserve(parent: &Path) -> io::Result<Admission> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
+const PEER_BYTES: u64 = 128 * 1024;
+
+fn trusted(file: &File, regular: bool) -> io::Result<std::fs::Metadata> {
+    let meta = file.metadata()?;
+    if meta.uid() != 0 || meta.mode() & 0o022 != 0 || (regular && !meta.is_file()) {
+        return Err(io::Error::other(
+            "expected a root-owned cache policy entry not writable by group or others",
+        ));
+    }
+    Ok(meta)
+}
+
+fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, File, Vec<File>)>> {
+    let flags = FLAGS | OFlags::RDONLY;
     let parent = match open(parent, flags | OFlags::DIRECTORY, Mode::empty()) {
         Ok(fd) => File::from(fd),
-        Err(Errno::NOENT) => return Ok(Admission::Unconfigured),
+        Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
-    };
-    let trusted = |file: &File, regular: bool| {
-        let meta = file.metadata()?;
-        if meta.uid() != 0 || meta.mode() & 0o022 != 0 || (regular && !meta.is_file()) {
-            return Err(io::Error::other(
-                "expected a root-owned cache policy entry not writable by group or others",
-            ));
-        }
-        Ok(meta)
     };
     trusted(&parent, false)?;
     let policy = match openat(&parent, "cache-ram", flags | OFlags::DIRECTORY, Mode::empty()) {
         Ok(fd) => File::from(fd),
-        Err(Errno::NOENT) => return Ok(Admission::Unconfigured),
+        Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     trusted(&policy, false)?;
     flock(&policy, FlockOperation::NonBlockingLockShared)?;
-    let read = |name: &str| openat(&policy, name, flags, Mode::empty()).map(File::from);
-    let limit = read("limit")?;
-    if trusted(&limit, true)?.len() > 15 {
-        return Err(io::Error::other("cache RAM limit exceeds 15 bytes"));
+    let limit = File::from(openat(&policy, "limit", FLAGS | access, Mode::empty())?);
+    let meta = trusted(&limit, true)?;
+    if meta.len() > 15 || meta.nlink() != 1 {
+        return Err(io::Error::other("expected a cache RAM limit of at most 15 bytes with one name"));
     }
     let mut value = String::new();
-    limit.take(16).read_to_string(&mut value)?;
+    (&limit).take(16).read_to_string(&mut value)?;
     let count = value
         .trim()
         .parse::<u8>()
@@ -61,23 +67,117 @@ pub(super) fn reserve(parent: &Path) -> io::Result<Admission> {
     // Validate the entire roster even when the first slot is free.
     let mut slots = Vec::with_capacity(usize::from(count));
     for i in 0..count {
-        let slot = read(&format!("slot-{i}"))?;
+        let slot = File::from(openat(&policy, format!("slot-{i}"), FLAGS | access, Mode::empty())?);
         if trusted(&slot, true)?.nlink() != 1 {
             return Err(io::Error::other("cache RAM slot must have exactly one name"));
         }
         slots.push(slot);
     }
+    Ok(Some((policy, limit, slots)))
+}
+
+pub(super) fn reserve(parent: &Path) -> io::Result<Admission> {
+    let Some((policy, _limit, slots)) = policy_and_slots(parent, OFlags::RDONLY)? else {
+        return Ok(Admission::Unconfigured);
+    };
     for slot in slots {
         match flock(&slot, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {
-                return Ok(Admission::Reserved(Reservation {
-                    _slot: slot,
-                    _policy: policy,
-                }));
-            }
+            Ok(()) => return Ok(Admission::Reserved(Reservation { _slot: slot, _policy: policy })),
             Err(Errno::WOULDBLOCK) => continue,
             Err(error) => return Err(error.into()),
         }
     }
     Ok(Admission::Full)
+}
+
+/// Host-local payload allowance for one managed clustered block reader.
+/// Keep it alive until the attachment has discarded its retained frames.
+pub struct PeerReadReservation {
+    state: Admission,
+    _dataset: Option<File>,
+}
+
+impl PeerReadReservation {
+    pub const PAYLOAD_BYTES: u64 = PEER_BYTES;
+
+    /// Reserve a small part of a host slot and the exact dataset's allowance.
+    #[must_use]
+    pub fn on_host(pool: [u8; 16], dataset: [u8; 16]) -> Self {
+        match Self::open(Path::new("/run/tidefs"), pool, dataset) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                eprintln!("peer read cache: /run/tidefs/cache-ram: {error}; retention disabled");
+                Self::without_slot(Admission::Full)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn status(&self) -> &'static str {
+        match self.state {
+            Admission::Reserved(_) => "reserved",
+            Admission::Full => "bypassed",
+            Admission::Unconfigured => "not_configured",
+        }
+    }
+
+    #[must_use]
+    pub fn permits_retention(&self) -> bool {
+        !matches!(self.state, Admission::Full)
+    }
+
+    fn without_slot(state: Admission) -> Self {
+        Self { state, _dataset: None }
+    }
+
+    fn open(parent: &Path, pool: [u8; 16], dataset: [u8; 16]) -> io::Result<Self> {
+        let Some((policy, key, slots)) = policy_and_slots(parent, OFlags::RDWR)? else {
+            return Ok(Self::without_slot(Admission::Unconfigured));
+        };
+        if slots.is_empty() {
+            return Ok(Self::without_slot(Admission::Full));
+        }
+        // A collision may conservatively deny retention; it cannot grant
+        // two claims for one exact (Pool, dataset).
+        let mut hash = blake3::Hasher::new_derive_key("tidefs:node-peer-cache-dataset:v1");
+        hash.update(&pool);
+        hash.update(&dataset);
+        let offset = u32::from_le_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) >> 1;
+        if !try_cell(&key, offset.into())? {
+            return Ok(Self::without_slot(Admission::Full));
+        }
+        for slot in slots {
+            // Whole Pools use an exclusive flock. Peer readers share that
+            // outer lock and reserve disjoint bytes with OFD range locks.
+            match flock(&slot, FlockOperation::NonBlockingLockShared) {
+                Ok(()) => (),
+                Err(Errno::WOULDBLOCK) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            for cell in 0..(crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t {
+                if try_cell(&slot, cell)? {
+                    return Ok(Self {
+                        state: Admission::Reserved(Reservation { _slot: slot, _policy: policy }),
+                        _dataset: Some(key),
+                    });
+                }
+            }
+        }
+        Ok(Self::without_slot(Admission::Full))
+    }
+}
+
+fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
+    let range = libc::flock {
+        l_type: libc::F_WRLCK as _,
+        l_whence: libc::SEEK_SET as _,
+        l_start: offset,
+        l_len: 1,
+        l_pid: 0,
+    };
+    match fcntl(file.as_raw_fd(), FcntlArg::F_OFD_SETLK(&range)) {
+        Ok(_) => Ok(true),
+        Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EACCES) => Ok(false),
+        Err(error) => Err(io::Error::from_raw_os_error(error as i32)),
+    }
 }

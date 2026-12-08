@@ -908,12 +908,10 @@ impl Governor {
         })
     }
 
-    const MOUNTED_READ_RAM_BYTES: u64 = 40 * 1024 * 1024;
-
     /// Fixed clean-cache reservations shared by the mounts of one Pool.
     #[must_use]
     pub fn mounted_read_cache() -> Self {
-        Self::mounted_read_cache_with_limit(Self::MOUNTED_READ_RAM_BYTES)
+        Self::mounted_read_cache_with_limit(crate::MOUNTED_READ_RAM_BYTES)
     }
 
     fn mounted_read_cache_with_limit(total_budget_bytes: u64) -> Self {

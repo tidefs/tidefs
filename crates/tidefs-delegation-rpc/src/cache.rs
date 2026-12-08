@@ -84,6 +84,10 @@ impl Default for VolumeCache {
     }
 }
 impl VolumeCache {
+    /// Full-size wire frames conservatively bound the resident payload.
+    pub const MAX_RETAINED_PAYLOAD_BYTES: u64 =
+        (CACHE_FRAMES * tidefs_canonical_frame::FRAME_BYTES) as u64;
+
     /// Set the retained payload budget (0..=32 frames). Zero retains no
     /// payload; authenticated reads still publish their private results.
     /// Shrinking drops the oldest entries immediately. This never evicts the

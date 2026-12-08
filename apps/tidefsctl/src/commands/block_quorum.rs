@@ -217,6 +217,7 @@ async fn wait_for_handoff(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(target_os = "linux")]
 struct ReaderConfig {
     quorum: Quorum,
     reader: Credential,
@@ -228,11 +229,15 @@ struct ReaderConfig {
     cache_frames: Option<usize>,
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     use super::super::quorum_holder::check_address;
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
+    use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderConfig = serde_json::from_slice(&read_der(path, true)?)?;
+    // Drop the cache before returning its host reservation on every exit.
+    let reservation;
     let cache = VolumeCache::default();
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
@@ -245,6 +250,18 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
     let owner = config.quorum.open(target, config.reader)?;
     let (source, gids) = owner.peer(&config.source, config.local_gid)?;
     let identity = owner.rdma_identity()?;
+    const {
+        assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
+    }
+    reservation = (config.cache_frames != Some(0))
+        .then(|| PeerReadReservation::on_host(owner.scope.pool, owner.scope.dataset));
+    if let Some(admission) = &reservation {
+        if !admission.permits_retention() {
+            cache.set_frame_limit(0)
+                .map_err(|error| io::Error::other(format!("cache admission: {error:?}")))?;
+        }
+        eprintln!("cluster block attach-reader: cache host admission {}", admission.status());
+    }
     let endpoint = ManagedEndpoint::bind(config.socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

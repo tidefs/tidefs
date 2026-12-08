@@ -41,3 +41,37 @@ Proof.
   - clear Unique. induction before as [|[slot n] rest IH]; simpl; [lia|].
     rewrite IH. lia.
 Qed.
+
+(* The outer kernel lock picks one interpretation of a slot. Shared
+   readers additionally lock one distinct cell within its finite range. *)
+Inductive slot : Type :=
+| WholePool (used : nat)
+| PeerReaders (readers : list resident).
+
+Definition slot_weight entry :=
+  match entry with WholePool n => n | PeerReaders readers => total readers end.
+
+Definition slot_bounded cells unit entry :=
+  match entry with
+  | WholePool n => n <= cells * unit
+  | PeerReaders readers =>
+      bounded cells (map fst readers) /\ Forall (fun row => snd row <= unit) readers
+  end.
+
+Theorem mixed_roster_bound entries cells unit :
+  Forall (slot_bounded cells unit) entries ->
+  fold_right (fun entry n => slot_weight entry + n) 0 entries <=
+    length entries * (cells * unit).
+Proof.
+  induction 1 as [|entry rest Head Tail IH]; [simpl; lia|].
+  destruct entry; simpl in Head |- *; [lia|].
+  destruct Head as [Unique Charge].
+  pose proof (owners_cannot_exceed_reservation cells unit readers Unique Charge).
+  lia.
+Qed.
+
+(* Equal dataset identities always select the same lock cell. Collisions
+   can deny another dataset, but cannot permit a duplicate admission. *)
+Theorem equal_dataset_not_admitted_twice {Dataset} (cell : Dataset -> nat) left right rest :
+  NoDup (map cell (left :: right :: rest)) -> left <> right.
+Proof. simpl; intros Unique Same; subst; inversion Unique; auto with datatypes. Qed.

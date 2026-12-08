@@ -2430,6 +2430,7 @@ name = "tidefs-cache-core"
 version = "0.421.0"
 dependencies = [
  "blake3",
+ "nix",
  "proptest",
  "rustix",
  "tidefs-background-scheduler",
@@ -4420,6 +4421,7 @@ dependencies = [
  "tidefs-block-volume-adapter-core",
  "tidefs-block-volume-adapter-daemon",
  "tidefs-block-volume-adapter-ublk-control-runtime",
+ "tidefs-cache-core",
  "tidefs-canonical-frame",
  "tidefs-cluster",
  "tidefs-dataset-catalog",

@@ -74,6 +74,9 @@ pub mod governor;
 pub mod l2arc;
 #[cfg(target_os = "linux")]
 mod mounted_ram;
+const MOUNTED_READ_RAM_BYTES: u64 = 40 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+pub use mounted_ram::PeerReadReservation;
 pub mod page_cache;
 pub mod path_lookup_cache;
 pub mod weighted_arc;
