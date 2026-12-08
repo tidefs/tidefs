@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <endian.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -165,6 +166,26 @@ static _Thread_local off_t selector_offset;
 static _Thread_local uint64_t selector_generation;
 static _Thread_local unsigned char selector_bytes[80];
 
+// Standalone named ublk: fail only the full member sync after two
+// independently synced copies of the same selected successor.
+static _Thread_local int final_fd = -1;
+static _Thread_local off64_t final_offset;
+static _Thread_local uint64_t final_generation;
+static _Thread_local unsigned int final_synced;
+
+int fsync(int fd)
+{
+    int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!real) _exit(43);
+    if (fd == final_fd && final_synced == 2) {
+        final_fd = -1;
+        mark("ublk-final-pool-sync-injected", final_offset, final_generation);
+        errno = EIO;
+        return -1;
+    }
+    return real(fd);
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
@@ -190,6 +211,21 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         }
     }
     ssize_t n = real(fd, buf, count, offset);
+    if (n == 80 && count == 80 && (offset == 282624 || offset == 286720) &&
+        access("/fail-named-final-sync", F_OK) == 0) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(44);
+        if (opened.st_rdev == target.st_rdev) {
+            uint64_t generation = le64_at(buf);
+            if (!generation || !le64_at((const unsigned char *)buf + 8) || final_synced > 1 ||
+                (final_synced == 1 && (final_fd != fd || final_offset == offset ||
+                                       final_generation != generation))) _exit(45);
+            final_fd = fd;
+            final_offset = offset;
+            final_generation = generation;
+        }
+    }
     if (n >= 0 && (size_t)n == count && access("/arm", F_OK) == 0)
         observe_checkpoint_batch(fd, buf, count, offset);
     return n;
@@ -199,6 +235,11 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == final_fd) {
+        int rc = real(fd);
+        if (rc == 0) ++final_synced;
+        return rc;
+    }
     if (fd >= 0 && fd == selector_fd) {
         unsigned char selected[sizeof(selector_bytes)];
         int rc = real(fd);
