@@ -5162,6 +5162,11 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
+**Taken — Pool cache delivery, Linux auxiliary pack preparation:** keep
+failed or interrupted pack writes from leaving named partial files. Verify
+the change through the canonical ublk writer. This does not claim pack
+authority, named-volume retirement, or a retained-byte quota.
+
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
 7.0.0-44, three alternating pairs of direct 4 KiB overwrite plus `fdatasync`
