@@ -39,7 +39,7 @@ scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
 assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'mirror', 'mirror-serial-control', 'mirror-service-loss',
                     'receipt-read', 'receipt-control', 'receipt-corrupt',
-                    'manifest-read', 'manifest-control')
+                    'manifest-read', 'manifest-control', 'singleton-service-loss')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
@@ -278,6 +278,42 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert (a.mount / 'two-copies').read_bytes() == payload
                 a.export()
                 print(f'{scenario}: member completion, publication boundary and exact reopen passed')
+                raise SystemExit(0)
+            if scenario == 'singleton-service-loss':
+                a, b = pools
+                arm.touch()
+                writer = sp.Popen(['dd', f'if={expected}', f'of={a.mount / "cut"}',
+                                   'bs=1M', 'conv=fsync', 'status=none'])
+                writers.append(writer)
+                until(ready.exists, writer)
+                worker.kill()
+                assert worker.wait(timeout=10) == -signal.SIGKILL
+                assert writer.wait(timeout=10) != 0
+                for endpoint in ('read', 'write'):
+                    (directory / endpoint).unlink()
+                worker = sp.Popen([service, directory, '2', '1'], env=env)
+                until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+                # Restarting workers alone must not rearm the same owner. A
+                # different Pool did not delegate an uncertain write.
+                assert a.owner.poll() is None
+                retry = sp.run(['dd', f'if={expected}', f'of={a.mount / "retry"}',
+                                'bs=1M', 'conv=fsync', 'status=none'], capture_output=True, timeout=12)
+                assert retry.returncode != 0, retry.stderr
+                b.put('healthy', payload)
+                b.export()
+                b.start('--read-only')
+                assert (b.mount / 'healthy').read_bytes() == payload
+                b.export()
+                a.kill()
+                a.start()
+                a.exact()
+                a.put('after-reopen', payload)
+                a.export()
+                a.start('--read-only')
+                a.exact()
+                assert (a.mount / 'after-reopen').read_bytes() == payload
+                a.export()
+                print('singleton-service-loss: intact peer, fenced live owner, exact durable reopen passed')
                 raise SystemExit(0)
             a, b = pools
             if scenario != 'write':
