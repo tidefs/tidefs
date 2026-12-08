@@ -160,3 +160,57 @@ Example disjoint_fresh_candidate_keeps_the_drain_before_publication :
 Proof. reflexivity. Qed.
 
 Print Assumptions overlapping_candidate_cannot_drain_mounted_owner.
+
+(* Disk labels establish the selected roster, not the physical separation
+   of its opened members. Discovery can report labels without ownership.
+   Import must admit the complete set of present ranges before it can take
+   ownership; valid labels or read-only mode cannot waive separation. *)
+Fixpoint separate_members (present : list member_span) : bool :=
+  match present with
+  | nil => true
+  | cons a rest => if all_separate a rest then separate_members rest else false
+  end.
+
+Inductive pair_in_open_set (a b : member_span) : list member_span -> Prop :=
+| pair_here rest : retained b rest -> pair_in_open_set a b (cons a rest)
+| pair_later other rest : pair_in_open_set a b rest -> pair_in_open_set a b (cons other rest).
+
+Lemma admitted_import_members_are_disjoint a b present :
+  pair_in_open_set a b present -> backing a = backing b -> separate_members present = true ->
+  stop a <= start b \/ stop b <= start a.
+Proof.
+  intros P H. induction P as [rest M | other rest P IH]; simpl.
+  - destruct (all_separate a rest) eqn:E; [| discriminate].
+    intros _. exact (no_lifecycle_admission_over_retained_bytes _ _ _ H M E).
+  - destruct (all_separate other rest); [exact IH | discriminate].
+Qed.
+
+Inductive import_transition := ClaimOwner | ActivateLabels.
+Definition import_effects present (labels_valid read_only : bool) :=
+  if separate_members present then
+    if labels_valid then cons ClaimOwner (if read_only then nil else cons ActivateLabels nil) else nil
+  else nil.
+
+Theorem overlapping_import_members_cannot_claim_or_activate a b present labels_valid read_only :
+  pair_in_open_set a b present -> backing a = backing b ->
+  ~ stop a <= start b -> ~ stop b <= start a ->
+  import_effects present labels_valid read_only = nil.
+Proof.
+  intros P H L R. unfold import_effects.
+  destruct (separate_members present) eqn:E; [| reflexivity].
+  destruct (admitted_import_members_are_disjoint _ _ _ P H E) as [F|F].
+  - contradiction.
+  - contradiction.
+Qed.
+
+Example nonoverlapping_present_subset_can_take_read_only_ownership :
+  import_effects (cons (span 1 4 8) nil) true true = cons ClaimOwner nil.
+Proof. reflexivity. Qed.
+
+Example adjacent_import_members_can_activate :
+  import_effects (cons (span 1 0 4) (cons (span 1 4 8) nil)) true false =
+  cons ClaimOwner (cons ActivateLabels nil).
+Proof. reflexivity. Qed.
+
+Print Assumptions admitted_import_members_are_disjoint.
+Print Assumptions overlapping_import_members_cannot_claim_or_activate.
