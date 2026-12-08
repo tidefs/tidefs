@@ -4326,6 +4326,25 @@ if they made the request admissible. Session five is narrowing its part to
 a typed pre-ingestion capacity refusal and an exact post-reserve demand.
 The raw geometry claim still owns changes to actual placement and selection.
 
+The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
+landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
+writeback both copied 257,687,552 bytes and 61 complete files on pass one,
+then accepted no second-pass bytes, leaving 62 files short. A disposable
+rotation before replacement ingress accepted 256,245,760 second-pass bytes
+but left five files short; preferring wider successors left 12 short.
+Neither run passed the cold-reopen gate.
+
+Descriptor placement alone is not sufficient. In the captured sequence
+4684 projection, even 143 nominated omissions left 259,852,783 bytes of
+framed records. Subtracting the inventory and the fixed prefix left at
+most 7,738,897 bytes across all gaps, short of the current reserve plus
+one framed write even with perfect packing. This is a bound for that
+projected inventory, not evidence that the file data itself exhausts the
+member. Keep the existing reserve and retry after reclaim only when the
+selected layout pays both the pending claims and the new write. The
+mounted path must not force a buffered prefix to consume the available
+staging before making that decision.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
