@@ -2508,6 +2508,7 @@ pub struct SharedPoolDatasetOwner {
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     new_file_preparation: Arc<[NewFilePreparationLane; 2]>,
+    volume_preparation: Arc<Mutex<()>>,
     attached: bool,
 }
 
@@ -2543,6 +2544,7 @@ impl SharedPoolDatasetOwner {
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
             new_file_preparation: Arc::default(),
+            volume_preparation: Arc::default(),
             attached: false,
             dataset,
         }
@@ -2816,6 +2818,22 @@ impl SharedPoolDatasetOwner {
         self.borrow().read_file_range_by_inode(inode_id, offset, len)
     }
 
+    /// Publish a mounted ublk flush under the selected authority. One small
+    /// leaf may be prepared without the owner; excess work stays on the
+    /// guarded path and never waits for the preparation permit.
+    pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
+        if let Ok(_permit) = self.volume_preparation.try_lock() {
+            if let Some(prepared) = volume.prepare_local_flush() {
+                let mut owner = self.borrow_mut();
+                let runtime = owner.pool_runtime_mut("flush Pool volume")?;
+                return prepared.flush(runtime).map_err(FileSystemError::PoolRuntime);
+            }
+        }
+        let mut owner = self.borrow_mut();
+        let runtime = owner.pool_runtime_mut("flush Pool volume")?;
+        volume.flush(runtime).map_err(FileSystemError::PoolRuntime)
+    }
+
     /// Idle services must yield rather than queue behind foreground I/O.
     pub fn try_borrow_mut(&self) -> Option<SharedPoolOwnerGuard<'_>> {
         let mut owner = self.owner.try_lock().ok()?;
@@ -2877,6 +2895,7 @@ impl SharedPoolDatasetOwner {
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
             new_file_preparation: Arc::clone(&self.new_file_preparation),
+            volume_preparation: Arc::clone(&self.volume_preparation),
             attached: true,
             dataset,
         })

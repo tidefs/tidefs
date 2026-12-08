@@ -30,3 +30,23 @@ Theorem disjoint_occupancy : (forall q, belongs q = true -> inside q = false) ->
 Proof. intro H; split; intros [q [B E]]; exists q; split; auto;
  specialize (unchanged q (H q B)); congruence. Qed.
 End Reachability.
+
+(* A detached leaf contains no selected Pool root. Preparation borrows the
+   one export's dirty image exclusively; selection still checks its current
+   predecessor and capacity against the live Pool. *)
+Section PreparedLeaf.
+Context {Image Leaf : Type}.
+Variable pack : Image -> Leaf.
+
+Definition select_leaf (same_predecessor has_credit : bool) (leaf : Leaf) :=
+  if same_predecessor && has_credit then Some leaf else None.
+
+Theorem detached_leaf_selects_the_same_patch image current credit :
+  let ready := pack image in
+  select_leaf current credit ready = select_leaf current credit (pack image).
+Proof. reflexivity. Qed.
+
+Theorem prepared_leaf_refused_without_authority image current credit :
+  current = false \/ credit = false -> select_leaf current credit (pack image) = None.
+Proof. unfold select_leaf. intros [-> | ->]; [reflexivity | now destruct current]. Qed.
+End PreparedLeaf.

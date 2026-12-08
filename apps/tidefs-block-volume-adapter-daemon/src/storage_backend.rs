@@ -871,11 +871,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 volume.flush(&mut runtime).map_err(map_pool_runtime_error)
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
-                let mut owner = owner.borrow_mut();
-                let runtime = owner
-                    .pool_runtime_mut("flush Pool volume")
-                    .map_err(map_filesystem_error)?;
-                volume.flush(runtime).map_err(map_pool_runtime_error)
+                owner.flush_mounted_volume(volume).map_err(map_filesystem_error)
             }
         }
         .map(|()| None)

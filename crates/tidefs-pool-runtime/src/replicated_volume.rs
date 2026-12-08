@@ -280,7 +280,7 @@ impl PoolRuntime {
             return Err(bad());
         }
         volume.write_blocks(self, block, payload)?;
-        volume.flush_inner(self, Some(write))?;
+        volume.flush_inner(self, Some(write), None)?;
         Ok(volume.committed_reference.digest)
     }
 
