@@ -753,23 +753,24 @@ impl LeasedRawRecord {
 }
 
 impl RawReadLease {
-    const HELD: u64 = 1;
+    const EPOCH_STEP: u64 = 8;
+    const COUNT_MASK: u64 = Self::EPOCH_STEP - 1;
+    const MAX_READERS: u64 = 4;
 
     pub(crate) fn park(&mut self) {
         if self.held {
-            self.generation.fetch_and(!Self::HELD, Ordering::Release);
+            self.generation.fetch_sub(1, Ordering::Release);
             self.held = false;
         }
     }
 
     pub(crate) fn resume(&mut self) -> bool {
         debug_assert!(!self.held);
-        self.held = self.generation.compare_exchange(
-            self.expected,
-            self.expected | Self::HELD,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ).is_ok();
+        self.held = self.generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            let epoch = state & !Self::COUNT_MASK;
+            let readers = state & Self::COUNT_MASK;
+            (epoch == self.expected && readers < Self::MAX_READERS).then(|| state + 1)
+        }).is_ok();
         self.held
     }
 
@@ -9241,7 +9242,7 @@ impl LocalObjectStore {
         let Some(capacity) = self.block_device_capacity else {
             return Ok(None);
         };
-        let expected = self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::HELD;
+        let expected = self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::COUNT_MASK;
         let current_file = self
             .current_file
             .try_clone()
@@ -9295,7 +9296,7 @@ impl LocalObjectStore {
         };
         !self.read_only
             && !self.raw_span_transition_uncertain
-            && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::HELD == 0
+            && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::COUNT_MASK == 0
             && self.supports_raw_retirement()
             && self.raw_checkpoint_attempt != Some((self.next_sequence, active.epoch()))
             && self
@@ -9555,7 +9556,11 @@ impl LocalObjectStore {
         // A live lease and a new append window may never overlap. Parked
         // plans from the predecessor cannot reacquire after the advance.
         if self.raw_read_generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            if state & RawReadLease::HELD != 0 { None } else { state.checked_add(2) }
+            if state & RawReadLease::COUNT_MASK != 0 {
+                None
+            } else {
+                state.checked_add(RawReadLease::EPOCH_STEP)
+            }
         }).is_err() {
             return Ok((0, 0));
         }
@@ -14370,7 +14375,12 @@ mod block_device_open_tests {
         let source = owner.raw_read_source().unwrap().unwrap();
         let lease = source.pin().unwrap();
         let held = source.record(key).unwrap();
+        let other = source.pin().unwrap();
+        let additional: Vec<_> = (2..RawReadLease::MAX_READERS)
+            .map(|_| source.pin().unwrap())
+            .collect();
         assert!(owner.lease_raw_read().unwrap().is_none());
+        drop(additional);
 
         owner.put(key, b"successor").unwrap();
         owner.sync_data().unwrap();
@@ -14384,6 +14394,9 @@ mod block_device_open_tests {
         disk.write_all_at(b"p", held.location.payload_offset).unwrap();
         disk.sync_all().unwrap();
         drop(lease);
+        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
+        assert_eq!(other.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
+        drop(other);
         let next = source.pin().unwrap();
         let updated = source.record(key).unwrap();
         assert_eq!(next.read(&updated).unwrap().as_deref(), Some(&b"successor"[..]));

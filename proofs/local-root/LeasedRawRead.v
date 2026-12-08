@@ -22,3 +22,17 @@ Section Lease.
     inversion move; subst. unfold unchanged in *. congruence.
   Qed.
 End Lease.
+
+From Stdlib Require Import Arith Lia.
+
+(* The low bits track multiple live borrowers of the same generation.
+   Releasing one cannot admit a checkpoint while another is still live. *)
+Definition advance_generation generation borrowers :=
+  if borrowers =? 0 then S generation else generation.
+
+Theorem one_borrower_leaving_does_not_allow_reuse generation other :
+  other > 0 -> advance_generation generation (S other - 1) = generation.
+Proof.
+  intros H. unfold advance_generation.
+  destruct other; [lia | reflexivity].
+Qed.
