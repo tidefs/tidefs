@@ -140,8 +140,22 @@ Raw scan retains physical history; it must not expose an unselected receipt
 to the logical index or to Pool import, repair, scrub convergence or receipt
 generation validation. Keeping the highest valid candidate is not enough. The
 raw inventory must retain the exact selected birth until another selection is
-durable. Raw member add/replacement and deletion/rollback must use the same
-selector protocol wherever they mutate that key. No FUSE or ublk code reads
+durable. A receipt record links to the previous selected birth on the same
+member, not the previous append. The selector binds that link and the exact
+receipt bytes; the record header checksum and integrity trailer cover the link
+on historical records. Inventory relocation preserves the link and birth.
+Missing-member rebuild follows the retained selection chain and stops at a
+missing or damaged ancestor. It must not infer selection from a sequence bound:
+a fully durable but unselected receipt can lie between two selected births.
+
+An interrupted first mount has no predecessor catalog. Only a complete,
+unchanged raw Data roster whose selectors all prove the never-activated
+bootstrap state may ignore an orphan first root. Explicitly clearing a receipt
+is not bootstrap, and neither is lack of a readable copy. The normal absence
+rule for noncanonical objects remains unchanged.
+
+Raw member add/replacement and deletion/rollback must use the same selector
+protocol wherever they mutate that key. No FUSE or ublk code reads
 the slots directly; no change to receipt encoding for other objects. Ambiguous
 selector publication fences further writes until reopen. Directory-backed
 stores remain outside this raw-member change.
@@ -152,7 +166,9 @@ qualify the real receipt cut before and after acknowledgement, crash plus
 reopen and next write, fresh import after inventory reuse, and matched named
 ublk at the same durability. If the direct path adds a barrier, report it;
 use a single verified prepare for root and receipt only once the checked
-selection rule makes both records unreachable until activation.
+selection rule makes both records unreachable until activation. This design
+is a member-local choice. It does not by itself elect a checkpoint across
+heterogeneous choices left by a cut between members.
 
 ## The write path
 
