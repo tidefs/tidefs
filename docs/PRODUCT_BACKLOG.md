@@ -1647,6 +1647,11 @@ explain the other failures. The runner and error attribution are on
 as a performance comparison; no Ceph run was made. Do not retry the read
 or change the drain rules on this evidence.
 
+**Taken — Pool cache delivery, sustained read baseline:** repeat the
+same direct hot/miss workload on a current installed package without
+the ordered RAM candidate. Record Linux completion and traffic; do not
+change source RPC, provider drain, or quorum behavior.
+
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
 host reservation before releasing that pin and requesting committed return.
