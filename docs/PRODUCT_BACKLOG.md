@@ -4339,13 +4339,31 @@ order; the [guest check](../validation/power-cut/README.md#fuse-owned-pool-refus
 exercises the Linux lifetime and reopen. Mixed check log SHA-256:
 `0c2b9e4d8f78db71a7ea8086e618b6e263e51b4b4b7441be0fa46f13e90e69b1`.
 
-**Taken — session six, FUSE-owned ublk after owner loss:** check that a
-local named volume without same-disk recovery authority does not leave
-Linux requests waiting for a successor it cannot identify. Kill the mixed
-owner while the descriptor is open, require a prompt error on the old disk,
-and recover acknowledged file and volume data on the same boot through
-normal mount and fresh attachment. Keep standalone same-disk recovery and
-clustered delegated ownership unchanged.
+On the installed `694d27871` build, a read on an open FUSE-owned ublk
+volume waited past three seconds after the shared owner was killed. Linux
+was asked to retain requests for a recovery route that only the standalone
+owner provides. `f4076b55e` and `51ec79c14` stop requesting recovery/reissue
+for the mounted path; they leave the standalone and quorum paths alone.
+
+The exact default Nix install from `770da9a21d3404ac55f8770dd8c98fcee16fc5e3`
+(CLI SHA-256 `06a6f3e3275c6b97f825a7d311f00a6e887affb8d6a85d97cde06afb5d53c62d`)
+passed the [shared-owner loss check](../validation/power-cut/README.md#fuse-owned-ublk-recover-after-the-shared-owner-is-killed)
+on a Linux `7.0.0-44-generic` KVM guest. With the descriptor held across
+SIGKILL, it returned no data or success; the check required `EIO` or an EOF
+confirmed by a zero-capacity query. After unmounting disconnected FUSE,
+normal mount and `block attach` served a new disk incarnation on the same
+boot. Both carriers recovered acknowledged data, synced another update and
+exported cleanly. The next boot verified both updates and untouched bytes.
+The mixed busy-export, shared checkpoint cut and standalone fence/recovery
+checks also passed. Owner-loss log SHA-256:
+`58fd44ebedf45da32f0d612e4657aa657320777bddfcfe9277de9b2665e07596`.
+
+**Open — mounted ublk crash slot retirement.** Linux retained the old dead
+control slot in the owner-loss check. Repeated owner losses can therefore
+consume slots on the same boot. Verify bounded slot reuse under repeated
+owner loss without deleting a live, recoverable, or reassigned incarnation.
+The fresh attach does not touch the retained slot; do not treat numeric
+detach as a substitute for proving its custody and retirement.
 
 Ordinary standalone `pool export` now refuses a busy Linux disk without
 interrupting it (`adaef719b`). The old installed `f3d769d86` began shutdown
