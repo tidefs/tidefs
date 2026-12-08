@@ -4079,6 +4079,13 @@ volume leaves), independent selectors, final owner sync and original fallback
 on other paths. This does not claim replayable/native intent, owner-barrier
 removal, mounted file fan-in, or multi-member publication.
 
+**Taken — session six, ordinary named block owner fence:** a canonical
+publication requiring reopen must not let a local volume accept another
+buffered write, zero/discard, or flush because its own dirty map is empty.
+Reproduce a failed final root barrier with a second named export on the
+same Pool, then verify the exact acknowledged bytes and new writes under a
+fresh owner. No change to ordinary barriers, replayable intent or capacity.
+
 **Taken — ordinary named ublk intent acknowledgment:** test one bounded
 aligned-write intent window under the existing Pool Runtime on a direct raw
 singleton. The same owner must reserve space for application, expose the
