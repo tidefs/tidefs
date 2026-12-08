@@ -2506,11 +2506,19 @@ This measures user-space requests on Linux `7.0.0-44-generic`, not media
 reads or parity. Voter console SHA-256:
 `7767f971fc8427a085518012d23340fec4da88b2a8dbde5c3b8bd9d536979a41`.
 
-**Taken — Pool cache delivery:** test the existing bounded raw header/tail
-read window on small indexed records used by the volume map and root, not
-just placement receipts. Keep each receipt observation, record verifier and
-exact fallback. Measure member calls before adding residency or skipping
-any authoritative read.
+Extending the 1 KiB raw read window to ordinary indexed records kept every
+receipt observation and the existing verifier. On matched Cargo builds
+from `7aca9430f`, the clustered trace of three warm reads fell from 99 to
+69 calls, with the same 39,849 requested bytes; cached reads still refused
+in minority. Eight local ublk reads fell from 240 to 176 calls with the
+same 601,880 bytes. Both local devices refused damage to a live volume-map
+record and read the exact bytes again after restoration. The candidate did
+not land. In three longer alternating warm runs (2,048 direct 4 KiB reads
+per job), median one-reader throughput fell from 432 to 410 IOPS and p95
+rose from 5.0 to 7.4 ms. Origin plus clone went from 672 to 688 aggregate
+IOPS, but the slower reader's median p95 rose from 7.4 to 9.2 ms. Guest CPU
+steal and individual timings varied. Fewer calls did not establish a
+representative consumer win; the receipt-only window remains in place.
 
 The paired durable-write comparison on release build `afd3a1521` missed
 the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote
