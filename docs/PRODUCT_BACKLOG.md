@@ -1398,7 +1398,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-32 current model mappings cover selected observations; the remaining rows
+34 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
@@ -1438,6 +1438,13 @@ matched 1,000 complete get/list observations per profile, and recovered
 exact bytes, identity and link count after unlink, survivor-only `fsync`
 and owner kill. These are companions, not the full scratch-harness or
 native K7 tests.
+
+The [many-hard-link replay model](../proofs/xfstests/README.md#replay-of-many-hard-links-generic040-and-generic041)
+adds `generic/040` and `041`. Strict and writeback FUSE at `63bf9a7`
+recovered exact sets of 3,002 and 3,003 names after a file-only `fsync`
+and owner kill. All aliases reported the original inode and correct link
+count; removing them left the original file and its bytes intact. The
+pinned device-mapper write drop and native K7 remain unverified.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted

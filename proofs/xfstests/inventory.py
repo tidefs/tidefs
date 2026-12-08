@@ -45,6 +45,8 @@ MODELS = {
     "generic/035": "Rename.v",
     "generic/037": "Xattr.v",
     "generic/039": "DirRecovery.v,Links.v",
+    "generic/040": "AliasReplay.v",
+    "generic/041": "AliasReplay.v",
     "generic/486": "Xattr.v",
 }
 

@@ -2,7 +2,7 @@
 
 This directory models selected observations for the thirteen default upstream
 rows (`generic/001`–`013`) and optional rows `generic/014`–`016`,
-`020`–`025`, `028`–`031`, `033`–`035`, `037`, `039`, and `486`. No mapping covers all filesystem behavior in its row.
+`020`–`025`, `028`–`031`, `033`–`035`, `037`, `039`–`041`, and `486`. No mapping covers all filesystem behavior in its row.
 `RowRun.v` checks which single upstream attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -47,7 +47,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **32 rows to observation models** and leaves **1,858 unmapped**.
+The TSV maps **34 rows to observation models** and leaves **1,856 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -171,6 +171,24 @@ retained only `foo`, with the original inode, exact payload, and one link.
 `rmdir` refused before removing `foo`; both empty parent directories were
 then removable. This is not the pinned device-mapper write drop or a
 power-cut result. Neither row has native K7 conformance evidence.
+
+## Replay of many hard links: generic/040 and generic/041
+
+`AliasReplay.v` models one inode with many names. The last logged edit
+for a name controls whether it survives, and applying the whole log
+again does not change any name. The oracle checks every distinct name,
+its inode and its reported link count, rather than checking only the
+primary name's count. The model does not describe the on-disk format or
+cover names pointing at different inodes.
+
+Companions on strict and writeback FUSE at `63bf9a7` verified 3,001
+baseline names before applying the pinned edits. They synced only the
+original file, then killed the owner while its descriptor was still
+open. Fresh owners recovered exactly 3,002 names in `040` and 3,003 in
+`041`, all pointing to the original inode; `041` kept the reused name
+and omitted the deleted one. Removing every alias left one link and the
+original exact bytes. This is owner-loss evidence, not the pinned
+device-mapper write drop, a power cut, or native K7 conformance.
 
 ## Extended attributes: generic/020 and generic/486
 
