@@ -331,6 +331,18 @@ owner kill, two passes verified all 34,582 paths, eight symlink targets and
 239,782,833 file bytes; a third passed after clean export. This is a
 correctness result, not a matched speedup or a full-archive pass.
 
+The exact signed `45e551c` default package repeated the 32,768-file result on
+one 12 GiB file-backed member. Tar took 184.66 s, file fsync 19.13 s,
+and directory fsync 9.45 s (213.24 s total). After the last directory
+fsync acknowledged, the owner was killed immediately. Reopening took 43.91 s.
+Both passes listed and statted all 34,582 paths, and verified every file
+byte and eight symlink targets. The exact reads took 39.99 s and
+33.45 s. A third pass matched after orderly export and fresh reopen.
+All four focused tests passed on the same source. The earlier comparable
+OpenZFS slice reached extract plus fsync in 10.16 s; these separate runs
+establish a large remaining gap, not a repeatable speed ratio. The full
+archive remains gated.
+
 **Taken — session eight, mounted reclaim-queue cost after paging:** measure
 queue reads, hashing and publication on the installed archive workload.
 The index avoids rewriting unchanged pages, but planning still scans the
