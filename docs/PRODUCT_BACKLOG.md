@@ -1533,12 +1533,18 @@ append credit; its content, transaction manifest, extent maps, reclaim queue
 and publication receipts all used the same member. The fix must account for
 publication costs as well as payload before acknowledging competing growth.
 
-**Taken — session two, reject competing file reservations at `fallocate`:**
-On a 96 MiB member, a synced 56 MiB reservation did not prevent a
-second 56 MiB `fallocate` from succeeding. Only `fsync` returned `ENOSPC`,
-both within one filesystem and in a separately mounted child dataset.
-Reject the impossible request before changing the file. This is separate
-from funding data writes and their publication after a reservation succeeds.
+**Competing file reservations.** `fallocate` checks the other filesystems'
+selected reservations, unpublished growth on attached siblings, and pending
+Pool payload claims before adding unwritten bytes. On a 96 MiB member, a
+second 56 MiB request returned `ENOSPC` immediately, left the file unchanged,
+and did not prevent its next `fsync`. Releasing the first reservation allowed
+the second; its `KEEP_SIZE` allocation survived a read-only reopen. The mounted
+regression covers one filesystem and a separately mounted child dataset.
+This check does not fund later data or metadata writes into the reserved range.
+In a separate, unshipped experiment, charging a framed object per 4 KiB allowed
+all 16 MiB to be synced at 1 MiB intervals, but under the same sibling pressure
+only three 4 KiB writes could be synced. The acknowledged prefix, untouched
+zeros, and sibling contents survived owner loss.
 
 **Recovery of selected file reservations.** Mounted recovery restores the
 filesystem's unwritten byte count from the selected Pool root before replay

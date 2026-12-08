@@ -912,6 +912,32 @@ impl PoolRuntime {
         )
     }
 
+    /// Admit new UNWRITTEN bytes before the filesystem mutates its extents.
+    /// Replace this dataset's selected subtotal with its live projection. An
+    /// independently published sibling must cover its selected root *and* any
+    /// unpublished growth; an unpublished release is not spendable here.
+    pub fn check_unwritten_growth(
+        &self,
+        id: DatasetId,
+        live: u64,
+        growth: u64,
+        dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
+    ) -> Result<()> {
+        let no_space = || PoolRuntimeError::PhysicalNoSpace {
+            requested_bytes: growth,
+            available_bytes: 0,
+        };
+        let mut protected = (self.root.file_reservations.total - self.filesystem_reserved_bytes(id))
+            .checked_add(live)
+            .and_then(|n| n.checked_add(self.pending_payload.total()))
+            .ok_or_else(no_space)?;
+        for (sibling, projected) in dirty_siblings {
+            let extra = projected.saturating_sub(self.filesystem_reserved_bytes(sibling));
+            protected = protected.checked_add(extra).ok_or_else(no_space)?;
+        }
+        self.check_payload_capacity(growth, protected, growth)
+    }
+
     fn check_payload_capacity(
         &self,
         data_bytes: u64,

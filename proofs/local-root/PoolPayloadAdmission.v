@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool Lia.
+From Stdlib Require Import Arith Bool Lia List.
 (* Free is allocator capacity before charging unpublished payload. Own is the
    old charge of exactly this handle. Others is the sum of all other charges.
    Metadata and media errors are not modeled; a reservation is not a barrier. *)
@@ -191,3 +191,23 @@ Lemma recover_reservation_at_any_cut s steps :
   selected (replay_ledger s steps) = last_choice (selected s) steps.
 Proof. revert s. induction steps as [|a rest IH]; intro s; simpl; auto.
   rewrite IH. destruct a; reflexivity. Qed.
+
+(* Before installing a hole, the active filesystem can use its projected
+   subtotal: its new root selects both a prior release and the new range.
+   A sibling's unpublished release cannot pay for an independent commit.
+   Its unpublished increase is already owed, even if its root is older. *)
+Definition parked_floor (entries : list (nat * nat)) :=
+  fold_right (fun p n => Nat.max (fst p) (snd p) + n) 0 entries.
+Lemma parked_selection_covered entries : forall chosen,
+  Forall2 (fun p n => n = fst p \/ n = snd p) entries chosen ->
+  fold_right Nat.add 0 chosen <= parked_floor entries.
+Proof. intros chosen H. induction H as [|[a b] v l r Hchoice Hrest IH]; simpl; auto.
+  destruct Hchoice; simpl in *; lia. Qed.
+Lemma range_admission_covers_selected_or_live free dirty detached entries chosen live holes :
+  Forall2 (fun p n => n = fst p \/ n = snd p) entries chosen ->
+  dirty + detached + parked_floor entries + live + holes <= free ->
+  dirty + detached + fold_right Nat.add 0 chosen + live + holes <= free.
+Proof. intros H F. pose proof (parked_selection_covered _ _ H); lia. Qed.
+Lemma add_unselected_growth old live :
+  old + (live - old) = Nat.max old live.
+Proof. lia. Qed.
