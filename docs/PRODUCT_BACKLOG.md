@@ -1322,12 +1322,25 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, delegated reader RAM:** bring managed Linux
-clustered block read payloads under the same host RAM policy as local FUSE
-without spending a whole Pool reservation on one small attachment. Refuse
-residency, not reads, when the relevant host or dataset allowance is in use.
-Keep voter, holder, frame and publication checks unchanged. This does not
-claim writer, source, transport, or cluster-wide capacity authority.
+Managed Linux clustered block readers can share the
+[host RAM policy](../validation/mounted-ram-admission/README.md) with local
+FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
+128 KiB peer payload allowances. One exact Pool and volume identity can
+take at most one peer allowance on that host. Denial skips retention, not
+authoritative reads. Voter, holder, frame and publication checks are unchanged.
+
+On Linux 7.0.0-44 with managed ublk and nested RXE, the exact last-block
+probe with a free slot sent no payload datagrams; the first-block and
+refill probes sent 32 forward and two reverse each. With the slot held
+exclusively, all three exact probes sent 32 forward and two reverse each.
+Both runs contacted the voters for every probe and refused without payload
+after losing the two non-source voters. Two earlier free-slot attempts
+reserved RAM but failed at attachment or cold readback. The Linux lock
+test filled all 320 subdivisions, refused a duplicate dataset and refused
+a whole-slot claim until the last subdivision was released. The two-FUSE
+export, owner-death and reopen checks also passed. This is correctness and
+traffic evidence, not a latency or availability estimate, physical RNIC
+qualification, or cluster-wide capacity authority.
 
 Ordinary Linux FUSE can reserve one 40 MiB clean-cache envelope per Pool
 from an administrator's shared [host policy](../validation/mounted-ram-admission/README.md).
