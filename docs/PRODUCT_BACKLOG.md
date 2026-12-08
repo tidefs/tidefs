@@ -1425,9 +1425,29 @@ The miss is large even with run-to-run variation. Attribute the read path
 before moving it to a host executor; this comparison does not locate the
 cost or qualify timed xfstests. No runtime change.
 
-**Taken — adaptive storage, mounted sequential read attribution:** trace
-the existing singleton read-only FUSE path at the 64 MiB sequential
-baseline. No cache, scheduler, or receipt-path change.
+**Sequential FUSE reads spend little time waiting for the Pool owner.**
+Three instrumented runs from `tidefs/tidefs@80926ecb1` repeated the TideFS
+side of the 64 MiB comparison above. All six passes matched the expected
+length, EOF, and SHA-256. Every pass turned 64 application reads into
+512 FUSE requests of 128 KiB. Each FUSE request read and validated the
+same 20,532-byte manifest and read one data chunk, including on the repeat
+pass.
+
+| Stage | Summed time per pass |
+| --- | ---: |
+| Pool-owner acquisition in the filesystem read | 0.51–0.70 ms |
+| Manifest read and validation | 139–157 ms |
+| Pool chunk reads, including receipt checks | 460–535 ms |
+| Filesystem chunk validation and decode after the Pool read | 131–193 ms |
+
+Within the Pool chunk reads, payload fetch and verification took 423–493 ms;
+the two surrounding receipt checks took 21–24 ms together. The timings are
+nested and include guest scheduling and probe overhead; they do not split
+backing I/O from checksum work. Trace summary SHA-256:
+`6c3c5b08f6b4986d14e45c53f5d9cf17f702c72121187937776e1522faea4c3f`.
+Investigate the payload stage first. Avoid repeating manifest work only
+under an exact live view; removing receipt checks or moving the owner lock
+alone does not address the largest measured cost. No runtime change.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
