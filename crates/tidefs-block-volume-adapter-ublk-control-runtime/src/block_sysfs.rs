@@ -51,7 +51,8 @@ pub struct UblkDiskIncarnation {
     pub boot_id: String,
 }
 
-fn boot_id() -> io::Result<String> {
+/// Return the current kernel boot UUID.
+pub fn boot_id() -> io::Result<String> {
     let raw = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     Ok(raw.trim().to_owned())
 }

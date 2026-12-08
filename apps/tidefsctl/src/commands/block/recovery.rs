@@ -5,10 +5,20 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{flock, FlockOperation};
-use tidefs_block_volume_adapter_ublk_control_runtime::block_sysfs::UblkDiskIncarnation;
+use tidefs_block_volume_adapter_ublk_control_runtime::{
+    block_sysfs::{boot_id, UblkDiskIncarnation},
+    control_slot_guard::PendingUblkSlot,
+};
 
-// Pool UUID, Linux boot UUID, ublk ID, diskseq, exact volume name to EOF.
+// Boot-local record: Pool UUID, Linux boot UUID, ublk ID, disk sequence
+// (allocation token while ID is the pending sentinel), exact volume to EOF.
 const HEADER: usize = 16 + 36 + 4 + 8;
+const PENDING: u32 = u32::MAX;
+
+pub(super) enum DiskRecord {
+    Pending(PendingUblkSlot),
+    Published(UblkDiskIncarnation),
+}
 
 pub(super) struct StandaloneBlockOwner<'a> {
     _exclusion: File,
@@ -31,7 +41,7 @@ impl<'a> StandaloneBlockOwner<'a> {
         })
     }
 
-    pub(super) fn read(&self) -> io::Result<UblkDiskIncarnation> {
+    pub(super) fn read(&self) -> io::Result<DiskRecord> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -50,21 +60,46 @@ impl<'a> StandaloneBlockOwner<'a> {
         {
             return Err(invalid());
         }
-        Ok(UblkDiskIncarnation {
-            boot_id: std::str::from_utf8(&bytes[16..52])
-                .map_err(|_| invalid())?
-                .to_owned(),
-            dev_id: u32::from_le_bytes(bytes[52..56].try_into().unwrap()),
-            diskseq: u64::from_le_bytes(bytes[56..64].try_into().unwrap()),
-        })
+        let boot = std::str::from_utf8(&bytes[16..52]).map_err(|_| invalid())?;
+        if boot != boot_id()? {
+            return Err(io::Error::other(
+                "ublk recovery record is from another kernel boot",
+            ));
+        }
+        let id = u32::from_le_bytes(bytes[52..56].try_into().unwrap());
+        let identity = u64::from_le_bytes(bytes[56..64].try_into().unwrap());
+        if id == PENDING {
+            return PendingUblkSlot::from_token(identity).map(DiskRecord::Pending);
+        }
+        if identity == 0 {
+            return Err(invalid());
+        }
+        Ok(DiskRecord::Published(UblkDiskIncarnation {
+            boot_id: boot.to_owned(),
+            dev_id: id,
+            diskseq: identity,
+        }))
+    }
+
+    pub(super) fn arm_allocation(&self) -> io::Result<PendingUblkSlot> {
+        let mut bytes = [0; 8];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let token = u64::from_le_bytes(bytes);
+        let slot = PendingUblkSlot::from_token(token)?;
+        self.write(&boot_id()?, PENDING, token)?;
+        Ok(slot)
     }
 
     pub(super) fn publish(&self, disk: UblkDiskIncarnation) -> io::Result<()> {
-        if disk.boot_id.len() != 36 || disk.diskseq == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid Linux disk identity",
-            ));
+        if disk.dev_id == PENDING || disk.diskseq == 0 {
+            return Err(io::Error::other("invalid Linux disk identity"));
+        }
+        self.write(&disk.boot_id, disk.dev_id, disk.diskseq)
+    }
+
+    fn write(&self, boot: &str, id: u32, identity: u64) -> io::Result<()> {
+        if boot.len() != 36 {
+            return Err(io::Error::other("invalid Linux boot UUID"));
         }
         let temporary = self.path.with_extension("tmp");
         remove_if_present(&temporary)?;
@@ -74,16 +109,19 @@ impl<'a> StandaloneBlockOwner<'a> {
             .mode(0o600)
             .open(&temporary)?;
         record.write_all(&self.uuid)?;
-        record.write_all(disk.boot_id.as_bytes())?;
-        record.write_all(&disk.dev_id.to_le_bytes())?;
-        record.write_all(&disk.diskseq.to_le_bytes())?;
+        record.write_all(boot.as_bytes())?;
+        record.write_all(&id.to_le_bytes())?;
+        record.write_all(&identity.to_le_bytes())?;
         record.write_all(self.volume.as_bytes())?;
         fs::rename(temporary, &self.path)
     }
 
-    pub(super) fn require_absent(&self) -> io::Result<()> {
-        match fs::symlink_metadata(&self.path) {
-            Ok(_) => Err(io::Error::other(
+    pub(super) fn require_no_published_record(&self) -> io::Result<()> {
+        // A pending record without a carrier claim cannot have allocated:
+        // the claim comes first and is released only after safe cleanup.
+        match self.read() {
+            Ok(DiskRecord::Pending(_)) => Ok(()),
+            Ok(DiskRecord::Published(_)) => Err(io::Error::other(
                 "recorded ublk disk still requires same-boot recovery",
             )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

@@ -662,21 +662,29 @@ fn handle_attach(
         let predecessor = tidefs_pool_import::stale_carrier_owner_pid(&lock_dir, &config.pool_uuid)
             .map_err(|error| format!("inspect Pool import lock for ublk recovery: {error}"))?;
         if let Some(pid) = predecessor {
-            let disk = standalone_owner.read().map_err(|error| {
+            let record = standalone_owner.read().map_err(|error| {
                 format!(
                     "refuse ublk recovery for {}/{}: recorded disk incarnation: {error}",
                     target.pool, target.dataset
                 )
             })?;
-            let retired = disk.slot_retired().map_err(|error| {
-                format!("inspect recorded ublk slot {} before recovery: {error}", disk.dev_id)
-            })?;
-            if retired {
-                eprintln!("tidefsctl block attach: recorded ublk slot {} retired; allocating a fresh disk", disk.dev_id);
-            }
-            // Keep the stale Pool claim until it is atomically replaced. The
-            // old disk record remains until a new disk can publish its identity.
-            (Some(pid), (!retired).then_some(disk))
+            let disk = match record {
+                recovery::DiskRecord::Pending(slot) => {
+                    slot.retire().map_err(|error| format!("recover pending ublk startup: {error}"))?;
+                    None
+                }
+                recovery::DiskRecord::Published(disk) => {
+                    let retired = disk.slot_retired().map_err(|error| {
+                        format!("inspect recorded ublk slot {} before recovery: {error}", disk.dev_id)
+                    })?;
+                    if retired {
+                        eprintln!("tidefsctl block attach: recorded ublk slot {} retired; allocating a fresh disk", disk.dev_id);
+                    }
+                    (!retired).then_some(disk)
+                }
+            };
+            // Keep the stale Pool claim until it is atomically replaced.
+            (Some(pid), disk)
         } else {
             super::live_owner::route_or_refuse_active_for_uuid_with_args(
                 "block",
@@ -687,9 +695,9 @@ fn handle_attach(
                 live_args,
             );
             if active_label {
-                // A disk record without a recoverable lock means same-boot
-                // custody is unresolved. A reboot leaves neither record.
-                standalone_owner.require_absent().map_err(|error| {
+                // A published disk without a carrier claim has unresolved
+                // custody. An unclaimed startup did not allocate a disk.
+                standalone_owner.require_no_published_record().map_err(|error| {
                     format!(
                         "refuse fresh ublk attach for {}/{}: {error}",
                         target.pool, target.dataset
@@ -709,6 +717,15 @@ fn handle_attach(
     use tidefs_pool_runtime::PoolRuntime;
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
 
+    // Make the startup record visible before acquiring a new Pool claim.
+    // During takeover the predecessor's claim is still protecting the Pool.
+    let pending = if recovery_disk.is_none() {
+        Some(standalone_owner.arm_allocation().map_err(|error| {
+            format!("record pending ublk startup for {}/{}: {error}", target.pool, target.dataset)
+        })?)
+    } else {
+        None
+    };
     let recovery_requested = predecessor.is_some();
     let import_owner = tidefs_pool_import::pool_import_owned_for_carrier(
         devices,
@@ -717,14 +734,6 @@ fn handle_attach(
         predecessor,
     )
     .map_err(|error| format!("import Pool: {error}"))?;
-    if !recovery_requested {
-        if let Err(error) = standalone_owner.clear() {
-            return Err(combine_export_error(
-                format!("clear retired ublk disk record: {error}"),
-                import_owner.export(),
-            ));
-        }
-    }
     let metadata_dir = super::offline_pool::metadata_dir("block", "attach", &config.pool_uuid);
     let runtime = match PoolRuntime::open_block_devices(
         &metadata_dir,
@@ -820,6 +829,7 @@ fn handle_attach(
     let disk = match &recovery_disk {
         Some(disk) => PoolUblkDisk::Recover(disk),
         None => PoolUblkDisk::Publish(PublishUblkDisk {
+            slot: pending.expect("fresh allocation has a recorded token"),
             publish: &mut publish,
             unpublished_removed: &mut unpublished_removed,
         }),

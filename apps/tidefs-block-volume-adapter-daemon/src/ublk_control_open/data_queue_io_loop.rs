@@ -34,6 +34,8 @@ pub enum PoolUblkDisk<'a> {
 }
 
 pub struct PublishUblkDisk<'a> {
+    /// Pool startup records this token before any slot can be allocated.
+    pub slot: tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::PendingUblkSlot,
     pub publish: &'a mut dyn FnMut(UblkDiskIncarnation) -> io::Result<()>,
     /// Set only when publication failed before serving and Linux removed the device.
     pub unpublished_removed: &'a mut bool,
@@ -772,6 +774,8 @@ fn run_ublk_data_queue_io_loop_impl(
                                 _mounted_slot = Some(guard);
                                 disk
                             })
+                        } else if let Some(publication) = &publish_disk {
+                            publication.slot.allocate(allocation, add_dev_input)
                         } else if require_no_openers {
                             allocate_delegated(allocation, add_dev_input)
                         } else {

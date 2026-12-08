@@ -70,6 +70,54 @@ pub fn allocate_local(
     allocate_tagged(control, input, LOCAL)
 }
 
+/// The kernel holds this identity from ADD_DEV until slot retirement. The
+/// caller records it before acquiring Pool custody and uses it only once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingUblkSlot(u64);
+
+impl PendingUblkSlot {
+    /// Reject zero and the fixed tags used by other carriers.
+    pub fn from_token(token: u64) -> io::Result<Self> {
+        if matches!(token, 0 | LOCAL | MOUNTED | DELEGATED) {
+            return Err(io::Error::other("invalid standalone ublk allocation token"));
+        }
+        Ok(Self(token))
+    }
+
+    /// Allocate with the previously recorded startup token, not a numeric ID.
+    pub fn allocate(self, control: File, input: UblkControlAddDevInput) -> io::Result<UblkControlAddDevOutcome> {
+        allocate_tagged(control, input, self.0)
+    }
+
+    /// Retire the exact predecessor's unpublished slot, if it reached ADD.
+    /// The caller holds Pool startup exclusion and has proved the claimant
+    /// dead. A published disk must use normal disk-incarnation recovery.
+    pub fn retire(self) -> io::Result<()> {
+        let control = super::UblkControlRuntime::new()?;
+        let control = &control.control_file;
+        lock(control, libc::LOCK_EX)?;
+        let mut matched = None;
+        for entry in fs::read_dir(SLOT_CLASS)? {
+            let entry = entry?;
+            let Some(id) = slot_id(&entry.file_name()) else { continue };
+            match issue_get_dev_info2(control.as_fd(), id) {
+                Ok(info) if info.ublksrv_flags == self.0 => {
+                    if matched.replace(id).is_some() {
+                        return Err(io::Error::other("multiple ublk slots have the pending allocation token"));
+                    }
+                }
+                Ok(_) | Err(super::UblkControlGetDevInfo2Error::UblkCommandErrno(libc::ENODEV)) => () ,
+                Err(error) => return Err(io::Error::other(format!("classify ublk slot {id}: {error:?}"))),
+            }
+        }
+        if let Some(id) = matched {
+            retire_asynchronously(control, id)
+                .map_err(|error| io::Error::other(format!("retire pending ublk slot {id}: {error:?}")))?;
+        }
+        Ok(())
+    }
+}
+
 /// Reclaim dead FUSE-owned slots and allocate a fresh one. Keep the returned
 /// sysfs directory locked until this carrier has finished all cleanup.
 ///
@@ -109,14 +157,7 @@ fn lock_slot(path: &Path) -> io::Result<File> {
 fn retire_dead_mounted(control: &File) -> io::Result<()> {
     for entry in fs::read_dir(SLOT_CLASS)? {
         let entry = entry?;
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_prefix("ublkc"))
-            .and_then(|suffix| suffix.parse::<u32>().ok())
-        else {
-            continue;
-        };
+        let Some(id) = slot_id(&entry.file_name()) else { continue };
         let Ok(_slot) = lock_slot(&entry.path()) else {
             continue;
         };
@@ -131,15 +172,26 @@ fn retire_dead_mounted(control: &File) -> io::Result<()> {
         }
         // Synchronous DEL waits for the last reference, which can still be
         // held by a dead disk's opener. Linux owns the eventual number reuse.
-        let request = tidefs_ublk_abi::ioctl_read(
-            tidefs_ublk_abi::UBLK_CMD_DEL_DEV_ASYNC,
-            size_of::<tidefs_ublk_abi::UblkSrvCtrlCmd>(),
-        );
-        if let Err(error) = submit_del_dev(control.as_fd(), UblkControlDelDevInput { dev_id: id }, request.raw()) {
+        if let Err(error) = retire_asynchronously(control, id) {
             eprintln!("tidefs ublk: cannot retire dead mounted slot {id}: {error:?}");
         }
     }
     Ok(())
+}
+
+fn slot_id(name: &std::ffi::OsStr) -> Option<u32> {
+    name.to_str()?.strip_prefix("ublkc")?.parse().ok()
+}
+
+fn retire_asynchronously(control: &File, id: u32) -> Result<(), super::UblkControlDelDevError> {
+    let request = tidefs_ublk_abi::ioctl_read(
+        tidefs_ublk_abi::UBLK_CMD_DEL_DEV_ASYNC,
+        size_of::<tidefs_ublk_abi::UblkSrvCtrlCmd>(),
+    );
+    match submit_del_dev(control.as_fd(), UblkControlDelDevInput { dev_id: id }, request.raw()) {
+        Ok(_) | Err(super::UblkControlDelDevError::UblkCommandErrno(libc::ENODEV)) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn allocate_tagged(
