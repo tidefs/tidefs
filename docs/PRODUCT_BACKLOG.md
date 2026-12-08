@@ -1037,6 +1037,11 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
+**Taken — bounded trim-reservation diagnostic (snajpagent):** test whether
+ordinary single-member FUSE can keep appending in the selected window
+while a held trim candidate excludes checkpoint reuse. No discard, format,
+or checkpoint geometry changes; mixed checkpoint remains with session three.
+
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
