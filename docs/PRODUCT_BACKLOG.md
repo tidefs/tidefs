@@ -471,10 +471,15 @@ vs. 2.45 s. The runs varied too much to claim a speedup. This does not
 establish foreground progress during repair. The separate writer-first
 stall during idle reclaim planning is tracked under locking and concurrency.
 
-**Taken — mounted removal recovery (snajpagent):** let startup inspect the
-exact committed catalog for a fully present pending removal without granting
-mutating authority to the probe or to read-only mounts. Verify recovery
-through ordinary `pool mount`; relocation workers stay out of this fix.
+A normal writable `pool mount` can resume a pending device removal. The
+startup probe uses read-only handles to authenticate the selected filesystem
+root and resolve its access policy on the complete predecessor topology.
+The writable owner alone resumes evacuation and commits topology. In the
+[Linux interruption fixture](../validation/mounted-removal-resume/README.md),
+the old build refused the pending removal. The fixed build recovered all
+5 MiB and the retained snapshot; explicit read-only mount and a wrong root
+key refused before recovery and retained the removal markers. The fixture
+cuts the owner process, not power to the guest.
 
 **Mounted evacuation workers are not merged.** The two-worker candidate
 read bounded receipt inventories during live `device remove`. Across five
@@ -483,12 +488,9 @@ worker medians were 5.08 and 5.24 s. Both builds reopened on the survivor
 with all 5 MiB intact and a clean retained snapshot. The timings do not
 establish a performance benefit.
 
-An owner cut during inventory left the removal intent on both original
-members. Both builds then refused ordinary `pool mount`: the read-only
-`access.readonly` preflight rejects pending removal before the writable
-owner can resume it. The before/after removal marker payloads matched on
-both members. Qualify normal remount and survivor recovery, without
-allowing a read-only mount to mutate storage, before delivering workers.
+The earlier inventory-cut refusal was at the mount preflight, before
+writable recovery. Retry interrupted inventory with the recovery fix and
+compare evacuation performance before delivering the worker candidate.
 This does not cover named-volume retirement or standalone rebake.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
