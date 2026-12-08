@@ -3426,13 +3426,26 @@ Do not add a separate block recovery mode. Keep same-boot ublk disk recovery
 separate from Pool recovery; normal import must decide persistent custody and
 select a verifiable commit before either carrier serves I/O.
 
-**Taken — session six, standalone named block after reboot:** let the ordinary
-explicit-device `block attach` start a new disk through the existing Pool
-import and root recovery once the old kernel is gone, without a FUSE mount
-and export. Keep exact same-boot orphan recovery and live-owner routing; do
-not create a second disk when same-boot custody cannot be resolved. Verify
-this with the installed fenced-owner guest cut and existing same-boot named
-recovery gates. No new import/recovery command or disk encoding.
+Standalone named block recovery after reboot landed in `f02fc2ebd`. The
+ordinary `block attach --devices` command can start a new disk from an
+`ACTIVE` Pool when no boot-local owner or disk record remains. The existing
+Pool import takes an unclaimed lock atomically; the Pool Runtime verifies
+and recovers the canonical root before serving. Exact same-boot disk recovery
+and live-owner routing remain separate. No new command or on-disk encoding.
+The checked [attachment model](../proofs/host-device/PoolUblkRecovery.v)
+separates fresh admission from orphan recovery; 125 Pool-import tests passed,
+including unchanged media and lock on refusal of a live or stale record.
+
+The exact default Nix install from `f02fc2ebd` (CLI SHA-256
+`fbfa8a9856e602c2cd84d64300bba54b46ae1fcf2dbf8f7476ee6a9fe0b138a1`)
+passed the three-boot [fenced-owner gate](../validation/power-cut/README.md#named-ublk-refuse-io-on-a-fenced-pool-owner)
+on Linux 7.0.0-44: the failed final barrier returned `EIO` on subsequent
+write and flush, then a direct attach with no FUSE recovered both pages and
+persisted a replacement, which reopened with the guard unchanged. The prior
+`0817174f1` package refused the same direct cold attach. The exact landed
+package also passed idle close, same-boot recovery of two same-capacity
+Pools without crossing disk identities, `ENOSPC` followed by owner loss,
+and clean ext4 detach/fsck/reopen. The guest cut is not physical power loss.
 
 On `8eede3ac`, a Linux 7.0.0-44 guest cut after an acknowledged `fdatasync`
 recovered the exact live page, guard and snapshot through ordinary Pool import
