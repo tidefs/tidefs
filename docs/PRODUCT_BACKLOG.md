@@ -281,7 +281,8 @@ fix does not extend the eligible read range or the FUSE session boundary.
 1. **Independent cold selection landed for the first carrier.** On an
    admitted direct handle on a `noatime` child of a single-raw-member Pool,
    the request selects its range and verifies its receipts without waiting
-   for an unrelated root writer's member barrier. Same-session dispatch,
+   for a typed file writer's member barrier on the primary or a sibling
+   dataset. Same-session dispatch,
    multiple read views, and transformed or redundant members are still open.
 2. **Dataset/range execution and progress.** Admit independent staged writes
    without the Pool owner held through member I/O. Preserve overlapping
@@ -342,11 +343,14 @@ was released. All tested files matched after reopen. This admits ready work
 to the existing serialized publisher; it does not change placement order,
 executor ownership, overwrite durability, or the root format.
 
-**Taken — independent sibling reads (snajpagent):** retain an admitted cold
-read when a different attached filesystem holds a typed file-write barrier.
-Check exact nonzero-offset bytes on Linux FUSE, plus withdrawal for a rewrite
-in the reader's own dataset. Keep global mutation and reclaim withdrawal,
-raw lease rules, and the existing member eligibility unchanged.
+**Independent sibling reads:** a typed file write, flush, or sync on an
+attached dataset keeps another dataset's admitted read view. The
+[sibling-writer FUSE case](../validation/local-read-progress/README.md)
+returned exact bytes at offset 1 MiB while the writer's actual member
+barrier was held; the baseline `d009ae8e0` waited. The reverse order also
+overlapped. A rewrite in the reader's own dataset withdrew its view and
+the old handle returned only replacement bytes. Global mutation and reclaim
+withdrawal, raw leases, and member eligibility are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
