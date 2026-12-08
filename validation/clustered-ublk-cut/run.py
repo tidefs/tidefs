@@ -160,7 +160,8 @@ def stage(opts, pool, dataset, genesis, tmp):
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
-                                      f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n')
+                                      f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
+                                      f'cache_return_check={int(opts.cache_return_check)}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -846,6 +847,8 @@ def run(opts, tmp):
             lab.wait('recalled reader and source return', lambda: 6 not in lab.vm and
                      lab.has(source, 'cluster frame source: grant returned at committed index'), 90, holders=(6, 7))
             require(lab.has(6, 'CUT-SINK-DONE'), 'no drain and committed return of the sink')
+            if opts.cache_return_check:
+                require(lab.has(6, 'CUT-READER-CACHE-DRAINED'), 'missing cache drain before grant return')
             lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
             require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
             check_successor(lab, 7, 'handoff', opts.blocks)
@@ -917,6 +920,8 @@ def main():
     parser.add_argument('--fragment-control-cut', action='store_true',
                         help='interrupt the sink pair lookup between two received fragments of one cold read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
+    parser.add_argument('--cache-return-check', action='store_true',
+                        help='check managed cache drain before a handoff, and no return on failed drain')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
@@ -928,6 +933,8 @@ def main():
             '--leader-cut requires healthy RXE and at least two blocks')
     require(not opts.failed_drain or (opts.rxe_root and not (opts.rxe_cut or opts.handoff or opts.leader_cut)),
             '--failed-drain requires healthy RXE and no other fault or handoff option')
+    require(not opts.cache_return_check or opts.handoff or opts.failed_drain,
+            '--cache-return-check requires --handoff or --failed-drain')
     require(not opts.minority_read or (opts.rxe_root and opts.blocks >= 2 and
                                       not (opts.rxe_cut or opts.handoff or opts.leader_cut or opts.failed_drain or opts.warm_minority_read)),
             '--minority-read requires RXE, at least two blocks and no other fault or handoff option')

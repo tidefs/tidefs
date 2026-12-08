@@ -4,6 +4,17 @@ export PATH=/bin
 set -eu
 umask 077
 fail() { echo "CUT-FAIL: $*"; poweroff -f; }
+check_reader_return() {
+    grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
+    if [ "$cache_return_check" = 1 ]; then
+        busybox awk '
+            /cache drained before grant return/ { drained = NR }
+            /reader grant returned at committed index/ { returned = NR }
+            END { exit !(drained && returned && drained < returned) }
+        ' /holder.log || fail 'reader returned before cache drain'
+        echo 'CUT-READER-CACHE-DRAINED'
+    fi
+}
 mount -t devtmpfs devtmpfs /dev || fail devtmpfs
 mount -t proc proc /proc || fail proc
 mount -t sysfs sysfs /sys || fail sysfs
@@ -295,6 +306,9 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
         cat /holder.log
         grep -Fq 'delegated ublk close refused: Linux block openers prevented TRY_STOP_DEV' /holder.log || fail 'not an opener drain failure'
         ! grep -q 'reader grant returned' /holder.log || fail 'reader returned despite failed drain'
+        if [ "$cache_return_check" = 1 ]; then
+            ! grep -Fq 'cache drained before grant return' /holder.log || fail 'failed drain crossed the grant return boundary'
+        fi
         [ ! -S "$socket" ] && [ -b /proc/$$/fd/3 ] || fail 'missing retained opener or stale socket'
         echo 'CUT-DRAIN-REFUSED'
         IFS= read -r action </dev/ttyS0 || fail 'missing opener close command'
@@ -315,7 +329,7 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
         fi
         wait "$pid" || { cat /holder.log; fail 'reader did not drain on writer recall'; }
         cat /holder.log
-        grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
+        check_reader_return
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale reader endpoint or disk'
         echo 'CUT-SINK-DONE'
         poweroff -f
