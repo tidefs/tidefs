@@ -99,11 +99,14 @@ impl ReplyBuilder {
 
     /// Send a reply via the low-level Response. Must be called only once.
     fn send_ll_mut(&mut self, response: &ll::Response<'_>) {
-        let sender = self.take_sender();
-        let res = response.with_iovec(self.unique, |iov| sender.send(iov));
-        if let Err(err) = res {
+        if let Err(err) = self.try_send_ll(response) {
             error!("Failed to send FUSE reply: {err}");
         }
+    }
+
+    fn try_send_ll(&mut self, response: &ll::Response<'_>) -> std::io::Result<()> {
+        let sender = self.take_sender();
+        response.with_iovec(self.unique, |iov| sender.send(iov))
     }
 
     /// Reply with an empty success (error=0, no data payload).
@@ -318,6 +321,12 @@ impl Reply for ReplyAttr {
 }
 
 impl ReplyAttr {
+    /// Deliver attributes and propagate the kernel delivery error to the filesystem.
+    pub fn try_attr(mut self, ttl: &Duration, attr: &FileAttr) -> std::io::Result<()> {
+        self.reply
+            .try_send_ll(&ll::Response::new_attr(ttl, &attr.into()))
+    }
+
     /// Reply to a request with the given attribute
     pub fn attr(mut self, ttl: &Duration, attr: &FileAttr) {
         self.reply
@@ -379,6 +388,12 @@ impl Reply for ReplyOpen {
 }
 
 impl ReplyOpen {
+    /// Deliver an open reply and propagate the kernel delivery error.
+    pub fn try_opened(mut self, fh: u64, flags: u32) -> std::io::Result<()> {
+        self.reply
+            .try_send_ll(&ll::Response::new_open(ll::FileHandle(fh), flags))
+    }
+
     /// Reply to a request with the given open result
     pub fn opened(mut self, fh: u64, flags: u32) {
         self.reply
@@ -408,6 +423,11 @@ impl Reply for ReplyWrite {
 }
 
 impl ReplyWrite {
+    /// Deliver the write count and propagate the kernel delivery error.
+    pub fn try_written(mut self, size: u32) -> std::io::Result<()> {
+        self.reply.try_send_ll(&ll::Response::new_write(size))
+    }
+
     /// Reply to a request with the given open result
     pub fn written(mut self, size: u32) {
         self.reply.reply_raw(&ll::Response::new_write(size))
@@ -1986,5 +2006,45 @@ mod test {
         };
         let mut builder: ReplyBuilder = Reply::new(0xdeadbeef, sender);
         builder.reply_err(-4); // -EINTR: non-zero, should be accepted
+    }
+}
+
+#[cfg(test)]
+mod delivery_error_tests {
+    use super::*;
+
+    struct Gone;
+    impl ReplySender for Gone {
+        fn send(&self, _: &[IoSlice<'_>]) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+        }
+    }
+
+    #[test]
+    fn size_changing_replies_report_missing_request() {
+        let attr = FileAttr {
+            ino: 2,
+            size: 12,
+            blocks: 1,
+            atime: std::time::UNIX_EPOCH,
+            mtime: std::time::UNIX_EPOCH,
+            ctime: std::time::UNIX_EPOCH,
+            crtime: std::time::UNIX_EPOCH,
+            kind: crate::FileType::RegularFile,
+            perm: 0o600,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            blksize: 4096,
+            flags: 0,
+        };
+        for result in [
+            ReplyOpen::new(1, Gone).try_opened(10, 0),
+            ReplyWrite::new(2, Gone).try_written(12),
+            ReplyAttr::new(3, Gone).try_attr(&Duration::ZERO, &attr),
+        ] {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+        }
     }
 }

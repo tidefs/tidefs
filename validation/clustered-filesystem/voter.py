@@ -320,7 +320,13 @@ def main():
                 require(all(boundary(i)['committed']['index'] == previous + 1
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                         'exact retry appended or republished the mutation')
-                print(f'lost reply {exchanges}: exact mounted retry did not republish', flush=True)
+                if args.resize:
+                    fail_with(errno.EIO,
+                              lambda: os.pwritev(opened.fileno(), [b'APP'], 0, os.RWF_APPEND),
+                              'append used the stale kernel EOF after resize recovery')
+                    require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
+                            'refused post-recovery append changed file bytes')
+                print(f'lost reply {exchanges}: exact retry did not republish; recovered size changes require remount', flush=True)
             else:
                 mutate()
             if captured is not None:

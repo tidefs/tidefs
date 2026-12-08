@@ -99,7 +99,14 @@ int main(int argc, char **argv)
             return 6;
         marker("FS-ACKED-EDIT");
     }
-    if (require_command("CHECK\n") || fsync(fd) || after_edit(fd, operation))
+    if (require_command("CHECK\n") || fsync(fd))
+        return 7;
+    if (lost && operation == RESIZE) {
+        errno = 0;
+        if (pwrite(fd, "NO", 2, 0) != -1 || errno != EIO)
+            return 10;
+    }
+    if (after_edit(fd, operation))
         return 7;
     marker("FS-SURVIVING-QUORUM-EXACT");
     if (require_command("CHECK\n") || after_edit(fd, operation) || fsync(fd) || close(fd))

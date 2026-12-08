@@ -69,9 +69,11 @@ Add `--overwrite` to replace bytes in an existing file without extending it.
 The workload checks an identical-byte write, an out-of-range write refusal,
 and unchanged file identity. It can also drop the encrypted write reply
 with `--reply-cut retry` or `--reply-cut abandon`. Use `--resize` to test extending `pwrite` with zero fill, `truncate`, atomic
-`O_TRUNC`, and `ftruncate` across reply loss and voter restart. The flat
-file profile caps size at 4,032 bytes. Append and file creation remain
-outside this mounted profile.
+`O_TRUNC`, and `ftruncate` across reply loss and voter restart. After a lost
+size-changing reply, `fsync` resolves the selected edit but the attachment
+refuses further mutation because Linux still has the old inode size; a clean
+remount obtains the committed size. The flat file profile caps size at 4,032
+bytes. Append and file creation remain outside this mounted profile.
 
 ## Separate Linux VM recovery
 
