@@ -5033,6 +5033,23 @@ verified selection, clean refusal, and uncertainty. Session five owns the
 fresh claim under the selected root and the actual publication bound;
 session three owns workspace geometry, row accounting and selector cuts.
 
+On `tidefs-dev-6c44`, the numeric-demand and alternating-bank candidate
+`8e80b1f7` passed both two-copy file-backed profiles and the model-independent
+selector prefix test. On a 256 MiB Linux loop member the third fill still
+left files short after a successful truncate, even when total bytes exceeded
+the first fill. This is now reproducible with the companion's
+`--loop-member --passes 6` options. Keep the candidate off `master`.
+
+Reducing the reserve floor from 1.5 MiB to 384 KiB restored all initial
+lengths across six fills in both profiles, but the post-kill same-length
+xattr update failed to fsync. In one traced writeback run the refusing
+transaction had 146 metadata objects totaling 426,904 encoded bytes before
+framing and receipts. In a separate traced strict run, cold import refused a
+wrong-length replicated placement target. Neither static floor qualifies.
+The allocator and mounted owner need to account for the actual metadata
+batch and canonical publication separately from Data; the import refusal
+must also be identified and reproduced before any candidate ships.
+
 On VM 105, an independent build of `ef5fe4b5f` passed both full-copy
 profiles and the writable recovery check. Replaying the same prototype
 changes on `bb55773`, which includes extent-map reuse, also passed both.

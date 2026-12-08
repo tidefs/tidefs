@@ -12,9 +12,9 @@ for profile in strict writeback; do
 done
 ```
 
-Both `cp -rf` passes must hit real `ENOSPC`. There is no remount, explicit
-sync, or maintenance request between passes. The second source has different
-bytes. The second pass must reproduce at least each first-pass file length,
+Every `cp -rf` pass must hit real `ENOSPC`. There is no remount, explicit
+sync, or maintenance request between passes. The two sources contain different bytes. Each replacement pass must
+reproduce at least each first-pass file length,
 including any partially copied prefix, while preserving file metadata, the
 inherited ACLs, and an unrelated guard. The runner checks the new bytes, syncs
 the files and directories, kills only the owner it started, and verifies the
@@ -25,5 +25,8 @@ runner removes its disposable image and source files and retains the logs.
 
 The success marker is `FUSE-FULL-COPY-REUSE-RECOVERY-PASS`. This is a companion
 for the copy workload in pinned `generic/077`, not a pass of that upstream row.
-It checks a singleton raw file-backed member through FUSE, not other carriers,
-power loss, or performance.
+The default checks a singleton raw file-backed member through FUSE. Add
+`--loop-member --passes 6` to run six alternating fills on a disposable Linux
+loop device instead. That option also requires permission to configure loop
+devices, plus `losetup` and `udevadm`. Neither run checks whole-guest power
+loss or performance.
