@@ -552,11 +552,13 @@ it waited. The write did not reply early; its exact bytes were readable
 before block `fsync` and after reopen. A capacity refusal still leaves
 earlier dirty bytes and sibling claims intact. Flush and replay are unchanged.
 
-**Taken — classify small mounted ublk writes before Pool entry (snajpagent):**
-move zero-block detection for at most 64 KiB before the mounted owner lock,
-without admitting or copying data early. Keep guarded admission and larger
-writes unchanged. Hold the scan and check FUSE sync plus mixed zero/data
-readback and reopen.
+**Small mounted ublk writes detect zero blocks before Pool entry:** in the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while a 64 KiB write was held at its zero scan. The baseline
+`d0b4094c3` and the 68 KiB control waited. A committed block cleared to
+zero, adjacent holes and new data all read back exactly before block `fsync`
+and after reopen. Mapping checks and capacity admission still hold the Pool
+lock.
 
 ### Local filesystem: repeat the source-tree gate
 
