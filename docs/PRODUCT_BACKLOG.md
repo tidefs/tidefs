@@ -1057,7 +1057,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-15 current model mappings cover selected observations; the remaining rows
+18 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
@@ -1067,6 +1067,11 @@ passed separately. The pinned upstream `check generic/014` also reported
 one passing attempt on a fresh writable mount of the same build. Native K7
 conformance, crash/reopen coverage for the sparse family, and the remaining
 rows stay open.
+
+`generic/016`, `021`, and `022` share the [collapse model](../proofs/xfstests/README.md#collapse-range-bytes-and-maps-generic012-016-021-022)
+with `012`. Their logical maps match the pinned expectations in the model.
+Ordinary FUSE on `c6debc5` skipped the three added rows at the FIEMAP probe
+(`EOPNOTSUPP`); no native K7 result is claimed.
 
 **Taken — session five, mounted fill admission:** `generic/015` models
 prefix preservation at ENOSPC and capacity recovery separately. The pinned

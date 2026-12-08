@@ -1,8 +1,8 @@
 # xfstests observation models
 
 This directory models selected observations for the thirteen default upstream
-rows (`generic/001`–`013`) and the optional rows `generic/014` and `015`. No mapping covers
-all filesystem behavior in its row. `RowRun.v` checks which single upstream
+rows (`generic/001`–`013`) and optional rows `generic/014`–`016`, `021`, and
+`022`. No mapping covers all filesystem behavior in its row. `RowRun.v` checks which single upstream
 attempt a guest can credit.
 
 ## Whole-suite inventory
@@ -38,7 +38,14 @@ gate and are reported as unresolved; this does not change their guest
 selection. `kmod-xfstests-smoke` tests two internal authority/mount labels,
 not upstream rows.
 
-The TSV maps **15 rows to observation models** and leaves **1,875 unmapped**.
+The prerequisite-gap columns report two known carrier limitations for direct,
+unindented calls: ordinary FUSE does not provide FIEMAP, and the pinned
+`_scratch_mkfs_sized` has no branch for `fuse` or `tidefs`. These columns do
+not change the literal gate or row selection, say which prerequisite the
+runner will reach first, or imply support if no gap is listed. Indirect,
+conditional and argument-dependent requirements need separate checks.
+
+The TSV maps **18 rows to observation models** and leaves **1,872 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -306,7 +313,7 @@ native children, and uses `lstat` calls in place of random handlers. It tests
 process accounting and end-of-run namespace observations, not the Linux
 `fsstress` binary, its random workload, or its filesystem consistency check.
 
-## Collapse-range byte relocation: generic/012
+## Collapse-range bytes and maps: generic/012, 016, 021, 022
 
 The pinned row runs 14 collapses on one file. Its last case writes five
 identical 64-KiB blocks and removes the first two. Trimming the last two
@@ -336,6 +343,21 @@ disagreed. This is a logical-byte check, not a proof of physical relocation,
 crash persistence, unsupported-operation handling, or the Linux kernel.
 The host control uses ordinary byte writes and simulated syscall records.
 The guest companion runs `xfs_io` under `strace` for the range operations.
+
+`016` retains the inode as `012` does, but omits the optional syncs before
+collapse. `021` and `022` use a fresh inode per case, with and without those
+syncs respectively. The model checks that removing a sync does not change
+logical bytes or logical range classes. It does not assert the visibility or
+durability of a dirty page on the carrier. Its FIEMAP projection maps holes
+and extents to the source cell selected by the collapse and merges written
+and unwritten extents, as the upstream filter does. All 14 projected maps
+for each row match the pinned output after normalization to 64 KiB cells.
+
+On writable ordinary FUSE (`c6debc5`), the pinned runner skipped `016`,
+`021`, and `022` at the FIEMAP prerequisite. The three traced
+`FS_IOC_FIEMAP` calls returned `EOPNOTSUPP`. The runner's exit 0 and summary
+line do not make those skips passes. See the [FUSE carrier contract](../../docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md#3-opcode-coverage-matrix).
+Native K7 conformance for these schedules is unverified.
 
 To check the K7 engine's allocation count separately, request
 `--tests tidefs/collapse-blocks`. The probe writes two bytes with a hole

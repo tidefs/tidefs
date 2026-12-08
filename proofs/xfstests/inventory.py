@@ -29,6 +29,9 @@ MODELS = {
     "generic/013": "FsStress.v",
     "generic/014": "SparseTruncate.v",
     "generic/015": "FillSpace.v",
+    "generic/016": "Collapse.v",
+    "generic/021": "Collapse.v",
+    "generic/022": "Collapse.v",
 }
 
 
@@ -70,6 +73,18 @@ def applies(suite, text, fstype):
     return gate(text, fstype)
 
 
+def prerequisite_gaps(text, fstype):
+    # Only direct, unindented calls in the pin. A match does not assert
+    # the row reaches that call, or that it has no other limitations.
+    gaps = []
+    fiemap = r"""^_require_xfs_io_command[ \t]+(?:fiemap|"fiemap"|'fiemap')[ \t]*$"""
+    if fstype == "fuse" and re.search(fiemap, text, re.M):
+        gaps.append("fiemap")
+    if fstype in {"fuse", "tidefs"} and re.search(r"^_scratch_mkfs_sized[ \t]", text, re.M):
+        gaps.append("sized-scratch")
+    return ",".join(gaps) or "-"
+
+
 def inventory(upstream):
     git = ["git", "-C", upstream]
     actual = sp.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
@@ -103,7 +118,8 @@ def inventory(upstream):
             yield (row, ",".join(tags), applies(directory.name, text, "fuse"),
                    applies(directory.name, text, "tidefs"),
                    "yes" if row in fuse else "no", "yes" if row in native else "no",
-                   ",".join(reqs), "observation" if model else "unmapped", model or "-")
+                   ",".join(reqs), "observation" if model else "unmapped", model or "-",
+                   prerequisite_gaps(text, "fuse"), prerequisite_gaps(text, "tidefs"))
     if not seen or not (fuse | native | MODELS.keys()) <= seen:
         raise ValueError("guest defaults or model mappings refer to unregistered rows")
     for models in MODELS.values():
@@ -122,7 +138,8 @@ def main():
         parser.exit(1, f"xfstests inventory: {error}\n")
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     out.writerow(("row", "groups", "fuse_gate", "native_gate", "fuse_default", "native_default",
-                  "direct_require_calls", "model_scope", "models"))
+                  "direct_require_calls", "model_scope", "models",
+                  "fuse_prerequisite_gaps", "native_prerequisite_gaps"))
     out.writerows(rows)
 
 
