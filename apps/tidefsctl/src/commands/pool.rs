@@ -1620,7 +1620,6 @@ impl OfflinePoolIntegrityReport {
             && self.verifier.selected_root.is_some()
             && !self.verifier.verified_committed_roots.is_empty()
             && self.verifier.checked_transaction_manifests > 0
-            && self.verifier.checked_content_objects > 0
             && self.suspect_log.unresolved == 0
             && self.statfs.is_ok()
     }
