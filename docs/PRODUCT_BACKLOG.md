@@ -2891,10 +2891,25 @@ packet cut. The diagnostic did not catch the original writer-side failure
 or identify the cause of the earlier RXE failure. Neither result clears
 healthy acceptance.
 
-**Taken — session nine:** run the clustered ublk matrix on the default Nix
-package. Stage its matching userspace RXE provider and configuration in
-the private guest without changing the installed executable. This covers
-test packaging, not the managed reader cache or production RDMA transport.
+The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
+passed all ten rows of the clustered ublk matrix in one serial run on
+Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the
+package's RXE provider and configuration without replacing the executable.
+On the 64 MiB volume, the original writer verified 1,024 acknowledged 4 KiB
+blocks. All three live voter kernels were then killed. After the lone-voter
+refusal and full restart on the original media, a fresh ublk reader verified
+all 1,024 blocks over RXE (32,896 forward and 2,056 reverse RoCEv2 packets).
+The lost-write-reply case recorded two data submissions total (guard and
+target) and one receipt lookup; both blocks matched after restart. A real
+retained opener blocked handoff, and after the separate RoCEv2 partition a
+competing writer was refused while the source still retained its grant.
+
+CLI SHA-256 `70684421996b0d5c563b8695a663943c6e8798b2b0202eab01ce44efe9540cb8`;
+console archive `cf9fff6e4bef8e3916db90271e41689424b4e589082bf65ff3447251a5963ebf`.
+The delegation Rocq checks passed on the same package source. This run does
+not explain the earlier healthy EIO, establish OpenZFS parity, or qualify
+physical RNICs. The write-reply fault does not kill the leader while the
+write is in flight.
 
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
