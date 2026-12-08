@@ -4566,6 +4566,19 @@ On the exact landed `fb923da5f`, TideFS reached 24.502 MiB/s and
 102.607 ms p95, versus OpenZFS 502.786 MiB/s and 5.034 ms p95. All
 six arms recovered exact bytes.
 
+`649079cfa` moves the mounted extent classification behind checkpoint
+geometry. The Pool checks the exact candidate payload and receipt before
+omitting it; an extent redirect still requires the separate dedup handoff.
+The focused raw-file tests include a refused geometry with no candidate
+read, and a feasible omission that keeps a caller-rejected payload and its
+receipt across reopen. Rocq checks that rejection and subset replanning do
+not authorize omissions; it does not verify Rust or member I/O. The
+rebased CLI (`2c3712a56dfb281853ac76be9a48fdf068d8e782952889b00fc75c57723b477c`)
+passed 15 focused tests, the mounted-owner kill, and the whole-guest cut.
+All six 512-write arms recovered exact bytes. Median TideFS throughput and
+p95 were 28.123 MiB/s and 58.711 ms, versus OpenZFS 532.396 MiB/s and
+4.732 ms. The performance gate remains open.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
@@ -4578,6 +4591,16 @@ and retirement order before relying on them. Compare ordinary, pressured,
 and owner/guest-cut recovery with the installed path, including read-only
 reopen and snapshot bytes. This does not claim metadata-close batching,
 EC, block intent windows, reservation recovery, or device lifecycle.
+
+The unshipped overwrite prototype recovered three acknowledged writes
+and the retained snapshot after a whole-guest cut to a fresh read-only
+mount, before any root fold. On the full workload it regressed to
+21.699 MiB/s and 214.246 ms p95. Deferring checkpoint candidate reads
+raised a single combined trial to 37.285 MiB/s, but p95 was still
+71.848 ms; that experiment is not a gate result. Keep the prototype off
+`master`: a faster acknowledgement must also keep reclaim bounded and
+preserve the selected content through writable recovery and retirement.
+
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
