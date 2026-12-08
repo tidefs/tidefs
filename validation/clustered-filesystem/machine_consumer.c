@@ -13,29 +13,34 @@ static const char pattern[] = "canonical filesystem seed contents";
 
 static const char patch[] = "QUORUM";
 #define AT 7
+#define SEED_LEN ((sizeof(pattern) - 1) * 13)
+#define GROW 33
 
-static int content(int fd, int overwritten)
+enum edit { RENAME, OVERWRITE, RESIZE };
+
+static int content(int fd, enum edit operation)
 {
-    char buf[(sizeof(pattern) - 1) * 13 + 1], expected[sizeof(buf) - 1];
+    char buf[SEED_LEN + GROW + 1], expected[sizeof(buf) - 1] = {0};
+    size_t size = SEED_LEN + (operation == RESIZE ? GROW : 0);
     ssize_t n = pread(fd, buf, sizeof(buf), 0);
-    if (n != (ssize_t)sizeof(expected))
+    if (n != (ssize_t)size)
         return -1;
     for (size_t i = 0; i < 13; i++)
         memcpy(expected + i * (sizeof(pattern) - 1), pattern, sizeof(pattern) - 1);
-    if (overwritten)
+    if (operation == OVERWRITE)
         memcpy(expected + AT, patch, sizeof(patch) - 1);
-    return memcmp(buf, expected, sizeof(expected));
+    return memcmp(buf, expected, size);
 }
 
-static int after_edit(int prior, int overwrite)
+static int after_edit(int prior, enum edit operation)
 {
     struct stat a, b;
-    int fd = open(overwrite ? SOURCE : DEST, O_RDONLY);
-    if (fd < 0 || fstat(fd, &a) || content(fd, overwrite))
+    int fd = open(operation != RENAME ? SOURCE : DEST, O_RDONLY);
+    if (fd < 0 || fstat(fd, &a) || content(fd, operation))
         return -1;
-    if (prior >= 0 && (content(prior, overwrite) || fstat(prior, &b) || a.st_ino != b.st_ino))
+    if (prior >= 0 && (content(prior, operation) || fstat(prior, &b) || a.st_ino != b.st_ino))
         return -1;
-    if (close(fd) || stat(overwrite ? DEST : SOURCE, &b) != -1 || errno != ENOENT)
+    if (close(fd) || stat(operation != RENAME ? DEST : SOURCE, &b) != -1 || errno != ENOENT)
         return -1;
     return 0;
 }
@@ -56,9 +61,15 @@ int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 3)
         return 2;
-    int overwrite = argc == 3 && !strcmp(argv[2], "overwrite");
+    enum edit operation = RENAME;
+    if (argc == 3 && !strcmp(argv[2], "overwrite"))
+        operation = OVERWRITE;
+    else if (argc == 3 && !strcmp(argv[2], "resize"))
+        operation = RESIZE;
+    else if (argc == 3 && strcmp(argv[2], "rename"))
+        return 2;
     if (!strcmp(argv[1], "replacement")) {
-        if (after_edit(-1, overwrite))
+        if (after_edit(-1, operation))
             return 3;
         marker("FS-REPLACEMENT-EXACT");
         return 0;
@@ -66,27 +77,32 @@ int main(int argc, char **argv)
     int lost = !strcmp(argv[1], "lost");
     if (!lost && strcmp(argv[1], "first"))
         return 4;
-    int fd = open(SOURCE, overwrite ? O_RDWR : O_RDONLY);
-    if (fd < 0 || content(fd, 0))
+    int fd = open(SOURCE, operation != RENAME ? O_RDWR : O_RDONLY);
+    if (fd < 0 || content(fd, RENAME))
         return 5;
     marker("FS-READY-WRITE");
     if (require_command("MUTATE\n"))
         return 6;
-    ssize_t result = overwrite ? pwrite(fd, patch, sizeof(patch) - 1, AT) : rename(SOURCE, DEST);
+    ssize_t result;
+    switch (operation) {
+    case OVERWRITE: result = pwrite(fd, patch, sizeof(patch) - 1, AT); break;
+    case RESIZE: result = ftruncate(fd, SEED_LEN + GROW); break;
+    default: result = rename(SOURCE, DEST); break;
+    }
     if (lost) {
         char byte;
         if (result != -1 || errno != EIO || pread(fd, &byte, 1, 0) != -1 || errno != EIO)
             return 9;
         marker("FS-EDIT-REPLY-LOST");
     } else {
-        if (result != (overwrite ? (ssize_t)sizeof(patch) - 1 : 0) || fsync(fd))
+        if (result != (operation == OVERWRITE ? (ssize_t)sizeof(patch) - 1 : 0) || fsync(fd))
             return 6;
         marker("FS-ACKED-EDIT");
     }
-    if (require_command("CHECK\n") || fsync(fd) || after_edit(fd, overwrite))
+    if (require_command("CHECK\n") || fsync(fd) || after_edit(fd, operation))
         return 7;
     marker("FS-SURVIVING-QUORUM-EXACT");
-    if (require_command("CHECK\n") || after_edit(fd, overwrite) || fsync(fd) || close(fd))
+    if (require_command("CHECK\n") || after_edit(fd, operation) || fsync(fd) || close(fd))
         return 8;
     marker("FS-COLD-QUORUM-EXACT");
     return 0;

@@ -68,8 +68,10 @@ isolated test namespace, not service configuration.
 Add `--overwrite` to replace bytes in an existing file without extending it.
 The workload checks an identical-byte write, an out-of-range write refusal,
 and unchanged file identity. It can also drop the encrypted write reply
-with `--reply-cut retry` or `--reply-cut abandon`. Append, truncation,
-and file creation are outside this mounted profile.
+with `--reply-cut retry` or `--reply-cut abandon`. Use `--resize` to test extending `pwrite` with zero fill, `truncate`, atomic
+`O_TRUNC`, and `ftruncate` across reply loss and voter restart. The flat
+file profile caps size at 4,032 bytes. Append and file creation remain
+outside this mounted profile.
 
 ## Separate Linux VM recovery
 
@@ -86,7 +88,8 @@ python3 validation/clustered-filesystem/machine.py \
 ```
 
 The default kills the leader VM after `rename` and `fsync` succeed. Add
-`--overwrite` to exercise a `pwrite` instead. Add `--reply-cut` to withhold
+`--overwrite` for `pwrite` or `--resize` for an extending `ftruncate`.
+Add `--reply-cut` to withhold
 the authenticated reply and kill that voter
 before FUSE sees it. The original consumer must see `EIO` and recover with
 `fsync` on its open descriptor through the surviving pair. Both runs verify

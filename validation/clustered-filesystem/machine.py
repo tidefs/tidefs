@@ -123,7 +123,7 @@ class Machines:
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(out / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
-                    f'tfs_operation={"overwrite" if self.opts.overwrite else "rename"}',
+                    f'tfs_operation={self.opts.operation}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -290,12 +290,15 @@ def check_sealed_records(opts, root):
             if record[16] == 2 and index <= bound['committed']['index']:
                 payload = record[21:]
                 require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-                if payload.startswith((b'TFSRENA1', b'TFSWRIT1')):
+                if payload.startswith((b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
                     edits.append((index, payload))
             at += (36 + length + 4095) // 4096 * 4096
         require(at == bound['end'] and len(edits) == 1, f'voter {i} did not commit exactly one edit')
         payload = edits[0][1]
-        if opts.overwrite:
+        if opts.operation == 'resize':
+            require(payload.startswith(b'TFSSIZE1') and payload[184:] == (len(DATA) + 33).to_bytes(8, 'little'),
+                    f'wrong committed size on voter {i}')
+        elif opts.operation == 'overwrite':
             require(payload.startswith(b'TFSWRIT1') and payload[184:] == (7).to_bytes(8, 'little') + b'QUORUM',
                     f'wrong committed byte range on voter {i}')
         else:
@@ -303,7 +306,7 @@ def check_sealed_records(opts, root):
                     f'wrong committed names on voter {i}')
         checked.append(edits[0])
     require(len(set(checked)) == 1, 'voters disagree on the committed edit record')
-    print(f'all three reopened members verified exactly one committed {"overwrite" if opts.overwrite else "rename"} at index {checked[0][0]}')
+    print(f'all three reopened members verified exactly one committed {opts.operation} at index {checked[0][0]}')
 
 
 def workload(opts):
@@ -355,7 +358,10 @@ def main():
     for name in ('cli', 'kernel', 'busybox'):
         p.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
     p.add_argument('output', type=lambda s: Path(s).resolve())
-    p.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
+    edit = p.add_mutually_exclusive_group()
+    edit.add_argument('--overwrite', dest='operation', action='store_const', const='overwrite')
+    edit.add_argument('--resize', dest='operation', action='store_const', const='resize')
+    p.set_defaults(operation='rename')
     p.add_argument('--reply-cut', action='store_true',
                    help='drop the protected edit reply and kill that voter before its delivery')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')

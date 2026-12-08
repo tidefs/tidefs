@@ -511,17 +511,28 @@ impl PoolView<'_> {
         logical_root(self.reader, id, &names, &inodes).map(Some)
     }
 
-    pub(super) fn plan_file_overwrite(
-        &self, id: DatasetId, inode: NonZeroU64, offset: u64, data: &[u8],
+    pub(super) fn plan_file_edit(
+        &self, id: DatasetId, inode: NonZeroU64, edit: FileEdit<'_>,
     ) -> Result<([u8; 32], Vec<u8>), Error> {
         let fs = fs(&self.catalog, id)?;
         let (names, table) = fs.directory(self.reader, id)?;
         let inodes = read_inodes(self.reader, id, table, &names)?;
         let placement = inodes.get(&inode).ok_or(Error::DetachedWrite)?;
         let mut bytes = self.reader.read_frame(placement)?;
-        let start = usize::try_from(offset).map_err(|_| Error::ProfileLimit)?;
-        let end = start.checked_add(data.len()).ok_or(Error::ProfileLimit)?;
-        bytes.get_mut(start..end).ok_or(Error::ProfileLimit)?.copy_from_slice(data);
+        let bounded = |size| {
+            usize::try_from(size).ok().filter(|n| *n <= MAX_PAYLOAD).ok_or(Error::ProfileLimit)
+        };
+        match edit {
+            FileEdit::Write { offset, bytes: data } => {
+                let start = bounded(offset)?;
+                let end = start.checked_add(data.len()).filter(|n| *n <= MAX_PAYLOAD)
+                    .ok_or(Error::ProfileLimit)?;
+                if data.is_empty() { return Err(Error::ProfileLimit); }
+                if end > bytes.len() { bytes.resize(end, 0); }
+                bytes[start..end].copy_from_slice(data);
+            }
+            FileEdit::Resize { size } => bytes.resize(bounded(size)?, 0),
+        }
         let root = logical_root_replacing(self.reader, id, &names, &inodes, Some((inode, &bytes)))?;
         Ok((root, bytes))
     }
@@ -815,7 +826,7 @@ impl LocalPool {
         })
     }
 
-    pub(super) fn publish_file_overwrite(
+    pub(super) fn publish_file_edit(
         &mut self, current: Enrollment, stamp: FilesystemRenameStamp,
         inode: NonZeroU64, bytes: &[u8],
     ) -> Result<RootStamp, Error> {

@@ -56,7 +56,7 @@ pub use volume_projection::{VolumeChunk, VolumeProjection};
 mod filesystem_binding;
 use filesystem_binding::Enrollment;
 pub use filesystem_binding::{
-    FilesystemApplyCursor, FilesystemBinding, FilesystemRenameStamp, FilesystemVoterMember,
+    FileEdit, FilesystemApplyCursor, FilesystemBinding, FilesystemRenameStamp, FilesystemVoterMember,
 };
 
 #[path = "namespace.rs"]

@@ -118,3 +118,22 @@ Theorem written_receipt_does_not_repeat_byte_edit book who grant newpos digest b
   saved image = Some (digest, old) ->
   decide true book who grant newpos digest base next image = (image, Some old).
 Proof. apply remembered_rename_never_applies_twice. Qed.
+
+Definition resize (bytes : list nat) size :=
+  firstn size (bytes ++ repeat 0 (size - length bytes)).
+
+Theorem resized_length bytes size : length (resize bytes size) = size.
+Proof.
+  unfold resize. rewrite firstn_length_le; [reflexivity|].
+  rewrite length_app, repeat_length. lia.
+Qed.
+
+Theorem resize_shrink_keeps_prefix bytes size :
+  size <= length bytes -> resize bytes size = firstn size bytes.
+Proof. intro H. unfold resize. replace (size - length bytes) with 0 by lia.
+  simpl. now rewrite app_nil_r. Qed.
+
+Theorem resize_grow_adds_only_zeroes bytes size :
+  length bytes <= size -> resize bytes size = bytes ++ repeat 0 (size - length bytes).
+Proof. intro H. unfold resize. apply firstn_all2.
+  rewrite length_app, repeat_length. lia. Qed.

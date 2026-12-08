@@ -35,10 +35,12 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'abandon'),
                    help='drop encrypted mutation replies; retry exactly or refuse unmount return')
-    p.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
+    edit = p.add_mutually_exclusive_group()
+    edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
+    edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     args = p.parse_args()
-    if args.overwrite and not args.mounted:
-        p.error('--overwrite requires --mounted')
+    if (args.overwrite or args.resize) and not args.mounted:
+        p.error('--overwrite and --resize require --mounted')
     if args.reply_cut and not args.mounted:
         p.error('--reply-cut requires --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -225,26 +227,48 @@ def main():
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
         captured = None
-        if not args.reply_cut and not args.overwrite:
+        if not args.reply_cut and not (args.overwrite or args.resize):
             require(os.listdir(mount) == ['source'], 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             stack.callback(os.close, captured)
             require(os.listdir(captured) == ['source'], 'wrong initial open capture')
         expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
-        dest = 'source' if args.overwrite else 'destination'
-        with (mount / 'source').open('r+b' if args.overwrite else 'rb', buffering=0) as opened:
+        writable = args.overwrite or args.resize
+        dest = 'source' if writable else 'destination'
+        if args.resize:
+            expected = DATA + bytes(33)
+        with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.overwrite:
-                fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', len(DATA)),
+                fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
                           'out-of-range overwrite was admitted')
                 # Identical bytes are a durable successful operation even
                 # though the logical root is unchanged.
                 require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
                 os.fsync(opened.fileno())
+            if args.resize:
+                fd = opened.fileno()
+                path = mount / 'source'
+                fail_with(errno.EFBIG, lambda: os.ftruncate(fd, 4033), 'oversized truncate was admitted')
+                require(os.pwrite(fd, b'GAP', len(DATA) + 17) == 3, 'short extending pwrite')
+                require(os.pread(fd, len(DATA) + 21, 0) == DATA + bytes(17) + b'GAP', 'pwrite gap was not zero')
+                os.truncate(path, len(DATA))
+                require(os.fstat(fd).st_size == len(DATA), 'path truncate did not resize retained inode')
+                with path.open('wb', buffering=0) as truncated:
+                    require(os.fstat(truncated.fileno()).st_ino == ino, 'O_TRUNC changed inode')
+                    require(os.pread(fd, 1, 0) == b'', 'O_TRUNC did not clear the retained inode')
+                    require(truncated.write(DATA) == len(DATA), 'short write after O_TRUNC')
+                require(os.pread(fd, len(DATA), 0) == DATA, 'open inode missed rewritten bytes')
+                os.fsync(fd)
+                base = max(boundary(i)['committed']['index'] for i in SLOTS)
+                wait_for(lambda: all(boundary(i)['committed']['index'] == base for i in SLOTS),
+                         'size preflight did not settle on all voters')
             def mutate():
                 if args.overwrite:
                     require(os.pwrite(opened.fileno(), b'QUORUM', 7) == 6, 'short clustered overwrite')
+                elif args.resize:
+                    os.ftruncate(opened.fileno(), len(expected))
                 else:
                     os.rename(mount / 'source', mount / 'destination')
 
@@ -259,6 +283,7 @@ def main():
                           'pending holder served an existing FD')
                 fail_with(errno.EIO,
                           (lambda: os.pwrite(opened.fileno(), b'OTHER!', 7)) if args.overwrite
+                          else (lambda: os.ftruncate(opened.fileno(), len(expected) - 1)) if args.resize
                           else (lambda: os.rename(mount / 'source', mount / 'other')),
                           'pending holder admitted different operands')
                 wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
@@ -301,7 +326,7 @@ def main():
             if captured is not None:
                 require(os.listdir(mount) == ['destination'], 'fresh directory missed rename')
                 require(os.listdir(captured) == ['source'], 'open directory changed its capture')
-            if not args.overwrite:
+            if not writable:
                 require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / dest).stat().st_ino == ino, 'mutation changed inode identity')
             require((mount / dest).read_bytes() == expected, 'wrong bytes after mutation')
@@ -319,8 +344,10 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
-            if args.overwrite:
-                fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'NO', 0), 'minority admitted an overwrite')
+            if writable:
+                fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'NO', 0), 'minority admitted a write')
+            if args.resize:
+                fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), 0), 'minority admitted truncate')
             if captured is not None:
                 fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
                 fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
@@ -344,7 +371,7 @@ def main():
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
-        print(f'cluster FUSE {"overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
+        print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
         for mount, client, _ in reversed(mounted):
             if mount.is_mount():

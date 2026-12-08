@@ -8,9 +8,10 @@ use tidefs_delegation_rpc::{
     Access, Scope,
 };
 use tidefs_local_member::{
-    FilesystemApplyCursor, FilesystemRenameStamp, FilesystemVoterMember, RenameMode,
+    FileEdit, FilesystemApplyCursor, FilesystemRenameStamp, FilesystemVoterMember, RenameMode,
 };
 
+const SIZE_MAGIC: &[u8; 8] = b"TFSSIZE1";
 const WRITE_MAGIC: &[u8; 8] = b"TFSWRIT1";
 const MAGIC: &[u8; 8] = b"TFSRENA1";
 const HEADER: usize = 180;
@@ -19,6 +20,10 @@ const WRITE_HEADER: usize = 192;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Edit<'a> {
     Rename(&'a [u8], &'a [u8]),
+    Resize {
+        inode: Nz,
+        size: u64,
+    },
     Overwrite {
         inode: Nz,
         offset: u64,
@@ -31,6 +36,9 @@ impl Edit<'_> {
         match self {
             Self::Rename(from, to) => {
                 from != to && valid_name(from).is_ok() && valid_name(to).is_ok()
+            }
+            Self::Resize { inode, size } => {
+                inode != Nz::MIN && size <= tidefs_canonical_frame::MAX_PAYLOAD as u64
             }
             Self::Overwrite {
                 inode,
@@ -95,6 +103,10 @@ impl<'a> RecordEdit<'a> {
                 let (from, to) = bytes[HEADER..].split_at(a);
                 Edit::Rename(from, to)
             }
+            magic if magic == SIZE_MAGIC && bytes.len() == WRITE_HEADER => Edit::Resize {
+                inode: number(176)?,
+                size: u64::from_le_bytes(bytes[184..192].try_into().ok()?),
+            },
             magic if magic == WRITE_MAGIC && bytes.len() > WRITE_HEADER => Edit::Overwrite {
                 inode: number(176)?,
                 offset: u64::from_le_bytes(bytes[184..192].try_into().ok()?),
@@ -135,6 +147,7 @@ impl EditRequest<'_> {
         let mut b = match self.edit {
             Edit::Rename(..) => MAGIC,
             Edit::Overwrite { .. } => WRITE_MAGIC,
+            Edit::Resize { .. } => SIZE_MAGIC,
         }
         .to_vec();
         b.extend(self.scope.pool);
@@ -152,6 +165,10 @@ impl EditRequest<'_> {
                 b.extend((to.len() as u16).to_le_bytes());
                 b.extend(from);
                 b.extend(to);
+            }
+            Edit::Resize { inode, size } => {
+                b.extend(inode.get().to_le_bytes());
+                b.extend(size.to_le_bytes());
             }
             Edit::Overwrite {
                 inode,
@@ -244,7 +261,10 @@ impl Projection {
                 offset,
                 bytes,
             } => member
-                .plan_committed_overwrite(inode, offset, bytes)
+                .plan_committed_file_edit(inode, FileEdit::Write { offset, bytes })
+                .map_err(io::Error::other)?,
+            Edit::Resize { inode, size } => member
+                .plan_committed_file_edit(inode, FileEdit::Resize { size })
                 .map_err(io::Error::other)?,
         };
         let record = req.record(after);
@@ -267,6 +287,7 @@ impl Projection {
         let mut h = blake3::Hasher::new_derive_key(match r.edit {
             Edit::Rename(..) => "TideFS committed filesystem rename",
             Edit::Overwrite { .. } => "TideFS committed filesystem overwrite",
+            Edit::Resize { .. } => "TideFS committed filesystem resize",
         });
         h.update(&domain.root);
         h.update(raw);
@@ -314,11 +335,20 @@ impl Projection {
                             Edit::Rename(from, to) => {
                                 member.apply_committed_rename(stamp, from, to, RenameMode::Replace)
                             }
+                            Edit::Resize { inode, size } => member.apply_committed_file_edit(
+                                stamp,
+                                inode,
+                                FileEdit::Resize { size },
+                            ),
                             Edit::Overwrite {
                                 inode,
                                 offset,
                                 bytes,
-                            } => member.apply_committed_overwrite(stamp, inode, offset, bytes),
+                            } => member.apply_committed_file_edit(
+                                stamp,
+                                inode,
+                                FileEdit::Write { offset, bytes },
+                            ),
                         }
                         .map_err(io::Error::other)?;
                     }
@@ -326,7 +356,7 @@ impl Projection {
                 self.cursor = next;
                 outcome.root = next.root();
                 outcome.count = match r.edit {
-                    Edit::Rename(..) => 1,
+                    Edit::Rename(..) | Edit::Resize { .. } => 1,
                     Edit::Overwrite { bytes, .. } => bytes.len() as u32,
                 };
                 outcome.status = WriteStatus::Written;

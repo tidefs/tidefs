@@ -11,6 +11,10 @@ struct Pending {
 
 enum PendingEdit {
     Rename(Vec<u8>, Vec<u8>),
+    Resize {
+        inode: Nz,
+        size: u64,
+    },
     Overwrite {
         inode: Nz,
         offset: u64,
@@ -22,6 +26,7 @@ impl PendingEdit {
     fn new(edit: Edit<'_>) -> Self {
         match edit {
             Edit::Rename(from, to) => Self::Rename(from.to_vec(), to.to_vec()),
+            Edit::Resize { inode, size } => Self::Resize { inode, size },
             Edit::Overwrite {
                 inode,
                 offset,
@@ -36,6 +41,10 @@ impl PendingEdit {
     fn edit(&self) -> Edit<'_> {
         match self {
             Self::Rename(from, to) => Edit::Rename(from, to),
+            Self::Resize { inode, size } => Edit::Resize {
+                inode: *inode,
+                size: *size,
+            },
             Self::Overwrite {
                 inode,
                 offset,
@@ -139,6 +148,10 @@ impl FilesystemQueue<'_> {
             bytes,
         })
         .await
+    }
+
+    pub async fn resize(&mut self, inode: Nz, size: u64) -> io::Result<()> {
+        self.submit(Edit::Resize { inode, size }).await
     }
 
     async fn submit(&mut self, req: Edit<'_>) -> io::Result<()> {

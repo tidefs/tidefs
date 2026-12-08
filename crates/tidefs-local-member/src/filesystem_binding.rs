@@ -291,6 +291,13 @@ impl LocalPool {
     }
 }
 
+/// Byte edits of an existing inode, bounded by the flat canonical frame.
+#[derive(Clone, Copy)]
+pub enum FileEdit<'a> {
+    Write { offset: u64, bytes: &'a [u8] },
+    Resize { size: u64 },
+}
+
 /// Exclusive voter-local mutation port. Ordinary import cannot construct it.
 /// Its caller owns the verified journal and supplies the expected committed
 /// projection before any takeover publication or descriptor repair.
@@ -421,35 +428,34 @@ impl FilesystemVoterMember {
         }
     }
 
-    pub fn plan_committed_overwrite(
+    pub fn plan_committed_file_edit(
         &self,
         inode: std::num::NonZeroU64,
-        offset: u64,
-        bytes: &[u8],
+        edit: FileEdit<'_>,
     ) -> Result<[u8; 32], Error> {
         self.selected
             .checked_view(self.reader()?)?
-            .plan_file_overwrite(self.selected.binding.dataset, inode, offset, bytes)
+            .plan_file_edit(self.selected.binding.dataset, inode, edit)
             .map(|p| p.0)
     }
 
-    pub fn apply_committed_overwrite(
+    pub fn apply_committed_file_edit(
         &mut self,
         stamp: FilesystemRenameStamp,
         inode: std::num::NonZeroU64,
-        offset: u64,
-        data: &[u8],
+        edit: FileEdit<'_>,
     ) -> Result<RootStamp, Error> {
         let next = self.selected.advance(stamp)?;
-        let (after, contents) = self
-            .selected
-            .checked_view(self.reader()?)?
-            .plan_file_overwrite(self.selected.binding.dataset, inode, offset, data)?;
+        let (after, contents) = self.selected.checked_view(self.reader()?)?.plan_file_edit(
+            self.selected.binding.dataset,
+            inode,
+            edit,
+        )?;
         if after != stamp.after {
             return Err(Error::FilesystemBindingMismatch);
         }
         self.publish_committed_edit(next, |owner, selected| {
-            owner.publish_file_overwrite(selected, stamp, inode, &contents)
+            owner.publish_file_edit(selected, stamp, inode, &contents)
         })
     }
 

@@ -10,6 +10,7 @@ use tokio::io::AsyncReadExt;
 pub(super) const ALPN: &[u8] = b"tidefs-filesystem-rename/1";
 const CALL: u16 = 0x0319;
 const PREFIX: usize = 112;
+const SIZE_CALL: u16 = 0x031d;
 const WRITE_CALL: u16 = 0x031c;
 const WRITE_TAIL: usize = 16;
 const RENAME_TAIL: usize = 4;
@@ -25,6 +26,10 @@ fn decode(call: u16, tail: &[u8]) -> io::Result<Edit<'_>> {
             let (from, to) = tail[RENAME_TAIL..].split_at(a);
             Edit::Rename(from, to)
         }
+        SIZE_CALL if tail.len() == WRITE_TAIL => Edit::Resize {
+            inode: nz(tail, 0)?,
+            size: n(tail, 8),
+        },
         WRITE_CALL if tail.len() > WRITE_TAIL => Edit::Overwrite {
             inode: nz(tail, 0)?,
             offset: n(tail, 8),
@@ -66,6 +71,7 @@ impl Server {
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
         let call = match u16::from_le_bytes(h[8..10].try_into().unwrap()) {
             CALL if (PREFIX + RENAME_TAIL + 2..=PREFIX + RENAME_TAIL + 510).contains(&len) => CALL,
+            SIZE_CALL if len == PREFIX + WRITE_TAIL => SIZE_CALL,
             WRITE_CALL
                 if (PREFIX + WRITE_TAIL + 1
                     ..=PREFIX + WRITE_TAIL + tidefs_canonical_frame::MAX_PAYLOAD)
@@ -168,6 +174,11 @@ impl Client {
                 b.extend(from);
                 b.extend(to);
                 (CALL, 1)
+            }
+            Edit::Resize { inode, size } => {
+                b.extend(inode.get().to_le_bytes());
+                b.extend(size.to_le_bytes());
+                (SIZE_CALL, 1)
             }
             Edit::Overwrite {
                 inode,
