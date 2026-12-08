@@ -4531,6 +4531,11 @@ volume test installed a refreshed map after a write and reopened with
 exact bytes. Both live-pack tests and all four signed loopback mirror
 cases passed. This checks worker pacing, not installed ublk throughput.
 
+**Taken — adaptive pool delivery, S3 read fallback outage:** check whether
+consecutive canonical reads repeat the range timeout after a local pack
+miss even when the member can serve exact bytes. Use the existing signed
+loopback seam; no changes to retrieval policy or remote authority.
+
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still
 run when the queue is full. Detach diagnostics report omitted retries. In
