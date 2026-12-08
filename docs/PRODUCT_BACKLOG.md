@@ -564,6 +564,12 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Taken — session eight, close failure validation:** extend the existing
+mounted close fixture to require `EIO` and a reopen after a failed raw
+member barrier following a successful append. Preserve the separate
+rejected-write path and verify earlier acknowledged data after owner loss.
+This covers the validation fixture, not changes to Pool publication.
+
 **Ready close groups exist on the ordinary mount.** An 840-file, 4 KiB
 close-wave fixture separates previously accepted writes from their closes.
 In all eight 32-client waves the ordinary daemon received 32 consecutive
