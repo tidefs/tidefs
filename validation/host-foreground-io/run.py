@@ -41,11 +41,13 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'mirror', 'mirror-serial-control', 'mirror-service-loss',
                     'receipt-read', 'receipt-control', 'receipt-corrupt',
                     'manifest-read', 'manifest-control', 'singleton-service-loss',
-                    'receipt-overwrite', 'receipt-overwrite-control')
+                    'receipt-overwrite', 'receipt-overwrite-control',
+                    'read-owner-loss', 'read-single-worker')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
 overwrite = scenario.startswith('receipt-overwrite')
+read_custody = scenario in ('read-owner-loss', 'read-single-worker')
 runtime = Path('/run/tidefs')
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -229,7 +231,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                            TIDEFS_TEST_STALL_RELEASE=str(gate),
                            TIDEFS_TEST_STALL_MEMBER=str(row / 'a/member'),
                            TIDEFS_TEST_STALL_WORKER='tidefs-write-')
-        if scenario in ('read', 'serial-read-control') or receipt_test:
+        if scenario in ('read', 'serial-read-control') or receipt_test or read_custody:
             service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-read-', TIDEFS_TEST_STALL_READ='1')
         selected_receipt = row / 'receipt-offset'
         if receipt_test:
@@ -238,7 +240,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
         if mirror:
             service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
-        worker = sp.Popen([service, directory, '2', '2' if mirror else '1'], env=service_env)
+        worker = sp.Popen([service, directory, '1' if scenario == 'read-single-worker' else '2',
+                           '2' if mirror else '1'], env=service_env)
         pools = []
         writers = []
         try:
@@ -319,6 +322,47 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 print('singleton-service-loss: intact peer, fenced live owner, exact durable reopen passed')
                 raise SystemExit(0)
             a, b = pools
+            if read_custody:
+                for pool, data in ((a, payload), (b, payload[::-1])):
+                    pool.put('cold', data)
+                    pool.export()
+                    pool.start('--read-only')
+                for pool in (a, b):
+                    child = sp.Popen([sys.executable, __file__, 'actor', pool.mount / 'cold', 'direct'],
+                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+                    writers.append(child)
+                    assert select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'open\n'
+                first, peer = writers
+                arm.touch()
+                first.stdin.write(b'g')
+                first.stdin.flush()
+                until(ready.exists, first)
+                a.kill()
+                assert first.wait(timeout=8) != 0 and not first.stdout.read()
+                peer.stdin.write(b'g')
+                peer.stdin.flush()
+                if scenario == 'read-single-worker':
+                    try:
+                        peer.communicate(timeout=1)
+                    except sp.TimeoutExpired:
+                        pass
+                    else:
+                        raise AssertionError('the sole read worker was reused before backend release')
+                else:
+                    data, failure = peer.communicate(timeout=8)
+                    assert peer.returncode == 0 and data == payload[::-1], failure
+                release.write(b'g')
+                data, failure = peer.communicate(timeout=12)
+                assert peer.returncode == 0 and data == payload[::-1], failure
+                a.start('--read-only')
+                with a.read('cold') as reader:
+                    data, _ = reader.communicate(timeout=12)
+                    assert reader.returncode == 0 and data == payload
+                a.exact()
+                a.export()
+                b.export()
+                print(f'{scenario}: stopped owner, shared read capacity, and exact reopen passed')
+                raise SystemExit(0)
             if scenario != 'write':
                 # Separate files on the same ordinary RW mount. Reopen to avoid
                 # both the adapter and the kernel satisfying the test from cache.
