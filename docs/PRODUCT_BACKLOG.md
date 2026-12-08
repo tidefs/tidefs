@@ -4843,11 +4843,29 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
-**Taken — session six, independent carrier drain after shutdown begins.**
-After the mounted owner stops admitting work, an attached filesystem's
-unmount or close error must not skip the ublk stop and join. Report both
-outcomes and withhold clean labels on either failure. Keep the existing
-busy-refusal semantics before normal export has started.
+**Drain ublk even if a secondary FUSE mount is busy at shutdown.**
+`2b554bd22` waits for the attached block carrier to return custody before
+closing the primary filesystem, even if a secondary unmount fails. The
+owner reports both errors. A normal export still refuses a busy block
+attachment before changing mounts.
+
+The [dual-failure gate](../validation/power-cut/README.md#fuse-owned-pool-report-failures-from-both-carriers-during-shutdown)
+reproduced the missing ublk exit error on installed `dee4ebf9b`; the block
+failure was visible only in the worker log. The default Nix install from
+`1e6ae56d4e0b6d847d32ff60f866116e1cd28e6d` (CLI SHA-256
+`abd085866e57567291961e0272dcf1cabfae6f371f41723385be625f5f5d42f5`)
+reported the busy secondary and injected failed final ublk flush in the
+owner's exit error on Linux `7.0.0-44-generic`. Both ublk nodes were removed
+and the label stayed `ACTIVE`. A fresh VM recovered the synced data from both
+filesystems and the volume and exported cleanly. The same package passed the
+failed-flush and busy-export gates. The shared checkpoint-cut gate timed out
+before the first acknowledgement under TCG; it passed with only the runner's
+accelerator changed to KVM. Logs SHA-256:
+`f6406123e286d91e0098e906178404470d097d17d75cda0ef917d7625e869a37`
+(shutdown, export, and TCG attempt) and
+`9cd97898d2a9e2d0641716f067da2cf12f794545aee86eae8b618be0a3d2a920`
+(KVM cut). The checked model covers drain and label admission; it does not
+establish Linux shutdown mechanics or durability of unsynced data.
 
 **Clean labels after mixed-carrier shutdown.** `91f5a1f59` requires both a
 successful carrier drain and a successful mounted filesystem close before

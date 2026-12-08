@@ -152,6 +152,22 @@ disk. Both carriers must accept and sync another write. After closing the
 block descriptor and stopping the foreground attach, export normally, boot
 a second guest, and verify both changed pages and all untouched bytes.
 
+## FUSE-owned Pool: report failures from both carriers during shutdown
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-shutdown
+```
+
+In a KVM guest, sync data on the primary and secondary filesystems and the
+named volume. Keep a file open on the independently mounted secondary and
+send `SIGTERM` to the Pool owner while the block attachment remains active.
+Inject one `EIO` at the member sync and require a failed final ublk flush,
+removal of both kernel ublk nodes, and an owner exit error naming both the
+busy FUSE mount and the unclean ublk close. The label must remain `ACTIVE`.
+A fresh guest verifies the synced data from both filesystems and the volume and exports cleanly.
+This tests shutdown after a signal, not a normal export request with busy
+users or the durability of unsynced data.
+
 ## FUSE-owned ublk: recover after the shared owner is killed
 
 ```sh
