@@ -295,9 +295,9 @@ fix does not extend the eligible read range or the FUSE session boundary.
    residual holder custody as separate acceptance cases, not a new range
    RPC on every write.
 
-**Complete new-file preparation:** An ordinary FUSE close can encode one
-admitted, complete multi-chunk new file smaller than 512 KiB per Pool without
-holding the owner. Before placement it rechecks the exact buffer, base,
+**Complete new-file preparation:** An ordinary FUSE close can encode an
+admitted, complete multi-chunk new file smaller than 512 KiB without holding
+the owner. Before placement it rechecks the exact buffer, base,
 version and codec policy. Linux FUSE [held-encoder checks](../validation/local-write-preparation/README.md)
 using the same instrumentation showed root fsync blocked on `f857bfa10` and
 completed during the child close on the changed build. Both files matched
@@ -331,12 +331,16 @@ reported current topology, physical capacity, and FUSE counters on retry.
 The nonzero-offset child read still completed during the held writer.
 Neither status change alters stop or export completion.
 
-**Taken — independent ready new-file closes (snajpagent):** reserve bounded
-preparation for the primary and one attached FUSE dataset separately. Hold
-both encoders, then let one ready close publish while the other remains
-unready. Excess eligible work must not hold the Pool owner while waiting for
-preparation credit. Keep current sealing, fsync, and reopen semantics. This
-does not claim executor ownership, overwrite durability, or a new root format.
+**Independent ready new-file closes:** one preparation credit is reserved
+for the primary mount and one for attached mounts. An excess eligible close
+waits without the Pool owner and rechecks its image after admission. In the
+[two-encoder FUSE check](../validation/local-write-preparation/README.md),
+the baseline `e098bb1f2` held the owner while encoding the second file. On the
+changed build, current Pool status remained available, a third attached
+close waited, and the primary file closed and synced before the paused child
+was released. All tested files matched after reopen. This admits ready work
+to the existing serialized publisher; it does not change placement order,
+executor ownership, overwrite durability, or the root format.
 
 ### Local filesystem: repeat the source-tree gate
 
