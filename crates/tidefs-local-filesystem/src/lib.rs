@@ -16556,8 +16556,8 @@ impl PoolDatasetOwner {
         let mut published = false;
         let result = self.do_commit_inner(&mut published);
         if published && result.is_err() && !self.filesystem.mutation_requires_reopen {
-            // The selected root cannot be rolled back. Dirty tracking may
-            // already be clear, but the live commit did not finish.
+            // The Pool has selected a root. Neither a readback error nor
+            // a later failure permits rollback or another live mutation.
             self.arm_mutation_reopen_fence();
         }
         result
@@ -16688,6 +16688,11 @@ impl PoolDatasetOwner {
                     return Err(error);
                 }
             };
+            // The Pool selected this root before returning success. Revoke
+            // rollback before the extra filesystem readback can fail.
+            *published = true;
+            self.discard_mutation_delta();
+            self.filesystem.pending_snapshot_root_rewrites.clear();
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
             // Re-verify the stored root commit (#870).
             check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCommit);
@@ -16706,15 +16711,6 @@ impl PoolDatasetOwner {
                     reason: "canonical Pool root selected a different filesystem commit",
                 });
             }
-            *published = true;
-            // The canonical Pool root now contains every authorized snapshot
-            // successor. Do not attempt the same predecessor transition again.
-            self.filesystem.pending_snapshot_root_rewrites.clear();
-            // The new root is now durable and has passed the same Pool-backed
-            // validation as mount.  Revoke caller-side rollback authority
-            // before any fallible post-commit maintenance: an error must not
-            // restore live state behind this root.
-            self.discard_mutation_delta();
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
             self.mark_metalogue_committed(
                 publication.root.transaction_id,

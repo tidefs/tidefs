@@ -26,3 +26,16 @@ Proof. destruct s as [before pending needs_reopen]; destruct needs_reopen; refle
 Theorem no_selection_does_not_add_a_post_publication_fence s ok :
   complete s None ok = s.
 Proof. reflexivity. Qed.
+
+(* Publication success revokes caller rollback before the next filesystem
+   readback. A failed readback prevents mutation, not selection. *)
+Definition live_after_readback (before candidate : nat) (publisher_selected : bool) :=
+  if publisher_selected then candidate else before.
+
+Definition may_mutate_after_readback publisher_selected readback_ok :=
+  negb publisher_selected || readback_ok.
+
+Theorem failed_readback_does_not_restore_the_predecessor before candidate :
+  live_after_readback before candidate true = candidate /\
+  may_mutate_after_readback true false = false.
+Proof. split; reflexivity. Qed.
