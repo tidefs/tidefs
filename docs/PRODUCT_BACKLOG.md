@@ -12,6 +12,11 @@ The [README product contract](../README.md#product-contract) defines the product
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — adaptive storage, scheduler cycle limits:** prevent an exhausted
+item or byte budget from funding another background tick. Keep the public
+zero-as-unbounded input and soft time limit; no new execution lane or
+placement changes.
+
 ## Operator acceptance
 
 Automatic erasure-coded pool creation now checks the local mount build before
