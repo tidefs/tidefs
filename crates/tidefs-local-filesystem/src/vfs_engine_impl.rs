@@ -4849,7 +4849,12 @@ impl PoolDatasetOwner {
         if preparation.as_ref().is_ok_and(|result| result.complete) {
             return preparation.map_err(FileSystemError::from);
         }
-        if preparation.is_err() && self.store.pool().device_replacement_result().is_none() {
+        // Old evidence can survive a reopen. A media refusal did not
+        // publish successor receipts for this attempt; don't use the old
+        // evidence as permission to reconcile and write through an alias.
+        if matches!(preparation, Err(StoreError::LifecycleMediaAdmission { .. }))
+            || (preparation.is_err() && self.store.pool().device_replacement_result().is_none())
+        {
             return preparation.map_err(FileSystemError::from);
         }
 
@@ -4942,7 +4947,9 @@ impl PoolDatasetOwner {
             // candidate admission failed, no successor receipt exists and the
             // one-member Pool cannot publish roots; preserve the evidence and
             // return the admission error without manufacturing another write.
-            if self.store.pool().config().devices.len() != 2 {
+            if matches!(preparation, Err(StoreError::LifecycleMediaAdmission { .. }))
+                || self.store.pool().config().devices.len() != 2
+            {
                 return preparation.map_err(FileSystemError::from);
             }
 

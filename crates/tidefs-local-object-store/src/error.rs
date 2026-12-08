@@ -32,6 +32,11 @@ pub enum StoreError {
     InvalidOptions {
         reason: &'static str,
     },
+    /// A lifecycle range guard refused preparation before any new receipt or label write.
+    LifecycleMediaAdmission {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// Immutable batch preflight found valid existing authority for a different object.
     /// No part of this batch has been staged at this point.
     ImmutableKeyOccupied { key: ObjectKey },
@@ -113,6 +118,9 @@ impl fmt::Display for StoreError {
             }
             Self::ImmutableKeyOccupied { key } => write!(f, "immutable staging key {key:?} is occupied"),
             Self::InvalidOptions { reason } => write!(f, "invalid store options: {reason}"),
+            Self::LifecycleMediaAdmission { path, source } => {
+                write!(f, "refusing lifecycle media {}: {source}", path.display())
+            }
             Self::FormatIncompatible { field, stored, current } => {
                 write!(f, "format incompatible: {field} stored={stored} current={current}")
             }
@@ -163,7 +171,7 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io { source, .. } => Some(source),
+            Self::Io { source, .. } | Self::LifecycleMediaAdmission { source, .. } => Some(source),
             _ => None,
         }
     }

@@ -12259,12 +12259,13 @@ impl Pool {
         capacity: u64,
         loaded_index: Option<usize>,
     ) -> Result<()> {
+        let refusal = |path: &Path, source| StoreError::LifecycleMediaAdmission {
+            path: path.to_path_buf(),
+            source,
+        };
         let range = |path: &Path, file, capacity| {
-            tidefs_pool_scan::linux_member_range(file, capacity).map_err(|source| StoreError::Io {
-                operation: "verify_lifecycle_member_range",
-                path: path.to_path_buf(),
-                source,
-            })
+            tidefs_pool_scan::linux_member_range(file, capacity)
+                .map_err(|source| refusal(path, source))
         };
         let (backing, start, end) = range(path, file, capacity)?;
         // Protect the entire byte member, including labels outside the Store
@@ -12273,15 +12274,42 @@ impl Pool {
             if Some(index) == loaded_index {
                 continue;
             }
-            let (present_file, present_capacity) = retained_byte_member(present)?;
+            let (present_file, present_capacity) =
+                present.store().retained_byte_member().ok_or_else(|| {
+                    refusal(
+                        present.root(),
+                        std::io::Error::other("no retained byte-addressable handle"),
+                    )
+                })?;
             let (other, other_start, other_end) =
                 range(present.root(), present_file, present_capacity)?;
             if backing == other && start < other_end && other_start < end {
-                return Err(StoreError::InvalidOptions {
-                    reason:
-                        "replacement candidate has overlapping media ranges with a present member",
-                });
+                return Err(refusal(
+                    path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("overlapping media ranges with {}", present.root().display()),
+                    ),
+                ));
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn require_disjoint_loaded_lifecycle_candidate(&self, index: usize) -> Result<()> {
+        if self.config.devices[index]
+            .backing
+            .is_byte_addressable_pool_member()
+        {
+            let device = &self.devices[index];
+            let (file, capacity) = device.store().retained_byte_member().ok_or_else(|| {
+                StoreError::LifecycleMediaAdmission {
+                    path: device.root().to_path_buf(),
+                    source: std::io::Error::other("no retained byte-addressable handle"),
+                }
+            })?;
+            self.require_disjoint_lifecycle_candidate(device.root(), file, capacity, Some(index))?;
         }
         Ok(())
     }
@@ -12534,6 +12562,8 @@ impl Pool {
                 reason: "missing-member rebuild successor runtime topology is incomplete",
             });
         }
+        #[cfg(target_os = "linux")]
+        self.require_disjoint_loaded_lifecycle_candidate(evidence.device_index)?;
 
         let successor_already_durable = self.durable_device_guids == self.device_guids
             && self.persisted_label_epoch == Some(evidence.topology_epoch);
@@ -12668,15 +12698,7 @@ impl Pool {
                 });
             }
             #[cfg(target_os = "linux")]
-            if new_config.backing.is_byte_addressable_pool_member() {
-                let (file, capacity) = retained_byte_member(&self.devices[evidence.device_index])?;
-                self.require_disjoint_lifecycle_candidate(
-                    &new_config.path,
-                    file,
-                    capacity,
-                    Some(evidence.device_index),
-                )?;
-            }
+            self.require_disjoint_loaded_lifecycle_candidate(evidence.device_index)?;
             evidence.old_path = old_path.to_path_buf();
             evidence.new_path = new_config.path.clone();
             return self.rebuild_replacement_receipts(evidence, old_runtime_idx);
@@ -12711,15 +12733,7 @@ impl Pool {
                     });
                 }
                 #[cfg(target_os = "linux")]
-                if new_config.backing.is_byte_addressable_pool_member() {
-                    let (file, capacity) = retained_byte_member(&self.devices[evidence.device_index])?;
-                    self.require_disjoint_lifecycle_candidate(
-                        &new_config.path,
-                        file,
-                        capacity,
-                        Some(evidence.device_index),
-                    )?;
-                }
+                self.require_disjoint_loaded_lifecycle_candidate(evidence.device_index)?;
                 self.set_receipt_generation_authority_state(
                     ReceiptGenerationAuthorityState::RecoveryRequired,
                 );
@@ -13032,6 +13046,10 @@ impl Pool {
                 .is_some_and(|device| device.root() == evidence.new_path)
             && self.device_guids.get(evidence.device_index) == Some(&evidence.new_device_guid)
             && self.placement_epoch == evidence.topology_epoch;
+        #[cfg(target_os = "linux")]
+        if self.device_guids.get(evidence.device_index) == Some(&evidence.new_device_guid) {
+            self.require_disjoint_loaded_lifecycle_candidate(evidence.device_index)?;
+        }
         if !new_topology_already_published {
             let old_runtime_idx = self
                 .device_guids
