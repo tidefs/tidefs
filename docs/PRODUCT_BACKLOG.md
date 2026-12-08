@@ -4351,6 +4351,19 @@ versus 9.486 MiB/s). Ranges were 110.0% and 36.9% of the medians, above
 arm. This is diagnostic, not a causal speedup, workload p95 comparison,
 release pass, or reason to retry the full archive.
 
+The patch-equivalent root-format candidate `tidefs/tidefs@55b680cb` repeated
+the same 5,198-path, two-member comparison. After clean reopen, both passes
+matched all paths, metadata, links and 25,128,021 bytes in all six runs.
+Extraction and explicit sync took 36.005 / 37.010 / 34.554 s on TideFS and
+1.630 / 1.717 / 1.615 s on OpenZFS, or **22.1× by the medians**. On TideFS,
+median extract took 30.651 s and explicit sync took 5.357 s. Focus on the
+work already incurred during extraction, not just the final sync. This
+compares different builds from the older series; it does not attribute a
+regression to the format change. The OpenZFS sample spread exceeded 5%,
+and the result is neither a representative workload acceptance run nor a
+full-archive result. Comparison log SHA-256:
+`9a200ad3cfc5598ebf9e214866d9ef2752205159a431ea6bbcc5c7db5ac4ebd7`.
+
 On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
 byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE
 owner, before either mapping or descriptor closed. An independently mapped
