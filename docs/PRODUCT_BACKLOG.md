@@ -3542,14 +3542,18 @@ both old copies durably before acknowledgement. Otherwise loss of both
 new copies can reopen the old checkpoint instead of refusing. Keep the
 current two selector barriers and do not add another pair to the format.
 
-**Taken — session six, singleton checkpoint preparation:** prepare the
-canonical root payload and its exact, still-unselected receipt in one raw
-member batch. Keep the dependency barrier, both selector barriers, final
-owner acknowledgement, and the existing rules for other carriers and
-placements. Require exact persisted readback of both records before either
-selector changes, and exercise cuts and damaged prepares. This claim does
-not cover immutable batch or owner-flush attribution, file checkpoint
-fan-in, multi-member preparation, EC readback, or native ZFS comparisons.
+`bb48cb6e` landed shared root/receipt preparation for one clean, synchronous,
+direct raw member. The exact landed carrier gates and matched benchmark are
+running. Both selectors and the final acknowledgement barrier are unchanged.
+
+**Taken — session six, bounded singleton dependency and checkpoint prepare:**
+check whether the immutable dependency prefix, canonical root and its
+unselected receipt can use one bounded raw prepare on the existing append
+path. Require the exact dependency frontier and all three readbacks before
+selection. Preserve ordinary-data admission (no use of commit reserve by
+volume leaves), independent selectors, final owner sync and original fallback
+on other paths. This does not claim replayable/native intent, owner-barrier
+removal, mounted file fan-in, or multi-member publication.
 
 The installed shared-prepare candidate `655345aca` against its exact parent
 `8ea37b019` removed one backing flush per durable overwrite without changing
