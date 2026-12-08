@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool.
+From Stdlib Require Import Arith List Bool.
 Import ListNotations.
 
 Section Recovery.
@@ -115,3 +115,34 @@ Theorem acknowledgement_requires_final_barrier step previous successor :
   may_acknowledge step = true ->
   step = FinalBarrier /\ recovery_candidates step previous successor = [successor].
 Proof. now destruct step. Qed.
+
+(* Reuse the dependency batch's completed barrier only for the same direct
+   member, at the same record frontier, with no pending work belonging to
+   the wider Pool barrier. Reusing previously published objects does not by
+   itself produce such evidence. This witness cannot satisfy the later
+   checkpoint payload, receipt or final acknowledgement barriers. *)
+Inductive dependency_barrier := NoBatchBarrier | SyncedBatch (frontier : nat).
+
+Definition may_reuse_dependency_barrier (direct_member : bool)
+    (pending_pool_work : bool) (current : nat) (batch : dependency_barrier) :=
+  match batch with
+  | NoBatchBarrier => false
+  | SyncedBatch observed => direct_member && negb pending_pool_work && Nat.eqb observed current
+  end.
+
+Theorem reuse_requires_exact_batch_frontier direct pending current batch :
+  may_reuse_dependency_barrier direct pending current batch = true ->
+  direct = true /\ pending = false /\ batch = SyncedBatch current.
+Proof.
+  destruct batch as [|observed], direct, pending; simpl; try discriminate.
+  now intros H%Nat.eqb_eq; subst.
+Qed.
+
+Theorem exact_quiet_batch_satisfies_dependency_cut current :
+  may_reuse_dependency_barrier true false current (SyncedBatch current) = true.
+Proof. simpl. apply Nat.eqb_refl. Qed.
+
+Theorem dependency_barrier_cannot_acknowledge_checkpoint direct pending current batch :
+  may_reuse_dependency_barrier direct pending current batch = true ->
+  may_acknowledge PayloadPending = false.
+Proof. reflexivity. Qed.

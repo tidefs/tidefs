@@ -864,6 +864,8 @@ pub struct LocalObjectStore {
     prepublication_io_admitted: bool,
     #[cfg(test)]
     block_device_tail_terminator_verifications: u64,
+    #[cfg(test)]
+    pub(crate) full_sync_calls: u64,
     /// When true, the store operates directly on a block device instead of
     /// a directory of segment files. Segment files are not created;
     /// all I/O goes through current_file which points to the block device.
@@ -2672,6 +2674,8 @@ impl LocalObjectStore {
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
+            #[cfg(test)]
+            full_sync_calls: 0,
             block_device_mode: true,
             pool_bound_block_member: expected_identity.is_some(),
             raw_span: expected_identity.map(|_| active),
@@ -3029,6 +3033,8 @@ impl LocalObjectStore {
             prepublication_io_admitted: false,
             #[cfg(test)]
             block_device_tail_terminator_verifications: 0,
+            #[cfg(test)]
+            full_sync_calls: 0,
             block_device_mode: false,
             pool_bound_block_member: false,
             raw_span: None,
@@ -8243,6 +8249,10 @@ impl LocalObjectStore {
 
         let path = segment_path(&self.segments_dir, self.current_segment_id);
         self.sync_member_or_segment(&path, false, "sync_all")?;
+        #[cfg(test)]
+        {
+            self.full_sync_calls += 1;
+        }
         sync_directory(&self.segments_dir)?;
         // Authority dirtiness remains set until the appended queue, receipt,
         // and pin objects cross this barrier. Auto-compaction is suppressed
@@ -8419,6 +8429,29 @@ impl LocalObjectStore {
         // the reopen authority verified immediately below the Pool barrier.
         self.prepublication_checksums_dirty = false;
         Ok(())
+    }
+
+    /// Can an exact, just-synced raw batch also satisfy the wider Pool
+    /// dependency barrier? The batch already handles the raw span selector,
+    /// the tail and record integrity; the wider barrier has no other media
+    /// work only on a direct raw member without sidecars or pending authority.
+    pub(crate) fn can_reuse_dependency_barrier(&self, frontier: u64) -> bool {
+        !self.read_only
+            && self.supports_raw_retirement()
+            && self.raw_member_next_record() == Some(frontier)
+            && self.ensure_pool_raw_mutation_allowed().is_ok()
+            && !self.raw_span_transition_uncertain
+            && !self.prepublication_tail_verification_deferred
+            && self.prepublication_append_bytes.is_empty()
+            && !self.dead_object_reclaim_queue_dirty
+            && !self.reclaim_receipts_dirty
+            && !self.snapshot_extent_pin_set_dirty
+            && self.free_map.dirty_segment_groups().is_empty()
+            && self.commit_group.current_is_empty()
+            && !self.intent_log_tx_open
+            && !self.prepublication_checksums_dirty
+            && sidecar_files_unavailable(&self.segments_dir)
+            && sidecar_files_unavailable(&self.root)
     }
 
     pub(crate) fn sync_strict_pool_authority(&mut self) -> Result<()> {

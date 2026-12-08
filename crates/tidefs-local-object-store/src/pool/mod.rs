@@ -1870,6 +1870,12 @@ enum BatchParent<'a> {
     Checkpoint(&'a mut RootAppendPlan),
 }
 
+struct PreparedDependencyBatch {
+    placements: Vec<(PlacementReceipt, IntegrityDigest64)>,
+    // Set only by this operation's successful batch barrier and readback.
+    direct_member_frontier: Option<u64>,
+}
+
 struct PreparedMemberRead {
     payload: crate::store::LeasedRawRecord,
     copy: crate::store::LeasedRawRecord,
@@ -7996,6 +8002,7 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
     ) -> Result<Vec<(PlacementReceipt, IntegrityDigest64)>> {
         self.put_prepublication_batch_and_dependent(class, entries, None)
+            .map(|batch| batch.placements)
     }
 
     fn put_prepublication_batch_and_dependent(
@@ -8003,7 +8010,7 @@ impl Pool {
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
         mut parent: Option<BatchParent<'_>>,
-    ) -> Result<Vec<(PlacementReceipt, IntegrityDigest64)>> {
+    ) -> Result<PreparedDependencyBatch> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
             IoClass::Metadata => "pool prepublication metadata batch",
@@ -8020,7 +8027,10 @@ impl Pool {
             });
         }
         if entries.is_empty() && parent.is_none() {
-            return Ok(Vec::new());
+            return Ok(PreparedDependencyBatch {
+                placements: Vec::new(),
+                direct_member_frontier: None,
+            });
         }
         if self.requires_receipt_authority_recovery() {
             self.ensure_receipt_generation_authority_converged()?;
@@ -8334,7 +8344,49 @@ impl Pool {
                 self.devices[idx].clear_prepublication_batch_readback();
             }
         }
-        readback_result
+        let placements = readback_result?;
+        let direct_member_frontier = if !newly_staged.is_empty() && authority_indices == [0] {
+            self.direct_raw_dependency_frontier()
+        } else {
+            None
+        };
+        Ok(PreparedDependencyBatch {
+            placements,
+            direct_member_frontier,
+        })
+    }
+
+    fn direct_raw_dependency_frontier(&self) -> Option<u64> {
+        let [device] = self.devices.as_slice() else {
+            return None;
+        };
+        if self.expected_device_count != 1 || !device.has_single_raw_receipt_slot() {
+            return None;
+        }
+        device.store().raw_member_next_record()
+    }
+
+    fn finish_canonical_root_dependencies(&mut self, batch: PreparedDependencyBatch) -> Result<()> {
+        if batch.direct_member_frontier.is_some_and(|frontier| {
+            self.direct_raw_dependency_frontier() == Some(frontier)
+                && self.devices[0].store().can_reuse_dependency_barrier(frontier)
+        }) {
+            self.ensure_writable("seal canonical root dependencies")?;
+            return self.validate_receipt_generation_high_water();
+        }
+        self.sync_all()
+    }
+
+    /// Keep ordinary Data admission for immutable objects, then seal all
+    /// dependencies the next canonical root may name. The batch's own seal
+    /// can cover this step on one quiet direct member; elsewhere use the
+    /// full Pool barrier before taking the canonical member frontiers.
+    pub fn prepare_canonical_root_dependencies(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+    ) -> Result<()> {
+        let batch = self.put_prepublication_batch_and_dependent(IoClass::Data, entries, None)?;
+        self.finish_canonical_root_dependencies(batch)
     }
 
     fn reserve_root_append(
@@ -8472,12 +8524,12 @@ impl Pool {
             predecessor: None,
             placement: None,
         };
-        self.put_prepublication_batch_and_dependent(
+        let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
             entries,
             Some(BatchParent::Checkpoint(&mut plan)),
         )?;
-        self.sync_all()?;
+        self.finish_canonical_root_dependencies(batch)?;
         let bytes = encode(self.raw_member_next_records());
         if bytes.len() != len {
             return Err(StoreError::InvalidOptions {
@@ -13415,8 +13467,13 @@ impl<'a> PoolStoreMut<'a> {
                 entries,
                 Some(BatchParent::Immutable(parents, &mut encode_parent)),
             )
-            .map(|placed| {
-                placed.into_iter().skip(entries.len()).map(|(receipt, _)| receipt).collect()
+            .map(|batch| {
+                batch
+                    .placements
+                    .into_iter()
+                    .skip(entries.len())
+                    .map(|(receipt, _)| receipt)
+                    .collect()
             })
     }
 
@@ -25379,6 +25436,52 @@ mod tests {
             reopened.get(IoClass::Data, guard).unwrap().as_deref(),
             Some(&b"prior"[..])
         );
+    }
+
+    #[test]
+    fn single_raw_dependency_barrier_requires_fresh_batch_and_no_pending_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let first = ObjectKey::from_name(b"dependency/barrier/first");
+        let second = ObjectKey::from_name(b"dependency/barrier/second");
+        let first_entry = (first, b"first immutable payload".as_slice());
+        let second_entry = (second, b"second immutable payload".as_slice());
+        let before = pool.raw_primary_store().full_sync_calls;
+        pool.prepare_canonical_root_dependencies(&[first_entry])
+            .unwrap();
+        assert_eq!(pool.raw_primary_store().full_sync_calls, before);
+        pool.prepare_canonical_root_dependencies(&[first_entry])
+            .unwrap();
+        assert_eq!(pool.raw_primary_store().full_sync_calls, before + 1);
+
+        // The narrow batch does not persist this allocator authority. The
+        // wider barrier must carry it before a canonical root may name it.
+        let pin = ReclaimObjectKey([0xab; 32]);
+        pool.raw_primary_store_mut()
+            .pin_snapshot_extent("dependency-pin", pin);
+        let pin_epoch = pool.raw_primary_store().snapshot_extent_pin_set().epoch();
+        assert!(pin_epoch > 0);
+        pool.prepare_canonical_root_dependencies(&[second_entry])
+            .unwrap();
+        assert_eq!(pool.raw_primary_store().full_sync_calls, before + 2);
+        drop(pool);
+
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.raw_primary_store().snapshot_extent_pin_set().epoch(),
+            pin_epoch
+        );
+        for (key, payload) in [first_entry, second_entry] {
+            assert_eq!(
+                pool.get_with_current_receipt(IoClass::Data, key)
+                    .unwrap()
+                    .map(|(bytes, _receipt)| bytes),
+                Some(payload.to_vec())
+            );
+        }
     }
 
     #[test]
