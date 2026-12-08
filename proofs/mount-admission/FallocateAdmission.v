@@ -31,3 +31,19 @@ Definition apply_if_admitted {S:Type} (update:operation -> S -> S) f w n (s:S) :
 Lemma refusal_preserves_state S update f w n (s:S) : admit f w n = None ->
   apply_if_admitted update f w n s = s.
 Proof. unfold apply_if_admitted; intros ->; reflexivity. Qed.
+
+(* begin_mutation clears the per-operation write marker and saves the live
+   state only when opening a group. Until capacity is acquired, neither the
+   live view nor an older group's rollback baseline has been changed. *)
+Section Reservation.
+Variable View : Type.
+Record group := Group { live : View; baseline : option View; marked : bool }.
+Definition begin_range g := Group (live g)
+  (match baseline g with None => Some (live g) | prior => prior end) false.
+Definition cancel_range opened previous_marker g := Group (live g)
+  (if opened : bool then None else baseline g) previous_marker.
+Lemma capacity_refusal_preserves_group g :
+  cancel_range (match baseline g with None => true | Some _ => false end)
+    (marked g) (begin_range g) = g.
+Proof. destruct g as [v [old|] m]; reflexivity. Qed.
+End Reservation.

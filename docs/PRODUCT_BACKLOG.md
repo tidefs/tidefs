@@ -1175,11 +1175,15 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, mounted preallocation refusal:** verify that a failed
-space reservation, with or without `FALLOC_FL_KEEP_SIZE`, leaves earlier
-accepted writes and names in the same commit group intact. Cover an ordinary
-Linux mount, file and directory sync, and recovery after owner loss. This
-is not the sustained fill/reclaim or capacity-query optimization work.
+A refused file range reservation no longer rolls back earlier writes in the
+same group. On the default Linux FUSE install from `765b6282`, keep-size
+preallocation and both zero-range modes returned `ENOSPC` on a 256 MiB Pool
+and lost the live contents of another open file. Ordinary allocation was
+the passing control. With the shared admission fix, all four refusals left
+the buffered bytes and rename intact. File and directory sync followed by
+owner `SIGKILL` and a read-only reopen recovered both, the guard, and the
+unchanged target. This checks refusal before allocation, not a guarantee of
+future backing for successful preallocation or recovery from device loss.
 
 On release build `21360834`, a sparse mounted file and a named 8 MiB ublk
 volume survived whole-guest loss on four present `3+1` members in either

@@ -12265,6 +12265,25 @@ impl PoolDatasetOwner {
         Ok(self.adjust_for_write_buffer(inode_id, result))
     }
 
+    /// Snapshot the group before charging new hole bytes. A refusal has
+    /// changed no extents, so it must not roll back earlier operations.
+    fn begin_range_mutation(&mut self, operation: &'static str, hole_bytes: u64) -> Result<()> {
+        let opened_group = self.filesystem.mutation_delta.is_none();
+        let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+        self.begin_mutation(operation)?;
+        if hole_bytes == 0 {
+            return Ok(());
+        }
+        let reservation = self.reserve_with_hierarchy(hole_bytes).map(|h| h.commit());
+        if reservation.is_err() {
+            if opened_group {
+                self.discard_mutation_delta();
+            }
+            self.filesystem.mutation_recorded_commit_group_write = was_recorded;
+        }
+        reservation
+    }
+
     pub fn fallocate_file(
         &mut self,
         path: impl AsRef<str>,
@@ -12360,34 +12379,7 @@ impl PoolDatasetOwner {
             }
         }
         if reserve_bytes > 0 {
-            let mutation_was_active = self.filesystem.mutation_delta.is_some();
-            let mutation_had_commit_group_write =
-                self.filesystem.mutation_recorded_commit_group_write;
-            self.begin_mutation("allocate file range")?;
-            let reservation_succeeded = self
-                .reserve_with_hierarchy(reserve_bytes)
-                .map(|handle| {
-                    handle.commit();
-                })
-                .is_ok();
-            if !reservation_succeeded {
-                // Admission refused this operation before it changed mounted
-                // state. Preserve any earlier accepted mutations in the open
-                // commit group instead of rolling the whole group back.
-                if mutation_was_active {
-                    self.filesystem.mutation_recorded_commit_group_write =
-                        mutation_had_commit_group_write;
-                } else {
-                    self.discard_mutation_delta();
-                }
-                return Err(FileSystemError::NoSpace {
-                    resource: LocalStorageResource::ContentBytes,
-                    requested: reserve_bytes,
-                    available: self.filesystem.dataset_capacity.available_bytes(),
-                    capacity: self.filesystem.dataset_capacity.total_bytes(),
-                    allocated: self.filesystem.dataset_capacity.used_bytes(),
-                });
-            }
+            self.begin_range_mutation("allocate file range", reserve_bytes)?;
         }
         check_crash_hook(CrashInjectionPoint::OpAllocateBeforeSpaceUpdate);
         if reserve_bytes > 0 {
@@ -12556,26 +12548,7 @@ impl PoolDatasetOwner {
         }
 
         if reserve_bytes > 0 {
-            self.begin_mutation("reserve unwritten file range")?;
-            // Capacity reservation: atomically reserve and commit bytes.
-            let reservation_succeeded = self
-                .reserve_with_hierarchy(reserve_bytes)
-                .map(|handle| {
-                    // Immediately commit: reserved bytes become used bytes.
-                    handle.commit();
-                })
-                .is_ok();
-            if !reservation_succeeded {
-                let err = FileSystemError::NoSpace {
-                    resource: LocalStorageResource::ContentBytes,
-                    requested: reserve_bytes,
-                    available: self.filesystem.dataset_capacity.available_bytes(),
-                    capacity: self.filesystem.dataset_capacity.total_bytes(),
-                    allocated: self.filesystem.dataset_capacity.used_bytes(),
-                };
-                self.rollback_mutation_delta();
-                return Err(err);
-            }
+            self.begin_range_mutation("reserve unwritten file range", reserve_bytes)?;
         }
 
         check_crash_hook(CrashInjectionPoint::OpAllocateBeforeSpaceUpdate);
@@ -13238,27 +13211,7 @@ impl PoolDatasetOwner {
         let will_mutate_capacity_or_content =
             newly_allocated_bytes > 0 || data_bytes > 0 || materialized_data;
         if will_mutate_capacity_or_content {
-            self.begin_mutation("zero file range")?;
-        }
-        // Capacity reservation: charge only holes that become allocated.
-        // Existing DATA and UNWRITTEN ranges already consume capacity.
-        if newly_allocated_bytes > 0 {
-            let reservation_succeeded = self
-                .reserve_with_hierarchy(newly_allocated_bytes)
-                .map(|handle| {
-                    handle.commit();
-                })
-                .is_ok();
-            if !reservation_succeeded {
-                self.rollback_mutation_delta();
-                return Err(FileSystemError::NoSpace {
-                    resource: LocalStorageResource::ContentBytes,
-                    requested: newly_allocated_bytes,
-                    available: self.filesystem.dataset_capacity.available_bytes(),
-                    capacity: self.filesystem.dataset_capacity.total_bytes(),
-                    allocated: self.filesystem.dataset_capacity.used_bytes(),
-                });
-            }
+            self.begin_range_mutation("zero file range", newly_allocated_bytes)?;
         }
 
         if data_bytes == 0 && !materialized_data {
