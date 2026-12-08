@@ -1800,6 +1800,12 @@ from 26% to 37%, and baseline p95 varied from 4.00 to 26.40 ms. Keep
 refusal check and a timing diagnostic, not a measured improvement against
 OpenZFS or evidence of lower member I/O.
 
+**Taken — Pool cache delivery, canonical local read spans:** combine only
+adjacent, selected data frames in a single replayable ublk read. Preserve
+per-frame verification, holes, and the original read path on a failed span.
+Measure requested member bytes and calls. Do not change mounted extent-map
+retention, auxiliary pack routing, quorum reads, or checkpoint policy.
+
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
 grant commits. A full budget leaves the read grant usable without
