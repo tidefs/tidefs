@@ -2524,6 +2524,24 @@ when it was injected after successful client `fsync`. Only the latter should
 refuse; the earlier cut must recover the exact predecessor and guard. Keep
 all other receipt types and placement policy out of this change.
 
+The raw selector candidate is not on `master`. On a real first-mount cut
+at root generation 1, the retry initially refused the receiptless payload.
+Once the Pool recognized its verified virgin roster, filesystem creation
+still hit an occupied immutable transaction key. The candidate then used the
+same vacant ring identity as later commits; the fresh VM published its
+catalog, synced two files, exported, and opened their exact bytes read-only.
+
+A later mixed file/volume mirror cut is still red. On the candidate CLI
+SHA-256 `188da19f1f2647547bf1d28c3c21a76a628d498ce3778ea25519fd295710a0e2`,
+the guest had already acknowledged both carriers. The next file sync wrote
+canonical receipt generation 8207, synced the first member's new selector
+copy (member-local selector generation 5), and was interrupted before any
+client acknowledgement. A fresh kernel refused to mount the complete mirror:
+`strict read found heterogeneous placement receipt versions`. Distinguish an
+interrupted roster publication from corruption of an acknowledged checkpoint.
+Do not choose by receipt generation or weaken strict reads for other objects.
+Session six owns this recovery boundary with the selector series.
+
 
 The exact release build at `53b98d20` (CLI SHA-256
 `426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
