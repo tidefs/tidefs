@@ -240,11 +240,12 @@ class Lab:
         self.fragment_before = 0
         self.fragment_demands = set()
         self.frame_connects = 0
-        self.cut_frame_reply = False
+        self.frame_fault = None
         self.frame_sessions = set()
         self.frame_selectors = set()
         self.frame_routes = set()
-        self.dropped_frame_replies = 0
+        self.frame_ready = set()
+        self.dropped_frame_control = 0
         self.fragment_pairs_dropped = set()
         self.read_probe_flows = {}
         self.read_probe_calls = set()
@@ -399,7 +400,7 @@ class Lab:
         self.dropped_probe_replies[slot] += 1
         return True
 
-    def lose_frame_reply(self, slot, dest, segment):
+    def cut_frame_control(self, slot, dest, segment):
         src, dst, _, payload = segment
         if slot == 6 and dest == SOURCE_SLOT and dst == 19203:
             if offers_alpn(payload, b'tidefs-rc-frame/1'):
@@ -420,8 +421,16 @@ class Lab:
                         self.frame_selectors.add(src)
                     elif size == 81 and src in self.frame_selectors:
                         self.frame_routes.add(src)
-        if slot == SOURCE_SLOT and dest == 6 and src == 19203 and dst in self.frame_routes and payload:
-            self.dropped_frame_replies += 1
+                    elif size == 49 and src in self.frame_routes:
+                        # READY is the transcript digest sent only after the
+                        # sink posts its receive. The source must see it to SEND.
+                        self.frame_ready.add(src)
+            if self.frame_fault == 'ready' and src in self.frame_ready and payload:
+                self.dropped_frame_control += 1
+                return True
+        if (self.frame_fault == 'reply' and slot == SOURCE_SLOT and dest == 6 and src == 19203 and
+                dst in self.frame_routes and payload):
+            self.dropped_frame_control += 1
             return True
         return False
 
@@ -473,7 +482,7 @@ class Lab:
                             continue
                         if self.read_probe_leader and segment and self.cut_read_probe(slot, dest, segment):
                             continue
-                        if self.cut_frame_reply and segment and self.lose_frame_reply(slot, dest, segment):
+                        if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
                         if self.opts.fragment_control_cut and slot == 6 and segment and self.observe_fragment_cut(dest, segment):
                             continue
@@ -508,7 +517,7 @@ class Lab:
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
-                                    self.opts.minority_read or self.opts.source_reply_cut):
+                                    self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut):
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -698,7 +707,7 @@ def run(opts, tmp):
             mode = 'read-source-return'
         elif opts.source_connect_cut:
             mode = 'read-connect-cut'
-        elif opts.source_reply_cut:
+        elif opts.source_reply_cut or opts.sink_ready_cut:
             mode = 'read-reply-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
         if opts.source_return:
@@ -927,22 +936,33 @@ def run(opts, tmp):
             with commands:
                 commands.write(b'STOP-READER\n')
             lab.wait('minority reader guest poweroff', lambda: 6 not in lab.vm, 30, holders=(6,))
-        elif opts.source_reply_cut:
-            lab.wait('exact direct warm guard before cutting one peer reply', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
+        elif opts.source_reply_cut or opts.sink_ready_cut:
+            lab.wait('exact direct warm guard before cutting peer control', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
             require(before[source, 6] and before[6, source], 'no verified warm guard over RXE')
-            lab.cut_frame_reply = True
+            lab.frame_fault = 'ready' if opts.sink_ready_cut else 'reply'
             with lab.vm[6].stdin as commands:
                 commands.write(b'READ-COLD\n')
-            lab.wait('direct read refusal and sink return after missing peer reply', lambda: 6 not in lab.vm, 60, holders=(6,))
+            lab.wait('direct read refusal and sink return after missing peer control', lambda: 6 not in lab.vm, 60,
+                     holders=(6,))
             require(lab.has(6, 'CUT-COLD-REFUSED') and lab.has(6, 'CUT-SINK-DONE') and
                     len(lab.frame_sessions) == 1 and lab.frame_sessions == lab.frame_routes and
-                    lab.dropped_frame_replies and lab.roce == before,
-                    f'expected one established demand and a lost route reply before RXE: sessions={lab.frame_sessions}, '
-                    f'route calls={lab.frame_routes}, reply packets={lab.dropped_frame_replies}')
-            require(lab.has(source, 'cluster frame demand refused: frame refused before SEND:') and
-                    not lab.has(source, 'grant returned at committed index'), 'source did not refuse before SEND')
-            lab.cut_frame_reply = False
+                    lab.dropped_frame_control and lab.roce == before,
+                    f'expected one established demand and no further RXE: sessions={lab.frame_sessions}, '
+                    f'route calls={lab.frame_routes}, dropped packets={lab.dropped_frame_control}')
+            if opts.sink_ready_cut:
+                require(lab.frame_ready == lab.frame_sessions and lab.has(6, 'receive discarded: Flushed'),
+                        'no sent READY and matching flushed receive')
+                lines = lab.lines[6]
+                flushed = next(i for i, line in enumerate(lines) if 'receive discarded: Flushed' in line)
+                returned = next(i for i, line in enumerate(lines) if 'reader grant returned at committed index' in line)
+                require(flushed < returned, 'reader returned before discarding the posted receive')
+            else:
+                require(not lab.frame_ready and not lab.has(6, 'receive discarded:'), 'reply cut reached receive post')
+            lab.wait('source reports no SEND submitted',
+                     lambda: lab.has(source, 'cluster frame demand refused: frame refused before SEND:'), 20)
+            require(not lab.has(source, 'grant returned at committed index'), 'source returned before recall')
+            lab.frame_fault = None
             lab.spawn(7, 'handoff')
             lab.wait('source return after writer recall', lambda: lab.has(source, 'grant returned at committed index'),
                      90, holders=(7,))
@@ -1104,6 +1124,9 @@ def run(opts, tmp):
         elif opts.source_return:
             print('PASS: retired source refused only cold I/O; sink drained and returned before writer takeover',
                   flush=True)
+        elif opts.sink_ready_cut:
+            print('PASS: sink posted a receive, lost READY, refused the read and flushed before return; successor wrote',
+                  flush=True)
         elif opts.source_reply_cut:
             print('PASS: established peer reply lost before RXE; direct read refused, both grants returned, successor wrote',
                   flush=True)
@@ -1157,6 +1180,8 @@ def main():
                         help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
     parser.add_argument('--source-reply-cut', action='store_true',
                         help='withhold one authenticated frame reply before the sink posts its receive')
+    parser.add_argument('--sink-ready-cut', action='store_true',
+                        help='withhold the sink READY after posting a receive, before the source can SEND')
     parser.add_argument('--fragment-control-cut', action='store_true',
                         help='interrupt the sink pair lookup between two received fragments of one cold read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
@@ -1165,11 +1190,12 @@ def main():
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
-    require(not opts.source_reply_cut or (opts.rxe_root and opts.blocks == 2 and not (
+    require(not (opts.source_reply_cut and opts.sink_ready_cut), 'cut either the source reply or the sink READY')
+    require(not (opts.source_reply_cut or opts.sink_ready_cut) or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
             opts.source_return or opts.source_connect_cut or opts.writer_leader_cut or opts.minority_write)),
-            '--source-reply-cut requires RXE and --blocks 2 without another fault or handoff')
+            'peer control cuts require RXE and --blocks 2 without another fault or handoff')
     require(not opts.source_return or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
@@ -1234,7 +1260,7 @@ def main():
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
-                   7 if opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, three fully populated members, and staging.

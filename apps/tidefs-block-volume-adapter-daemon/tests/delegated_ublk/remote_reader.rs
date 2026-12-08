@@ -128,11 +128,6 @@ async fn mid_read_sink() {
     run_block_sink(Profile::MidRead).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "two private guests: posted receive times out on the live block device"]
-async fn unsent_frame_sink() {
-    run_block_sink(Profile::Unsent).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two private guests: resume discard after bounded waits on a stopped peer reader"]
 async fn resumed_frame_sink() {
     run_block_sink(Profile::Resume).await
@@ -155,12 +150,11 @@ enum Profile {
     Ordinary,
     FullSlots,
     MidRead,
-    Unsent,
     Resume,
 }
 async fn run_block_sink(profile: Profile) {
     let mid_read = profile == Profile::MidRead;
-    let peer_failure = matches!(profile, Profile::Unsent | Profile::Resume);
+    let peer_failure = profile == Profile::Resume;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
@@ -464,22 +458,20 @@ async fn run_block_sink(profile: Profile) {
                 .1,
             RecallPoll::NoRecall
         ));
-        if matches!(profile, Profile::Unsent | Profile::Resume) {
-            // A identifies the exact ordinal from the confirmed setup, not
-            // from assumptions about partition probing on this Linux build.
-            let ord = u64::from(control(6).unwrap());
-            assert!([1, 2].contains(&ord));
-            let at = ord * tidefs_canonical_frame::MAX_PAYLOAD as u64;
-            let tidefs_delegation_rpc::InlineLookup::Miss(m) =
-                cache.inline(&h, o.serial, at, 1).unwrap()
-            else {
-                panic!("discarded RX installed its frame");
-            };
-            let missing = m.missing_frames().unwrap();
-            assert_eq!(missing.len(), 1);
-            assert_eq!(missing[0].key.ordinal, ord);
-            println!("two kernels: confirmed posted receive for frame {ord}, no SEND or cache installation");
-        }
+        // A identifies the exact ordinal from the confirmed setup, not
+        // from assumptions about partition probing on this Linux build.
+        let ord = u64::from(control(6).unwrap());
+        assert!([1, 2].contains(&ord));
+        let at = ord * tidefs_canonical_frame::MAX_PAYLOAD as u64;
+        let tidefs_delegation_rpc::InlineLookup::Miss(m) =
+            cache.inline(&h, o.serial, at, 1).unwrap()
+        else {
+            panic!("discarded RX installed its frame");
+        };
+        let missing = m.missing_frames().unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].key.ordinal, ord);
+        println!("two kernels: confirmed posted receive for frame {ord}, no SEND or cache installation");
         request_writer().unwrap();
     }
     timeout(WAIT, async {

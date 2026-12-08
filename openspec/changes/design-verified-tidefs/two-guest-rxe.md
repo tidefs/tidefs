@@ -141,22 +141,16 @@ the holder logs the transport failure, removes the device, and returns its
 grant. A queued writer waits for the source grant to return, verifies the
 old data, and writes a new block. This does not test a fault after posting.
 
-### Withhold the SEND after the sink posts its receive
+### Withhold READY after the sink posts its receive
 
-Run `process_trio::two_guest::transfer::unsent_frame_source` on A and
-`remote_reader::unsent_frame_sink` on B with the same setup. After a successful
-block read, A accepts the next cold demand and prepares the requested frame.
-Preparation finishes only after B acknowledges the posted receive over the same
-authenticated connection. A keeps the prepared SEND and its queue pair alive
-but never submits it. Neither guest requests a writer recall during the read.
-
-B's direct read returns `EIO` without changing its 4,096-byte buffer. The
-normal Linux peer reader stops and drains its receive before asking the owner
-to confirm teardown. While the grant is still open, B checks that the exact
-frame A prepared is absent from its cache. A writer can acquire and commit
-only after the consumer confirms teardown and both grants return. This tests
-a posted receive with **no SEND** over software RXE; it does not test a late
-SEND racing the flush, a failed completion queue, or physical hardware.
+Use the [installed canonical runner](../../../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+with `--sink-ready-cut --blocks 2` and `--rxe-root`. After an exact warmup,
+the sink posts a receive for a cold block. The switch drops its encrypted
+READY, so the source never submits a SEND. The direct read returns `EIO`
+without changing the buffer. The sink must log the matching flushed
+completion before returning its grant; only after the source also returns
+can the next writer proceed. This is software RXE coverage, not a late SEND
+racing a flush or physical NIC qualification.
 
 ### Lose the majority while the reader stays attached
 
@@ -211,8 +205,8 @@ failure or an uncertain receive is not a recoverable cache miss.
 ### Resume teardown of a stopped peer reader
 
 Pair `process_trio::two_guest::transfer::unsent_frame_source` on A with
-`remote_reader::resumed_frame_sink` on B. As above, A observes the posted
-receive but never submits a send. The direct read fails without copying bytes.
+`remote_reader::resumed_frame_sink` on B. In this separate component test, A
+receives READY and holds the prepared SEND without submitting it. The direct read fails without copying bytes.
 After kernel teardown, `serve_peer_read_device` returns a `StoppedPeerReader`.
 The owner lets two `finish_until` deadlines expire before polling the discard.
 Even if the completion is already queued, neither expired wait confirms

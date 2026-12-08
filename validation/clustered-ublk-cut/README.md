@@ -210,6 +210,11 @@ Linux read must return `EIO` without changing the buffer or receiving any
 new RXE traffic. The sink removes the device and returns its grant, then a
 queued writer waits for the source to return before verifying and writing data.
 
+Use `--sink-ready-cut --blocks 2` instead to lose the sink's READY after it
+posts a receive. The source must not SEND. The runner requires `EIO`, an
+unchanged direct-read buffer, no new RXE packets, and a matching flush before
+the sink returns its grant. It then verifies the same writer handoff.
+
 With `--rxe-root`, use `--minority-read --blocks 2` to stop both non-source
 voters while a reader holds an open `O_DIRECT` descriptor. In minority, two
 cold reads and one warm read must return `EIO` without changing the
