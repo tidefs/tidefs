@@ -61,6 +61,17 @@ Proof.
   assert (matches successor successor = true) by (apply exact; reflexivity).
   simpl. now rewrite H.
 Qed.
+(* A two-member publisher can replace either indexed payload before its
+   common old receipt changes. A retained old version on each member
+   suffices; the new payloads need not agree or occur at the same offset. *)
+Theorem mirrored_prepare_keeps_named_checkpoint named a b prior_a prior_b :
+  In named prior_a -> In named prior_b ->
+  (read_checkpoint named (Readable a) prior_a,
+   read_checkpoint named (Readable b) prior_b) = (Some named, Some named).
+Proof.
+  intros A B. rewrite (replacement_payload_without_receipt named a prior_a A),
+    (replacement_payload_without_receipt named b prior_b B). reflexivity.
+Qed.
 End Recovery.
 
 (* The single-member publisher owns a receipt transition, not a second store
