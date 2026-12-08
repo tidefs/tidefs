@@ -100,6 +100,13 @@ pub enum ImportError {
         /// OS-level error message.
         msg: String,
     },
+    /// Two opened members expose overlapping byte ranges on the same media.
+    OverlappingMemberMedia {
+        /// First path in backing range order.
+        first: PathBuf,
+        /// Path whose range starts inside the first member.
+        second: PathBuf,
+    },
     /// Superblocks on different devices disagree on critical fields.
     SuperblockDisagreement {
         /// What field disagreed.
@@ -184,6 +191,12 @@ impl std::fmt::Display for ImportError {
             Self::DeviceOpen { device_path, msg } => {
                 write!(f, "failed to open device {}: {msg}", device_path.display())
             }
+            Self::OverlappingMemberMedia { first, second } => write!(
+                f,
+                "overlapping Pool member media ranges: {} and {}",
+                first.display(),
+                second.display()
+            ),
             Self::SuperblockDisagreement { field, values } => {
                 write!(f, "superblock disagreement on {field}: ")?;
                 for (i, v) in values.iter().enumerate() {
@@ -1102,6 +1115,40 @@ fn sync_destroy_label_family(
 // ---------------------------------------------------------------------------
 // DeviceHandle — an open leaf device
 // ---------------------------------------------------------------------------
+
+/// The same descriptors are retained for superblock checks and activation.
+/// Compare full member ranges, not just label slots or their device numbers.
+#[cfg(target_os = "linux")]
+fn verify_disjoint_member_ranges(devices: &mut [DeviceHandle]) -> Result<(), ImportError> {
+    if devices.len() < 2 {
+        return Ok(());
+    }
+    let mut ranges = Vec::with_capacity(devices.len());
+    for device in devices {
+        let range = device.file.seek(SeekFrom::End(0)).and_then(|capacity| {
+            tidefs_pool_scan::linux_member_range(&device.file, capacity)
+        });
+        let (backing, start, end) = range.map_err(|error| ImportError::Io {
+            device_path: Some(device.device_path.clone()),
+            msg: format!("cannot verify import member geometry: {error}"),
+        })?;
+        ranges.push((backing, start, end, &device.device_path));
+    }
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        let [(first_backing, _, first_end, first), (second_backing, second_start, _, second)] = pair
+        else {
+            unreachable!("two adjacent member ranges");
+        };
+        if first_backing == second_backing && second_start < first_end {
+            return Err(ImportError::OverlappingMemberMedia {
+                first: (*first).clone(),
+                second: (*second).clone(),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// An open handle to a leaf device (raw block device or file).
 struct DeviceHandle {
@@ -2161,12 +2208,8 @@ impl PoolImport {
         self.read_only = read_only;
         self.stats.read_only = read_only;
 
+        self.open_devices(read_only)?;
         acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
-        if read_only {
-            self.open_devices_readonly()?;
-        } else {
-            self.open_devices()?;
-        }
         self.verify_superblock()?;
         if !read_only {
             self.activate_pool_labels()?;
@@ -2181,11 +2224,11 @@ impl PoolImport {
         let start = Instant::now();
         self.read_only = false;
 
-        // 1. Acquire import mutex.
-        self.acquire_import_lock()?;
+        // 1. Admit the opened media before taking ownership.
+        self.open_devices(false)?;
 
-        // 2. Open all leaf devices.
-        self.open_devices()?;
+        // 2. Acquire import mutex.
+        self.acquire_import_lock()?;
 
         // 3. Verify superblock consistency.
         self.verify_superblock()?;
@@ -2224,11 +2267,11 @@ impl PoolImport {
         self.read_only = true;
         self.stats.read_only = true;
 
-        // 1. Acquire import mutex (shared / read-only variant).
-        self.acquire_import_lock()?;
+        // 1. Admit the opened media without activating their labels.
+        self.open_devices(true)?;
 
-        // 2. Open all leaf devices read-only.
-        self.open_devices_readonly()?;
+        // 2. Acquire import mutex.
+        self.acquire_import_lock()?;
 
         // 3. Verify superblock consistency.
         self.verify_superblock()?;
@@ -2267,13 +2310,19 @@ impl PoolImport {
     // Step 2: open devices
     // ------------------------------------------------------------------
 
-    /// Open all leaf devices for read/write.
-    fn open_devices(&mut self) -> Result<(), ImportError> {
+    /// Open and admit the present leaves. Missing leaves are not invented
+    /// here; the existing label and topology checks decide degraded import.
+    fn open_devices(&mut self, read_only: bool) -> Result<(), ImportError> {
+        let open = if read_only {
+            DeviceHandle::open_ro
+        } else {
+            DeviceHandle::open_rw
+        };
         let leaves = collect_leaves(&self.pool_config.device_tree);
-        self.devices = leaves
+        let devices = leaves
             .iter()
             .map(|leaf| {
-                DeviceHandle::open_rw(&leaf.device_path, leaf.device_index).map(|handle| {
+                open(&leaf.device_path, leaf.device_index).map(|handle| {
                     handle.with_label_offset(
                         self.label_offsets
                             .get(&leaf.device_path)
@@ -2283,27 +2332,14 @@ impl PoolImport {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.stats.devices_opened = self.devices.len();
-        Ok(())
-    }
-
-    /// Open all leaf devices for read-only.
-    fn open_devices_readonly(&mut self) -> Result<(), ImportError> {
-        let leaves = collect_leaves(&self.pool_config.device_tree);
-        self.devices = leaves
-            .iter()
-            .map(|leaf| {
-                DeviceHandle::open_ro(&leaf.device_path, leaf.device_index).map(|handle| {
-                    handle.with_label_offset(
-                        self.label_offsets
-                            .get(&leaf.device_path)
-                            .copied()
-                            .unwrap_or(0),
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.stats.devices_opened = self.devices.len();
+        #[cfg(target_os = "linux")]
+        let devices = {
+            let mut devices = devices;
+            verify_disjoint_member_ranges(&mut devices)?;
+            devices
+        };
+        self.stats.devices_opened = devices.len();
+        self.devices = devices;
         Ok(())
     }
 
@@ -3297,7 +3333,7 @@ mod tests {
         let lock_dir = dir.path().join("locks");
         let mut import = PoolImport::new(config, &lock_dir, None, None);
 
-        import.open_devices().unwrap();
+        import.open_devices(false).unwrap();
         assert_eq!(import.devices.len(), 1);
         assert_eq!(import.stats.devices_opened, 1);
     }
@@ -3311,7 +3347,7 @@ mod tests {
         let lock_dir = dir.path().join("locks");
         let mut import = PoolImport::new(config, &lock_dir, None, None);
 
-        let result = import.open_devices();
+        let result = import.open_devices(false);
         assert!(result.is_err());
         match result.unwrap_err() {
             ImportError::DeviceOpen { .. } => {}
@@ -3333,7 +3369,7 @@ mod tests {
         let config = make_single_device_config(dev_path);
         let lock_dir = dir.path().join("locks");
         let mut import = PoolImport::new(config, &lock_dir, None, None);
-        import.open_devices().unwrap();
+        import.open_devices(false).unwrap();
 
         import.verify_superblock().unwrap();
         assert!(import.stats.superblock_verified);
@@ -3352,7 +3388,7 @@ mod tests {
         config.state = PoolState::Destroyed;
         let lock_dir = dir.path().join("locks");
         let mut import = PoolImport::new(config, &lock_dir, None, None);
-        import.open_devices().unwrap();
+        import.open_devices(false).unwrap();
 
         let result = import.verify_superblock();
         assert!(result.is_err());
@@ -3401,7 +3437,7 @@ mod tests {
         );
         let lock_dir = dir.path().join("locks");
         let mut import = PoolImport::new(config, &lock_dir, None, None);
-        import.open_devices().unwrap();
+        import.open_devices(false).unwrap();
 
         match import.verify_superblock().unwrap_err() {
             ImportError::SuperblockDisagreement { field, values } => {
@@ -3490,7 +3526,7 @@ mod tests {
         let lock_dir = dir.path().join("locks");
         let mut import = PoolImport::new(config, &lock_dir, None, None);
 
-        import.open_devices_readonly().unwrap();
+        import.open_devices(true).unwrap();
         assert_eq!(import.stats.devices_opened, 1);
     }
 
