@@ -2684,6 +2684,15 @@ crash image, read the recovered volume through the mounted owner, exported
 cleanly, and reopened the snapshot with exact data. This fixes graceful owner
 shutdown; numeric `block detach` must still not be treated as a clean export.
 
+On the installed `fbb129d4` default CLI, a named 64 MiB Linux ublk
+volume first synced and returned the exact 1,052,672-byte test range. With a
+separate Linux block opener retained on disk sequence 61, numeric
+`block detach` did not return within 10 seconds, and the original disk stopped
+serving I/O. The owner logged `STOP_DEV`; the check did not qualify recovery
+or a clean export after that attempt. The command reaches synchronous kernel
+`DEL_DEV`, which can stop a disk before waiting for its numeric slot to be
+released. Session four owns the local fix; the delegated handoff is separate.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
