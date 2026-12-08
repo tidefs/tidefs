@@ -712,7 +712,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             bytes: snapshot_bytes,
         },
     ));
-    if let Some(queue) = mounted_reclaim_queue {
+    let reclaim = if let Some(queue) = mounted_reclaim_queue {
         let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
         let mut queue = queue.lock().unwrap();
         obsolete.extend(superseded_transaction_metadata(&prior_manifest, &successor_manifest));
@@ -725,13 +725,23 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         // The predecessor can still be selected if publication fails. Its
         // authenticated manifest protects these queued candidates until then.
-        if let Some((key, encoded)) =
-            crate::pending_filesystem_reclaim_queue(runtime.pool(), keyspace, &queue)?
-        {
-            runtime.pool_mut().put(DeviceIoClass::Data, key, &encoded)?;
+        crate::reclaim_persistence::pending(runtime, keyspace, &queue)?
+    } else {
+        None
+    };
+    let reclaim = match &reclaim {
+        Some(crate::reclaim_persistence::PendingQueue::Inline(key, bytes)) => {
+            runtime.pool_mut().put(DeviceIoClass::Data, *key, bytes)?;
+            None
         }
-    }
-    runtime.publish_metadata_with_roots(&updates)?;
+        Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
+            Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate {
+                dataset_id: source_dataset_id, index, pages,
+            })
+        }
+        None => None,
+    };
+    runtime.publish_metadata_with_roots_and_reclaim(&updates, reclaim)?;
     Ok(FilesystemStatePublication {
         root: signed,
         inode_write_ids,

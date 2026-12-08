@@ -5663,7 +5663,7 @@ impl PoolDatasetOwner {
             return Ok(());
         }
         let keyspace = crate::FilesystemObjectKeyspace::new(dataset_id);
-        let mut queue = crate::load_filesystem_reclaim_queue(self.store.pool(), keyspace)?;
+        let mut queue = crate::reclaim_persistence::load(&self.store, keyspace)?;
         for key in obsolete_manifests {
             queue.insert(ReclaimQueueEntry::new(
                 ReclaimObjectKey(*key.as_bytes()),
@@ -5671,12 +5671,9 @@ impl PoolDatasetOwner {
                 ReclaimQueueFamily::Extent,
             ));
         }
-        let key = keyspace.scope(ObjectKey::from_name(
-            tidefs_local_object_store::FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME.as_bytes(),
-        ));
-        self.store
-            .pool_mut()
-            .put_with_receipt(DeviceIoClass::Data, key, &queue.encode())?;
+        if let Some(pending) = crate::reclaim_persistence::pending(&self.store, keyspace, &queue)? {
+            pending.persist(&mut self.store, keyspace)?;
+        }
         self.store.pool_mut().sync_all()?;
         Ok(())
     }

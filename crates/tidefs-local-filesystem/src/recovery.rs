@@ -10,7 +10,7 @@ use tidefs_local_object_store::{
         Pool, ReplicatedTargetReadOutcome,
     },
     CrashInjectionPoint, DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey,
-    ObjectLocation, StoreError, FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME,
+    ObjectLocation, StoreError,
 };
 use tidefs_pool_runtime::{DatasetRootKind, PoolRuntime};
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind, ROOT_INODE_ID};
@@ -1587,9 +1587,7 @@ pub(crate) fn canonical_filesystem_dataset_object_keys(
             )?);
         }
 
-        keys.insert(keyspace.scope(ObjectKey::from_name(
-            FILESYSTEM_RECLAIM_QUEUE_OBJECT_NAME.as_bytes(),
-        )));
+        crate::reclaim_persistence::protect_pages(runtime, keyspace, &mut keys)?;
         keys.insert(keyspace.scope(crate::quota::quota_table_object_key()));
         keys.insert(keyspace.space_counters());
         keys.insert(keyspace.orphan_index());

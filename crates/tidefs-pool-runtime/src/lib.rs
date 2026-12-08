@@ -36,6 +36,7 @@ pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 const POOL_ROOT_VERSION: u16 = 2;
+const POOL_ROOT_VERSION_RECLAIM: u16 = 3;
 const VOLUME_ROOT_MAGIC: &[u8; 8] = b"TFSVOL02";
 const VOLUME_ROOT_VERSION: u16 = 2;
 const VOLUME_ROOT_PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 2 + 1 + 64;
@@ -449,6 +450,14 @@ pub struct DatasetRootUpdate<'a> {
     pub bytes: &'a [u8],
 }
 
+/// The filesystem supplies an immutable queue index and the new pages it names.
+/// The Pool publishes the index with the same selector as the semantic roots.
+pub struct FilesystemReclaimQueueUpdate<'a> {
+    pub dataset_id: DatasetId,
+    pub index: &'a [u8],
+    pub pages: &'a [(ObjectKey, Vec<u8>)],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ImmutableObjectRef {
     object_key: ObjectKey,
@@ -462,6 +471,7 @@ struct CanonicalPoolRoot {
     catalog: DatasetCatalog,
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
+    filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
     replicated_volume: Option<replicated_volume::Binding>,
     member_next_records: BTreeMap<[u8; 16], u64>,
@@ -509,6 +519,7 @@ impl PoolRuntime {
                     catalog: DatasetCatalog::new(),
                     pool_properties: PropertySet::new(),
                     dataset_roots: BTreeMap::new(),
+                    filesystem_reclaim_indexes: BTreeMap::new(),
                     volume_reclaim_cursors: Vec::new(),
                     replicated_volume: None,
                     member_next_records: BTreeMap::new(),
@@ -981,6 +992,14 @@ impl PoolRuntime {
     /// one canonical composition. All immutable roots are durable before the
     /// single Pool root makes any of them reachable.
     pub fn publish_metadata_with_roots(&mut self, updates: &[DatasetRootUpdate<'_>]) -> Result<()> {
+        self.publish_metadata_with_roots_and_reclaim(updates, None)
+    }
+
+    pub fn publish_metadata_with_roots_and_reclaim(
+        &mut self,
+        updates: &[DatasetRootUpdate<'_>],
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+    ) -> Result<()> {
         self.ensure_publishable()?;
         let candidate = self
             .pending_metadata
@@ -1008,19 +1027,61 @@ impl PoolRuntime {
             next.dataset_roots.insert(update.dataset_id, reference);
         }
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
-        if !updates
-            .iter()
-            .any(|update| update.kind == DatasetRootKind::Filesystem)
-            || self.pool.raw_member_next_records().is_empty()
-        {
-            self.stage_immutable_dependencies(&encoded_updates)?;
-            self.publish_root(next)?;
-        } else {
-            self.publish_root_with_required_dependencies(next, &encoded_updates)?;
+        next.filesystem_reclaim_indexes
+            .retain(|id, _| next.catalog.get_by_id(id).is_some());
+        let has_reclaim = reclaim.is_some();
+        if let Some(update) = reclaim {
+            append_reclaim_update(&mut next, update, &mut encoded_updates)?;
         }
+        self.publish_with_dependencies(
+            next,
+            &encoded_updates,
+            has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
+        )?;
         self.pending_metadata = None;
         self.apply_parity_worker_policy();
         Ok(())
+    }
+
+    /// Publish only filesystem maintenance state, without selecting staged
+    /// catalog edits or advancing the filesystem's semantic generation.
+    pub fn publish_filesystem_reclaim_queue(
+        &mut self,
+        update: FilesystemReclaimQueueUpdate<'_>,
+    ) -> Result<()> {
+        self.ensure_publishable()?;
+        let mut next = self.root.clone();
+        next.generation = next_generation(next.generation)?;
+        let mut entries = Vec::with_capacity(update.pages.len() + 1);
+        append_reclaim_update(&mut next, update, &mut entries)?;
+        self.publish_with_dependencies(next, &entries, true)
+    }
+
+    pub fn filesystem_reclaim_index(&self, id: DatasetId) -> Result<Option<Vec<u8>>> {
+        let Some(&digest) = self.root.filesystem_reclaim_indexes.get(&id) else {
+            return Ok(None);
+        };
+        let key = filesystem_reclaim_index_key(id, &digest);
+        let (bytes, receipt) = self.pool.get_with_current_receipt(DeviceIoClass::Data, key)?
+            .ok_or(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index is missing"))?;
+        if receipt.payload_digest != digest {
+            return Err(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index digest differs"));
+        }
+        Ok(Some(bytes))
+    }
+
+    fn publish_with_dependencies(
+        &mut self,
+        next: CanonicalPoolRoot,
+        entries: &[(ObjectKey, &[u8])],
+        raw_publication: bool,
+    ) -> Result<()> {
+        if raw_publication && !self.pool.raw_member_next_records().is_empty() {
+            self.publish_root_with_required_dependencies(next, entries)
+        } else {
+            self.stage_immutable_dependencies(entries)?;
+            self.publish_root(next)
+        }
     }
 
     fn apply_parity_worker_policy(&mut self) {
@@ -1709,6 +1770,7 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.catalog.destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
+        next.filesystem_reclaim_indexes.remove(&dataset_id);
         next.generation = next_generation(next.generation)?;
         self.publish_root(next)?;
         Ok(dataset_id)
@@ -3182,6 +3244,27 @@ fn volume_chunk_key(
     ObjectKey::from_name(bytes)
 }
 
+fn filesystem_reclaim_index_key(id: DatasetId, digest: &[u8; 32]) -> ObjectKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"tidefs:fs-reclaim-index:v1\0");
+    hasher.update(id.as_bytes());
+    hasher.update(digest);
+    ObjectKey::from_bytes32(*hasher.finalize().as_bytes())
+}
+
+fn append_reclaim_update<'a>(
+    next: &mut CanonicalPoolRoot,
+    update: FilesystemReclaimQueueUpdate<'a>,
+    entries: &mut Vec<(ObjectKey, &'a [u8])>,
+) -> Result<()> {
+    validate_catalog_dataset_type(&next.catalog, update.dataset_id, DatasetRootKind::Filesystem)?;
+    let digest = *blake3::hash(update.index).as_bytes();
+    next.filesystem_reclaim_indexes.insert(update.dataset_id, digest);
+    entries.extend(update.pages.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+    entries.push((filesystem_reclaim_index_key(update.dataset_id, &digest), update.index));
+    Ok(())
+}
+
 fn volume_map_node_key(id: DatasetId, level: u8, digest: [u8; 32]) -> ObjectKey {
     let mut bytes = Vec::with_capacity(80);
     bytes.extend_from_slice(b"tidefs:volume-map-node:v1\0");
@@ -3371,6 +3454,9 @@ fn canonical_root_object_keys_for(pool: &Pool, root: &CanonicalPoolRoot) -> Resu
             .saturating_add(1),
     );
     keys.push(canonical_pool_root_key());
+    keys.extend(root.filesystem_reclaim_indexes.iter().map(|(&id, digest)| {
+        filesystem_reclaim_index_key(id, digest)
+    }));
     keys.extend(
         root.volume_reclaim_cursors
             .iter()
@@ -3691,7 +3777,12 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     let properties = root.pool_properties.to_key_value_blob();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(POOL_ROOT_MAGIC);
-    bytes.extend_from_slice(&POOL_ROOT_VERSION.to_le_bytes());
+    let version = if root.filesystem_reclaim_indexes.is_empty() {
+        POOL_ROOT_VERSION
+    } else {
+        POOL_ROOT_VERSION_RECLAIM
+    };
+    bytes.extend_from_slice(&version.to_le_bytes());
     bytes.extend_from_slice(&root.generation.to_le_bytes());
     bytes.extend_from_slice(&(catalog.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(properties.len() as u32).to_le_bytes());
@@ -3699,6 +3790,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
     bytes.push(u8::from(root.replicated_volume.is_some()));
+    if version == POOL_ROOT_VERSION_RECLAIM {
+        bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
+    }
     bytes.extend_from_slice(&catalog);
     bytes.extend_from_slice(&properties);
     for reference in root.dataset_roots.values() {
@@ -3721,6 +3815,10 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(guid);
         bytes.extend_from_slice(&next.to_le_bytes());
     }
+    for (id, digest) in &root.filesystem_reclaim_indexes {
+        bytes.extend_from_slice(id.as_bytes());
+        bytes.extend_from_slice(digest);
+    }
     let digest = blake3::hash(&bytes);
     bytes.extend_from_slice(digest.as_bytes());
     bytes
@@ -3740,7 +3838,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     }
     let mut offset = 8;
     let version = take_u16(bytes, &mut offset)?;
-    if version != POOL_ROOT_VERSION {
+    if !matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM) {
         return Err(PoolRuntimeError::CorruptRoot(
             "unsupported Pool-root version",
         ));
@@ -3760,6 +3858,13 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             ))
         }
     };
+    let reclaim_index_count = if version == POOL_ROOT_VERSION_RECLAIM {
+        take_u32(bytes, &mut offset)? as usize
+    } else {
+        0
+    };
+    let reclaim_indexes_len = reclaim_index_count.checked_mul(48)
+        .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
     let member_frontiers_len = member_count
         .checked_mul(MEMBER_NEXT_RECORD)
         .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
@@ -3780,6 +3885,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         .and_then(|value| value.checked_add(roots_len))
         .and_then(|value| value.checked_add(reclaim_cursors_len))
         .and_then(|value| value.checked_add(member_frontiers_len))
+        .and_then(|value| value.checked_add(reclaim_indexes_len))
         .and_then(|value| {
             value.checked_add(if has_replica {
                 replicated_volume::BINDING_BYTES
@@ -3863,11 +3969,21 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             ));
         }
     }
+    let mut filesystem_reclaim_indexes = BTreeMap::new();
+    for _ in 0..reclaim_index_count {
+        let id = DatasetId::from_bytes(take_array::<16>(bytes, &mut offset)?);
+        let digest = take_array::<32>(bytes, &mut offset)?;
+        validate_catalog_dataset_type(&catalog, id, DatasetRootKind::Filesystem)?;
+        if filesystem_reclaim_indexes.insert(id, digest).is_some() {
+            return Err(PoolRuntimeError::CorruptRoot("duplicate filesystem reclaim index"));
+        }
+    }
     let root = CanonicalPoolRoot {
         generation,
         catalog,
         pool_properties,
         dataset_roots,
+        filesystem_reclaim_indexes,
         volume_reclaim_cursors,
         replicated_volume,
         member_next_records,
@@ -4850,6 +4966,7 @@ mod tests {
             catalog: DatasetCatalog::new(),
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
+            filesystem_reclaim_indexes: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
             replicated_volume: None,
             member_next_records: BTreeMap::new(),

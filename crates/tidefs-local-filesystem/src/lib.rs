@@ -326,6 +326,7 @@ pub mod receive_merge_planner;
 #[cfg(feature = "replication-io")]
 pub mod receive_persistence;
 mod records;
+mod reclaim_persistence;
 mod recovery;
 pub mod release_dispatch;
 #[cfg(any(test, feature = "distributed-repair"))]
@@ -489,7 +490,7 @@ fn filesystem_reclaim_queue_object_key() -> ObjectKey {
 /// Load the mounted filesystem's exact deferred-reclaim obligations through
 /// current Pool placement authority. Missing state is the pre-queue/empty
 /// case; malformed bytes or uncertain receipts refuse the mount.
-fn load_filesystem_reclaim_queue(
+fn load_legacy_filesystem_reclaim_queue(
     store: &Pool,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<BPlusTreeReclaimQueue> {
@@ -517,7 +518,7 @@ fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
         && !recovery::has_raw_recovery_slot_history(pool.raw_primary_store())
 }
 
-fn pending_filesystem_reclaim_queue(
+fn pending_legacy_filesystem_reclaim_queue(
     pool: &Pool,
     keyspace: FilesystemObjectKeyspace,
     queue: &BPlusTreeReclaimQueue,
@@ -5880,8 +5881,8 @@ impl PoolDatasetOwner {
             }
         };
         drop(open_recovery);
-        let reclaim_queue_inner = load_filesystem_reclaim_queue(
-            store.pool(),
+        let reclaim_queue_inner = reclaim_persistence::load(
+            &store,
             FilesystemObjectKeyspace::new(mounted_dataset_id),
         )?;
         // Reconstruct snapshot GC pins from the durable snapshot catalog.
@@ -6487,9 +6488,9 @@ impl PoolDatasetOwner {
         self.root_retention_plan(RootRetentionPolicy::safe_default())
     }
 
-    fn pending_reclaim_queue_publication(&self) -> Result<Option<(ObjectKey, Vec<u8>)>> {
-        pending_filesystem_reclaim_queue(
-            self.store.pool(),
+    fn pending_reclaim_queue_publication(&self) -> Result<Option<reclaim_persistence::PendingQueue>> {
+        reclaim_persistence::pending(
+            &self.store,
             self.object_keyspace(),
             &self.filesystem.reclaim_queue.lock().unwrap(),
         )
@@ -6505,10 +6506,14 @@ impl PoolDatasetOwner {
     fn persist_local_reclaim_queue(&mut self, durability_required: bool) -> Result<bool> {
         let pending = self.pending_reclaim_queue_publication()?;
         let changed = pending.is_some();
-        if let Some((key, encoded)) = pending {
-            self.store
-                .pool_mut()
-                .put_with_receipt(DeviceIoClass::Data, key, &encoded)?;
+        if let Some(pending) = pending {
+            let keyspace = self.object_keyspace();
+            if let Err(error) = pending.persist(&mut self.store, keyspace) {
+                if self.store.publication_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
+                }
+                return Err(error);
+            }
         }
         if durability_required {
             self.store.pool_mut().sync_all()?;
@@ -19917,7 +19922,7 @@ mod orphan_index_integration_tests {
         );
         fs.sync_all().unwrap();
         let persisted =
-            load_filesystem_reclaim_queue(fs.store.pool(), fs.object_keyspace()).unwrap();
+            reclaim_persistence::load(&fs.store, fs.object_keyspace()).unwrap();
         assert!(
             !persisted.is_empty(),
             "the acknowledged unlink must retain its reclaim obligations"
@@ -19941,6 +19946,49 @@ mod orphan_index_integration_tests {
         let fs = LocalFileSystem::open(root.path()).unwrap();
         assert!(fs.stat("/drop").is_err());
         assert_eq!(fs.read_file("/keep").unwrap(), vec![0x33; 4096]);
+    }
+
+    #[test]
+    fn mounted_queue_persists_exact_debt_beyond_one_pool_object() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(256 << 20)
+            .unwrap();
+        let open = || {
+            LocalFileSystem::open_with_block_devices(
+                root.path(),
+                std::slice::from_ref(&member),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            )
+        };
+        let mut fs = open().unwrap();
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        {
+            let mut queue = fs.reclaim_queue.lock().unwrap();
+            for i in 0..110_400_u32 {
+                let mut key = [0; 32];
+                key[..4].copy_from_slice(&i.to_be_bytes());
+                let family = if i % 2 == 0 {
+                    ReclaimQueueFamily::FilesystemMetadata
+                } else {
+                    ReclaimQueueFamily::Extent
+                };
+                queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey(key), -1, family));
+            }
+            assert_eq!(queue.encoded_len(), 4_636_844);
+        }
+        fs.persist_local_reclaim_queue(true)
+            .expect("durably persist every obligation without widening the object limit");
+        let expected = fs.reclaim_queue.lock().unwrap().entries();
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let reopened = open().unwrap();
+        let actual = reclaim_persistence::load(&reopened.store, keyspace).unwrap();
+        assert_eq!(actual.entries(), expected);
     }
 
     #[test]
@@ -19976,7 +20024,7 @@ mod orphan_index_integration_tests {
         fs.sync_all().unwrap();
         let current = keyspace
             .transaction_manifest(fs.selected_current_root_summary().unwrap().transaction_id);
-        let queued = load_filesystem_reclaim_queue(fs.store.pool(), keyspace).unwrap();
+        let queued = reclaim_persistence::load(&fs.store, keyspace).unwrap();
         assert!(queued
             .entries_by_family(ReclaimQueueFamily::FilesystemMetadata)
             .iter()
@@ -20012,7 +20060,7 @@ mod orphan_index_integration_tests {
         }
         // Do not export/flush the in-memory acknowledgements. On reopen the
         // old durable queue may still request the already absent pair.
-        let durable = load_filesystem_reclaim_queue(pool, keyspace).unwrap();
+        let durable = reclaim_persistence::load(&fs.store, keyspace).unwrap();
         assert!(durable.entries_by_family(ReclaimQueueFamily::FilesystemMetadata).iter()
             .any(|(key, _)| key.0 == *obsolete.as_bytes()));
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
@@ -20329,7 +20377,7 @@ mod orphan_index_integration_tests {
             MOUNTED_RECLAIM_COMMIT_SLICE as u64,
         );
         let persisted =
-            load_filesystem_reclaim_queue(fs.store.pool(), fs.object_keyspace()).unwrap();
+            reclaim_persistence::load(&fs.store, fs.object_keyspace()).unwrap();
         assert_eq!(
             persisted.entries(),
             fs.reclaim_queue.lock().unwrap().entries()

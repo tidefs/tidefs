@@ -17,6 +17,12 @@ static _Thread_local int receipt_fd = -1;
 static _Thread_local off_t receipt_offset;
 static _Thread_local uint64_t receipt_generation;
 
+static int is_pool_root(const unsigned char *header, size_t len)
+{
+    return len >= 18 && memcmp(header, "TFSPOOL1", 8) == 0 &&
+           (header[8] == 2 || header[8] == 3) && header[9] == 0;
+}
+
 static void mark(const char *which, off_t offset, uint64_t generation)
 {
     int console = open("/dev/console", O_WRONLY);
@@ -31,7 +37,7 @@ ssize_t write(int fd, const void *buf, size_t count)
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
     if (!real) _exit(20);
     ssize_t n = real(fd, buf, count);
-    if (n >= 18 && memcmp(buf, "TFSPOOL1\x02\x00", 10) == 0 && access("/arm", F_OK) == 0) {
+    if (n >= 0 && is_pool_root(buf, n) && access("/arm", F_OK) == 0) {
         struct stat target, opened;
         const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
         if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
@@ -89,7 +95,7 @@ int fdatasync(int fd)
     unsigned char header[18];
     uint64_t generation;
     if (pread(fd, header, sizeof(header), root_offset) != sizeof(header) ||
-        memcmp(header, "TFSPOOL1\x02\x00", 10) != 0) _exit(24);
+        !is_pool_root(header, sizeof(header))) _exit(24);
     memcpy(&generation, header + 10, sizeof(generation));
     if (le64toh(generation) != root_generation) _exit(25);
     mark("fuse-root-payload-durable", root_offset, root_generation);

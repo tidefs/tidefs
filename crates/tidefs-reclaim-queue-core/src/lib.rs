@@ -299,6 +299,24 @@ impl BPlusTreeReclaimQueue {
         self.tree.is_empty()
     }
 
+    pub fn for_each_ordered(&self, mut visit: impl FnMut(&ReclaimQueueEntry)) {
+        self.tree.for_each_ordered(|_, entry| visit(entry));
+    }
+
+    pub fn from_ordered_stream<E>(
+        entries: impl IntoIterator<Item = Result<ReclaimQueueEntry, E>>,
+        invalid_tree: impl FnOnce(BTreeError) -> E,
+    ) -> Result<Self, E> {
+        let mut tree = BPlusTree::new();
+        match tree.try_rebuild_compact_from_sorted_unknown_len_iter(
+            entries.into_iter().map(|entry| entry.map(|entry| (entry.object_key, entry))),
+        ) {
+            Ok(_) => Ok(Self { tree }),
+            Err(RebuildFromSortedIterError::Source(error)) => Err(error),
+            Err(RebuildFromSortedIterError::Tree(error)) => Err(invalid_tree(error)),
+        }
+    }
+
     #[must_use]
     pub fn entries(&self) -> Vec<(ObjectKey, ReclaimQueueEntry)> {
         self.tree.entries()

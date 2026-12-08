@@ -313,16 +313,34 @@ The failed member contains earlier framed queues with 91,956 entries,
 73,812 of them superseded filesystem metadata obligations. No deliberate
 owner cut, fresh-mount acceptance, or speed conclusion applies to this row.
 
-**Taken — session eight, mounted filesystem reclaim queue persistence:**
-remove the single-object ceiling and repeated rewriting of the entire
-mounted queue as its debt grows. Keep exact typed obligations, receipt and
-integrity checks, recovery of the previous authority on interrupted
-publication, and the existing ordering of queue versus compatible root
-publication and retirement. Qualify against the actual 32,768-file failure
-and an interrupted publication. Session three retains physical reclamation,
-protected-set policy and append-window selection; admission and named-volume
-queue policy are unchanged. Do not solve this by raising the object cap or
-forgetting obligations.
+An integration test reproduced the exact 110,400-entry failure on the old
+source. Large mounted queues now use bounded immutable pages selected by a
+per-dataset index in the receipt-selected canonical Pool root. Existing
+inline queues remain readable. A selected missing page refuses the read;
+no fallback hides that loss. A raw-member test staged a new page, reopened
+before selector publication, and recovered the unchanged previous queue.
+The retry selected the exact new queue, reused unchanged pages, and the same
+test checked that losing a selected page refuses load, publication and
+retention. Root version 3 is used only while paged indexes exist; binaries
+that support only version 2 refuse those Pools instead of silently ignoring
+queued work. Use a reader that supports version 3 after migration.
+
+The first installed paging candidate (`de5fc9f`) completed the 32,768-file
+slice in 192.17 s including all file and directory fsyncs. After an immediate
+owner kill, two passes verified all 34,582 paths, eight symlink targets and
+239,782,833 file bytes; a third passed after clean export. This is a
+correctness result, not a matched speedup or a full-archive pass.
+
+**Taken — session eight, mounted reclaim-queue cost after paging:** measure
+queue reads, hashing and publication on the installed archive workload.
+The index avoids rewriting unchanged pages, but planning still scans the
+ordered queue and strictly verifies selected predecessor pages. Superseded
+page and index objects must remain eligible for reclamation only after
+proven retirement of the selecting root; explicit safe reclamation already
+retains the selected graph. Bound incremental planning and retirement
+without weakening checks or claiming that large-queue publication now has
+constant cost. Session three retains physical reclamation, protected-set
+policy and append-window selection. Keep the 600-second full-unpack cutoff.
 
 The clean-page cursor kept the existing recency order and skipped a prefix
 already known to be ineligible, with no extra per-page storage. On matched
