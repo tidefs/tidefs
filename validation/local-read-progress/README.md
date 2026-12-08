@@ -41,6 +41,13 @@ The child cases cover plain, multi-chunk direct reads on an independently
 attached child of a single-raw-member Pool. It does not simulate power loss or
 qualify same-session, same-file, transformed, or degraded I/O.
 
+Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
+with different bytes at offset zero. The plan prepared at open only covers
+offset zero. Add `--require-overlap` to require this new selection to return
+exact bytes before the held barrier is released. Use `--read-first` to test
+the reverse stall order, or `--replace-child-before-write` to check the exact
+replacement range through the old handle without imposing a timing result.
+
 ### Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:

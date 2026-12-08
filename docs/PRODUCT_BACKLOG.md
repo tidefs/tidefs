@@ -1386,6 +1386,14 @@ raw-birth lifetime, same-inode rewrite, and existing behavior on ineligible
 members. This slice does not change executor ownership, dirty mmap, mirror
 recovery, or physical reclaim policy.
 
+The [nonzero-offset FUSE case](../validation/local-read-progress/README.md)
+reproduced the writer-first wait on `da7834c48` with Linux `6.8.0-147-generic`.
+The child returned the exact 1 MiB at offset 1 MiB only after barrier release.
+In the reverse order, the root writer completed during the held member read.
+The same-handle read after a child rewrite returned the replacement range.
+Read selection still takes the Pool owner; this records the failing overlap
+boundary, not a product fix.
+
 The [held member barrier regression](../validation/local-read-progress/README.md)
 reproduced the wait on release build `08b2f32f9`: an unrelated cold direct
 read waited both on the same FUSE session and on a child session on the

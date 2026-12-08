@@ -16,15 +16,16 @@ from pathlib import Path
 
 PAYLOAD = hashlib.shake_256(b"unrelated committed bytes").digest(1 << 20)
 UPDATE = hashlib.shake_256(b"different file").digest(1 << 20)
+PREFIX = hashlib.shake_256(b"not the requested range").digest(1 << 20)
 
 
-def actor(kind, path):
+def actor(kind, path, offset):
     if kind in ("read", "read-replaced"):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, len(PAYLOAD)) as buf:
             print("open", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
-            assert os.preadv(fd, [buf], 0) == len(PAYLOAD)
+            assert os.preadv(fd, [buf], offset) == len(PAYLOAD)
             assert buf[:] == (UPDATE if kind == "read-replaced" else PAYLOAD)
             print("verified", flush=True)
         os.close(fd)
@@ -37,7 +38,7 @@ def actor(kind, path):
             print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit):
+def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit, offset):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -90,7 +91,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         return sorted(names)
 
     def start(kind, path):
-        return sp.Popen([sys.executable, __file__, "actor", kind, path], env=clean_env,
+        return sp.Popen([sys.executable, __file__, "actor", kind, path, str(offset)], env=clean_env,
                         stdin=sp.PIPE, stdout=sp.PIPE)
 
     read_dir = mnt if mode == "same" else mnt / "child"
@@ -102,7 +103,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if mode == "child":
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(read_dir)
-        for path, data in ((read_dir / "readable", PAYLOAD), (mnt / "writer", b"old" if active_worker_limit is None else b"")):
+        readable = PREFIX + PAYLOAD if offset else PAYLOAD
+        for path, data in ((read_dir / "readable", readable), (mnt / "writer", b"old" if active_worker_limit is None else b"")):
             with path.open("xb") as f:
                 f.write(data)
                 f.flush()
@@ -134,6 +136,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             # Keep the original read handle open. The old plan must not
             # return old bytes once another handle rewrites the inode.
             with (read_dir / "readable").open("r+b", buffering=0) as f:
+                f.seek(offset)
                 assert f.write(UPDATE) == len(UPDATE)
                 os.fsync(f.fileno())
         first, second = (reader, writer) if read_first else (writer, reader)
@@ -174,7 +177,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
         if require_overlap:
             assert completed, f"independent {observer} did not complete before member release"
-        if replace_child:
+        if replace_child and not offset:
             assert not completed, "a rewritten child must not use the parked predecessor"
     finally:
         os.close(gate)
@@ -193,7 +196,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3])
+        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
@@ -202,13 +205,17 @@ if __name__ == "__main__":
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the parent")
+        parser.add_argument("--nonzero-offset", action="store_true",
+                            help="read a distinct range at 1 MiB, which cannot use the plan parked at open")
         parser.add_argument("--active-worker-limit", type=int, choices=(0, 2),
                             help="verify contention and release on a write during a held child read")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
+        if args.nonzero_offset and args.mode != "child":
+            parser.error("--nonzero-offset requires child")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first or args.require_overlap):
             parser.error("--replace-child-before-write requires child write-first without --require-overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
-                 args.active_worker_limit)
+                 args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0)
