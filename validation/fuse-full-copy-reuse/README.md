@@ -1,0 +1,27 @@
+# Repeated copies on a full mounted Pool
+
+On an authorized Linux QA guest, provide an installed `tidefsctl` and a private
+scratch directory outside the checkout with room for two 288 MiB source trees
+and one 256 MiB disposable member. Run in a private mount namespace with
+`/dev/fuse`, GNU `cp`, Python 3, `setfacl`, `findmnt` and `fusermount3` available:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I \
+    validation/fuse-full-copy-reuse/run.py "$CLI" "$SCRATCH" "$profile" || exit
+done
+```
+
+Both `cp -rf` passes must hit real `ENOSPC`. There is no remount, explicit
+sync, or maintenance request between passes. The second source has different
+bytes. The second pass must reproduce at least each first-pass file length,
+including any partially copied prefix, while preserving file metadata, the
+inherited ACLs, and an unrelated guard. The runner checks the new bytes, syncs
+the files and directories, kills only the owner it started, and verifies the
+same image on a fresh read-only mount. It removes its disposable image and
+source files and retains the logs.
+
+The success marker is `FUSE-FULL-COPY-REUSE-RECOVERY-PASS`. This is a companion
+for the copy workload in pinned `generic/077`, not a pass of that upstream row.
+It checks a singleton raw file-backed member through FUSE, not other carriers,
+power loss, or performance.

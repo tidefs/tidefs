@@ -1678,6 +1678,10 @@ second pass truncated all destination files but could not write any of
 those bytes back (`ENOSPC`). The ACL fix does not address this. Ext4
 preserved all 54 full files through the same two-pass companion despite
 returning `ENOSPC` on each pass.
+The [installed FUSE copy-and-reopen companion](../../validation/fuse-full-copy-reuse/README.md)
+uses different source bytes for the second pass and rejects any shortened
+file. It also checks the inherited ACLs and guard bytes before and after
+owner loss. This test remains a reproduction until both profiles pass.
 
 
 ## Device-mapper snapshot overflow: generic/081
