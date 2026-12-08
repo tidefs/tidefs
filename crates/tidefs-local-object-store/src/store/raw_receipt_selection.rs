@@ -105,6 +105,10 @@ impl Selection {
         Ok(Self { id, choice, repair_slot })
     }
 
+    pub const fn is_virgin(self) -> bool {
+        self.choice.generation == 0 && self.choice.receipt.is_none()
+    }
+
     pub const fn receipt(self) -> Option<ReceiptBirth> {
         self.choice.receipt
     }

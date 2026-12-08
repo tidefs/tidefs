@@ -7682,6 +7682,11 @@ impl LocalObjectStore {
         self.delete(ObjectKey::from_name(name))
     }
 
+    pub(crate) fn has_unselected_raw_genesis(&self) -> bool {
+        !self.raw_span_transition_uncertain
+            && self.raw_receipt_selection.is_some_and(raw_receipt_selection::Selection::is_virgin)
+    }
+
     /// Pool has committed a logical deletion backed by a complete
     /// retained-root check. On a standalone raw member the tombstone is
     /// itself durable, exact retirement evidence; no separate queue round-trip

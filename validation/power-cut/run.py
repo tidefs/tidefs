@@ -166,6 +166,15 @@ def ordinary_fuse(opts):
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
 
 
+def ordinary_first_publication(opts):
+    disk = opts.artifacts / 'unpublished.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 << 20)
+    boot(opts, 'fuse-first-cut', disk, cut_when=('M2:fuse-root-payload-durable ',),
+         forbid=('M2:fuse-first-unexpected-mount-return',))
+    boot(opts, 'fuse-first-recover', disk, expect=('M2:fuse-first-published-and-exact',))
+
+
 def ordinary_receipt_damage(opts):
     # Compare one simulated torn selecting write with the same body damage
     # injected after the consumer's fsync returned. Both records retain their
@@ -253,9 +262,11 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-first-publication', action='store_true',
+                       help='cut the first writable Pool mount before a catalog is selected')
     opts = p.parse_args()
     receipt_damage = opts.ordinary_receipt_damage
-    opts.ordinary_fuse |= receipt_damage
+    opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication
     if not opts.ordinary_fuse and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
@@ -268,7 +279,9 @@ def main():
         mixed_mirror(opts)
         return
     if opts.ordinary_fuse:
-        if receipt_damage:
+        if opts.ordinary_first_publication:
+            ordinary_first_publication(opts)
+        elif receipt_damage:
             ordinary_receipt_damage(opts)
         else:
             ordinary_fuse(opts)

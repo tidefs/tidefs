@@ -328,3 +328,34 @@ Proof.
   f_equal. rewrite newer_staged_birth_cannot_change_selection_history by lia.
   rewrite newer_staged_birth_cannot_change_selection_history by lia. reflexivity.
 Qed.
+
+(* Only the never-activated, authenticated initialization choice allows an
+   unpublished catalog. Explicit deletion and unverifiable authority are
+   not initialization. Pool admission additionally requires the full roster. *)
+Definition virgin_member (choice : option receipt_selection) : bool :=
+  match choice with
+  | Some {| selection_generation := 0; exact_receipt_birth := None |} => true
+  | _ => false
+  end.
+
+Definition admit_unpublished (complete : bool) (members : list (option receipt_selection)) :=
+  if complete then
+    match members with
+    | nil => false
+    | _ => forallb virgin_member members
+    end
+  else false.
+
+Theorem unselected_initial_append_is_unpublished staged :
+  let genesis := {| selection_generation := 0; exact_receipt_birth := None |} in
+  admit_unpublished true (cons (Some genesis) nil) = true /\
+  admit_unpublished true (cons (Some {| selection_generation := 1;
+                                        exact_receipt_birth := Some staged |}) nil) = false.
+Proof. split; reflexivity. Qed.
+
+Theorem deletion_and_missing_copy_are_not_genesis generation others :
+  admit_unpublished true (cons (Some {| selection_generation := S generation;
+                                       exact_receipt_birth := None |}) others) = false /\
+  admit_unpublished true (cons None others) = false /\
+  admit_unpublished false others = false.
+Proof. repeat split; reflexivity. Qed.

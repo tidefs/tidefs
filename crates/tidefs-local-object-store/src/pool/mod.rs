@@ -6559,7 +6559,8 @@ impl Pool {
             OldReceiptPolicy::RequireValid => {
                 match self.load_current_placement_receipt_strict(&authority_indices, key)? {
                     Some(receipt) => Some(receipt),
-                    None if self.logical_raw_payload_visible(&authority_indices, key)? => {
+                    None if !self.has_unselected_canonical_genesis(class, key, &authority_indices)
+                        && self.logical_raw_payload_visible(&authority_indices, key)? => {
                         return Err(StoreError::InvalidOptions {
                             reason: "strict read refuses a receiptless raw payload",
                         });
@@ -6822,19 +6823,17 @@ impl Pool {
             && target_indices.as_slice() == [(0, 0)]
             && self.devices[0].has_single_raw_receipt_slot()
             && self.devices[0].store().has_synchronous_record_appends();
-        let previous_payloads = match durability {
-            ReceiptPublicationDurability::Immediate => {
-                let mut previous = Vec::with_capacity(target_indices.len());
+        let mut previous_payloads = Vec::with_capacity(target_indices.len());
+        let virgin = checkpoint.is_none()
+            && self.has_unselected_canonical_genesis(IoClass::Data, key, indices);
+        match durability {
+            ReceiptPublicationDurability::Immediate if !virgin => {
                 for (_, idx) in &target_indices {
                     let bytes = self.replicated_rollback_payload(*idx, key, checkpoint)?;
-                    previous.push((*idx, key, bytes));
+                    previous_payloads.push((*idx, key, bytes));
                 }
-                previous
             }
-            ReceiptPublicationDurability::PreflightedAbsentBatch => target_indices
-                .iter()
-                .map(|(_, idx)| (*idx, key, None))
-                .collect(),
+            _ => previous_payloads.extend(target_indices.iter().map(|(_, idx)| (*idx, key, None))),
         };
         let mut last_object = None;
         for (target_pos, idx) in target_indices {
@@ -6951,6 +6950,7 @@ impl Pool {
 
         let mut target_writes = Vec::with_capacity(receipt.targets.len());
         let mut previous_shards = Vec::with_capacity(receipt.targets.len());
+        let virgin = self.has_unselected_canonical_genesis(IoClass::Data, key, indices);
         for target_pos in 0..receipt.targets.len() {
             let shard_index = receipt.targets[target_pos].shard_index as usize;
             if !encoded
@@ -6969,8 +6969,8 @@ impl Pool {
             };
             let shard_key = placement_shard_object_key(key, shard_index as u16);
             let previous = match durability {
-                ReceiptPublicationDurability::Immediate => self.devices[idx].get(shard_key)?,
-                ReceiptPublicationDurability::PreflightedAbsentBatch => None,
+                ReceiptPublicationDurability::Immediate if !virgin => self.devices[idx].get(shard_key)?,
+                _ => None,
             };
             previous_shards.push((idx, shard_key, previous));
             target_writes.push((target_pos, idx, shard_index, shard_key));
@@ -8429,6 +8429,31 @@ impl Pool {
         self.finish_canonical_root_dependencies(batch)
     }
 
+    /// The fixed Pool bootstrap is not a published catalog. Ignore an
+    /// orphan initial root only with positive evidence from every member
+    /// of the complete, unchanged Data roster. A missing selector, an
+    /// incomplete roster, or an explicit post-publication clear is not
+    /// evidence of initialization. Ordinary object reads remain strict.
+    fn has_unselected_canonical_genesis(&self, class: IoClass, key: ObjectKey, indices: &[usize]) -> bool {
+        class == IoClass::Data
+            && key == Self::canonical_root_key()
+            && !indices.is_empty()
+            && indices.iter().copied().eq(0..self.devices.len())
+            && self.devices.len() == self.expected_device_count as usize
+            && self.device_guids == self.durable_device_guids
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+            && !self.missing_member_rebuild_only
+            && !self.missing_member_rebuild_active
+            && self.replacement.is_none()
+            && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none()
+            && self.allocation_fenced_device_guid.is_none()
+            && self.pending_deletion_for_subject(class, key).is_none()
+            && self.devices.iter().all(|member| {
+                member.has_single_raw_receipt_slot() && member.store().has_unselected_raw_genesis()
+            })
+    }
+
     fn reserve_root_append(
         &self,
         plan: &mut RootAppendPlan,
@@ -8444,7 +8469,10 @@ impl Pool {
             });
         }
         plan.predecessor = self.load_current_placement_receipt_strict(authority, plan.key)?;
-        if plan.predecessor.is_none() && self.logical_raw_payload_visible(authority, plan.key)? {
+        if plan.predecessor.is_none()
+            && !self.has_unselected_canonical_genesis(IoClass::Data, plan.key, authority)
+            && self.logical_raw_payload_visible(authority, plan.key)?
+        {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical root cannot publish over receiptless payload",
             });
@@ -9318,7 +9346,9 @@ impl Pool {
             "strict read could not inspect every placement receipt copy",
         )?;
         let Some(receipt) = receipt else {
-            if self.pending_deletion_hides_generation(class, key, None) {
+            if self.pending_deletion_hides_generation(class, key, None)
+                || self.has_unselected_canonical_genesis(class, key, indices)
+            {
                 return Ok(None);
             }
             if map_strict_read_object_io(
@@ -25688,6 +25718,37 @@ mod tests {
                 Some(payload.to_vec())
             );
         }
+    }
+
+    #[test]
+    fn canonical_genesis_ignores_only_unselected_initial_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.devices[0].put_prepublication(root, b"unselected catalog").unwrap();
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), None);
+        let mut started = false;
+        let expected = b"real initial catalog";
+        pool.put_canonical_root_with_dependencies(&[], expected.len(), &mut started,
+            |_| expected.to_vec()).unwrap();
+        assert!(started);
+        pool.sync_all().unwrap();
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, expected);
+        // Clear only the receipt, leaving exact root bytes on disk; this
+        // models explicit absence, never the pre-first-publication state.
+        assert!(pool.devices[0].delete_pool_internal(canonical_root_receipt_key()).unwrap());
+        pool.sync_all().unwrap();
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_invalid_options_reason_contains(pool.get_with_current_receipt(IoClass::Data, root),
+            "receiptless raw payload");
     }
 
     #[test]
