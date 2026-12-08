@@ -740,6 +740,8 @@ fn run_ublk_data_queue_io_loop_impl(
                     .is_ok_and(|outcome| outcome.features.contains(add_dev_input.flags))
                 {
                     add_dev_attempted = should_issue_fresh_device_setup(from_reconnect);
+                    // This guard outlives startup, the queue, and device cleanup.
+                    let mut _mounted_slot = None;
                     let current_add_dev_result = if from_reconnect {
                         // START_USER_RECOVERY retained this exact device and its
                         // existing queue geometry; never create a replacement.
@@ -748,18 +750,22 @@ fn run_ublk_data_queue_io_loop_impl(
                         ))
                     } else {
                         use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::{
-                            allocate_delegated, allocate_local,
+                            allocate_delegated, allocate_local, allocate_mounted,
                         };
                         // The allocation lock ends before the device starts serving.
                         let allocation = open_control_device_file(&inputs.control_path)
                             .map_err(|e| AppError::new(format!("open ublk allocation: {}", e.as_str())))?;
-                        let allocate = if require_no_openers {
-                            allocate_delegated
+                        let result = if no_reissue {
+                            allocate_mounted(allocation, add_dev_input).map(|(disk, guard)| {
+                                _mounted_slot = Some(guard);
+                                disk
+                            })
+                        } else if require_no_openers {
+                            allocate_delegated(allocation, add_dev_input)
                         } else {
-                            allocate_local
+                            allocate_local(allocation, add_dev_input)
                         };
-                        allocate(allocation, add_dev_input)
-                            .map_err(|e| format!("allocate ublk slot: {e}"))
+                        result.map_err(|e| format!("allocate ublk slot: {e}"))
                     };
                     if let Ok(add_outcome) = &current_add_dev_result {
                         add_dev_completed = true;
