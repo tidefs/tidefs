@@ -1818,13 +1818,11 @@ its summary still printed `Passed` but the run did not finish and no copy
 witness was published. These were harness checks, not matched performance
 runs. The timed xfstests and representative OpenZFS gates remain open.
 
-**Taken — session four, local xfstests comparison and attribution:** run
-ordinary mirrored FUSE `generic/001` against ext4 RAID1 through a real
-`syncfs` on the same kernel. Retain the independent copy witness and time
-close separately. On a separate untimed run, measure the FUSE copy,
-write, close, and namespace requests to find the largest row costs. This
-covers the pinned row and attribution, not shared close, reclaim policy,
-or the separate OpenZFS comparison.
+**Taken — session four, local mounted rename cost:** isolate mandatory
+publication, member barriers, and any repeated work in the ordinary local
+FUSE rename path. Preserve the existing acknowledged rename and recovery
+boundary. This does not claim clustered rename, shared close, reclaim
+policy, or the separate OpenZFS comparison.
 
 The complete pinned `generic/001` row passed on installed FUSE candidate
 `8b6b7de2` and ext4 over Linux RAID1. Both independent copy witnesses matched.
@@ -1913,6 +1911,16 @@ The median ratio was **24.03×** against the **1.25×** limit. TideFS spent
 This verifies one row and its independent copy witness, not OpenZFS
 parity, the full xfstests set, or physical power loss. Series log SHA-256:
 `9a271eaa788ba2e703333a17eb33cfc7fb73d3bc47484b53dc04845933b85dd6`.
+
+**Rename dominates the copy-chain row, not close.** A separate FUSE trace
+of the same installed package recorded 160.06 s in the row, with at least
+one request outstanding for 151.95 s. Across 200 rename requests, elapsed
+request times summed to 111.69 s. The 1,807 `COPY_FILE_RANGE` requests
+summed to 36.02 s, and 5,558 `FLUSH` requests summed to 0.64 s. The row
+and independent copy witness still passed. Request times may overlap;
+this trace locates costs at the carrier, not inside the filesystem or Pool.
+Trace summary SHA-256:
+`58c288bed3e8da4ac54d6de3436ba82659b622b37dc6a131ee518183badfa073`.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
