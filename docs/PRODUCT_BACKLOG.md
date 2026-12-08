@@ -1087,6 +1087,11 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
+**Taken — trim owner-turnover diagnostic (snajpagent):** test ordinary
+single-file-member FUSE import against a second process retaining an exact
+member descriptor. Compare the PID record with an explicitly retained fence.
+No format, block-carrier, or production import changes.
+
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
