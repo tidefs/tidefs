@@ -897,9 +897,18 @@ The returned label verifies without a serialize-and-decode round trip.
 The previously failing checksum test and the corruption refusal both pass.
 The on-disk encoding and checksum verification rules are unchanged.
 
-**Taken — adaptive storage, raw Store reopen attribution:** measure the
-separate access probe, receipt preflight and activation scans on a Linux
-FUSE recovery fixture before changing scan reuse. No runtime change.
+**Raw Store reopen: keep the second scan.** Three Linux FUSE recovery
+runs on each of two small file-backed fixtures passed exact live and
+snapshot readback and sparse seeks after owner loss and clean reopen.
+On the 24-file singleton, median readiness was 1.74 s and the writable
+index scan took a median 34 ms. On the 12-file mirror, the corresponding
+medians were 2.36 s and 65 ms. The median per-run shares were 2.5% and
+2.9%; even the whole writable raw Store open accounted for 4.2% and
+5.5%, respectively. These instrumented debug timings attribute cost;
+they do not measure a speedup or qualify large-Pool recovery. Keep
+both scans and the separate read-only access probe. Revisit reuse if a
+representative recovery workload shows material cost and the existing
+Pool exclusion covers an unchanged raw projection. No runtime change.
 
 **Regular-file Store preflight retains the writable member handles.**
 Ordinary writable Store open checks receipts through duplicates of the
