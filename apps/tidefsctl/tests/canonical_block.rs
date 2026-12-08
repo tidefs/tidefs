@@ -1474,6 +1474,40 @@ fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
         direct.read_exact_at(&mut got.0, 0).unwrap();
         assert_eq!(got.0, data.0);
     });
+    // Both packs hold two selected frames. Observe OPEN and CLOSE so Linux
+    // cannot coalesce consecutive OPEN events from two separate descriptors.
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    for path in &old {
+        inotify::add_watch(&watch, path, WatchFlags::OPEN | WatchFlags::CLOSE_NOWRITE).unwrap();
+    }
+    let mut event_buf = [std::mem::MaybeUninit::uninit(); 1024];
+    let mut events = inotify::Reader::new(&watch, &mut event_buf);
+    for _ in 0..4 {
+        direct.read_exact_at(&mut got.0, 0).unwrap();
+        assert_eq!(got.0, data.0);
+        let mut opens = 0;
+        loop {
+            match events.next() {
+                Ok(e) => opens += usize::from(e.events().contains(ReadFlags::OPEN)),
+                Err(rustix::io::Errno::WOULDBLOCK) => break,
+                Err(e) => panic!("pack open count: {e}"),
+            }
+        }
+        assert_eq!(opens, 2, "one checked descriptor per pack and read");
+    }
+    drop(watch);
+    // The second body frame of an already checked pack still needs its own
+    // verifier. Damage just that frame; the live member must supply it.
+    let tail = OpenOptions::new().read(true).write(true).open(&old[0]).unwrap();
+    let at = 8192 + tidefs_canonical_frame::HEADER_BYTES as u64;
+    let mut before = [0];
+    tail.read_exact_at(&mut before, at).unwrap();
+    tail.write_all_at(&[before[0] ^ 1], at).unwrap();
+    direct.read_exact_at(&mut got.0, 0).unwrap();
+    assert_eq!(got.0, data.0);
+    tail.write_all_at(&before, at).unwrap();
+    drop(tail);
     for value in 1..=6 {
         data.0.fill(value);
         direct.write_all_at(&data.0, 0).unwrap();
@@ -1512,7 +1546,7 @@ fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
     };
     assert!(
         count("reads=") >= 24
-            && count("fallbacks=") >= 4
+            && count("fallbacks=") >= 5
             && count("retired=") >= 12
             && count("remote_verified_bytes=") == 0
             && count("remote_failures=") == 0
