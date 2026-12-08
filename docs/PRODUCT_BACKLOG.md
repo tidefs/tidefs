@@ -1054,6 +1054,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, volume-side held read:** pause a selected
+named-volume data read on the member and check progress of an already-open
+FUSE reader. If the owner lock holds up the other carrier, test whether the
+volume can release it for that data read without losing exact placement
+and immutable-object verification or allowing reclaim of the selected
+range. This does not change FUSE read eligibility or worker policy.
+
 The installed block-enabled package at `59238192` served a 64 MiB volume
 and a clone of its snapshot on Linux `7.0.0-44-generic`. The source's seeded
 32 MiB matched exactly after closing and reopening the ublk export. OpenZFS
