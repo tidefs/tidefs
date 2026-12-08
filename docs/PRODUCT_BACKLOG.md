@@ -5658,10 +5658,13 @@ exact bytes. An uncertain unlink or directory sync stops cleanup without
 counting those bytes as retired. Owner loss still leaves unknown objects
 alone. This is not a cache quota or a performance result.
 
-**Taken — Pool cache delivery, post-link auxiliary pack cleanup:** retain
-the create-time inode through directory sync and readback, and exercise a
-failed sync on the live canonical ublk follow path. Do not recover old
-directory contents, change pack authority, or add a new cache tier.
+An auxiliary pack whose name was linked but whose directory sync failed
+now keeps its create-time inode for exact retirement on clean follow
+detach. It cannot supply a read receipt. With a one-shot directory sync
+error on Linux ublk, the control left the new pack behind; the fix retired
+it and left preexisting output unchanged. The live block device and a
+separate member reopen returned exact data. This does not adopt files
+after a crash, enforce a byte quota, or qualify a flash tier.
 
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
