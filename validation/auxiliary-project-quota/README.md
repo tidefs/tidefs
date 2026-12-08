@@ -1,0 +1,32 @@
+# Kernel project limits on canonical auxiliary packs
+
+Run only in a disposable Linux guest with ublk, loop devices, and ext4
+project quotas. The test requires root, `setpriv`, `unshare`, `mkfs.ext4`,
+`chattr`, a C compiler, and Python 3. Use a new scratch path on admitted
+local backing and a pinned `tidefsctl` binary:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  sh validation/auxiliary-project-quota/run.sh \
+  /absolute/path/to/tidefsctl /absolute/path/to/new-scratch
+```
+
+The runner creates a private ext4 loop image for two auxiliary pack
+directories. The authoritative members live outside that image. Each
+directory has its own project ID and hard limit. The runner removes
+`CAP_SYS_RESOURCE` from the bounding set of each TideFS child and checks
+that the capability is absent from both its effective and bounding sets.
+It unmounts the loop image on exit; the scratch files and logs remain.
+
+The first directory's 16 KiB ceiling covers one 12 KiB pack plus the
+directory block, but not a replacement while the first pack remains.
+The second directory can refresh its pack on the same filesystem.
+Holding its retired pack open keeps the project's charge at 28 KiB
+after unlink; closing that descriptor lowers it to 16 KiB. Both devices
+return exact direct reads while attached and after independent read-only
+reopen. The first worker reports `EDQUOT` on clean detach, not an error
+from the authoritative write path.
+
+This verifies an external allocation boundary on one ext4 configuration.
+It does not configure or attest quotas inside TideFS, measure the effect
+of a saturated shared device, or qualify physical NVMe.
