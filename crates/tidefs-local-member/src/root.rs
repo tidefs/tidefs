@@ -534,6 +534,14 @@ impl MemberReader {
         Ok(*tip)
     }
 
+    pub(super) fn observe_live_read(&self, minimum: u64) -> Result<RetainedRoots, Error> {
+        if self.layout.format == super::MemberFormat::Replayable && !self.replay_frames {
+            redo::scan_live_read(self, minimum)
+        } else {
+            self.retained_roots(minimum)
+        }
+    }
+
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
         if self.layout.format == super::MemberFormat::Replayable {
             return redo::scan(self, minimum);

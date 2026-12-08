@@ -2112,7 +2112,7 @@ impl AttachedVolume {
             let (stamp, roots) = self.owner.member.head.ok_or(Error::NoPublishedRoot)?;
             let held = RecoveredRoot { stamp, roots };
             let reader = self.owner.member.reader();
-            let scan = reader.retained_roots(stamp.generation.get())?;
+            let scan = reader.observe_live_read(stamp.generation.get())?;
             scan.held_tip(held)?;
             let v = mount_selection::volume(&self.owner.catalog, self.id)?;
             verify_read_binding(

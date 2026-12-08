@@ -182,9 +182,13 @@ fn read_copy_header(
 ) -> Result<Option<(Record, Sector)>, Error> {
     let mut header = [0; FRAME_BYTES];
     reader.file.read_exact_at(&mut header, off)?;
+    Ok(decode_header(reader, rel, &header)?.map(|record| (record, header)))
+}
+
+fn decode_header(reader: &MemberReader, rel: u64, header: &Sector) -> Result<Option<Record>, Error> {
     let mut body = [0; FRAME_BYTES];
     let decoded = redo_wire::decode(
-        &header,
+        header,
         &mut body,
         reader.identity,
         reader.layout.backup(),
@@ -194,10 +198,7 @@ fn read_copy_header(
     .map_err(|_| Error::InvalidRoot)?;
     decoded
         .map(|(descriptor, digest)| {
-            Ok((
-                record_from_descriptor(reader.identity, reader.layout, descriptor, digest)?,
-                header,
-            ))
+            record_from_descriptor(reader.identity, reader.layout, descriptor, digest)
         })
         .transpose()
 }
@@ -241,13 +242,32 @@ impl Scan {
 }
 
 pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, Error> {
+    scan_using(reader, floor, false)
+}
+
+// For one held live read. The backup must still be read in this observation.
+pub(super) fn scan_live_read(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, Error> {
+    scan_using(reader, floor, true)
+}
+
+fn scan_using(reader: &MemberReader, floor: u64, reuse_header: bool) -> Result<RetainedRoots, Error> {
     let mut copies = Vec::with_capacity(SLOTS as usize + 1);
     let backup = reader.layout.backup();
     for slot in 0..SLOTS {
         let rel = slot_start(slot);
         let offsets = [rel, backup + rel];
         let primary = read_copy_header(reader, rel, offsets[0])?;
-        let secondary = read_copy_header(reader, rel, offsets[1])?;
+        let secondary = if reuse_header {
+            let mut image = [0; FRAME_BYTES];
+            reader.file.read_exact_at(&mut image, offsets[1])?;
+            let record = match &primary {
+                Some((record, first)) if *first == image => Some(*record),
+                _ => decode_header(reader, rel, &image)?,
+            };
+            record.map(|r| (r, image))
+        } else {
+            read_copy_header(reader, rel, offsets[1])?
+        };
         let same = match (&primary, &secondary) {
             (Some((a, x)), Some((b, y))) if a.root.stamp.generation == b.root.stamp.generation => {
                 if x != y {
