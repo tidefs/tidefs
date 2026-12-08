@@ -167,3 +167,13 @@ refusal without payload or a committed return. The workload is limited to
 16 blocks because each cached block occupies two of the holder's 32 frame
 slots. The reported sweep times diagnose this path; they are not a matched
 OpenZFS or RNIC hardware benchmark.
+
+Use `--issue-cut --blocks 8 --member-mib 192` with `--rxe-root` to lose the
+leader's reply to a queued writer. The test holds a real reader opener until
+the writer queues, then closes it and waits for both reader grants to return.
+The private switch lets the writer's authenticated request reach the leader
+but drops the reply on that connection. The test interrupts the waiting
+writer and requires a committed return of the previously issued serial, no
+serving socket or Linux device, and exact readback and a new durable write
+from a distinct writer. No production binary hooks or voter failures are
+used to cut the reply. This does not test loss of an acknowledged write.

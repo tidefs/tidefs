@@ -2072,12 +2072,30 @@ out and committed withdrawal without a device. Console archive SHA-256:
 The focused Rocq checks passed; this is not the final packaged workload,
 ambiguous issuance fault coverage or physical RNIC qualification.
 
-**Taken — session nine:** reproduce loss of the committed queued writer’s
-issuance reply on the canonical CLI/Linux ublk carrier. Require refusal
-without a device for the interrupted activation and either an exact unused
-grant return before a successor or a bounded refusal with no successor.
-Own the handoff reply boundary and machine-cut test, not Raft or Pool
-write performance, new grant recovery, or peer DMA policy.
+Session nine exercised loss of a committed queued writer's reply on the
+canonical Linux ublk carrier. With `--rxe-root --issue-cut --blocks 8
+--member-mib 192`, the 64 MiB RXE run used eleven independent Linux
+7.0.0-44-generic boots. Ticket 15 closed the two read grants; the source
+returned at index 16 and the sink at 17. The private switch dropped five
+reply packets on one leader connection. The stopped waiter had no device
+and returned previously issued serial 4 at index 20. A distinct writer
+verified all eight original blocks, wrote and flushed a ninth, verified
+all nine and returned at index 32. The runner passed again after integration
+with the warm-minority test. The focused `QueueRecall.v` checks passed.
+Release Cargo CLI SHA-256:
+`205158799d97ca3bea6f0ae8287b783a47658b3d3f9719cef909fe6bab74c115`.
+Integrated-run console archive SHA-256:
+`0a98de431c927ba6af6b600b69ae90cc1b980658df6de1d8dcd7a7529df69e9b`.
+This qualifies reply loss for grant issuance, not ambiguous writes, a
+packaged workload or physical RNICs.
+
+**Taken — session nine:** diagnose an unexplained healthy writer return
+refusal observed during development of the queued-reply test, before the
+switch cut any traffic. Linux reported ublk drain and final flush complete;
+the CLI then reported TLS EOF without a committed return. Later runs
+returned normally. Own the managed holder's return and receipt path, not
+Raft or Pool write cost or pre-I/O read recovery. This is not a passed
+healthy-path acceptance result.
 
 The managed clustered block socket now starts its reply deadline after the
 admitted ublk syscall completes. In the baseline leader-cut smoke test, the
