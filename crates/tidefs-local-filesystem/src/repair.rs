@@ -937,12 +937,13 @@ mod apply_tests {
         let replacement_evidence =
             replacement_evidence_for(v.block_id.clone(), content_key, &payload);
 
-        let outcome = apply_one_repair_with_replacement_evidence(
+        let outcome = apply_one_repair_with_replacement_evidence_in_keyspace(
             &entry,
             &mut state,
             &mut store,
             &mut BTreeMap::new(),
             Some(replacement_evidence),
+            FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         );
 
         assert_eq!(
