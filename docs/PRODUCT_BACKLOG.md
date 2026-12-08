@@ -4867,8 +4867,18 @@ claim under the selected prefix, not its old 131,873-byte growth delta.
 `FilesystemPublicationCredit.v` checks the fresh-quote and protected-claim
 rules; it does not supply the encoder's bound or prove allocator progress.
 The session-five retry must take a verified geometry result, reprice under
-its selected root and preserve capacity for commit. Retest against the
-existing-member workspace candidate when its source is available.
+its selected root and preserve capacity for commit.
+
+Planning the filesystem's prepared metadata and canonical root together
+still yielded zero second-pass bytes in both profiles on a private build
+of `0cc5327`. That change ran after payload admission; it could not help
+when the mounted writer could not admit the first payload. Keep it off
+`master`. For the joint test, publish a source ref for the existing-member
+workspace candidate. The integration needs a minimum framed write demand
+and a result that distinguishes verified selection, clean refusal, and
+uncertainty. A verified result must leave the next checkpoint's workspace
+outside the writable window. The mounted owner will reprice the request
+under the selected root, preserve other claims and use ordinary admission.
 
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
