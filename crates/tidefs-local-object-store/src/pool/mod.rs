@@ -1586,6 +1586,34 @@ fn discover_placement_receipt_inventory(devices: &[Device]) -> Result<PlacementR
     Ok(inventory)
 }
 
+fn decode_strict_receipt(raw: &[u8], key: ObjectKey) -> Result<PlacementReceipt> {
+    let receipt = PlacementReceipt::decode(raw).ok_or(StoreError::InvalidOptions {
+        reason: "strict read found a corrupt or unverifiable placement receipt",
+    })?;
+    if receipt.object_key != key
+        || placement_receipt_object_key(receipt.object_key) != placement_receipt_object_key(key)
+    {
+        return Err(StoreError::InvalidOptions {
+            reason: "strict read found a placement receipt key mismatch",
+        });
+    }
+    if receipt.epoch == 0 || receipt.generation == 0 {
+        return Err(StoreError::InvalidOptions {
+            reason:
+                "strict read requires nonzero placement receipt epoch and generation",
+        });
+    }
+    if receipt.planner_replay_receipt.is_none()
+        || !planner_replay_receipt_matches_receipt(&receipt)
+    {
+        return Err(StoreError::InvalidOptions {
+            reason: "strict read requires matching planner replay authority",
+        });
+    }
+    validate_strict_receipt_structure(&receipt)?;
+    Ok(receipt)
+}
+
 fn validate_strict_receipt_structure(receipt: &PlacementReceipt) -> Result<()> {
     let distinct_device_count = receipt
         .targets
@@ -1941,6 +1969,107 @@ struct PreparedMemberRead {
     receipt: PlacementReceipt,
 }
 
+/// Single-member lookup authority for a stable, disjoint dataset view.
+/// The caller owns logical admission and must withdraw this source before
+/// changing that dataset, topology, or receipt visibility.
+pub struct DetachedMemberSource {
+    raw: crate::store::RawReadSource,
+    device_guid: [u8; 16],
+    placement_epoch: u64,
+    accounting: Arc<crate::device::SingleReadAccounting>,
+}
+
+/// Pins the raw generation before any location lookup. Holding it does not
+/// prevent the exclusive Pool owner from appending unrelated objects.
+pub struct DetachedMemberRead {
+    source: Arc<DetachedMemberSource>,
+    lease: crate::store::RawReadLease,
+}
+
+impl DetachedMemberSource {
+    /// Attempt acquisition without the Pool owner; fail after raw reuse.
+    pub fn pin(self: &Arc<Self>) -> Option<DetachedMemberRead> {
+        Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin()? })
+    }
+}
+
+impl DetachedMemberRead {
+    fn select(&self, key: ObjectKey) -> Result<Option<PreparedMemberRead>> {
+        let receipt_key = placement_receipt_object_key(key);
+        let Some(copy) = self.source.raw.record(receipt_key) else {
+            return Ok(None);
+        };
+        // A singleton's exact receipt is small. Leave unsupported encodings
+        // or unexpectedly large records to the existing owner path.
+        if copy.stored_len() > 4096 {
+            return Ok(None);
+        }
+        let Some(raw) = self.source.accounting.observe(self.lease.read(&copy))? else {
+            return Ok(None);
+        };
+        let receipt = decode_strict_receipt(&raw, key)?;
+        let [target] = receipt.targets.as_slice() else { return Ok(None); };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != self.source.placement_epoch
+            || target.device_guid != self.source.device_guid
+        {
+            return Ok(None);
+        }
+        let Some(payload) = self.source.raw.record(key) else { return Ok(None); };
+        if payload.stored_len() != receipt.payload_len {
+            return Ok(None);
+        }
+        Ok(Some(PreparedMemberRead { payload, copy, receipt }))
+    }
+
+    /// Read a bounded manifest by its exact current singleton receipt.
+    pub fn read_metadata(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        let Some(plan) = self.select(key)? else { return Ok(None); };
+        if plan.receipt.payload_len > 1024 * 1024 {
+            return Ok(None);
+        }
+        let Some(bytes) = self.source.accounting.observe(self.lease.read(&plan.payload))? else {
+            return Ok(None);
+        };
+        verify_detached_payload(&bytes, &plan.receipt)?;
+        Ok(Some(bytes))
+    }
+
+    /// Use the same lease for the requested chunks and their exact receipts.
+    pub fn prepare(self, keys: &[(ObjectKey, u64, u64)]) -> Result<Option<PreparedMemberReads>> {
+        if !(2..=8).contains(&keys.len()) {
+            return Ok(None);
+        }
+        let mut budget = 2 * 1024 * 1024_u64;
+        let mut plans = Vec::with_capacity(keys.len());
+        for &(key, generation, plain_len) in keys {
+            let Some(plan) = self.select(key)? else { return Ok(None); };
+            if plan.receipt.generation != generation || plan.receipt.payload_len != plain_len {
+                return Ok(None);
+            }
+            let Some(left) = budget.checked_sub(plain_len.saturating_add(plan.copy.stored_len())) else {
+                return Ok(None);
+            };
+            budget = left;
+            plans.push(plan);
+        }
+        Ok(Some(PreparedMemberReads {
+            lease: self.lease,
+            accounting: Arc::clone(&self.source.accounting),
+            plans,
+        }))
+    }
+}
+
+fn verify_detached_payload(payload: &[u8], receipt: &PlacementReceipt) -> Result<()> {
+    if payload.len() as u64 != receipt.payload_len || digest32(payload) != receipt.payload_digest {
+        return Err(StoreError::InvalidOptions {
+            reason: "detached read payload disagrees with placement receipt",
+        });
+    }
+    Ok(())
+}
+
 /// One bounded selection of immutable, strictly receipted member reads.
 /// A live owner may continue appending, but cannot reuse selected addresses
 /// until this plan is consumed or dropped.
@@ -1951,16 +2080,6 @@ pub struct PreparedMemberReads {
 }
 
 impl PreparedMemberReads {
-    /// Retain the bounded receipt/offset plan but permit raw space reuse.
-    pub fn park(&mut self) {
-        self.lease.park();
-    }
-
-    /// Reclaim read exclusion only in the same raw generation.
-    pub fn resume(&mut self) -> bool {
-        self.lease.resume()
-    }
-
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
@@ -1980,13 +2099,7 @@ impl PreparedMemberReads {
             let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
                 return Ok(None);
             };
-            if payload.len() as u64 != plan.receipt.payload_len
-                || digest32(&payload) != plan.receipt.payload_digest
-            {
-                return Err(StoreError::InvalidOptions {
-                    reason: "detached read payload disagrees with placement receipt",
-                });
-            }
+            verify_detached_payload(&payload, &plan.receipt)?;
             let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
                 return Ok(None);
             };
@@ -6381,30 +6494,7 @@ impl Pool {
                 if sole_slot && verified_wire.as_ref() == Some(&raw) {
                     continue;
                 }
-                let receipt = PlacementReceipt::decode(&raw).ok_or(StoreError::InvalidOptions {
-                    reason: "strict read found a corrupt or unverifiable placement receipt",
-                })?;
-                if receipt.object_key != key
-                    || placement_receipt_object_key(receipt.object_key) != receipt_key
-                {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "strict read found a placement receipt key mismatch",
-                    });
-                }
-                if receipt.epoch == 0 || receipt.generation == 0 {
-                    return Err(StoreError::InvalidOptions {
-                        reason:
-                            "strict read requires nonzero placement receipt epoch and generation",
-                    });
-                }
-                if receipt.planner_replay_receipt.is_none()
-                    || !planner_replay_receipt_matches_receipt(&receipt)
-                {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "strict read requires matching planner replay authority",
-                    });
-                }
-                validate_strict_receipt_structure(&receipt)?;
+                let receipt = decode_strict_receipt(&raw, key)?;
 
                 let version = (receipt.epoch, receipt.generation);
                 if let Some(canonical) = receipts.get(&version) {
@@ -9491,6 +9581,31 @@ impl Pool {
             });
         }
         Ok(())
+    }
+
+    /// Capture the location lookup for a disjoint mounted filesystem. The
+    /// mount must serialize capture/withdrawal with all mutations that can
+    /// alter its logical state or background placement of its records.
+    pub fn detached_member_source(&self) -> Result<Option<DetachedMemberSource>> {
+        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        if self.locked
+            || self.expected_device_count != 1
+            || self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || self.allocation_fenced_device_guid.is_some()
+            || self.requires_receipt_authority_recovery()
+            || self.class_map.get(IoClass::Data) != [0]
+            || !self.pending_deletions.is_empty()
+            || !device.has_single_raw_receipt_slot()
+        {
+            return Ok(None);
+        }
+        let Some(raw) = device.store().raw_read_source()? else { return Ok(None); };
+        Ok(Some(DetachedMemberSource {
+            raw,
+            device_guid: self.device_guids[0],
+            placement_epoch: self.placement_epoch,
+            accounting: single.read_accounting(),
+        }))
     }
 
     /// Select exact already-visible data records for a bounded, single-raw-member

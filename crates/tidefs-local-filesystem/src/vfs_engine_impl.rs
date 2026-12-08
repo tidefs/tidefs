@@ -6862,10 +6862,10 @@ impl VfsLocalFileSystem {
         }
         let direct = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
         if direct && self.timestamp_policy == TimestampPolicy::Noatime {
-            if let Some(plan) = self.fs.take_open_read(fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize) {
-                if let Some(bytes) = self.fs.read_admitted_member_plan(plan).map_err(|error| map_errno(&error))? {
-                    return Ok(bytes);
-                }
+            if let Some(bytes) = self.fs.read_open_range(
+                fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize,
+            ).map_err(|error| map_errno(&error))? {
+                return Ok(bytes);
             }
         }
         let result = if direct {
@@ -7656,7 +7656,7 @@ impl VfsEngine for VfsLocalFileSystem {
             && self.timestamp_policy == TimestampPolicy::Noatime
         {
             if let Ok(live) = self.validate_file_handle(&fh) {
-                self.fs.park_open_read(inode, fh.fh_id.0, live.generation);
+                self.fs.publish_open_read(inode, fh.fh_id.0, live.generation);
             }
         }
         Ok(fh)

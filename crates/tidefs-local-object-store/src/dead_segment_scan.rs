@@ -199,7 +199,7 @@ mod tests {
 
         store.flush_segment().expect("flush segment");
         let segments_dir = store.segments_dir().to_path_buf();
-        let index = store.test_index().clone();
+        let index = store.test_index();
 
         (store, segments_dir, index)
     }
@@ -252,7 +252,7 @@ mod tests {
         store.flush_segment().expect("flush after overwrite");
 
         let segments_dir = store.segments_dir().to_path_buf();
-        let index = store.test_index().clone();
+        let index = store.test_index();
         drop(store);
 
         let result =
@@ -309,7 +309,7 @@ mod tests {
         store.flush_segment().expect("flush after overwrite c2");
 
         let segments_dir = store.segments_dir().to_path_buf();
-        let index = store.test_index().clone();
+        let index = store.test_index();
         drop(store);
 
         let result =
@@ -436,7 +436,7 @@ mod tests {
         store.flush_segment().expect("flush");
 
         let segments_dir = store.segments_dir().to_path_buf();
-        let index = store.test_index().clone();
+        let index = store.test_index();
         drop(store);
 
         let seg_ids = discover_segment_ids(&segments_dir).expect("discover");

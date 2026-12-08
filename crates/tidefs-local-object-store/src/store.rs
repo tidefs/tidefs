@@ -259,7 +259,7 @@ use crate::constants::{
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 
 /// Tracks free-segment count with a low-watermark signal for downstream
 /// services (write throttling, statfs, cleaner scheduling).
@@ -680,12 +680,46 @@ pub(crate) struct RawCanonicalReceiptChoice {
 /// One borrowed raw member interval set. It cannot change index or placement,
 /// and holds the member file description through completion.
 pub(crate) struct RawReadLease {
-    current_file: File,
+    current_file: Arc<File>,
     path: PathBuf,
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
     held: bool,
+}
+
+/// A checked source for a raw member's current object locations. Capture it
+/// under the owner; every use still has to pin the captured raw generation.
+pub(crate) struct RawReadSource {
+    index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
+    file: Arc<File>,
+    path: PathBuf,
+    data_end: u64,
+    generation: Arc<AtomicU64>,
+    expected: u64,
+}
+
+impl RawReadSource {
+    pub(crate) fn pin(&self) -> Option<RawReadLease> {
+        let mut lease = RawReadLease {
+            current_file: Arc::clone(&self.file),
+            path: self.path.clone(),
+            data_end: self.data_end,
+            generation: Arc::clone(&self.generation),
+            expected: self.expected,
+            held: false,
+        };
+        lease.resume().then_some(lease)
+    }
+
+    pub(crate) fn record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
+        // The detached Pool path hashes payloads against a validated exact
+        // receipt in addition to the raw record's integrity checks.
+        Some(LeasedRawRecord {
+            location: self.index.read().unwrap().get(&key).copied()?,
+            checksum: None,
+        })
+    }
 }
 
 pub(crate) struct LeasedRawRecord {
@@ -771,7 +805,7 @@ pub struct LocalObjectStore {
     block_device_capacity: Option<u64>,
     segment_created_at: Instant,
     segment_write_count: u64,
-    index: BTreeMap<ObjectKey, ObjectLocation>,
+    index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     /// Exact projection of non-internal live entries in `index`.
     ///
     /// These counters are updated by the same helpers that mutate the live
@@ -2219,7 +2253,7 @@ impl LocalObjectStore {
     fn load_compaction_publish_manifest_entries(
         &self,
     ) -> Result<Vec<PersistedCompactionPublishEntry>> {
-        let Some(location) = self.index.get(&compaction_publish_manifest_key()).copied() else {
+        let Some(location) = self.index_location(&compaction_publish_manifest_key()) else {
             return Ok(Vec::new());
         };
         let bytes = self.read_location(location)?;
@@ -2336,7 +2370,7 @@ impl LocalObjectStore {
         let payload = self.read_location(entry.target_location)?;
         Self::verify_compaction_target_entry(entry, &payload)?;
 
-        let current_location = self.index.get(&entry.key).copied();
+        let current_location = self.index_location(&entry.key);
         let mut visible_swap_applied = false;
         match current_location {
             Some(location) if location == entry.target_location => {
@@ -2418,9 +2452,7 @@ impl LocalObjectStore {
         }
 
         let source_location =
-            self.index
-                .get(&rewrite.key)
-                .copied()
+            self.index_location(&rewrite.key)
                 .ok_or(StoreError::InvalidCompactionRewrite {
                     reason: "compaction source key is not live",
                 })?;
@@ -2471,9 +2503,7 @@ impl LocalObjectStore {
         let target_key = compaction_target_key(rewrite.key, source_location, publish_txg, ordinal);
         self.put_direct(target_key, &rewrite.target_payload)?;
         let target_location =
-            self.index
-                .get(&target_key)
-                .copied()
+            self.index_location(&target_key)
                 .ok_or(StoreError::InvalidCompactionRewrite {
                     reason: "compaction target write did not produce a location",
                 })?;
@@ -2812,7 +2842,7 @@ impl LocalObjectStore {
             block_device_capacity: Some(capacity),
             segment_created_at: Instant::now(),
             segment_write_count: 0,
-            index,
+            index: Arc::new(RwLock::new(index)),
             stats_live_objects,
             stats_live_bytes,
             history,
@@ -3173,7 +3203,7 @@ impl LocalObjectStore {
             current_offset,
             current_file,
             block_device_capacity: None,
-            index,
+            index: Arc::new(RwLock::new(index)),
             stats_live_objects,
             stats_live_bytes,
             history,
@@ -3285,7 +3315,7 @@ impl LocalObjectStore {
         // Initialize reclaim-queue consumer live counts from the index.
         {
             let lc = store.reclaim_consumer.live_counts_mut();
-            for (key, loc) in &store.index {
+            for (key, loc) in store.index.read().unwrap().iter() {
                 // Per-entry reclaim authority is relocated explicitly before
                 // a directory-backed segment free and is never counted on
                 // the write path. Reopen must preserve that same accounting.
@@ -3316,7 +3346,7 @@ impl LocalObjectStore {
         {
             let scan_result = crate::dead_segment_scan::scan_dead_segments_on_open(
                 &store.segments_dir,
-                &store.index,
+                &store.index.read().unwrap(),
                 &store.history,
             )
             .unwrap_or_else(|e| {
@@ -3347,7 +3377,7 @@ impl LocalObjectStore {
             // future cleaning-priority decisions.
             for summary in &scan_result.partial_segments {
                 let root_owned_reclaim_entries = store
-                    .index
+                    .index.read().unwrap()
                     .iter()
                     .filter(|(key, location)| {
                         is_dead_object_reclaim_entry_state_key(**key)
@@ -3518,7 +3548,7 @@ impl LocalObjectStore {
         let checksum_keys: Vec<ObjectKey> = self.checksums.keys().copied().collect();
         let mut reconciled = BTreeMap::new();
         for key in checksum_keys {
-            let Some(location) = self.index.get(&key).copied() else {
+            let Some(location) = self.index_location(&key) else {
                 continue;
             };
             let payload = self.read_location(location)?;
@@ -3540,8 +3570,8 @@ impl LocalObjectStore {
 
     /// Test-only accessor: returns a reference to the live object index.
     #[cfg(test)]
-    pub(crate) fn test_index(&self) -> &BTreeMap<ObjectKey, ObjectLocation> {
-        &self.index
+    pub(crate) fn test_index(&self) -> BTreeMap<ObjectKey, ObjectLocation> {
+        self.index.read().unwrap().clone()
     }
 
     #[must_use]
@@ -3755,12 +3785,16 @@ impl LocalObjectStore {
         }
     }
 
+    fn index_location(&self, key: &ObjectKey) -> Option<ObjectLocation> {
+        self.index.read().unwrap().get(key).copied()
+    }
+
     fn set_index_location(
         &mut self,
         key: ObjectKey,
         location: ObjectLocation,
     ) -> Option<ObjectLocation> {
-        let previous = self.index.insert(key, location);
+        let previous = self.index.write().unwrap().insert(key, location);
         if is_stats_internal_key(key) {
             return previous;
         }
@@ -3785,7 +3819,7 @@ impl LocalObjectStore {
     }
 
     fn remove_index_location(&mut self, key: ObjectKey) -> Option<ObjectLocation> {
-        let removed = self.index.remove(&key);
+        let removed = self.index.write().unwrap().remove(&key);
         if let Some(location) = removed {
             if !is_stats_internal_key(key) {
                 self.stats_live_objects = self
@@ -3803,7 +3837,8 @@ impl LocalObjectStore {
 
     fn replace_index(&mut self, index: BTreeMap<ObjectKey, ObjectLocation>) {
         let (stats_live_objects, stats_live_bytes) = stats_counted_index_totals(&index);
-        self.index = index;
+        let previous = std::mem::replace(&mut *self.index.write().unwrap(), index);
+        drop(previous);
         self.stats_live_objects = stats_live_objects;
         self.stats_live_bytes = stats_live_bytes;
     }
@@ -3816,17 +3851,17 @@ impl LocalObjectStore {
     pub fn stats(&self) -> StoreStats {
         debug_assert_eq!(
             self.stats_live_objects,
-            stats_counted_index_len(&self.index),
+            stats_counted_index_len(&self.index.read().unwrap()),
             "cached live object count must match the live index"
         );
         debug_assert_eq!(
             self.stats_live_bytes,
-            stats_counted_index_bytes(&self.index),
+            stats_counted_index_bytes(&self.index.read().unwrap()),
             "cached live byte count must match the live index"
         );
         debug_assert!(self.replicas.iter().all(|replica| {
-            replica.stats_live_objects == stats_counted_index_len(&replica.index)
-                && replica.stats_live_bytes == stats_counted_index_bytes(&replica.index)
+            replica.stats_live_objects == stats_counted_index_len(&replica.index.read().unwrap())
+                && replica.stats_live_bytes == stats_counted_index_bytes(&replica.index.read().unwrap())
         }));
 
         let mirror_live_objects = self
@@ -4079,7 +4114,7 @@ impl LocalObjectStore {
             let mut diverged: Vec<(ObjectKey, ObjectLocation, Divergence)> = Vec::new();
 
             // Phase 1: classify keys against this replica.
-            for (&key, &location) in &self.index {
+            for (&key, &location) in self.index.read().unwrap().iter() {
                 stats.keys_examined = stats.keys_examined.saturating_add(1);
 
                 let replica_has_key = self.replicas[replica_idx].contains_key(key);
@@ -4410,7 +4445,7 @@ impl LocalObjectStore {
     }
 
     pub fn waste_ratio(&self) -> f64 {
-        let total = self.tombstone_count.saturating_add(self.index.len() as u64);
+        let total = self.tombstone_count.saturating_add(self.index.read().unwrap().len() as u64);
         if total == 0 {
             return 0.0;
         }
@@ -4547,7 +4582,7 @@ impl LocalObjectStore {
         for (segment_id, extent_keys) in receipt_extents_by_segment {
             if segment_id == self.current_segment_id
                 || self
-                    .index
+                    .index.read().unwrap()
                     .values()
                     .any(|location| location.segment_id == segment_id)
             {
@@ -4586,7 +4621,7 @@ impl LocalObjectStore {
         reclaim_object_id: &ReclaimObjectKey,
     ) -> Result<Option<(u64, ReclaimObjectKey)>> {
         if let Some(lifetime) = self.resolve_receipt_bound_physical_lifetime(reclaim_object_id)? {
-            if self.index.get(&lifetime.logical_object_key).copied() == Some(lifetime.location) {
+            if self.index_location(&lifetime.logical_object_key) == Some(lifetime.location) {
                 return Ok(None);
             }
             return Ok(Some((
@@ -4598,7 +4633,7 @@ impl LocalObjectStore {
         // Compatibility for ordinary logical-key reclaim rows that have not
         // yet moved to exact physical-lifetime identity.
         let logical_object_key = ObjectKey::from_bytes(reclaim_object_id.0);
-        let live_location = self.index.get(&logical_object_key).copied();
+        let live_location = self.index_location(&logical_object_key);
         let dead_segment = self.history.get(&logical_object_key).and_then(|locations| {
             locations
                 .iter()
@@ -4803,7 +4838,7 @@ impl LocalObjectStore {
                 .receipt_bound_physical_lifetimes
                 .get(&entry.object_id)
                 .is_some_and(|lifetime| {
-                    self.index.get(&lifetime.logical_object_key).copied() == Some(lifetime.location)
+                    self.index_location(&lifetime.logical_object_key) == Some(lifetime.location)
                 });
             if owned_current_lifetime
                 && self
@@ -4852,7 +4887,7 @@ impl LocalObjectStore {
         &self,
         logical_object_key: ObjectKey,
     ) -> Result<ReceiptBoundPhysicalLifetime> {
-        let location = self.index.get(&logical_object_key).copied().ok_or(
+        let location = self.index_location(&logical_object_key).ok_or(
             StoreError::InvalidDeadObjectReceipt {
                 reason: "receipt-bound reclaim cannot capture a missing current physical lifetime",
             },
@@ -4886,7 +4921,7 @@ impl LocalObjectStore {
         logical_object_key: ObjectKey,
     ) -> Result<Vec<ReceiptBoundPhysicalLifetime>> {
         if self.replicas.is_empty() {
-            return if self.index.contains_key(&logical_object_key) {
+            return if self.index.read().unwrap().contains_key(&logical_object_key) {
                 Ok(vec![self
                     .current_receipt_bound_physical_lifetime_pool_internal(
                         logical_object_key,
@@ -4910,7 +4945,7 @@ impl LocalObjectStore {
                 reason: "receipt-bound reclaim cannot inspect an unavailable store replica",
             });
         }
-        if self.index.contains_key(&logical_object_key) {
+        if self.index.read().unwrap().contains_key(&logical_object_key) {
             let lifetime =
                 self.current_receipt_bound_physical_lifetime_pool_internal(logical_object_key)?;
             if lifetimes
@@ -5000,7 +5035,7 @@ impl LocalObjectStore {
     pub(crate) fn load_dead_object_reclaim_queue_for_root(&self) -> Result<DeadObjectReclaimQueue> {
         let retired_snapshot_key =
             ObjectKey::from_name(DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME.as_bytes());
-        if self.index.contains_key(&retired_snapshot_key) {
+        if self.index.read().unwrap().contains_key(&retired_snapshot_key) {
             return Err(StoreError::InvalidDeadObjectReceipt {
                 reason: "retired pre-release dead-object queue snapshot is unsupported",
             });
@@ -5008,7 +5043,7 @@ impl LocalObjectStore {
         let mut entries = BTreeMap::<ReclaimObjectKey, DeadObjectEntry>::new();
 
         for (key, location) in self
-            .index
+            .index.read().unwrap()
             .iter()
             .filter(|(key, _)| is_dead_object_reclaim_entry_state_key(**key))
         {
@@ -5036,7 +5071,7 @@ impl LocalObjectStore {
 
     fn put_dead_object_reclaim_entry_state_local(&mut self, entry: DeadObjectEntry) -> Result<()> {
         let key = dead_object_reclaim_entry_state_key(entry.object_id);
-        if let Some(location) = self.index.get(&key).copied() {
+        if let Some(location) = self.index_location(&key) {
             let known =
                 Self::decode_dead_object_reclaim_entry_state(key, &self.read_location(location)?)?;
             if known.object_id != entry.object_id {
@@ -5073,7 +5108,7 @@ impl LocalObjectStore {
             });
         }
         self.ensure_writable("delete root-owned dead-object reclaim authority")?;
-        let existed = self.index.contains_key(&key);
+        let existed = self.index.read().unwrap().contains_key(&key);
         if !existed {
             return Ok(false);
         }
@@ -5105,9 +5140,7 @@ impl LocalObjectStore {
     ) -> Result<()> {
         let key = dead_object_reclaim_entry_state_key(expected.object_id);
         let location =
-            self.index
-                .get(&key)
-                .copied()
+            self.index_location(&key)
                 .ok_or(StoreError::InvalidDeadObjectReceipt {
                     reason: "durable dead-object reclaim entry is missing after publication",
                 })?;
@@ -5423,7 +5456,7 @@ impl LocalObjectStore {
         }
         for object_id in removals {
             if self
-                .index
+                .index.read().unwrap()
                 .contains_key(&dead_object_reclaim_entry_state_key(*object_id))
             {
                 return Err(StoreError::InvalidDeadObjectReceipt {
@@ -5871,7 +5904,7 @@ impl LocalObjectStore {
         }
 
         let reserved_copies: Vec<_> = self
-            .index
+            .index.read().unwrap()
             .iter()
             .filter(|(key, location)| {
                 is_pool_store_internal_key(**key)
@@ -6052,7 +6085,7 @@ impl LocalObjectStore {
                 denied = denied.saturating_add(1);
                 continue;
             };
-            if self.index.get(&lifetime.logical_object_key).copied() == Some(lifetime.location)
+            if self.index_location(&lifetime.logical_object_key) == Some(lifetime.location)
                 || self
                     .snapshot_extent_pin_set
                     .is_pinned(&ReclaimObjectKey(*lifetime.logical_object_key.as_bytes()))
@@ -6161,7 +6194,7 @@ impl LocalObjectStore {
 
     #[must_use]
     pub fn list_keys_including_internal(&self) -> Vec<ObjectKey> {
-        let mut keys: BTreeSet<ObjectKey> = self.index.keys().copied().collect();
+        let mut keys: BTreeSet<ObjectKey> = self.index.read().unwrap().keys().copied().collect();
         for replica in &self.replicas {
             keys.extend(replica.list_keys_including_internal());
         }
@@ -6179,7 +6212,7 @@ impl LocalObjectStore {
     #[must_use]
     pub fn contains_key(&self, key: ObjectKey) -> bool {
         !is_public_scan_internal_key(key)
-            && (self.index.contains_key(&key) || self.replicas.iter().any(|r| r.contains_key(key)))
+            && (self.index.read().unwrap().contains_key(&key) || self.replicas.iter().any(|r| r.contains_key(key)))
     }
     // -- Corruption localization: reverse segment-position to object-key lookup --
 
@@ -6194,7 +6227,7 @@ impl LocalObjectStore {
         segment_id: u64,
         record_offset: u64,
     ) -> Vec<ObjectKey> {
-        self.index
+        self.index.read().unwrap()
             .iter()
             .filter(|(_, loc)| loc.segment_id == segment_id && loc.record_offset == record_offset)
             .map(|(k, _)| *k)
@@ -6205,7 +6238,7 @@ impl LocalObjectStore {
     /// in the given segment. Used for segment-level corruption assessment.
     #[must_use]
     pub fn find_objects_in_segment(&self, segment_id: u64) -> Vec<ObjectKey> {
-        self.index
+        self.index.read().unwrap()
             .iter()
             .filter(|(_, loc)| loc.segment_id == segment_id)
             .map(|(k, _)| *k)
@@ -6216,7 +6249,7 @@ impl LocalObjectStore {
     /// . O(index) scan; used for integrity cross-checks.
     #[must_use]
     pub fn live_object_count_in_segment(&self, segment_id: u64) -> usize {
-        self.index
+        self.index.read().unwrap()
             .values()
             .filter(|loc| loc.segment_id == segment_id)
             .count()
@@ -6224,7 +6257,7 @@ impl LocalObjectStore {
 
     #[must_use]
     pub fn location_of(&self, key: ObjectKey) -> Option<ObjectLocation> {
-        self.index.get(&key).copied()
+        self.index_location(&key)
     }
 
     /// Return every fully replayable put-record location known for this key.
@@ -6299,7 +6332,7 @@ impl LocalObjectStore {
         if !self.requires_append_only_raw_member() {
             return Ok(None);
         }
-        let Some(current) = self.index.get(&key) else {
+        let Some(current) = self.index_location(&key) else {
             return Ok(None);
         };
         for &location in self.history.get(&key).into_iter().flatten().rev() {
@@ -6608,12 +6641,12 @@ impl LocalObjectStore {
             }
             self.raw_span_transition_uncertain = false;
         }
-        if !staging_receipt && self.index.contains_key(&key) {
+        if !staging_receipt && self.index.read().unwrap().contains_key(&key) {
             if !internal_metadata {
                 self.tombstone_count = self.tombstone_count.saturating_add(1);
             }
             // Enqueue a reclaim entry for the old version of the object.
-            if let Some(old_loc) = self.index.get(&key).copied() {
+            if let Some(old_loc) = self.index_location(&key) {
                 if !internal_metadata {
                     self.enqueue_reclaim_entry(key);
                     self.segment_liveness
@@ -7367,10 +7400,7 @@ impl LocalObjectStore {
         key: ObjectKey,
         expected_payload: &[u8],
     ) -> Result<bool> {
-        let location = self
-            .index
-            .get(&key)
-            .copied()
+        let location = self.index_location(&key)
             .ok_or(StoreError::InvalidOptions {
                 reason: "prepublication batch readback lost its payload location",
             })?;
@@ -7466,7 +7496,7 @@ impl LocalObjectStore {
     /// re-logging (which would cause infinite replay).
     pub(crate) fn delete_direct(&mut self, key: ObjectKey) -> Result<bool> {
         self.ensure_writable("delete_direct")?;
-        let existed = self.index.contains_key(&key);
+        let existed = self.index.read().unwrap().contains_key(&key);
         let sequence = self.next_sequence;
         let next_sequence = sequence.checked_add(1).ok_or(StoreError::InvalidOptions {
             reason: "object-store physical lifetime sequence exhausted",
@@ -7514,10 +7544,7 @@ impl LocalObjectStore {
                 reason: unavailable_reason,
             });
         }
-        let primary = self
-            .index
-            .get(&key)
-            .copied()
+        let primary = self.index_location(&key)
             .map(|location| self.read_location_stored_payload(location))
             .transpose()?;
         for replica in &self.replicas {
@@ -7546,7 +7573,7 @@ impl LocalObjectStore {
             unavailable_reason,
             conflict_reason,
         )?;
-        match (stored, self.index.get(&key).copied()) {
+        match (stored, self.index_location(&key)) {
             (None, None) => Ok(None),
             (Some((payload, encoding)), Some(location)) => {
                 Self::decode_location_payload(location, payload, encoding).map(Some)
@@ -7563,9 +7590,7 @@ impl LocalObjectStore {
         slots: &mut Vec<Option<Vec<u8>>>,
     ) -> Result<()> {
         slots.push(
-            self.index
-                .get(&key)
-                .copied()
+            self.index_location(&key)
                 .map(|location| self.read_location(location))
                 .transpose()?,
         );
@@ -7605,7 +7630,7 @@ impl LocalObjectStore {
             );
         }
 
-        let result = match self.index.get(&key).copied() {
+        let result = match self.index_location(&key) {
             Some(location) => self.read_location(location).map(Some),
             None => {
                 // Fall back to replicas: try each replica for the key.
@@ -7663,7 +7688,7 @@ impl LocalObjectStore {
     /// and prevents false checksum-mismatch errors that would occur when
     /// comparing a partial range against the full-object digest.
     pub fn get_range(&self, key: ObjectKey, offset: u64, len: u64) -> Result<Option<Vec<u8>>> {
-        match self.index.get(&key).copied() {
+        match self.index_location(&key) {
             Some(location) => {
                 // Empty range or offset beyond EOF: no bytes to verify or return.
                 if len == 0 || offset >= location.payload_len {
@@ -7827,7 +7852,7 @@ impl LocalObjectStore {
     /// timestamp derived from the backing file, and the content key.
     /// Returns `Err(ObjectReadError::NotFound)` when the key is unknown.
     pub fn get_attr(&self, key: &ObjectKey) -> std::result::Result<ObjectAttr, ObjectReadError> {
-        match self.index.get(key).copied() {
+        match self.index_location(key) {
             Some(location) => {
                 let path = segment_path(&self.segments_dir, location.segment_id);
                 let created = std::fs::metadata(&path)
@@ -8075,7 +8100,7 @@ impl LocalObjectStore {
         }
         let mut first = [0; 32];
         first[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
-        for (&key, &location) in self.index.range(ObjectKey::from_bytes32(first)..) {
+        for (&key, &location) in self.index.read().unwrap().range(ObjectKey::from_bytes32(first)..) {
             if !crate::is_pool_placement_receipt_key(key) {
                 break;
             }
@@ -8088,7 +8113,7 @@ impl LocalObjectStore {
     pub(crate) fn ec_cleanup_key_is_absent(&self, key: ObjectKey) -> bool {
         self.supports_raw_retirement()
             && !self.prepublication_tail_verification_deferred
-            && !self.index.contains_key(&key)
+            && !self.index.read().unwrap().contains_key(&key)
     }
 
     pub(crate) fn delete_and_retire_raw_current(&mut self, key: ObjectKey) -> Result<bool> {
@@ -8097,7 +8122,7 @@ impl LocalObjectStore {
                 reason: "raw retirement requires a standalone bound member",
             });
         }
-        let Some(location) = self.index.get(&key).copied() else {
+        let Some(location) = self.index_location(&key) else {
             return Ok(false);
         };
         let birth = self.next_sequence;
@@ -8120,7 +8145,7 @@ impl LocalObjectStore {
                 reason: "object deletion store replica is unavailable",
             });
         }
-        let existed = self.index.contains_key(&key);
+        let existed = self.index.read().unwrap().contains_key(&key);
         let sequence = self.next_sequence;
         let next_sequence = sequence.checked_add(1).ok_or(StoreError::InvalidOptions {
             reason: "object-store physical lifetime sequence exhausted",
@@ -8130,7 +8155,7 @@ impl LocalObjectStore {
         // Put history already contains the last-known location. Keep it there
         // after removing the live index entry so receipt-bound reclaim can
         // still resolve the exact dead lifetime without duplicating it.
-        if let Some(loc) = self.index.get(&key).copied() {
+        if let Some(loc) = self.index_location(&key) {
             if !pool_metadata_family {
                 // Record the old segment liveness so the background reclaim
                 // process can track dead space and prioritize cleaning.
@@ -8315,7 +8340,7 @@ impl LocalObjectStore {
                     reason: "canonical receipt deletion store replica is unavailable",
                 });
             }
-            let existed = self.index.contains_key(&key);
+            let existed = self.index.read().unwrap().contains_key(&key);
             if existed {
                 self.set_raw_receipt_selection(None)?;
                 self.remove_index_location(key);
@@ -8382,7 +8407,7 @@ impl LocalObjectStore {
         let protected_exact_locations = protected_exact_locations.into_iter().collect::<Vec<_>>();
 
         let segment_ids_before = discover_segment_ids(&self.segments_dir)?;
-        let live_objects_before = stats_counted_index_len(&self.index);
+        let live_objects_before = stats_counted_index_len(&self.index.read().unwrap());
         let protected_keys: BTreeSet<ObjectKey> = protected_keys.iter().copied().collect();
         let exact_locations: BTreeSet<ObjectLocation> =
             protected_exact_locations.iter().copied().collect();
@@ -8399,14 +8424,14 @@ impl LocalObjectStore {
 
         let mut retained_keys = protected_keys.clone();
         retained_keys.extend(
-            self.index
+            self.index.read().unwrap()
                 .keys()
                 .copied()
                 .filter(|key| is_public_scan_internal_key(*key)),
         );
         let mut retained_copies = Vec::new();
         for key in retained_keys {
-            let Some(location) = self.index.get(&key).copied() else {
+            let Some(location) = self.index_location(&key) else {
                 continue;
             };
             if exact_locations.contains(&location)
@@ -8439,7 +8464,7 @@ impl LocalObjectStore {
         }
 
         let mut tombstone_keys = BTreeSet::new();
-        for key in self.index.keys().copied() {
+        for key in self.index.read().unwrap().keys().copied() {
             if !is_public_scan_internal_key(key) && !protected_keys.contains(&key) {
                 tombstone_keys.insert(key);
             }
@@ -8525,7 +8550,7 @@ impl LocalObjectStore {
         // may have been resurrected by a stale checkpoint or segment
         // replay artifact (observed in focused CI validation).
         let resurrected: Vec<ObjectKey> = self
-            .index
+            .index.read().unwrap()
             .keys()
             .copied()
             .filter(|key| !is_public_scan_internal_key(*key) && !protected_keys.contains(key))
@@ -8554,7 +8579,7 @@ impl LocalObjectStore {
             tombstoned_unprotected_keys,
             retired_segments,
             live_objects_before,
-            live_objects_after: stats_counted_index_len(&self.index),
+            live_objects_after: stats_counted_index_len(&self.index.read().unwrap()),
             segment_count_before: segment_ids_before.len(),
             segment_count_after: retained_segments.len(),
             retained_segments,
@@ -8571,7 +8596,7 @@ impl LocalObjectStore {
         debug_assert!(self.block_device_mode);
         self.ensure_writable("compact_block_device_retaining")?;
 
-        let live_objects_before = stats_counted_index_len(&self.index);
+        let live_objects_before = stats_counted_index_len(&self.index.read().unwrap());
         let protected_keys: BTreeSet<ObjectKey> = protected_keys.iter().copied().collect();
         // Raw members preserve all live keys and every held lifetime.
         // Retirement records (not ordinary deletes) can remove exact PUTs.
@@ -8598,7 +8623,7 @@ impl LocalObjectStore {
         }
 
         let retained_locations: Vec<(ObjectKey, ObjectLocation)> = self
-            .index
+            .index.read().unwrap()
             .iter()
             .filter_map(|(key, loc)| {
                 (protected_keys.contains(key) || is_public_scan_internal_key(*key))
@@ -8606,13 +8631,13 @@ impl LocalObjectStore {
             })
             .collect();
         let tombstoned_unprotected_keys = self
-            .index
+            .index.read().unwrap()
             .keys()
             .copied()
             .filter(|key| !is_public_scan_internal_key(*key) && !protected_keys.contains(key))
             .count();
         self.compact_block_device_locations(retained_locations)?;
-        let live_objects_after = stats_counted_index_len(&self.index);
+        let live_objects_after = stats_counted_index_len(&self.index.read().unwrap());
 
         Ok(StoreRetentionCompactionReport {
             raw_checkpoint_bytes: 0,
@@ -9185,7 +9210,7 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
-    pub(crate) fn lease_raw_read(&self) -> Result<Option<RawReadLease>> {
+    pub(crate) fn raw_read_source(&self) -> Result<Option<RawReadSource>> {
         if !self.pool_bound_block_member
             || self.raw_span.is_none()
             || self.raw_span_transition_uncertain
@@ -9197,28 +9222,28 @@ impl LocalObjectStore {
         let Some(capacity) = self.block_device_capacity else {
             return Ok(None);
         };
-        let expected = self.raw_read_generation.load(Ordering::Acquire);
-        if expected & RawReadLease::HELD != 0 {
-            return Ok(None);
-        }
+        let expected = self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::HELD;
         let current_file = self
             .current_file
             .try_clone()
             .map_err(|error| io_error("retain raw member read handle", &self.root, error))?;
-        let mut lease = RawReadLease {
-            current_file,
+        Ok(Some(RawReadSource {
+            index: Arc::clone(&self.index),
+            file: Arc::new(current_file),
             path: self.root.clone(),
             data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
             generation: Arc::clone(&self.raw_read_generation),
             expected,
-            held: false,
-        };
-        Ok(lease.resume().then_some(lease))
+        }))
+    }
+
+    pub(crate) fn lease_raw_read(&self) -> Result<Option<RawReadLease>> {
+        Ok(self.raw_read_source()?.and_then(|source| source.pin()))
     }
 
     pub(crate) fn leased_raw_record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
         Some(LeasedRawRecord {
-            location: self.index.get(&key).copied()?,
+            location: self.index_location(&key)?,
             checksum: self
                 .options
                 .verify_read_checksums
@@ -9316,7 +9341,7 @@ impl LocalObjectStore {
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
         let mut projected = self.history.clone();
-        let mut projected_index = self.index.clone();
+        let mut projected_index = self.index.read().unwrap().clone();
         let mut completed = Vec::new();
         for authority in latest {
             completed.extend(self.project_raw_pool_checkpoint(
@@ -9349,10 +9374,10 @@ impl LocalObjectStore {
             // Only exact, currently selected immutable pairs, or a wholly
             // absent pair on retry. Do not erase unverified raw history.
             if self.history.get(&key).map_or(0, Vec::len)
-                != usize::from(self.index.contains_key(&key))
+                != usize::from(self.index.read().unwrap().contains_key(&key))
                 || self.history.get(&receipt).map_or(0, Vec::len)
-                    != usize::from(self.index.contains_key(&receipt))
-                || self.index.contains_key(&key) != self.index.contains_key(&receipt)
+                    != usize::from(self.index.read().unwrap().contains_key(&receipt))
+                || self.index.read().unwrap().contains_key(&key) != self.index.read().unwrap().contains_key(&receipt)
             {
                 continue;
             }
@@ -9366,12 +9391,12 @@ impl LocalObjectStore {
         let mut retained_retirements = BTreeSet::new();
         projected.retain(|key, versions| {
             let obsolete_metadata = (is_dead_object_reclaim_entry_state_key(*key)
-                || (is_pool_pending_deletion_key(*key) && !self.index.contains_key(key)))
+                || (is_pool_pending_deletion_key(*key) && !self.index.read().unwrap().contains_key(key)))
                 && self
                     .dead_object_reclaim_queue
                     .entry(&ReclaimObjectKey(*key.as_bytes()))
                     .is_none();
-            let current = self.index.get(key);
+            let current = self.index_location(key);
             let pinned = self
                 .snapshot_extent_pin_set
                 .is_pinned(&ReclaimObjectKey(*key.as_bytes()));
@@ -9383,7 +9408,7 @@ impl LocalObjectStore {
             versions.retain(|version| {
                 let retired = self.retired_raw_births.contains(&version.sequence);
                 let keep = (!retired && !obsolete_metadata && !superseded_local_anchor)
-                    || Some(version) == current
+                    || Some(version) == current.as_ref()
                     || exact.contains(version)
                     || pinned
                     || self
@@ -9554,7 +9579,7 @@ impl LocalObjectStore {
             &history, &retired, &mut index,
         )?;
         if end != self.current_offset
-            || index != self.index
+            || index != *self.index.read().unwrap()
             || history != self.history
             || retired != self.retired_raw_births
             || sequence != self.next_sequence
@@ -9623,10 +9648,10 @@ impl LocalObjectStore {
             {
                 continue;
             }
-            let current = self.index.get(&key);
+            let current = self.index_location(&key);
             if let Some(versions) = projected.get_mut(&key) {
                 versions.retain(|version| {
-                    if Some(version) == current || exact.contains(version) {
+                    if Some(version) == current.as_ref() || exact.contains(version) {
                         return true;
                     }
                     let id = receipt_bound_physical_lifetime_id(key, *version);
@@ -10229,7 +10254,7 @@ impl LocalObjectStore {
     fn compact_block_device_live_records(&mut self) -> Result<()> {
         debug_assert!(self.block_device_mode);
         let live_locations: Vec<(ObjectKey, ObjectLocation)> =
-            self.index.iter().map(|(key, loc)| (*key, *loc)).collect();
+            self.index.read().unwrap().iter().map(|(key, loc)| (*key, *loc)).collect();
         self.compact_block_device_locations(live_locations)
     }
 
@@ -10277,7 +10302,7 @@ impl LocalObjectStore {
         let mut desired_live_locations = BTreeMap::new();
         let mut retained_location_set = BTreeSet::new();
         for (key, location) in retained_locations {
-            if key != location.key || self.index.get(&key).copied() != Some(location) {
+            if key != location.key || self.index_location(&key) != Some(location) {
                 return Err(StoreError::InvalidOptions {
                     reason: "block-device compaction received a noncurrent live location",
                 });
@@ -10509,12 +10534,12 @@ impl LocalObjectStore {
         self.replace_index(compacted_index);
         self.history = compacted_history;
         self.receipt_bound_physical_lifetimes = compacted_lifetimes;
-        self.checksums.retain(|key, _| self.index.contains_key(key));
+        self.checksums.retain(|key, _| self.index.read().unwrap().contains_key(key));
         self.reclaim_queue.clear();
         self.segment_liveness.clear();
 
         let live_count = self
-            .index
+            .index.read().unwrap()
             .keys()
             .filter(|key| !is_dead_object_reclaim_entry_state_key(**key))
             .count() as u64;
@@ -10726,7 +10751,7 @@ impl LocalObjectStore {
         for entry in self.dead_object_reclaim_queue.all_entries() {
             pending_reclaim_object_ids.insert(entry.object_id);
         }
-        let live_locations = self.index.iter().map(|(key, loc)| (*key, *loc)).collect();
+        let live_locations = self.index.read().unwrap().iter().map(|(key, loc)| (*key, *loc)).collect();
         self.compact_block_device_locations_with_pending_reclaim(
             live_locations,
             &pending_reclaim_object_ids,
@@ -10785,7 +10810,7 @@ impl LocalObjectStore {
         for entry in self.dead_object_reclaim_queue.all_entries() {
             pending_reclaim_object_ids.insert(entry.object_id);
         }
-        let live_locations = self.index.iter().map(|(key, loc)| (*key, *loc)).collect();
+        let live_locations = self.index.read().unwrap().iter().map(|(key, loc)| (*key, *loc)).collect();
         self.compact_block_device_locations_with_pending_reclaim(
             live_locations,
             &pending_reclaim_object_ids,
@@ -10992,7 +11017,7 @@ impl LocalObjectStore {
         sync_directory(&self.segments_dir)?;
         write_index_checkpoint(
             &self.segments_dir,
-            &self.index,
+            &self.index.read().unwrap(),
             &self.history,
             completed_segment_id,
         )?;
@@ -14228,7 +14253,7 @@ mod block_device_open_tests {
         let mut writer = reopen();
         writer.put_pool_internal(key, b"selected").unwrap();
         writer.sync_data().unwrap();
-        let chosen = writer.index[&key];
+        let chosen = writer.index_location(&key).unwrap();
         let newer = b"staged";
         let sequence = writer.next_sequence;
         let staged = writer.append_record(
@@ -14240,7 +14265,7 @@ mod block_device_open_tests {
         disk.sync_all().unwrap();
         drop(writer);
         let mut recovered = reopen();
-        assert_eq!(recovered.index[&key], chosen);
+        assert_eq!(recovered.index_location(&key).unwrap(), chosen);
         assert_eq!(recovered.history[&key], [chosen, staged]);
         assert_eq!(recovered.get_at_location(staged).unwrap(), newer);
         assert_eq!(recovered.receipt_evidence_locations(key).unwrap(), [chosen]);
@@ -14256,10 +14281,10 @@ mod block_device_open_tests {
         );
         drop(recovered);
         let mut recovered = reopen();
-        assert_eq!(recovered.index[&key], chosen);
+        assert_eq!(recovered.index_location(&key).unwrap(), chosen);
         assert_eq!(recovered.history[&key], [chosen, staged]);
         recovered.put_pool_internal(key, b"successor").unwrap();
-        let successor = recovered.index[&key];
+        let successor = recovered.index_location(&key).unwrap();
         drop(recovered);
         let mut recovered = reopen();
         assert_eq!(recovered.get(key).unwrap().as_deref(), Some(&b"successor"[..]));
@@ -14271,7 +14296,7 @@ mod block_device_open_tests {
         assert_eq!(recovered.receipt_evidence_locations(key).unwrap(), [chosen, successor]);
         assert!(recovered.delete_pool_internal(key).unwrap());
         recovered.put_pool_internal(key, b"after empty").unwrap();
-        let after_empty = recovered.index[&key];
+        let after_empty = recovered.index_location(&key).unwrap();
         drop(recovered);
         assert_eq!(reopen().receipt_evidence_locations(key).unwrap(), [after_empty]);
     }
@@ -14290,8 +14315,9 @@ mod block_device_open_tests {
         let key = ObjectKey::from_name(b"one exact physical unread birth");
         owner.put(key, b"predecessor").unwrap();
         owner.sync_data().unwrap();
-        let held = owner.leased_raw_record(key).unwrap();
-        let mut lease = owner.lease_raw_read().unwrap().unwrap();
+        let source = owner.raw_read_source().unwrap().unwrap();
+        let lease = source.pin().unwrap();
+        let held = source.record(key).unwrap();
         assert!(owner.lease_raw_read().unwrap().is_none());
 
         owner.put(key, b"successor").unwrap();
@@ -14305,12 +14331,14 @@ mod block_device_open_tests {
         assert!(lease.read(&held).is_err());
         disk.write_all_at(b"p", held.location.payload_offset).unwrap();
         disk.sync_all().unwrap();
-        lease.park();
-        assert!(lease.resume());
-        lease.park();
+        drop(lease);
+        let next = source.pin().unwrap();
+        let updated = source.record(key).unwrap();
+        assert_eq!(next.read(&updated).unwrap().as_deref(), Some(&b"successor"[..]));
+        drop(next);
         assert!(owner.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
         assert!(owner.raw_span.unwrap().epoch() > epoch);
-        assert!(!lease.resume(), "a parked predecessor cannot resume across a checkpoint");
+        assert!(source.pin().is_none(), "a captured source cannot pin a successor window");
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
     }
 
@@ -16981,7 +17009,7 @@ mod reclaim_queue_production_tests {
         let key = ObjectKey::from_name(b"reclaim/overwrite");
 
         store.put(key, b"old payload").expect("initial put");
-        let old_location = store.index.get(&key).copied().expect("old location");
+        let old_location = store.index_location(&key).expect("old location");
 
         store.put(key, b"new payload").expect("overwrite");
 
@@ -17003,7 +17031,7 @@ mod reclaim_queue_production_tests {
         let key = ObjectKey::from_name(b"reclaim/delete");
 
         store.put(key, b"delete payload").expect("put");
-        let old_location = store.index.get(&key).copied().expect("old location");
+        let old_location = store.index_location(&key).expect("old location");
 
         assert!(store.delete(key).expect("delete"));
 
@@ -17092,12 +17120,12 @@ mod reclaim_queue_production_tests {
                 append_len = Some(appended);
             }
         }
-        assert!(!store.index.contains_key(&ObjectKey::from_name(
+        assert!(!store.index.read().unwrap().contains_key(&ObjectKey::from_name(
             DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME.as_bytes()
         )));
         assert_eq!(
             store
-                .index
+                .index.read().unwrap()
                 .keys()
                 .filter(|key| is_dead_object_reclaim_entry_state_key(**key))
                 .count(),
@@ -17167,7 +17195,7 @@ mod reclaim_queue_production_tests {
                 .expect("size staged Pool reclaim authority")
         );
         assert!(store.dead_object_reclaim_pending_removals.is_empty());
-        assert!(!store.index.contains_key(&entry_key));
+        assert!(!store.index.read().unwrap().contains_key(&entry_key));
 
         store
             .sync_strict_pool_authority()
@@ -17182,7 +17210,7 @@ mod reclaim_queue_production_tests {
                 .entry(&entry.object_id),
             Some(entry)
         );
-        assert!(store.index.contains_key(&entry_key));
+        assert!(store.index.read().unwrap().contains_key(&entry_key));
 
         let receipt = dead_object_receipt(entry.object_id, 6);
         assert!(store
@@ -17398,11 +17426,11 @@ mod reclaim_queue_production_tests {
             .enqueue_snapshot_deadlist_candidate(candidate)
             .expect("duplicate snapshot-deadlist candidate is replay-safe"));
         assert!(!store.dead_object_reclaim_queue_dirty);
-        assert!(!store.index.contains_key(&ObjectKey::from_name(
+        assert!(!store.index.read().unwrap().contains_key(&ObjectKey::from_name(
             DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME.as_bytes()
         )));
         assert!(store
-            .index
+            .index.read().unwrap()
             .keys()
             .any(|key| { is_dead_object_reclaim_entry_state_key(*key) }));
         drop(store);
@@ -17473,7 +17501,7 @@ mod reclaim_queue_production_tests {
         let key = ObjectKey::from_name(b"snapshot-deadlist/candidate/receipt-gate");
 
         store.put(key, b"snapshot deadlist payload").expect("put");
-        let old_segment_id = store.index.get(&key).expect("location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("location").segment_id;
         assert!(store.delete(key).expect("delete"));
 
         let reclaim_key = reclaim_key(key);
@@ -17524,7 +17552,7 @@ mod reclaim_queue_production_tests {
         store
             .put(key, b"snapshot pinned deadlist payload")
             .expect("put");
-        let old_segment_id = store.index.get(&key).expect("location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("location").segment_id;
         assert!(store.delete(key).expect("delete"));
         store
             .rotate_segment()
@@ -17653,7 +17681,7 @@ mod reclaim_queue_production_tests {
         let key = ObjectKey::from_name(b"receipt-bound/dead-object/drain");
 
         store.put(key, b"obsolete payload").expect("put");
-        let old_segment_id = store.index.get(&key).expect("location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("location").segment_id;
         assert!(store.delete(key).expect("delete"));
 
         let reclaim_key = reclaim_key(key);
@@ -17844,7 +17872,7 @@ mod reclaim_queue_production_tests {
         let key = ObjectKey::from_name(b"receipt-bound/dead-object/dirty-publication");
 
         store.put(key, b"obsolete payload").expect("put");
-        let old_segment_id = store.index.get(&key).expect("location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("location").segment_id;
         assert!(store.delete(key).expect("delete"));
 
         let reclaim_key = reclaim_key(key);
@@ -17874,7 +17902,7 @@ mod reclaim_queue_production_tests {
         let snapshot_id = "dataset@snap";
 
         store.put(key, b"snapshot pinned payload").expect("put");
-        let old_segment_id = store.index.get(&key).expect("location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("location").segment_id;
         assert!(store.delete(key).expect("delete"));
         store
             .rotate_segment()
@@ -17952,7 +17980,7 @@ mod reclaim_queue_production_tests {
         let snapshot_id = "dataset@snap-reopen";
 
         store.put(key, b"snapshot pinned payload").expect("put");
-        let old_segment_id = store.index.get(&key).expect("location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("location").segment_id;
         assert!(store.delete(key).expect("delete"));
         store
             .rotate_segment()
@@ -18019,10 +18047,10 @@ mod reclaim_queue_production_tests {
         let snapshot_id = "dataset@snap-partial";
 
         store.put(key_a, b"first pinned payload").expect("put a");
-        let segment_id = store.index.get(&key_a).expect("location a").segment_id;
+        let segment_id = store.index.read().unwrap().get(&key_a).expect("location a").segment_id;
         store.put(key_b, b"second pinned payload").expect("put b");
         assert_eq!(
-            store.index.get(&key_b).expect("location b").segment_id,
+            store.index.read().unwrap().get(&key_b).expect("location b").segment_id,
             segment_id,
             "test fixture expects both dead objects in one segment"
         );
@@ -18122,10 +18150,10 @@ mod reclaim_queue_production_tests {
         let new_payload = vec![0x5A; 1536];
 
         store.put(key, &old_payload).expect("old put");
-        let old_segment_id = store.index.get(&key).expect("old location").segment_id;
+        let old_segment_id = store.index.read().unwrap().get(&key).expect("old location").segment_id;
         store.put(key, &new_payload).expect("replacement put");
         let replacement_segment_id = store
-            .index
+            .index.read().unwrap()
             .get(&key)
             .expect("replacement location")
             .segment_id;
@@ -18167,10 +18195,10 @@ mod reclaim_queue_production_tests {
                 LocalObjectStore::open_with_options(dir.path(), receipt_replay_options())
                     .expect("open store");
             store.put(key, &old_payload).expect("old put");
-            let old_segment_id = store.index.get(&key).expect("old location").segment_id;
+            let old_segment_id = store.index.read().unwrap().get(&key).expect("old location").segment_id;
             store.put(key, &new_payload).expect("replacement put");
             let replacement_segment_id = store
-                .index
+                .index.read().unwrap()
                 .get(&key)
                 .expect("replacement location")
                 .segment_id;
@@ -18215,10 +18243,10 @@ mod reclaim_queue_production_tests {
                 LocalObjectStore::open_with_options(dir.path(), receipt_replay_options())
                     .expect("open store");
             store.put(key, &old_payload).expect("old put");
-            let old_segment_id = store.index.get(&key).expect("old location").segment_id;
+            let old_segment_id = store.index.read().unwrap().get(&key).expect("old location").segment_id;
             store.put(key, &new_payload).expect("replacement put");
             let replacement_segment_id = store
-                .index
+                .index.read().unwrap()
                 .get(&key)
                 .expect("replacement location")
                 .segment_id;
@@ -18283,10 +18311,10 @@ mod reclaim_queue_production_tests {
                 LocalObjectStore::open_with_options(dir.path(), receipt_replay_options())
                     .expect("open store");
             store.put(key, &old_payload).expect("old put");
-            let old_segment_id = store.index.get(&key).expect("old location").segment_id;
+            let old_segment_id = store.index.read().unwrap().get(&key).expect("old location").segment_id;
             store.put(key, &new_payload).expect("replacement put");
             let replacement_segment_id = store
-                .index
+                .index.read().unwrap()
                 .get(&key)
                 .expect("replacement location")
                 .segment_id;
@@ -18363,10 +18391,10 @@ mod reclaim_queue_production_tests {
                 LocalObjectStore::open_with_options(dir.path(), receipt_replay_options())
                     .expect("open store");
             store.put(key, &old_payload).expect("old put");
-            let old_segment_id = store.index.get(&key).expect("old location").segment_id;
+            let old_segment_id = store.index.read().unwrap().get(&key).expect("old location").segment_id;
             store.put(key, &new_payload).expect("replacement put");
             let replacement_segment_id = store
-                .index
+                .index.read().unwrap()
                 .get(&key)
                 .expect("replacement location")
                 .segment_id;
@@ -19236,7 +19264,7 @@ impl LocalObjectStore {
 
         // Collect all keys whose current location is in the victim segment.
         let keys_to_compact: Vec<(ObjectKey, ObjectLocation)> = self
-            .index
+            .index.read().unwrap()
             .iter()
             .filter(|(_, loc)| loc.segment_id == segment_id)
             .map(|(k, loc)| (*k, *loc))
@@ -19367,7 +19395,7 @@ mod segment_cleaner_integration_tests {
         store.put(key3, &[3u8; 512]).expect("put key3");
         store.sync_all().expect("sync");
 
-        let loc1 = store.index.get(&key1).expect("key1 in index");
+        let loc1 = store.index_location(&key1).expect("key1 in index");
         assert_eq!(loc1.segment_id, 0);
 
         let bytes = tidefs_segment_cleaner::SegmentStore::compact_segment(&mut store, 0)
@@ -19376,7 +19404,7 @@ mod segment_cleaner_integration_tests {
 
         store.sync_all().expect("sync");
 
-        let new_loc1 = store.index.get(&key1).expect("key1 still in index");
+        let new_loc1 = store.index_location(&key1).expect("key1 still in index");
         assert!(
             new_loc1.segment_id > 0,
             "compacted object should be in new segment"

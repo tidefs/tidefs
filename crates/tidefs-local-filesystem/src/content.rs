@@ -960,18 +960,6 @@ pub(crate) struct MemberReadPlan {
 }
 
 impl MemberReadPlan {
-    pub(crate) fn park(&mut self) {
-        self.read.park();
-    }
-
-    pub(crate) fn resume(&mut self) -> bool {
-        self.read.resume()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
     pub(crate) fn prepare(
         reader: &MountedContentReadAuthority<'_>,
         inode_id: InodeId,
@@ -983,7 +971,51 @@ impl MemberReadPlan {
         if !(256 * 1024..=1024 * 1024).contains(&len) {
             return Ok(None);
         }
-        let ContentLayout::Chunked(mut manifest) = reader.read_layout(inode_id, record)? else {
+        Self::prepare_layout(
+            reader.read_layout(inode_id, record)?,
+            reader.keyspace,
+            inode_id,
+            offset,
+            len,
+            |keys| reader.pool.prepare_member_reads(keys),
+        )
+    }
+
+    pub(crate) fn prepare_detached(
+        reader: tidefs_local_object_store::pool::DetachedMemberRead,
+        keyspace: FilesystemObjectKeyspace,
+        inode_id: InodeId,
+        record: &InodeRecord,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Self>> {
+        let len = record.size.saturating_sub(offset).min(len as u64) as usize;
+        if !(256 * 1024..=1024 * 1024).contains(&len) {
+            return Ok(None);
+        }
+        let key = keyspace.scope(content_object_key_for_version(inode_id, record.data_version));
+        let Some(bytes) = reader.read_metadata(key)? else {
+            return Ok(None);
+        };
+        Self::prepare_layout(
+            decode_and_validate_content_layout(inode_id, record, &bytes)?,
+            keyspace,
+            inode_id,
+            offset,
+            len,
+            |keys| reader.prepare(keys),
+        )
+    }
+
+    fn prepare_layout(
+        layout: ContentLayout,
+        keyspace: FilesystemObjectKeyspace,
+        inode_id: InodeId,
+        offset: u64,
+        len: usize,
+        prepare: impl FnOnce(&[(ObjectKey, u64, u64)]) -> tidefs_local_object_store::Result<Option<tidefs_local_object_store::pool::PreparedMemberReads>>,
+    ) -> Result<Option<Self>> {
+        let ContentLayout::Chunked(mut manifest) = layout else {
             return Ok(None);
         };
         let size = u64::from(manifest.chunk_size);
@@ -1009,13 +1041,13 @@ impl MemberReadPlan {
                 );
                 let plain_len =
                     CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len);
-                (reader.keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
+                (keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
             })
             .collect();
         if keys.len() < 2 {
             return Ok(None);
         }
-        let Some(read) = reader.pool.prepare_member_reads(&keys)? else {
+        let Some(read) = prepare(&keys)? else {
             return Ok(None);
         };
         manifest.chunks = manifest.chunks[range].to_vec();
