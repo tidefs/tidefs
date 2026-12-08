@@ -667,9 +667,9 @@ fn run_ublk_data_queue_io_loop_impl(
                 dev_info.state
             )));
         }
-        if dev_info.dev_id != reconnect_id || dev_info.ublksrv_pid != -1 {
+        if dev_info.dev_id != reconnect_id {
             return Err(AppError::new(format!(
-                "recover ublk device {reconnect_id}: exact device is not orphaned"
+                "recover ublk device {reconnect_id}: GET_DEV_INFO2 returned a different device"
             )));
         }
         let capacity =
@@ -705,6 +705,9 @@ fn run_ublk_data_queue_io_loop_impl(
                 error.as_str()
             ))
         })?;
+        // Linux reports ublksrv_pid by looking up the stored numeric PID.
+        // A new task can reuse that PID without owning this queue. The kernel's
+        // recovery command, not the diagnostic PID, checks queue-file custody.
         let start_input = UblkControlStartUserRecoveryInput::from_kernel_dev_id(reconnect_id);
         let outcome =
             issue_start_user_recovery(ctrl_dev.as_fd(), start_input).map_err(|error| {
