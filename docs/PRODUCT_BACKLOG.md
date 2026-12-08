@@ -2630,12 +2630,25 @@ Untraced log SHA-256 `4b842b8440b94787328aaf5a8b9058ec57fa4d9a37e4ba017307c35a3a
 
 ### M3/M7: separate native intent I/O from verification cost
 
-**Taken — release integration agent:** use the canonical native AIO arm
-where both carriers issue the same number of flushes. Attribute per-write
-worker time between shape validation, intent receipt construction, pair
-store/barrier/readback and window rotation. Select the next optimization
-only from the observed cost, preserving both independent intent copies
-and the acknowledged-prefix contract. No ordinary named ublk changes.
+**Taken — release integration agent:** cut repeated digest work during
+bounded canonical native replayable window rotation. Reuse a digest only
+for exact input bytes read anew, not for an offset or a cached verdict.
+Keep both intent copies, stability barriers, and independent post-seal
+media reads. Benchmark before retaining any cache. No changes to named
+ublk, cluster caches, file I/O, or the on-media layout.
+
+With the same 48 serialized AIO writes on Linux `7.0.0-44-generic`, a
+scratch instrumented native module spent 38.329 ms in the write worker:
+19.691 ms in pair publication (18.893 ms in the lower sync calls),
+14.207 ms in the one window rotation (2.181 ms in its lower sync),
+3.901 ms in shape validation and 0.422 ms encoding receipts. Rotation
+issued 1,593 lower-file reads (1.335 ms in the lower read calls), including
+two graph inspections. These are inclusive, traced times, not throughput.
+All 5,197 trace entries were retained, 51 backing flushes reconciled,
+and the real native export returned all 2,048 expected blocks. The normal
+trace parser rejected the instrumented symbol naming; attribution used
+balanced worker/phase spans and separately counted lower flush events.
+Scratch console SHA-256 `af6036a7c97b7a1a942a0c5b1eefa7152077ed2edd5ea529ac6a15c0b408b863`.
 
 ### M5: integrate clustered vhost-user-blk on master
 
