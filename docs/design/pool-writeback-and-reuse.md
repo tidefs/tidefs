@@ -107,6 +107,53 @@ that frontier, the strict receipt barrier can reuse this flush if there is
 no pending reclaim delta, raw selector work, or sidecar. Exact receipt
 readback and rollback still run. The final consumer barrier is unchanged.
 
+### Separate the canonical receipt's identity from its selection
+
+The ordinary FUSE carrier reproduced a fully framed selecting receipt with
+a bad body. Raw replay preserved the frame and indexed its latest birth;
+import refused before the catalog could open. That is right for media damage
+after an acknowledged write, but makes the predecessor unavailable if the
+new receipt was still being appended. A valid frame, tail position or older
+receipt cannot establish which case occurred.
+
+**Proposed raw-member rule.** Reuse the two-copy activation rule of the raw
+inventory, not its inventory payload. Reserve two bounded, disjoint locations
+per member for the exact canonical receipt choice. Each copy binds its
+member identity, selector generation, and the exact physical birth and digest
+of the receipt, or an explicit empty state. A newly initialized member has
+verified empty copies. A missing or unreadable copy is not empty authority.
+The current member format changes in place; old development media is refused.
+
+The Pool still owns logical placement, receipt election across members, and
+consumer acknowledgement. A raw member stages its canonical receipt as a
+normal immutable physical record. Only after the record and tail are durable
+and the exact receipt rereads may it activate that birth. With no valid new
+copy, a cut keeps the prior selection. With a valid new copy, replay can
+choose its exact verified birth; the owner cannot acknowledge before both
+copies agree. If the selected birth cannot be authenticated, refuse. Never
+retry an older selection to resolve corruption of the chosen one. The copy
+rule assumes isolation of the two selector writes and that completed barriers
+actually persist. Do not promise recovery from arbitrary simultaneous loss of
+both copies or a device violating barrier ordering.
+
+Raw scan retains physical history; it must not expose an unselected receipt
+to the logical index or to Pool import, repair, scrub convergence or receipt
+generation validation. Keeping the highest valid candidate is not enough. The
+raw inventory must retain the exact selected birth until another selection is
+durable. Raw member add/replacement and deletion/rollback must use the same
+selector protocol wherever they mutate that key. No FUSE or ublk code reads
+the slots directly; no change to receipt encoding for other objects. Ambiguous
+selector publication fences further writes until reopen. Directory-backed
+stores remain outside this raw-member change.
+
+First prove the activation rule and tests for torn first/second selector,
+damaged selected birth, and one-copy damage after acknowledgement. Then
+qualify the real receipt cut before and after acknowledgement, crash plus
+reopen and next write, fresh import after inventory reuse, and matched named
+ublk at the same durability. If the direct path adds a barrier, report it;
+use a single verified prepare for root and receipt only once the checked
+selection rule makes both records unreachable until activation.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,

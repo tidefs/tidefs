@@ -2021,23 +2021,30 @@ longer updates the private raw commit group. The shared Pool still persists
 and verifies the exact payload before writing its selecting receipt. Neither
 carrier selects a root.
 
-Session six is checking whether the singleton canonical checkpoint itself
-needs per-replacement reclaim rows. Its raw inventory already keeps history
-until it verifies the current root and receipt, then selects their exact
-retention set. This work concerns only the checkpoint/receipt pair; named
-volume object retirement, allocator policy, and scheduling remain separate.
+`f2024c34` retired only the singleton canonical checkpoint pair through the
+verified raw inventory. `35ed08746` also reuses the selecting receipt's
+synchronous append flush when the member has no strict barrier work pending.
+In the candidate comparison against `f2024c34`, backing flushes dropped
+from 800 to 640 per 160 overwrites; both issued 9,088 sectors and all four
+arms reopened byte-exact. Throughput ranges overlapped.
 
-**Taken — session six:** reuse the canonical receipt's own completed record
-flush for strict publication when the direct member has no pending raw
-selector transition, reclaim work, or sidecars. Keep the payload flush,
-strict receipt readback, rollback, and final consumer boundary. Do not
-change receipt recovery or widen the window for a torn selecting record.
+The exact `35ed08746` CLI (SHA-256
+`e9bef70641c7e0c98dece68c7c6963fef34fe8c33b996f59d74db25af0b28418`)
+passed both existing VM crash suites. `87e0556d` fixed an integration test
+that still expected a generic error for an occupied immutable key. The
+corrected Runtime gate passed 55/55; the three named ublk checks passed,
+including exact last-flushed data after `ENOSPC` and owner loss. In the exact
+CLI comparison, TideFS reached 107.4–114.6 durable ops/s (p95 13.83–15.06 ms)
+versus OpenZFS 382.2–410.3 (p95 4.54–5.21 ms). All four arms reopened exact.
+OpenZFS-class performance is not met.
 
-**Taken — session six:** check a fully framed but damaged canonical
-receipt before FUSE acknowledges and after a confirmed acknowledgement.
-Keep the two outcomes distinct: a cut before selection must preserve the
-predecessor; damage to a selected checkpoint must not silently roll back an
-acknowledged write. Do not infer publication from a record checksum failure.
+**Taken — session six:** an independent exact canonical receipt selection
+on raw members. The [carrier regression](../validation/power-cut/README.md#ordinary-fuse-damage-the-selecting-receipt)
+landed in `d2d1c624`. `35ed08746` refused import for the identical receipt
+key and generation both when damage was injected during receipt append and
+when it was injected after successful client `fsync`. Only the latter should
+refuse; the earlier cut must recover the exact predecessor and guard. Keep
+all other receipt types and placement policy out of this change.
 
 
 The exact release build at `53b98d20` (CLI SHA-256
