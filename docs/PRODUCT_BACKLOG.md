@@ -1217,6 +1217,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, host RAM reservations:** let ordinary Linux
+FUSE Pool owners opt into a shared host limit for the two existing derived
+RAM caches. Reserve their bounded envelopes for the owner lifetime, preserve
+dataset limits and exact uncached reads when denied, and prove that another
+Pool can claim the reservation after clean export or owner death. This does
+not replace the worker-slot policy or cover other carriers or tiers.
+
 Ordinary mounted FUSE now gives its inode ARC a separate reservation in the
 same Pool governor as retained file payloads. `pool status --json` reports
 `mounted_inode_cache`: at most 8 MiB of resident record weight per owner and
