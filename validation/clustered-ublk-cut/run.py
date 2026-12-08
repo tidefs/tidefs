@@ -19,7 +19,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-WRITERS = [str(n) * 32 for n in (1, 2, 3, 4)]
+WRITERS = [str(n) * 32 for n in (1, 2, 3, 4, 5)]
 READERS = ['a4' * 16, 'b5' * 16]
 SOURCE_SLOT = 2
 
@@ -53,7 +53,7 @@ def certificates(out):
         '-nodes', '-days', '7', '-subj', '/CN=disposable TideFS cut test',
         '-keyout', 'ca.key', '-out', 'ca.pem')
     run('x509', '-in', 'ca.pem', '-outform', 'DER', '-out', 'ca.der')
-    for serial, name in enumerate([f'{role}{i}' for role in 'vsw' for i in range(1, 4)] + ['w4', 'r1', 'r2'], 1):
+    for serial, name in enumerate([f'{role}{i}' for role in 'vsw' for i in range(1, 4)] + ['w4', 'w5', 'r1', 'r2'], 1):
         run('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
             '-nodes', '-subj', f'/CN={name}', '-keyout', 'leaf.pem', '-out', 'leaf.csr')
         (out / 'leaf.ext').write_text(f'subjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth,clientAuth\n')
@@ -145,7 +145,7 @@ def stage(opts, pool, dataset, genesis, tmp):
             (role / 'writer.json').write_text(json.dumps(config))
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
-                                      f'writer4={WRITERS[3]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
+                                      f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -174,6 +174,22 @@ def roce_packet(frame):
     return frame[udp+2:udp+4] == b'\x12\xb7'
 
 
+def holder_tcp(frame):
+    if len(frame) < 54 or frame[12:14] != b'\x08\x00' or frame[23] != 6:
+        return None
+    ip_len = (frame[14] & 15) * 4
+    tcp = 14 + ip_len
+    if ip_len < 20 or len(frame) < tcp + 20 or int.from_bytes(frame[20:22], 'big') & 0x3fff:
+        return None
+    tcp_len = (frame[tcp+12] >> 4) * 4
+    end = 14 + int.from_bytes(frame[16:18], 'big')
+    if tcp_len < 20 or not tcp + tcp_len <= end <= len(frame):
+        return None
+    src = int.from_bytes(frame[tcp:tcp+2], 'big')
+    dst = int.from_bytes(frame[tcp+2:tcp+4], 'big')
+    return (src, dst, frame[tcp+13], end - tcp - tcp_len) if 19202 in (src, dst) else None
+
+
 class Lab:
     def __init__(self, opts, tmp, stack):
         self.opts, self.tmp, self.stack = opts, tmp, stack
@@ -183,6 +199,9 @@ class Lab:
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.cut_rxe = False
         self.dropped_rxe = Counter()
+        self.issue_cut = None
+        self.issue_flows = set()
+        self.dropped_issues = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
     def spawn(self, slot, mode, source=0):
@@ -204,7 +223,8 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority', 'read-warm-minority', 'read-drain')
+            serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
+                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -231,6 +251,21 @@ class Lab:
         switch.close()
         self.logs.pop(slot).close()
 
+    def cut_issue_reply(self, slot, dest, tcp):
+        src_port, dst_port, flags, payload = tcp
+        if slot == 7 and dest <= 3 and dst_port == 19202:
+            if self.issue_cut == 'pause':
+                return True
+            if self.issue_cut == dest and flags & 1:
+                # The holder half-closes after its authenticated request. Let
+                # that FIN through; drop the response on this stream only.
+                self.issue_flows.add((dest, src_port))
+        if dest == 7 and slot <= 3 and src_port == 19202 and (slot, dst_port) in self.issue_flows:
+            if payload:
+                self.dropped_issues[slot, dst_port] += 1
+            return bool(payload or flags & 5)
+        return False
+
     def wait(self, what, done, limit, holders=()):
         deadline = time.monotonic() + limit
         while not done():
@@ -245,12 +280,14 @@ class Lab:
                         continue
                     if len(frame) < 14:
                         continue
-                    roce = roce_packet(frame)
+                    roce, tcp = roce_packet(frame), holder_tcp(frame)
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
                             continue
                         if roce and self.cut_rxe and {slot, dest} == {SOURCE_SLOT, 6}:
                             self.dropped_rxe[slot, dest] += 1
+                            continue
+                        if self.opts.issue_cut and tcp and self.cut_issue_reply(slot, dest, tcp):
                             continue
                         try:
                             wire.send(frame)
@@ -258,11 +295,8 @@ class Lab:
                             continue
                         if roce:
                             self.roce[slot, dest] += 1
-                        if len(frame) >= 38 and frame[12:14] == b'\x08\x00' and frame[23] == 6:
-                            start = 14 + (frame[14] & 15)*4
-                            ports = [int.from_bytes(frame[start+i:start+i+2], 'big') for i in (0, 2)]
-                            if 19202 in ports:
-                                self.traffic[slot, dest] += 1
+                        if tcp:
+                            self.traffic[slot, dest] += 1
                     continue
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
@@ -340,6 +374,8 @@ def run(opts, tmp):
             mode = 'read-warm-minority'
         elif opts.failed_drain:
             mode = 'read-drain'
+        elif opts.issue_cut:
+            mode = 'read-issue-cut'
         elif opts.handoff:
             mode = 'read-handoff'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
@@ -435,6 +471,35 @@ def run(opts, tmp):
                 commands.write(b'STOP-SOURCE\n')
             lab.wait('source clean stop', lambda: source not in lab.vm, 30, holders=(source,))
             require(lab.has(source, 'CUT-SOURCE-DONE'), 'no clean source stop')
+        elif opts.issue_cut:
+            lab.wait('cold reader holding an opener', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
+            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
+                    lab.roce[source, 6] and lab.roce[6, source], 'no exact cold RXE read')
+            lab.spawn(7, 'issue-cut')
+            lab.wait('writer queue ticket', lambda: lab.has(7, 'CUT-ISSUE-WAITER'), 30)
+            # Keep all retry requests away from the voters until both readers
+            # have returned. Then let a request through, but lose its reply.
+            lab.issue_cut = 'pause'
+            with lab.vm[6].stdin as commands:
+                commands.write(b'CLOSE-OPENER\n')
+            lab.wait('separate drained returns', lambda: 6 not in lab.vm and
+                     lab.has(source, 'cluster frame source: grant returned at committed index'), 25, holders=(6,))
+            require(lab.has(6, 'CUT-SINK-DONE'), 'no drained sink return')
+            lab.issue_cut = leader()
+            lab.wait('lost the leader’s writer reply after both returns', lambda: bool(lab.dropped_issues), 15)
+            # Keep suppressing retransmits on the original connection, but
+            # never mask the reply on the new withdrawal connection.
+            lab.issue_cut = None
+            with lab.vm[7].stdin as commands:
+                commands.write(b'STOP-WAITER\n')
+            lab.wait('unused issued grant returned without a device', lambda: 7 not in lab.vm, 25, holders=(7,))
+            require(lab.has(7, 'CUT-ISSUE-RETURNED') and
+                    lab.has(7, 'previously issued unused grant'), 'loss did not follow committed issuance')
+            print('Dropped writer service reply packets:', dict(lab.dropped_issues), flush=True)
+            lab.spawn(8, 'after-issue-cut')
+            lab.wait('distinct successor write and return', lambda: 8 not in lab.vm, 120, holders=(8,))
+            require(lab.has(8, 'CUT-HOLDER-DONE after-issue-cut') and
+                    lab.has(8, f'CUT-EXACT write {opts.blocks + 1} '), 'no exact successor I/O')
         elif opts.handoff:
             lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
@@ -467,6 +532,8 @@ def run(opts, tmp):
             print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
         elif opts.failed_drain:
             print('PASS: retained Linux opener refused reader drain and forced writer withdrawal', flush=True)
+        elif opts.issue_cut:
+            print('PASS: previously issued grant returned after reply loss; distinct writer verified exact I/O', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
         elif opts.rxe_cut:
@@ -491,6 +558,7 @@ def main():
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
+    parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
@@ -509,7 +577,11 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
-    opts.guests = 7 if opts.handoff or opts.withdraw or opts.failed_drain else 6
+    require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
+                                  not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
+                                       opts.minority_read or opts.warm_minority_read)),
+            '--issue-cut requires healthy RXE and room for one additional test block')
+    opts.guests = 8 if opts.issue_cut else 7 if opts.handoff or opts.withdraw or opts.failed_drain else 6
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for all six journals, three fully populated members, and staging.

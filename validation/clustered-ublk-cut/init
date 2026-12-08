@@ -57,8 +57,8 @@ create|reopen|source)
         --peer-incarnation 1 1 1 --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
         --holder-service-address "192.0.2.$slot:19202" --holder-service-certificate "/cert/s$slot.der" \
         --holder-service-incarnation 1 --holder-service-key /cert/service.key \
-        --writer-id "$writer1" "$writer2" "$writer3" "$writer4" --writer-incarnation 1 1 1 1 \
-        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der /cert/w4.der; }
+        --writer-id "$writer1" "$writer2" "$writer3" "$writer4" "$writer5" --writer-incarnation 1 1 1 1 1 \
+        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der /cert/w4.der /cert/w5.der; }
     if [ "$mode" = source ]; then
         voter "$@" &
         pid=$!
@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter)
+write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -99,6 +99,28 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
         ! grep -q 'managed block endpoint serving' /withdraw.log || fail 'writer served while waiting'
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'withdrawn writer left a disk or socket'
         echo 'CUT-WRITER-WITHDRAWN'
+        poweroff -f
+    fi
+    if [ "$mode" = issue-cut ]; then
+        tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 60 >/holder.log 2>&1 &
+        pid=$!
+        i=0
+        until grep -q 'queued writer ticket' /holder.log; do
+            if ! kill -0 "$pid" || [ "$i" = 200 ]; then cat /holder.log; fail 'ambiguous writer did not queue'; fi
+            i=$((i+1))
+            sleep 0.1
+        done
+        echo 'CUT-ISSUE-WAITER'
+        IFS= read -r action </dev/ttyS0 || fail 'missing issue cut command'
+        [ "$action" = STOP-WAITER ] || fail 'invalid issue cut command'
+        [ ! -e /sys/class/block/ublkb0 ] || fail 'ambiguous writer acquired a disk'
+        kill -TERM "$pid" || fail 'signal ambiguous writer'
+        if wait "$pid"; then cat /holder.log; fail 'interrupted writer attached'; fi
+        cat /holder.log
+        grep -Fq 'unused grant returned; no device attached' /holder.log || fail 'issued grant return not confirmed'
+        ! grep -q 'managed block endpoint serving' /holder.log || fail 'ambiguous writer served'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'ambiguous writer left a disk or socket'
+        echo 'CUT-ISSUE-RETURNED'
         poweroff -f
     fi
     if [ "$mode" = handoff ]; then
@@ -186,9 +208,17 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
         exec 3<&-
         poweroff -f
     fi
-    if [ "$mode" = read-handoff ]; then
+    if [ "$mode" = read-handoff ] || [ "$mode" = read-issue-cut ]; then
         consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
-        echo 'CUT-HANDOFF-READY'
+        if [ "$mode" = read-issue-cut ]; then
+            exec 3</dev/ublkb0
+            echo 'CUT-HANDOFF-READY'
+            IFS= read -r action </dev/ttyS0 || fail 'missing opener release command'
+            [ "$action" = CLOSE-OPENER ] || fail 'invalid opener release command'
+            exec 3<&-
+        else
+            echo 'CUT-HANDOFF-READY'
+        fi
         wait "$pid" || { cat /holder.log; fail 'reader did not drain on writer recall'; }
         cat /holder.log
         grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
@@ -196,11 +226,11 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-
         echo 'CUT-SINK-DONE'
         poweroff -f
     fi
-    if [ "$mode" = handoff ]; then
+    if [ "$mode" = handoff ] || [ "$mode" = after-issue-cut ]; then
         consumer read "$socket" "$count" || { cat /holder.log; fail 'successor did not recover exact existing data'; }
         count=$((count+1))
     fi
-    if [ "$mode" = write ] || [ "$mode" = handoff ]; then
+    if [ "$mode" = write ] || [ "$mode" = handoff ] || [ "$mode" = after-issue-cut ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
