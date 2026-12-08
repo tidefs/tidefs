@@ -56,3 +56,26 @@ Proof.
   destruct sealed; [|reflexivity]. apply Nat.eqb_neq in H. now rewrite H.
 Qed.
 End Preparation.
+
+(* One bounded image per lane. A saturated lane waits before pinning another
+   image and with no claim on the Pool publisher. *)
+Inductive lane := Primary | Attached.
+Record occupied := Credits { primary : bool; attached : bool }.
+
+Definition reserve (l : lane) (credits : occupied) : option occupied :=
+  match l with
+  | Primary => if primary credits then None else Some (Credits true (attached credits))
+  | Attached => if attached credits then None else Some (Credits (primary credits) true)
+  end.
+
+Theorem primary_can_prepare_while_attached_is_unready :
+  reserve Primary (Credits false true) = Some (Credits true true).
+Proof. reflexivity. Qed.
+
+Theorem attached_can_prepare_while_primary_is_unready :
+  reserve Attached (Credits true false) = Some (Credits true true).
+Proof. reflexivity. Qed.
+
+Theorem a_second_image_in_the_same_lane_waits l before after :
+  reserve l before = Some after -> reserve l after = None.
+Proof. destruct l, before as [p a], p, a; cbn; intros H; inversion H; reflexivity. Qed.

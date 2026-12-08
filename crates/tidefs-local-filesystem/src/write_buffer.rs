@@ -253,8 +253,12 @@ impl WriteBuffer {
             .map(|(&offset, bytes)| (offset, &**bytes))
     }
 
+    pub(crate) fn has_complete_image(&self, len: usize) -> bool {
+        self.segments.len() == 1 && self.total_bytes == len && self.segments.contains_key(&0)
+    }
+
     pub(crate) fn pin_complete(&mut self, len: usize) -> Option<Arc<Vec<u8>>> {
-        if self.segments.len() != 1 || self.total_bytes != len {
+        if !self.has_complete_image(len) {
             return None;
         }
         let segment = self.segments.get_mut(&0)?;

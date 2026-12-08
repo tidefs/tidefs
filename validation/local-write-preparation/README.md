@@ -22,3 +22,11 @@ root to finish before the child closes; `serial` requires the root to wait.
 Both check exact bytes after reopen. The injected wait is absent from the
 normal build. This is not a test of concurrent Pool publication, power-loss
 recovery, or throughput.
+
+Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
+instrumented candidate to pause two 384 KiB encodes at once. The baseline's
+second encoder holds the owner; on the candidate `pool status` still reports
+current counters while both are paused. An extra attached close must wait
+without holding the owner. Release the primary encoder first: its close and
+fsync must finish and expose its exact bytes while the other close is still
+paused. Release the remaining encoder, then verify every file after reopen.

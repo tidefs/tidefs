@@ -2450,7 +2450,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_read: Arc<Mutex<Option<Arc<OpenFileRead>>>>,
-    new_file_preparation: Arc<Mutex<()>>,
+    new_file_preparation: Arc<[Mutex<()>; 2]>,
     attached: bool,
 }
 
@@ -2485,7 +2485,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_read: Arc::new(Mutex::new(None)),
-            new_file_preparation: Arc::new(Mutex::new(())),
+            new_file_preparation: Arc::new([Mutex::new(()), Mutex::new(())]),
             attached: false,
             dataset,
         }
@@ -2662,13 +2662,26 @@ impl SharedPoolDatasetOwner {
     }
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
-        // Bound pinned/encoded bytes per Pool. Contention keeps the current
-        // path, never waits for a permit under the Pool owner.
-        let Ok(_permit) = self.new_file_preparation.try_lock() else {
-            return self.root_file_change(false, |owner| owner.flush_write_buffer(inode));
-        };
         let mut owner = self.lock_selected();
+        if owner.new_file_image_len(inode).is_none() {
+            return self.root_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
+        }
+        // Keep one bounded image for the primary and one for any attached
+        // mount. A saturated lane must not queue for credit with the owner
+        // held, nor encode inline and block an already prepared close.
+        let lane = &self.new_file_preparation[usize::from(self.attached)];
+        let permit = match lane.try_lock() {
+            Ok(permit) => permit,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                drop(owner);
+                let permit = lane.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                owner = self.lock_selected();
+                permit
+            }
+        };
         let Some(image) = owner.pin_new_file(inode) else {
+            drop(permit);
             return self.root_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
         };
         drop(owner);
@@ -10850,7 +10863,7 @@ impl PoolDatasetOwner {
         !self.filesystem.dedup_enabled && !cfg!(feature = "policy-observation")
     }
 
-    fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
+    fn new_file_image_len(&self, inode: InodeId) -> Option<usize> {
         if !self.can_prepare_new_file() {
             return None;
         }
@@ -10864,11 +10877,16 @@ impl PoolDatasetOwner {
         {
             return None;
         }
-        let bytes = self.filesystem.write_buffers.get_mut(&inode)?.pin_complete(record.size as usize)?;
+        let len = record.size as usize;
+        self.filesystem.write_buffers.get(&inode)?.has_complete_image(len).then_some(len)
+    }
+
+    fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
+        let len = self.new_file_image_len(inode)?;
         Some(NewFileImage {
-            base_version: base.data_version,
-            record: record.clone(),
-            bytes,
+            base_version: self.filesystem.buffered_write_base_records.get(&inode)?.data_version,
+            record: self.filesystem.state.inodes.get(&inode)?.clone(),
+            bytes: self.filesystem.write_buffers.get_mut(&inode)?.pin_complete(len)?,
             policy: self.filesystem.content_compression_policy.clone(),
         })
     }

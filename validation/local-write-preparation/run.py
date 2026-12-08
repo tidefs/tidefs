@@ -15,21 +15,29 @@ import time
 
 CHILD = hashlib.shake_256(b"child complete dirty image").digest(384 << 10)
 ROOT = hashlib.shake_256(b"root must cross its durability boundary").digest(4096)
+NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
+EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").digest(len(CHILD))
+NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA}
 
 
 def actor(kind, path):
     flags = os.O_WRONLY
-    if kind == "child":
+    if kind in NEW_FILES:
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
-    if kind == "child":
-        assert os.write(fd, CHILD) == len(CHILD)
+    if kind in NEW_FILES:
+        assert os.write(fd, NEW_FILES[kind]) == len(NEW_FILES[kind])
     print("ready", flush=True)
     assert sys.stdin.buffer.read(1) == b"g"
     if kind == "root":
         assert os.pwrite(fd, ROOT, 0) == len(ROOT)
         os.fsync(fd)
+    if kind == "extra-new":
+        print("closing", flush=True)
     os.close(fd)
+    if kind in ("root-new", "extra-new"):
+        with open(path, "rb", buffering=0) as f:
+            os.fsync(f.fileno())
     print("done", flush=True)
 
 
@@ -42,13 +50,16 @@ def scenario(cli, work, mode):
         member = row / "member"
         with member.open("xb") as f:
             f.truncate(256 << 20)
-        gate = row / "release"
-        os.mkfifo(gate, 0o600)
-        release = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
+        dual = mode.startswith("ready-")
+        releases = {}
+        for suffix in (".first", ".second") if dual else ("",):
+            gate = row / f"release{suffix}"
+            os.mkfifo(gate, 0o600)
+            releases[suffix] = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
         env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
         env.pop("TIDEFS_QA_PREP_CUT", None)
         env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
-        owner = child = root = None
+        owner = child = root = extra = None
 
         def ctl(*args):
             return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
@@ -91,31 +102,67 @@ def scenario(cli, work, mode):
             finally:
                 os.close(fd)
 
+        def hold(process, suffix):
+            (row / "arm").write_text(suffix)
+            go(process)
+            deadline = time.monotonic() + 8
+            while not (row / f"held{suffix}").exists() and time.monotonic() < deadline:
+                assert not select([process.stdout], [], [], 0.01)[0], "close returned before encoder hold"
+            assert (row / f"held{suffix}").exists(), "encoder did not enter the hold"
+
         try:
             ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
             owner = mount("initial", mode != "plain")
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(mnt / "child")
             child_path, root_path = mnt / "child" / "new", mnt / "root"
-            root_path.write_bytes(b"." * len(ROOT))
-            fsync(root_path, os.O_RDONLY)
-            root = start("root", root_path)
+            if not dual:
+                root_path.write_bytes(b"." * len(ROOT))
+                fsync(root_path, os.O_RDONLY)
+            root = start("root-new" if dual else "root", root_path)
             child = start("child", child_path)
             expect(root, b"ready\n")
             expect(child, b"ready\n")
-            if mode != "plain":
-                (row / "arm").touch(exist_ok=False)
-                go(child)
-                deadline = time.monotonic() + 8
-                while not (row / "held").exists() and time.monotonic() < deadline:
-                    assert not select([child.stdout], [], [], 0.01)[0], "close returned before encoder hold"
-                assert (row / "held").exists(), "encoder did not enter the hold"
+            if dual:
+                extra_path = mnt / "extra" / "new"
+                if mode == "ready-overlap":
+                    ok("dataset", "create", "filesystem", name + "/extra")
+                    assert os.path.ismount(mnt / "extra")
+                    extra = start("extra-new", extra_path)
+                    expect(extra, b"ready\n")
+                hold(child, ".first")
+                hold(root, ".second")
+                if extra:
+                    go(extra)
+                    expect(extra, b"closing\n")
+                    assert not select([extra.stdout], [], [], .25)[0], "attached credit was not bounded"
+                status = sp.run([cli, "pool", "status", name], env=env, text=True, capture_output=True, timeout=3)
+                if extra:
+                    assert status.returncode == 0, (status.stderr, status.stdout)
+                else:
+                    assert status.returncode == 1 and "retry pool status" in status.stderr, status
+                os.write(releases[".second"], b"g")
+                expect(root, b"done\n")
+                assert not select([child.stdout], [], [], 0)[0], "unready close already replied"
+                if extra:
+                    assert not select([extra.stdout], [], [], 0)[0], "attached credit was not bounded"
+                assert root_path.read_bytes() == NEW_ROOT
+                os.write(releases[".first"], b"g")
+                expect(child, b"done\n")
+                if extra:
+                    expect(extra, b"done\n")
+                    assert extra.wait(timeout=10) == 0
+                    fsync(mnt / "extra", os.O_RDONLY | os.O_DIRECTORY)
+                detail = "owner available; excess attached close waited" if extra else "serial baseline held owner"
+                print(f"ready primary synced before held child; {detail}")
+            elif mode != "plain":
+                hold(child, "")
                 go(root)
                 completed = bool(select([root.stdout], [], [], 1.5)[0])
                 if completed:
                     expect(root, b"done\n")
                 assert not select([child.stdout], [], [], 0)[0], "held close already replied"
-                os.write(release, b"g")
+                os.write(releases[""], b"g")
                 expect(child, b"done\n")
                 if not completed:
                     expect(root, b"done\n")
@@ -134,17 +181,20 @@ def scenario(cli, work, mode):
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
             assert child_path.read_bytes() == CHILD
-            assert root_path.read_bytes() == ROOT
+            assert root_path.read_bytes() == (NEW_ROOT if dual else ROOT)
+            if extra:
+                assert extra_path.read_bytes() == EXTRA
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
-            print("exact child and root after reopen")
+            print("exact contents after reopen")
         finally:
-            os.close(release)
-            for process in (child, root, owner):
+            for release in releases.values():
+                os.close(release)
+            for process in (extra, child, root, owner):
                 if process and process.poll() is None:
                     process.kill()
                     process.wait(timeout=10)
-            for point in (mnt / "child", mnt):
+            for point in (mnt / "extra", mnt / "child", mnt):
                 if sp.run(["findmnt", "-rn", "-M", point], stdout=sp.DEVNULL, timeout=6).returncode == 0:
                     sp.run(["umount", point], check=True, timeout=10)
 
@@ -156,6 +206,6 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
-        parser.add_argument("mode", choices=("plain", "serial", "overlap"))
+        parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap"))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
