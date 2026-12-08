@@ -339,10 +339,24 @@ pub struct PoolProperties {
     pub low_watermark_bytes: u64,
     /// Pool-wide redundancy policy used when allocating non-log objects.
     pub redundancy_policy: PoolRedundancyPolicy,
-    /// Failure-domain level enforced by the placement planner.
+    /// Local placement supports `Device`. Write-capable opens refuse higher
+    /// levels because this Pool does not know the enclosing fault domains.
     pub failure_domain_level: FailureDomainLevel,
     /// Layout policy for computing per-device region segmentation.
     pub layout_policy: DeviceLayoutPolicy,
+}
+
+impl PoolProperties {
+    fn validate_local_placement_policy(&self) -> Result<()> {
+        // The local planner has device IDs, not independent evidence about
+        // which devices share a node, rack, or datacenter.
+        if self.failure_domain_level != FailureDomainLevel::Device {
+            return Err(StoreError::InvalidOptions {
+                reason: "local Pool placement supports only device failure domains",
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Default for PoolProperties {
@@ -3673,6 +3687,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
+        properties.validate_local_placement_policy()?;
         properties.redundancy_policy.ensure_available()?;
         if pool_config_has_label_authority(&config) {
             return Self::open(config, properties, options);
@@ -3872,6 +3887,9 @@ impl Pool {
         options: &StoreOptions,
         mode: PoolOpenMode,
     ) -> Result<Self> {
+        if mode.opens_writable_devices() {
+            properties.validate_local_placement_policy()?;
+        }
         let selected_label_bytes = if let Some((selected_configs, selected_labels)) =
             select_highest_complete_pool_topology(&config)?
         {
