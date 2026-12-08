@@ -720,6 +720,13 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### M4: package and reset the canonical virtiofs worker
+
+**Taken — release integration agent:** include the canonical Linux worker
+in the default release package, then check a guest sync/reset and host
+FUSE reopen of the same dataset. This does not claim clustered virtiofs or
+cover the guest block owner.
+
 ### M4: recover one canonical volume across guest reset
 
 The installed `5670024d0` CLI passed the real Linux vhost-user-blk flush
