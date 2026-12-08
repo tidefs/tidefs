@@ -6507,6 +6507,27 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+A retained FUSE descriptor can now resolve an ambiguous earlier rename
+with `fsync`. A syscall-level `rename` retry alone cannot do this: Linux
+can issue a lookup before dispatching it, and the mount refuses lookups
+while the write is pending. `fsync` retries only the saved operation,
+then verifies the selected root through a fresh majority.
+
+The locked package from `d928aff3262cf7ca5c0f9289b8ff3da3e4d31f30` passed
+both mounted lost-reply cases with the fixture from `bc885427a67074f4d4d6843dbd5995a7b258ed9d`.
+The loopback relay discarded the protected server response without
+terminating TLS. All three member images changed and agreed on the
+committed boundary before retry. The retained FD and a different rename
+were refused while pending. `fsync` gave readback of the renamed inode
+without appending another entry or rewriting a member. In a separate
+run unmount without resolution did not begin return, and a second holder
+was refused. All voters were separate processes in one guest, so this
+is not independent-host, network-partition, or physical power-cut proof.
+
+- Installed CLI SHA-256: `7061aa6d24146f7dd4aaaeb7e548ca82bef72bf37308a9e8432b3c6e425646cb`.
+- Mounted retry log SHA-256: `a6a7d6c9f815061c92f8439cc4f8ed290d7f640eef5e939872322cf343c3d2f8`.
+- Mounted unresolved unmount log SHA-256: `d9a6bb4696f6a2ae96ee2773ff182125c490f681a66a9998aaf96415d2dc4e76`.
+
 `tidefsctl cluster filesystem-mount` now exercises the first canonical
 clustered FUSE workflow. It opens no local member. An exclusive holder
 uses verified, uncached lookup and inode reads, and can rename a root
@@ -6529,10 +6550,8 @@ and cluster-delegation Rocq suites passed too.
 
 This is not full clustered POSIX: directory enumeration, writes, and
 rename over a different live inode are not admitted by this mount.
-The next recovery check must cut a committed rename reply before it
-reaches the mounted holder, then verify exact retry and refusal to
-return an unresolved grant. The full clustered and FPGA gates remain
-open.
+This baseline predates the reply-loss checks above. The full clustered
+and FPGA gates remain open.
 
 A holder with the exact open writer grant can now look up a name or
 read an inode range over TLS after a fresh majority check. The voter
