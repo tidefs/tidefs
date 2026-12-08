@@ -33,6 +33,14 @@ struct tidefs_rw_request {
 	struct work_struct work;
 };
 
+struct tidefs_rw_admission {
+	struct work_struct work;
+	const struct cred *cred;
+	void (*run)(void *);
+	void *state;
+};
+
+void tidefs_rw_admit(struct file *file, void *state, void (*run)(void *));
 bool tidefs_rw_requested(void);
 struct file *tidefs_rw_open(unsigned int fd);
 void tidefs_rw_release(struct file *file);
@@ -113,6 +121,37 @@ fail_file:
 drop_probe:
 	fput(probe);
 	return file;
+}
+
+static void tidefs_rw_admit_work(struct work_struct *work)
+{
+	struct tidefs_rw_admission *job = container_of(work, struct tidefs_rw_admission, work);
+	const struct cred *old = override_creds(job->cred);
+
+	job->run(job->state);
+	revert_creds(old);
+}
+
+/* The caller checks privilege and opens/locks the file before any work is
+ * queued. The worker starts with a fresh task stack for the graph walks and
+ * ext4 barriers. Keep the final reference on the calling task on failure,
+ * so its normal fput task work can release the flock before a syscall retry.
+ */
+void tidefs_rw_admit(struct file *file, void *state, void (*run)(void *))
+{
+	struct tidefs_rw_admission job = {
+		.cred = get_current_cred(),
+		.run = run,
+		.state = state,
+	};
+
+	get_file(file);
+	INIT_WORK_ONSTACK(&job.work, tidefs_rw_admit_work);
+	schedule_work(&job.work);
+	flush_work(&job.work);
+	destroy_work_on_stack(&job.work);
+	put_cred(job.cred);
+	fput(file);
 }
 
 void tidefs_rw_release(struct file *file)

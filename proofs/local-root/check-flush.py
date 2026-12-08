@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as work:
               'NativeGraphAdmission.native_clean_takeover_exact', 'NativeGraphAdmission.native_dirty_suffix_has_no_grant',
               'NativeGraphAdmission.native_fenced_cannot_ack', 'NativeGraphAdmission.native_ack_exact',
               'NativeGraphAdmission.native_write_receipt_exact',
-              'NativeGraphAdmission.native_open_exact',
+              'NativeGraphAdmission.native_open_exact', 'NativeGraphAdmission.native_worker_returns_only_confirmed',
               'NativeGraphAdmission.direct_mount_exact', 'NativeGraphAdmission.direct_mount_refusal_stays_refused',
               'InspectedDataset.socket_attempt_exact', 'InspectedDataset.stale_no_socket',
               'InspectedGrants.activation_exact', 'InspectedGrants.active_permits_exact', 'InspectedGrants.stale_inactive',

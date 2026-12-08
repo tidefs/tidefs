@@ -142,3 +142,18 @@ Proof.
   pose proof ((proj1 (native_mixed_catalog_exact roots) E) r d R D). congruence.
 Qed.
 End MixedCatalog.
+
+(* The adapter starts this one-shot job only after opening the lower member
+   in the calling task. The scheduler primitive must join completion before
+   the job storage or caller-owned references can be reclaimed. *)
+Definition joined_native_open {A} (custody joined : bool) (result : option A) :=
+  if custody && joined then result else None.
+
+Theorem native_worker_returns_only_confirmed {A} custody joined backup primary final (owner : A) :
+  joined_native_open custody joined (native_open backup primary final owner) = Some owner <->
+    custody = true /\ joined = true /\ backup = true /\ primary = true /\ final = true.
+Proof.
+  unfold joined_native_open. destruct (custody && joined) eqn:E.
+  - apply andb_true_iff in E. rewrite native_open_exact. tauto.
+  - split; [discriminate|intros (C & J & _); now rewrite C,J in E].
+Qed.

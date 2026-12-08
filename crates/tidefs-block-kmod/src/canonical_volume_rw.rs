@@ -15,6 +15,11 @@ unsafe extern "C" {
     fn tidefs_rw_requested() -> bool;
     fn tidefs_rw_open(fd: u32) -> *mut c_void;
     fn tidefs_rw_release(file: *mut c_void);
+    fn tidefs_rw_admit(
+        file: *mut c_void,
+        state: *mut c_void,
+        run: unsafe extern "C" fn(*mut c_void),
+    );
     fn tidefs_rw_sync(file: *mut c_void) -> i32;
     fn tidefs_rw_sector(file: *mut c_void, offset: u64, buf: *const u8, write: bool) -> i32;
     fn tidefs_rw_disk_add(state: *mut c_void, bytes: u64) -> *mut c_void;
@@ -96,6 +101,29 @@ impl Memory {
     }
 }
 
+struct Admission<'a> {
+    lower: Option<Lower>,
+    bytes: u64,
+    req: fs_graph::Request,
+    mem: &'a mut Memory,
+    result: Option<core::result::Result<CleanWriter<Lower>, OpenError>>,
+}
+
+unsafe extern "C" fn admit(state: *mut c_void) {
+    // SAFETY: C lends this job exclusively to one callback and joins it
+    // before returning to the thread that owns the job and scratch.
+    let job = unsafe { &mut *state.cast::<Admission<'_>>() };
+    if let Some(lower) = job.lower.take() {
+        job.result = Some(CleanWriter::acquire(
+            lower,
+            job.bytes,
+            job.req,
+            job.mem.scratch().1,
+            hash,
+        ));
+    }
+}
+
 struct State {
     mem: Memory,
     writer: CleanWriter<Lower>,
@@ -137,8 +165,17 @@ impl Disk {
         let file = from_err_ptr(unsafe { tidefs_rw_open(fd) })?;
         let lower = Lower(NonNull::new(file).ok_or(code::EIO)?);
         let bytes = unsafe { super::tidefs_block_lower_bytes(file) };
-        let writer =
-            CleanWriter::acquire(lower, bytes, req, mem.scratch().1, hash).map_err(map_open)?;
+        let mut job = Admission {
+            lower: Some(lower),
+            bytes,
+            req,
+            mem: &mut mem,
+            result: None,
+        };
+        // SAFETY: the owned file is held through the synchronous job; the
+        // worker alone borrows job and its scratch until C joins it.
+        unsafe { tidefs_rw_admit(file, (&mut job as *mut Admission<'_>).cast(), admit) };
+        let writer = job.result.take().ok_or(code::EIO)?.map_err(map_open)?;
         let bytes = writer.capacity();
         let mut state = KBox::new(State { mem, writer }, GFP_KERNEL)?;
         let raw = (&mut *state as *mut State).cast();

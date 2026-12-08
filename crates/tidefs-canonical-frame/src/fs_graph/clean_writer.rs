@@ -93,6 +93,111 @@ fn inspect(
     )
 }
 
+struct Admission {
+    volume: Volume,
+    index: Option<Node>,
+    previous: Record,
+    frontier: u64,
+    epoch: core::num::NonZeroU64,
+}
+
+// Keep the initial inspection and suffix walk out of the frame that waits
+// for the descriptor barriers and independently inspects the result.
+#[inline(never)]
+fn prepare_admission(
+    port: &mut impl ExclusiveMember,
+    member_bytes: u64,
+    req: Request,
+    work: &mut Scratch<'_>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<Admission, OpenError> {
+    let held = port.held();
+    if !held {
+        return Err(OpenError::NotExclusive);
+    }
+    if member_bytes > NATIVE_MEMBER_LIMIT || !member_label::valid_capacity(member_bytes) {
+        return Err(GraphError::UnsupportedProfile.into());
+    }
+    port.sync()?;
+    let before = inspect(member_bytes, req, port, work, hash)?;
+    let View::Volume(volume) = before.view else {
+        return Err(GraphError::MissingFilesystem.into());
+    };
+    let manifest = read_payload(
+        &volume.manifest,
+        &mut work.map[0],
+        &mut |o, b| port.read(o, b),
+        hash,
+    )?;
+    let index = super::top(manifest)?;
+    if index.is_none() && volume.capacity() > Tree::Volume.limit() as u64 * CHUNK {
+        return Err(GraphError::UnsupportedProfile.into());
+    }
+    let epoch = before
+        .tip
+        .descriptor
+        .generation
+        .checked_add(1)
+        .ok_or(OpenError::Clock)?;
+    epoch.checked_add(1).ok_or(OpenError::Clock)?;
+    let end = member_bytes - LABEL_AREA_BYTES;
+    let room = member_label::append_suffix_len(before.frontier, end)
+        .is_some_and(|len| len >= edit_frames(index) * BLOCK);
+    if !room {
+        return Err(OpenError::NoSpace);
+    }
+    let mirrored = before.mirrored;
+    if !mirrored {
+        return Err(OpenError::NotClean);
+    }
+    let mut zero_suffix = true;
+    let [_, _, scratch] = &mut *work.graph.sectors;
+    for off in (before.frontier..end).step_by(BLOCK as usize) {
+        port.read(off, scratch)?;
+        if scratch.iter().any(|b| *b != 0) {
+            zero_suffix = false;
+            break;
+        }
+    }
+    if !include!("native_clean_takeover.inc") {
+        return Err(OpenError::NotClean);
+    }
+    Ok(Admission {
+        volume,
+        index,
+        previous: before.tip,
+        frontier: before.frontier,
+        epoch,
+    })
+}
+
+// The independent post-publication walk can reuse the same heap scratch.
+// Do not reserve its decoded graph temporaries while a barrier is in flight.
+#[inline(never)]
+fn verify_admission(
+    port: &mut impl ExclusiveMember,
+    member_bytes: u64,
+    req: Request,
+    work: &mut Scratch<'_>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+    admitted: &Admission,
+    expected: &Record,
+) -> Result<(), OpenError> {
+    let after = inspect(member_bytes, req, port, work, hash).map_err(|_| OpenError::Unverified)?;
+    let View::Volume(reopened) = after.view else {
+        return Err(OpenError::Unverified);
+    };
+    if !after.mirrored
+        || after.tip != *expected
+        || after.preceding != Some(admitted.previous)
+        || after.frontier != admitted.frontier
+        || reopened != admitted.volume
+    {
+        return Err(OpenError::Unverified);
+    }
+    Ok(())
+}
+
 impl<P: ExclusiveMember> CleanWriter<P> {
     /// Synchronize and verify the whole retained graph independently of the
     /// expected digest. Refuse nonempty abandoned space instead of overwriting
@@ -105,99 +210,41 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         mut work: Scratch<'_>,
         hash: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<Self, OpenError> {
-        let held = port.held();
-        if !held {
-            return Err(OpenError::NotExclusive);
-        }
-        if member_bytes > NATIVE_MEMBER_LIMIT || !member_label::valid_capacity(member_bytes) {
-            return Err(GraphError::UnsupportedProfile.into());
-        }
-        port.sync()?;
-        let before = inspect(member_bytes, req, &mut port, &mut work, &hash)?;
-        let View::Volume(volume) = before.view else {
-            return Err(GraphError::MissingFilesystem.into());
-        };
-        let manifest = read_payload(
-            &volume.manifest,
-            &mut work.map[0],
-            &mut |o, b| port.read(o, b),
-            &hash,
-        )?;
-        let index = super::top(manifest)?;
-        if index.is_none() && volume.capacity() > Tree::Volume.limit() as u64 * CHUNK {
-            return Err(GraphError::UnsupportedProfile.into());
-        }
-        let epoch = before
-            .tip
-            .descriptor
-            .generation
-            .checked_add(1)
-            .ok_or(OpenError::Clock)?;
-        epoch.checked_add(1).ok_or(OpenError::Clock)?;
+        let admitted = prepare_admission(&mut port, member_bytes, req, &mut work, &hash)?;
+        let epoch = admitted.epoch;
         let end = member_bytes - LABEL_AREA_BYTES;
-        let room = member_label::append_suffix_len(before.frontier, end)
-            .is_some_and(|len| len >= edit_frames(index) * BLOCK);
-        if !room {
-            return Err(OpenError::NoSpace);
-        }
-        let mirrored = before.mirrored;
-        if !mirrored {
-            return Err(OpenError::NotClean);
-        }
-        let mut zero_suffix = true;
-        let [image, readback, scratch] = &mut *work.graph.sectors;
-        for off in (before.frontier..end).step_by(BLOCK as usize) {
-            port.read(off, scratch)?;
-            if scratch.iter().any(|b| *b != 0) {
-                zero_suffix = false;
-                break;
-            }
-        }
-        if !include!("native_clean_takeover.inc") {
-            return Err(OpenError::NotClean);
-        }
+        let [image, readback, _] = &mut *work.graph.sectors;
         let descriptor = root_wire::Descriptor {
             generation: epoch,
-            parent: before.tip.digest,
-            refs: before.tip.descriptor.refs,
+            parent: admitted.previous.digest,
+            refs: admitted.previous.descriptor.refs,
         };
         root_wire::encode_into(req.identity, descriptor, image, &hash);
         let digest = image[root_wire::CHECKSUM..].try_into().unwrap();
         let primary = root_wire::slot_offset(epoch.get());
         confirm(&mut port, end, primary, image, readback)?;
-        let after = inspect(
-            member_bytes,
-            Request {
-                root_digest: digest,
-                ..req
-            },
+        let request = Request {
+            root_digest: digest,
+            ..req
+        };
+        let tip = Record { descriptor, digest };
+        verify_admission(
             &mut port,
+            member_bytes,
+            request,
             &mut work,
             &hash,
-        )
-        .map_err(|_| OpenError::Unverified)?;
-        let View::Volume(reopened) = after.view else {
-            return Err(OpenError::Unverified);
-        };
-        if !after.mirrored
-            || after.tip.descriptor != descriptor
-            || after.preceding != Some(before.tip)
-            || after.frontier != before.frontier
-            || reopened != volume
-        {
-            return Err(OpenError::Unverified);
-        }
+            &admitted,
+            &tip,
+        )?;
         Ok(Self {
             port,
-            volume,
-            index,
-            tip: after.tip,
-            frontier: after.frontier,
+            volume: admitted.volume,
+            index: admitted.index,
+            tip,
+            frontier: admitted.frontier,
             bytes: member_bytes,
-            request: Request {
-                root_digest: digest,
-                ..req
-            },
+            request,
             fenced: false,
         })
     }
