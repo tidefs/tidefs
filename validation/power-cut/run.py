@@ -264,6 +264,9 @@ def ordinary_ublk_fence(opts):
          forbid=('M2:ublk-owner-fence-unexpected-success',))
     boot(opts, 'volume-fence-recover', disk, expect=('M2:ublk-owner-fence-recovered',))
     boot(opts, 'volume-fence-verify', disk, expect=('M2:ublk-owner-fence-reopened',))
+    boot(opts, 'volume-fence-same-boot', disk,
+         expect=('M2:ublk-orphan-mount-refused', 'M2:ublk-orphan-recovered-and-exported'),
+         forbid=('M2:ublk-orphan-mount-admitted',))
 
 
 def mixed_mirror(opts):

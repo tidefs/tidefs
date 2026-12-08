@@ -238,6 +238,8 @@ int main(int argc, char **argv)
         owner_loss(argv[2], 0);
     else if (strcmp(argv[1], "owner-loss-ublk") == 0 && argc == 3)
         owner_loss(argv[2], 1);
+    else if (strcmp(argv[1], "volume-fence-held-verify") == 0 && argc == 3)
+        fence_pages(9, 0x57);
     else if (strncmp(argv[1], "volume-fence-", 13) == 0 && argc == 3)
         volume_fence(argv[1], argv[2]);
     else if (strncmp(argv[1], "fuse-", 5) == 0 && argc == 3)

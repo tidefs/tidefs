@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /resize.log /mount.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -14,12 +14,16 @@ if [ "$phase" = inject ]; then
     tidefsctl volume create "$pool/sibling" --size 8388608 --devices /dev/vda
     export LD_PRELOAD=/checkpoint-cut.so
 fi
-tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
-unset LD_PRELOAD
-tries=0
-until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
-    kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
-done
+attach() {
+    tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
+    unset LD_PRELOAD
+    tries=0
+    until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
+        kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+    done
+}
+mounted() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
+attach
 case "$phase" in
 inject)
     m2-consumer volume-fence-seed /dev/ublkb0
@@ -44,6 +48,43 @@ recover|verify)
     else
         echo M2:ublk-owner-fence-reopened
     fi
+    ;;
+same-boot)
+    m2-consumer volume-fence-verify /dev/ublkb0
+    exec 9<>/dev/ublkb0
+    sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
+    kill -KILL "$owner"; wait "$owner" || [ "$?" = 137 ]
+    # The descriptor stays open in this guest, not in the competing owner.
+    tidefsctl pool mount "$pool" /mnt --devices /dev/vda 9>&- >/mount.log 2>&1 & mount_owner=$!
+    tries=0
+    while kill -0 "$mount_owner" 2>/dev/null; do
+        if mounted; then
+            echo M2:ublk-orphan-mount-admitted
+            tidefsctl pool export "$pool" 9>&-
+            wait "$mount_owner"
+            exit 1
+        fi
+        tries=$((tries+1)); [ "$tries" -lt 120 ]; $bb sleep 0.05
+    done
+    if wait "$mount_owner"; then exit 1; fi
+    $bb grep -q 'retains same-boot carrier custody' /mount.log
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    echo M2:ublk-orphan-mount-refused
+    attach 9>&-
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
+    m2-consumer volume-fence-held-verify /dev/ublkb0
+    exec 9>&-
+    kill -TERM "$owner"; wait "$owner"
+    [ ! -e /dev/ublkb0 ]
+    tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1 & mount_owner=$!
+    tries=0
+    until mounted; do
+        kill -0 "$mount_owner"; tries=$((tries+1)); [ "$tries" -lt 120 ]; $bb sleep 0.05
+    done
+    tidefsctl pool export "$pool"
+    wait "$mount_owner"
+    ! mounted
+    echo M2:ublk-orphan-recovered-and-exported
     ;;
 *) exit 2;;
 esac
