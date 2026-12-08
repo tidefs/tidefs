@@ -7095,6 +7095,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, clustered namespace baseline:** Time
+installed canonical quorum FUSE `rename` through directory `fsync` and
+measure the serial costs before adding create. Compare with a local OpenZFS
+mirror for diagnosis only; it has no equivalent voter failover. Do not
+change block apply, voter storage formats, or ordinary mounted rename.
+
 Clustered FUSE now validates the live root directory handle and uses the
 same exact retry and final majority barrier for `fsync(dir)` as it uses for
 file sync. The old package returned success in a minority and after a lost
