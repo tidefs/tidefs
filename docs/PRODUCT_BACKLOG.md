@@ -757,12 +757,6 @@ median write plus both syncs at 3.27 vs. 2.51 s and the median of run read
 medians at 17.55 vs. 17.92 ms. Timings varied; the scope is verified
 worker control, not a speedup or a node-wide or cluster-wide budget.
 
-**Taken — checksum readback worker sizing (snajpagent):** let the local
-mounted checksum lane use a configured two-worker allowance on hosts with
-more CPUs. Preserve inline fallback, ordered error selection, and all
-barriers. Verify the real mounted write and reopen path; do not extend
-checksum use to other carriers or change defaults.
-
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
 borrow the lane at a time; a busy lane runs the unchanged checks inline.
@@ -774,6 +768,17 @@ median write plus file and directory sync was 3.99 s before and 3.53 s after
 (file fsync 2.56 s and 2.26 s). Individual runs overlapped. This is isolation
 and activation evidence, not an OpenZFS or general speed claim. The member
 read, durability barrier, and publication still wait in order.
+
+Checksum readback sizes its executor to the configured admission ceiling
+instead of requiring all four workers. The [mounted checksum fixture](../validation/mounted-checksum-workers/README.md)
+observed zero workers before the fix and exactly two after it with a limit
+of two. A zero limit still ran inline, and an unset limit used four workers
+on the same guest. Every run reopened with exact bytes, including one after
+killing the owner after both syncs. In three alternating pairs, median file
+fsync went from 1.52 to 1.66 s, and median write plus both syncs went from
+2.65 to 2.55 s. Runs overlapped; this verifies sizing and recovery, not a
+speedup. The unit test preserved the first physical-record error under
+both worker and inline execution.
 
 Live `pool scrub` now uses a dedicated two-worker lane for bounded batches
 of plain content on a single raw member. The owner still selects and

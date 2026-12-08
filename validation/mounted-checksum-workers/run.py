@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check and time checksum readback through a local Linux FUSE owner."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import random
+import secrets
+import signal
+import statistics
+import subprocess as sp
+import tempfile
+import time
+
+
+PAYLOAD = random.Random(2421).randbytes(1 << 20) * 12 + b'last'
+
+
+def trial(cli, scratch, cap, expected, stop):
+    env = os.environ | {'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX': '42' * 32}
+    env.pop('LD_PRELOAD', None)
+    name = 'qacs' + secrets.token_hex(4)
+
+    def ctl(*args):
+        proc = sp.run([cli, 'pool', *args], env=env, capture_output=True, timeout=30)
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+
+    def mounted():
+        targets = sp.check_output(['findmnt', '-rn', '-o', 'TARGET'], text=True, timeout=5)
+        return str(mountpoint) in targets.splitlines()
+
+    with tempfile.TemporaryDirectory(prefix='checksum-workers-', dir=scratch) as root:
+        row = Path(root)
+        member, mountpoint = row / 'member', row / 'mnt'
+        log = row / 'owner.log'
+        owner = None
+
+        def start(*options):
+            args = [] if cap is None else ['--active-worker-limit', str(cap)]
+            with log.open('ab') as output:
+                proc = sp.Popen([cli, 'pool', 'mount', name, mountpoint, *args,
+                                 *options, '--devices', member], env=env,
+                                stdin=sp.DEVNULL, stdout=output, stderr=sp.STDOUT)
+            return proc
+
+        def wait_until_mounted(proc):
+            deadline = time.monotonic() + 15
+            while proc.poll() is None and time.monotonic() < deadline:
+                if mounted():
+                    status = sp.run([cli, 'pool', 'status', name], env=env,
+                                    capture_output=True, timeout=5)
+                    if status.returncode == 0:
+                        return
+                time.sleep(.025)
+            raise AssertionError(log.read_text())
+
+        def workers():
+            names = []
+            for path in Path(f'/proc/{owner.pid}/task').glob('*/comm'):
+                try:
+                    value = path.read_text().strip()
+                except FileNotFoundError:
+                    continue
+                if value.startswith('tidefs-csum-'):
+                    names.append(value)
+            return sorted(names)
+
+        mountpoint.mkdir()
+        with member.open('xb') as f:
+            f.truncate(512 << 20)
+        try:
+            ctl('create', name, '--file-devices', '--no-mount', '--devices', member)
+            ctl('set', name, 'compression.algorithm=zstd', '--devices', member)
+            owner = start()
+            wait_until_mounted(owner)
+            assert not workers()
+            path = mountpoint / 'payload'
+            with path.open('xb', buffering=0) as f:
+                started = time.monotonic()
+                assert f.write(PAYLOAD) == len(PAYLOAD)
+                syncing = time.monotonic()
+                os.fsync(f.fileno())
+                file_ms = (time.monotonic() - syncing) * 1000
+            directory = os.open(mountpoint, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            pair_ms = (time.monotonic() - started) * 1000
+            names = workers()
+            assert names == [f'tidefs-csum-{i}' for i in range(expected)], names
+            if stop == 'kill':
+                owner.kill()
+                assert owner.wait(timeout=10) == -signal.SIGKILL
+                sp.run(['umount', '--lazy', '--no-canonicalize', mountpoint], check=True, timeout=10)
+            else:
+                ctl('export', name)
+                assert owner.wait(timeout=20) == 0
+            assert not mounted()
+            owner = start('--read-only')
+            wait_until_mounted(owner)
+            assert path.read_bytes() == PAYLOAD
+            ctl('export', name)
+            assert owner.wait(timeout=20) == 0 and not mounted()
+            row = dict(binary=cli.name, cap=cap, workers=names, stop=stop,
+                       fsync_ms=round(file_ms, 3), write_sync_ms=round(pair_ms, 3))
+            print(json.dumps(row), flush=True)
+            return file_ms, pair_ms
+        except BaseException:
+            if log.exists():
+                print(log.read_text(), flush=True)
+            raise
+        finally:
+            if owner and owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            if mounted():
+                sp.run(['umount', '--lazy', '--no-canonicalize', mountpoint], check=True, timeout=10)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('baseline', type=Path)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('scratch', type=Path)
+    args = parser.parse_args()
+    if os.geteuid() != 0 or len(os.sched_getaffinity(0)) < 4:
+        parser.error('run as root on a disposable Linux FUSE guest with at least four CPUs')
+    if Path('/run/tidefs/worker-slots').exists():
+        parser.error('run in a private mount namespace without a host worker-slot policy')
+    binaries = {'before': args.baseline.resolve(strict=True),
+                'after': args.candidate.resolve(strict=True)}
+    scratch = args.scratch.resolve(strict=True)
+    results = {label: [] for label in binaries}
+    for order in [('before', 'after'), ('after', 'before'), ('before', 'after')]:
+        for label in order:
+            results[label].append(trial(binaries[label], scratch, 2,
+                                        2 if label == 'after' else 0, 'export'))
+    for label, rows in results.items():
+        print(label, 'median ms', [round(statistics.median(col), 3) for col in zip(*rows)])
+    for cap, expected, stop in [(2, 2, 'kill'), (0, 0, 'export'), (None, 4, 'export')]:
+        trial(binaries['after'], scratch, cap, expected, stop)
