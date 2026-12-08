@@ -2786,6 +2786,40 @@ struct AdmittedVolumeEdit<'a> {
     append_bytes: u64,
 }
 
+/// A borrowed write with optional zero detection done before Pool entry.
+/// This grants no authority and reserves no capacity.
+pub struct ClassifiedVolumeWrite<'a> {
+    payload: &'a [u8],
+    nonzero: Option<u16>,
+}
+
+impl<'a> ClassifiedVolumeWrite<'a> {
+    pub fn classify(payload: &'a [u8]) -> Self {
+        use volume_ranges::BLOCK;
+        let nonzero = (payload.len() <= u16::BITS as usize * BLOCK && payload.len() % BLOCK == 0)
+            .then(|| {
+                payload.chunks_exact(BLOCK).enumerate().fold(0u16, |mask, (index, bytes)| {
+                    mask | (u16::from(volume_block_has_data(bytes)) << index)
+                })
+            });
+        Self { payload, nonzero }
+    }
+
+    fn block(&self, at: usize) -> Option<&'a [u8]> {
+        use volume_ranges::BLOCK;
+        let bytes = &self.payload[at..at + BLOCK];
+        let has_data = match self.nonzero {
+            Some(mask) => mask & (1u16 << (at / BLOCK)) != 0,
+            None => volume_block_has_data(bytes),
+        };
+        has_data.then_some(bytes)
+    }
+}
+
+fn volume_block_has_data(bytes: &[u8]) -> bool {
+    bytes.iter().any(|&v| v != 0)
+}
+
 /// One verified volume allocation chosen under the Pool owner. The borrow
 /// retains the export and its logical root, and the plan pins its raw bytes.
 #[must_use]
@@ -2949,7 +2983,8 @@ impl PoolVolume {
         start_block: u64,
         payload: &[u8],
     ) -> Result<()> {
-        let edit = self.admit_write(runtime, start_block, payload)?;
+        let write = ClassifiedVolumeWrite { payload, nonzero: None };
+        let edit = self.admit_write(runtime, start_block, write)?;
         self.apply_admitted_edit(edit);
         Ok(())
     }
@@ -2961,9 +2996,9 @@ impl PoolVolume {
         guard: G,
         runtime: impl FnOnce(&G) -> &PoolRuntime,
         start_block: u64,
-        payload: &[u8],
+        write: ClassifiedVolumeWrite<'_>,
     ) -> Result<()> {
-        let edit = self.admit_write(runtime(&guard), start_block, payload)?;
+        let edit = self.admit_write(runtime(&guard), start_block, write)?;
         drop(guard);
         self.apply_admitted_edit(edit);
         Ok(())
@@ -2973,9 +3008,10 @@ impl PoolVolume {
         &mut self,
         runtime: &PoolRuntime,
         start_block: u64,
-        payload: &'a [u8],
+        write: ClassifiedVolumeWrite<'a>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         runtime.ensure_writable_owner("volume write")?;
+        let payload = write.payload;
         let block_size = usize::try_from(self.root.geometry.block_size_bytes)
             .map_err(|_| PoolRuntimeError::Bounds)?;
         if payload.is_empty() || payload.len() % block_size != 0 {
@@ -2990,7 +3026,7 @@ impl PoolVolume {
             .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.check_owner(runtime, self.dataset_id)?;
-        self.admit_edit(runtime, offset, payload.len(), Some(payload))
+        self.admit_edit(runtime, offset, payload.len(), Some(write))
     }
 
     pub fn zero_blocks(
@@ -3027,7 +3063,7 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         offset: u64,
         len: usize,
-        data: Option<&'a [u8]>,
+        data: Option<ClassifiedVolumeWrite<'a>>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         use volume_ranges::{BLOCK, BLOCKS, DirtyLeaf};
         let payload_limit = self.payload_limit(runtime);
@@ -3068,9 +3104,7 @@ impl PoolVolume {
             for i in 0..count {
                 let block = start + i as u16;
                 let at = consumed + i * BLOCK;
-                let bytes = data
-                    .map(|bytes| &bytes[at..at + BLOCK])
-                    .filter(|bytes| bytes.iter().any(|&v| v != 0));
+                let bytes = data.as_ref().and_then(|write| write.block(at));
                 let prev = source.edits.get(&block);
                 let keep = bytes.is_some() || source.contains_base(block);
                 edits = edits - usize::from(prev.is_some()) + usize::from(keep);
@@ -5296,7 +5330,9 @@ mod tests {
         assert_eq!(held.object_count, before.object_count);
         // A request crossing two chunks must not change its already-dirty prefix on failure.
         assert!(matches!(
-            b.write_blocks_releasing_owner(&pool, |guard| *guard, blocks - 1, &[4; 8192]),
+            b.write_blocks_releasing_owner(
+                &pool, |guard| *guard, blocks - 1, ClassifiedVolumeWrite::classify(&[4; 8192]),
+            ),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
         ));
         assert_eq!(
@@ -6842,6 +6878,23 @@ mod tests {
         assert_eq!(resumed.pending_objects, 0);
         assert_eq!(resumed.pending_plans, 0);
         assert!(resumed.handoff_error.is_none());
+    }
+
+    #[test]
+    fn classified_volume_write_agrees_with_guarded_scan() {
+        use volume_ranges::BLOCK;
+        let mut bytes = vec![0; 17 * BLOCK];
+        bytes[BLOCK - 1] = 1;
+        bytes[15 * BLOCK] = 2;
+        for blocks in [16, 17] {
+            let payload = &bytes[..blocks * BLOCK];
+            let staged = ClassifiedVolumeWrite::classify(payload);
+            let inline = ClassifiedVolumeWrite { payload, nonzero: None };
+            assert_eq!(staged.nonzero, (blocks == 16).then_some(0x8001));
+            for block in 0..blocks {
+                assert_eq!(staged.block(block * BLOCK), inline.block(block * BLOCK));
+            }
+        }
     }
 
     #[test]

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Hold the local volume payload hash or dirty-map copy in a disposable source copy."""
+"""Hold one volume write stage in a disposable source copy."""
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
-copy = sys.argv[2:] == ['copy']
-assert len(sys.argv) == 2 or copy, 'expected SOURCE [copy]'
-if copy:
+mode = sys.argv[2:]
+assert mode in ([], ['copy'], ['scan']), 'expected SOURCE [copy|scan]'
+if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
-else:
+elif not mode:
     cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
-indent = text[text.rfind('\n', 0, cut) + 1:cut]
 assert 'TIDEFS_QA_VOLUME_PREPARE' not in text
 hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
     use std::io::Read as _;
@@ -32,12 +31,23 @@ hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
     }
 }
 '''
-if copy:
+if mode:
     start = hook.index('    let suffix = match')
     end = hook.index('    let named', start)
     hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
+if mode == ['scan']:
+    signature = 'fn volume_block_has_data(bytes: &[u8]) -> bool {\n'
+    scan = 'bytes.iter().any(|&v| v != 0)'
+    if signature not in text:
+        old = '.filter(|bytes| ' + scan + ')'
+        assert text.count(old) == 1, 'baseline scanner must have exactly one call site'
+        text = text.replace(old, '.filter(|bytes| volume_block_has_data(bytes))')
+        text += '\n' + signature + '    ' + scan + '\n}\n'
+    cut = text.index(signature) + len(signature) + 4
+    assert text[cut:].startswith(scan), 'gate must precede the same zero detector'
+indent = text[text.rfind('\n', 0, cut) + 1:cut]
 path.write_text(text[:cut] + hook.replace('\n', '\n' + indent) + text[cut:])
-if copy:
+if mode:
     sys.exit(0)
 
 # Older sources have no credit queue. Their third block reaches the hash

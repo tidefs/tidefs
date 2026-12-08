@@ -114,3 +114,15 @@ Theorem volume_write_requires_admission_and_copy old next :
   stage_volume_write true false old next = (old, false) /\
   stage_volume_write true true old next = (next, true).
 Proof. repeat split. Qed.
+
+(* Classification depends only on the borrowed request, never on a previous
+   mapping. The live base still decides whether a zero needs a tombstone. *)
+Definition classify_volume_block (bytes : list nat) :=
+  existsb (fun byte => negb (byte =? 0)) bytes.
+
+Definition stage_classified_block (nonzero base : bool) := nonzero || base.
+
+Theorem classified_volume_block_uses_live_base bytes base :
+  stage_classified_block (classify_volume_block bytes) base =
+    (if classify_volume_block bytes then true else base).
+Proof. unfold stage_classified_block. now destruct (classify_volume_block bytes). Qed.

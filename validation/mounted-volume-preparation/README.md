@@ -68,5 +68,12 @@ dirty map. The block write must not reply while held. The candidate must let
 FUSE sync, then return the exact unflushed block bytes and surrounding holes
 before the block client issues `fsync`. Check both carriers after reopen.
 
+Run `instrument.py SOURCE scan` for `scan-serial` (baseline), `scan-overlap`
+and `scan-guarded` (candidate). The gate stops zero detection for a mixed
+write that clears a committed block, leaves holes and writes new data. The
+64 KiB candidate must let FUSE sync; a 68 KiB write still holds the owner
+while scanning. Both must return exact bytes before block `fsync` and after
+reopen.
+
 This does not qualify larger reads or maps, standalone or clustered exports,
 or physical power loss.

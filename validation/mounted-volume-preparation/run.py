@@ -25,6 +25,7 @@ LARGE_PAYLOAD = PAYLOAD * 3
 BOUNDARY = 1 << 20
 CROSS_START = BOUNDARY - 8 * BLOCK
 CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
+SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
 DIRTY_BLOCK = b'Z' * BLOCK
 FILE = b'F' * BLOCK
@@ -75,17 +76,20 @@ def actor(kind, path):
         if kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
-        elif kind not in ('file', 'copy'):
+        elif kind not in ('file', 'copy', 'scan', 'scan-large'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
             assert os.write(fd, FILE) == len(FILE)
-        elif kind == 'copy':
-            block_io(fd, 2 * BLOCK, PAYLOAD, write=True)
+        elif kind in ('copy', 'scan', 'scan-large'):
+            data = PAYLOAD if kind == 'copy' else SCAN_PAYLOAD
+            if kind == 'scan-large':
+                data += DIRTY_BLOCK
+            block_io(fd, 2 * BLOCK, data, write=True)
             # Observe WRITE completion before readback or submitting FLUSH.
             print('written', flush=True)
-            block_io(fd, BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
+            block_io(fd, BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -104,6 +108,8 @@ def scenario(cli, work, mode):
     dirty_read = mode == 'block-read-dirty'
     cross = mode.startswith('cross-')
     copy = mode.startswith('copy-')
+    scan = mode.startswith('scan-')
+    large_scan = mode == 'scan-guarded'
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
         pool = 'qavprep' + secrets.token_hex(4)
@@ -255,6 +261,9 @@ def scenario(cli, work, mode):
                     block_io(fd, 0, PREFIX, write=True)
                     if block_read:
                         block_io(fd, 2 * BLOCK, SPAN, write=True)
+                    if scan:
+                        # The scan turns this committed block and its adjacent hole into zeros.
+                        block_io(fd, 2 * BLOCK, PREFIX, write=True)
                     os.fsync(fd)
                 finally:
                     os.close(fd)
@@ -268,6 +277,10 @@ def scenario(cli, work, mode):
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif copy:
                 block = start('copy', disks['volume'])
+            elif scan:
+                maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
+                assert int(maximum.read_text()) * 1024 >= len(SCAN_PAYLOAD) + BLOCK
+                block = start('scan-large' if large_scan else 'scan', disks['volume'])
             else:
                 block = start('large' if fallback else 'volume', disks['volume'])
             fuse = start('cold' if cold else 'file', file)
@@ -316,7 +329,7 @@ def scenario(cli, work, mode):
                     assert os.write(gates['.sync'], b'g') == 1
                     done(writer)
                 assert os.write(gates[''], b'g') == 1
-                if copy:
+                if copy or scan:
                     assert select([block.stdout], [], [], 10)[0]
                     assert block.stdout.readline() == b'written\n'
             else:
@@ -330,6 +343,8 @@ def scenario(cli, work, mode):
             for volume, disk in disks.items():
                 if block_read:
                     payload = SPAN if not dirty_read else SPAN[:BLOCK] + DIRTY_BLOCK + SPAN[2 * BLOCK:]
+                elif scan:
+                    payload = SCAN_PAYLOAD + DIRTY_BLOCK if large_scan else SCAN_PAYLOAD
                 else:
                     payload = LARGE_PAYLOAD if fallback else BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
@@ -380,6 +395,7 @@ if __name__ == '__main__':
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
-                                             'copy-serial', 'copy-overlap'))
+                                             'copy-serial', 'copy-overlap',
+                                             'scan-serial', 'scan-overlap', 'scan-guarded'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
