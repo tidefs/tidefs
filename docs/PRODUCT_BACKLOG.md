@@ -3031,6 +3031,11 @@ TideFS. This is a package baseline, not a comparison of individual patch
 effects. Run log SHA-256
 `41c39020d5d379e6c5946468a9f6e30da719c6f2fa433b3aa43ed3c9b755d92f`.
 
+**Taken — session nine:** make this exact durable ublk/zvol comparison
+reproducible from `validation/clustered-ublk-cut` and a pinned installed
+CLI, without the session VM's paths. This is the comparison runner and
+operator handoff only, not the canonical Pool and journal optimization.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
