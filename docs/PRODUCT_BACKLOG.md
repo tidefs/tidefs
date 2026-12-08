@@ -3157,16 +3157,27 @@ Rocq checked the staging disjointness and append-credit properties in
 virtual media. This does not qualify physical power loss or the OpenZFS
 throughput and p95 gate. Named retirement remains a separate delivery.
 
-**Taken — session three, bounded reclaim protection across mounted commits:**
-The shipped append geometry still refuses on a half-live 256 MiB raw member:
-with a 64 MiB guard, 32 MiB live file and its 32 MiB snapshot, ordinary FUSE
-accepted 126 unpaced synced MiB before `ENOSPC` and recovered them exactly
-after owner loss. Keep protection work bounded without restarting valid
-work on every foreground root change. Reclaim must still protect the latest
-selected root, every held view, and their indirect content dependencies.
-Scope: filesystem protection and its receipt identity checks; leave queue
-paging, array admission, named retirement evidence, and file-write
-preparation with their owners.
+**Mounted singleton reclaim through foreground root changes.** `8530f6c8d`
+keeps exact per-entry validation work for unchanged indexed payload and receipt
+births on the same open Pool. A changed root still requires a new authenticated
+walk and a complete protection set, including held views and dedup targets.
+When there are no outstanding physical retirements, the raw checkpoint trigger
+now uses append credit above the metadata and recovery reserve, rather than raw
+tail length. It does not change the durable selectors or disk format.
+
+The previous owner refused after 126 unpaced synced MiB on the half-live
+256 MiB member (64 MiB guard, 32 MiB live file, 32 MiB pinned snapshot) and
+reopened with all accepted bytes intact. The delivery candidate completed 384
+unpaced 1 MiB overwrites; terminating the whole QEMU guest after the last
+acknowledgement recovered all three byte sets and exported cleanly on a fresh
+boot. The installed regression in `604a5b16e` passed the same size and cold
+readback after killing the owner; the older binary returned `ENOSPC` on that
+test. A separate 256 MiB fill–unlink–refill recovered 259,399,680 of 259,502,080
+initial writable bytes within five seconds (99.96%), accepted 255,852,544 bytes
+on both fills, and passed cold readback and both exports. These tests establish
+neither a large-pool liveness bound nor OpenZFS parity. `RetainedEntryEvidence.v`
+checks the reachability and reserve arithmetic under abstract trusted identity
+and I/O assumptions; the carrier tests exercise the real storage path.
 
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
