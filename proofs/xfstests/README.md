@@ -52,7 +52,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **55 rows to observation models** and leaves **1,835 unmapped**.
+The TSV maps **56 rows to observation models** and leaves **1,834 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1332,3 +1332,27 @@ inodes, the FUSE companion prepares the predicted predecessor with ordinary
 writes, not a successful insertion. These are byte and refusal checks,
 not full pinned rows. They do not qualify FIEMAP or success on FUSE or
 native K7.
+
+## Extended-attribute backup and restore: generic/062
+
+`XattrRestore.v` checks when the pinned `user.*` and `trusted.*` edits
+are admitted, distinguishes a present empty value from an absent key,
+and proves that a refused edit leaves all attributes on the inode
+unchanged. Restoring a physical dump to a rebuilt tree with no selected
+attributes recovers the captured values exactly; the same operation on a
+populated tree preserves bindings absent from the archive. The logical
+view can name a directory child by a symlink path without moving the
+symlink's own attributes onto its target.
+
+The extracted schedule covers 108 edits across regular files, directories,
+symlinks, FIFOs, and block and character nodes. The two traversal views
+match the pin's 28 physical and 30 logical path/name/value bindings. The
+mounted companion checked both views, all edit results and exact values,
+and restore through `getfattr` and `setfattr` on strict and writeback TideFS
+FUSE at `tidefs@acb808a`. A separate restore control picks up empty values
+that the pinned row does not leave in its final backup. To run the companion,
+pass `--fixture-directory` on a disposable mount to `test_xattr_restore.py`
+with the extracted checker and put both attr tools on `PATH`.
+
+This does not qualify the optional `security.*` variant, a full pinned-row
+run, native K7, or durability across a cut during restore.

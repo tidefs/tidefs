@@ -64,3 +64,6 @@ Require DataRecovery.
 Extraction "data_recovery.ml" DataRecovery.expected DataRecovery.image_at.
 Require InsertRange.
 Extraction "insert_range.ml" InsertRange.schedule InsertRange.attempt.
+Require XattrRestore.
+Extraction "xattr_restore.ml" XattrRestore.fixture XattrRestore.steps XattrRestore.snapshots
+  XattrRestore.final_inode XattrRestore.view XattrRestore.tree XattrRestore.rebuilt.

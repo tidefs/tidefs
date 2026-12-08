@@ -67,6 +67,7 @@ MODELS = {
     "generic/059": "DataRecovery.v",
     "generic/060": "InsertRange.v",
     "generic/061": "InsertRange.v",
+    "generic/062": "XattrRestore.v",
     "generic/063": "InsertRange.v",
     "generic/486": "Xattr.v",
 }

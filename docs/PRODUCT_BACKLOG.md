@@ -1834,6 +1834,13 @@ Ext4 matched all 60 success images. Strict and writeback TideFS FUSE at
 bytes, size, inode identity, or mutation times. TideFS insert success,
 FIEMAP, and the native K7 checks are not qualified by these results.
 
+The [xattr restore model](../proofs/xfstests/README.md#extended-attribute-backup-and-restore-generic062)
+for `generic/062` checks exact `user.*` and `trusted.*` values and refusals
+on six inode types. The strict and writeback FUSE companion verified all
+108 edits, both traversal views, and exact restore to a rebuilt tree.
+The optional `security.*` variant, full pinned row, and native K7 remain
+unqualified.
+
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
