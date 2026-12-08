@@ -283,6 +283,11 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
+**Taken — mounted codec execution (snajpagent):** give large independent
+Zstd encode and decode batches a shared Pool-local compute lane while
+leaving admission, receipt checks, and publication with the owner. Measure
+both directions on the mounted path before expanding scope.
+
 Post-sync verification of substantial raw member batches now uses a
 separate, lazy checksum executor with up to four workers. One batch can
 borrow the lane at a time; a busy lane runs the unchanged checks inline.
