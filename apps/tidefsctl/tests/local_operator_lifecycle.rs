@@ -2718,3 +2718,6 @@ fn offline_integrity_accepts_a_verified_root_without_content_objects() {
 #[cfg(feature = "block-volume")]
 #[path = "local_operator_lifecycle/shared_space.rs"]
 mod shared_space;
+
+#[path = "local_operator_lifecycle/reservation_recovery.rs"]
+mod reservation_recovery;
