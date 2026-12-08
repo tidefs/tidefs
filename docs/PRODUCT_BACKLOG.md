@@ -1112,6 +1112,13 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, mounted inode residency:** give the live inode
+ARC in the primary and attached FUSE mounts a separate reservation in the
+same Pool RAM governor as retained file payloads. Check that the charge
+follows the dataset, pressure only bypasses the ARC copy, and detach releases
+it. This does not change filesystem lookup authority, dirty-byte accounting,
+carrier workers, or block and cluster read paths.
+
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
 to wait on the installed control. A candidate released the Pool owner
