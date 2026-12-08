@@ -4323,6 +4323,43 @@ under sustained minority. Keep fresh replies and the applied floor in one
 round. Do not retry a holder mutation, a forwarded/fatal read check, or a
 peer transfer. Scope is the shared voter check and its tests.
 
+A third diagnostics-only build of `8b9e0b456` passed three eight-block
+lost-issuance rows and three 1,024-block all-voter restart rows. Per-peer
+heartbeat admission sometimes refused on one lane while cold reads still
+succeeded. With one provision and all-voter restart, the same diagnostic
+binary then completed 32 exact 128-block sweeps on one live reader, with
+bidirectional RoCEv2 on every sweep and committed returns from both readers.
+Neither run reproduced the EIO or identifies the cause of the failed
+confirmation above. Console archives: six rows
+`4d1f9a168e8e398642a4f6902d68946570209ef59d7b502d8e3a1dbe2b8e45a5`;
+repeated sweeps
+`dc9bd25832b87fc363c3f7df068169350180c9bbde4d7bc4541fa0ea990ca51c`.
+
+The installed `8b9e0b456` binary also passed the counted orderly handoff
+at 8 and 800 blocks. At 800, the old reader verified every block over
+RXE, both read grants returned, and the distinct writer verified all old
+blocks, submitted one new write, flushed, verified all 801 and returned.
+Console archive `0f5cd5400570953b8105d989db96c2746f22014f697ffc90b82e4548bf48079d`.
+
+In the `--read-probe-cut` A/B test on the same baseline, the switch
+dropped four response packets from each follower on one TCP flow per
+peer. The original CLI tried all three holder routes and returned Linux
+EIO on cached block 2056. With the bounded voter recheck, the read
+returned exact bytes through one holder call to the original leader,
+on the original ublk attachment and with no new RoCEv2 packets; killing
+two voter kernels still forced refusal on the same block. The test stops
+before drawing any conclusion about the cause of the earlier uncut EIO.
+The focused Rust quorum tests forced both probes in the first check to
+fail and confirmed same-term recovery and sustained minority refusal.
+`QuorumCut.v` checks that the result needs one fresh quorum and its own
+applied floor inside the shared deadline, and cannot use a rejected check.
+With the earlier time-window filter both binaries returned EIO; that run
+does not isolate one failed check. A/B runner log SHA-256
+`7242d354facc6da4a1d5f5633315bb8779bac5dc53463894f9e1e6d2993706a8`;
+baseline and candidate console archives
+`569a1a82a1b3c5d8d208eb2df6ac88bce61a01e2494fbf9bab4643cb347b4437` and
+`31e6fa6a2b31e011f3803e5edaebc4bfe574faf24af761da90b970f644c8e535`.
+
 The default Nix package from `8b9e0b4567f04b9c1ef2e27a091a9b9f1173dcd6`
 passed all ten rows of the clustered ublk matrix in one serial run on
 Linux `7.0.0-44-generic` KVM guests. The runner at `1347ff46e` staged the

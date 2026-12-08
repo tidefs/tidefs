@@ -148,7 +148,11 @@ a live TLS connection alone says nothing about read authority. On each
 voter, at most four data and four control requests may be waiting or running
 a read check. Only one check probes the quorum at a time; each request needs
 its own completed check and applied log floor. The two admission budgets are
-independent and the common queue has a two-second total deadline. Each remote
+independent and the queue and probes share one two-second deadline. If Raft
+reports insufficient quorum, the voter can start one new check on that same
+request before the deadline. The new check must get its own majority replies
+and applied floor. Forwarding and fatal errors end the check; this does not
+retry a holder RPC, log submission, or RDMA transfer. Each remote
 voter has two outgoing heartbeat credits and one each for log replication and
 election, independent of the other voters. A read may return after its first
 quorum while a probe to the other voter is still timing out; those probes must

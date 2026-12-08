@@ -11,7 +11,7 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tidefs_delegation_rpc::authority::Reservations;
 use tokio::{
     sync::{Mutex, Semaphore},
-    time::timeout,
+    time::{timeout_at, Instant},
 };
 
 // A fresh read check fans out to both remote voters. Do not let a burst of
@@ -192,21 +192,32 @@ impl Voter {
         let _credit = admission
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
-        timeout(READ_CHECK_LIMIT, async {
+        let deadline = Instant::now() + READ_CHECK_LIMIT;
+        timeout_at(deadline, async {
             // Every admitted request issues its own check after it reaches
             // the front. Neither a preceding result nor a live connection
             // can stand in for a current majority and applied read floor.
             let _flight = self.read_checks.in_flight.lock().await;
-            self.core
-                .ensure_linearizable()
-                .await
-                .map(|_| ())
-                .map_err(|e| match &e {
-                    RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
-                        io::Error::new(io::ErrorKind::WouldBlock, e)
-                    }
-                    _ => io::Error::other(e),
-                })
+            let mut result = self.core.ensure_linearizable().await;
+            if matches!(
+                result,
+                Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)))
+            ) && Instant::now() < deadline
+            {
+                // The failed round collected no usable quorum. Ask Raft for
+                // a new round and wait for its own applied floor. No holder
+                // response, log proposal or peer post has happened here.
+                result = self.core.ensure_linearizable().await;
+            }
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            result.map(|_| ()).map_err(|e| match &e {
+                RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
+                    io::Error::new(io::ErrorKind::WouldBlock, e)
+                }
+                _ => io::Error::other(e),
+            })
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?

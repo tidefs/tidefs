@@ -206,6 +206,15 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
             echo 'CUT-LEADER-ARM'
         fi
         IFS= read -r action </dev/ttyS0 || fail 'missing post-cut read command'
+        if [ "$mode" = read-warm-minority ] && [ "$action" = READ-AFTER-PROBE-CUT ]; then
+            endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
+            disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'
+            consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact warm read after voter probe cut'; }
+            kill -0 "$pid" && [ "$(stat -Lc '%d:%i' "$socket")" = "$endpoint" ] &&
+                [ "$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] || fail 'voter probe cut changed the attachment'
+            echo 'CUT-READ-PROBE-RECOVERED'
+            IFS= read -r action </dev/ttyS0 || fail 'missing minority read command after probe cut'
+        fi
         if [ "$mode" = read-warm-minority ] && [ "$action" = READ-WITHOUT-CONTROL ]; then
             endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
             disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'

@@ -190,6 +190,16 @@ EIO without payload, leaving the same managed socket, process, and Linux
 block device in place. Restoring those routes must allow an exact read of
 the same block through that attachment with no new RoCEv2 traffic.
 
+Use `--read-probe-cut` instead of `--reader-control-cut` to drop TCP
+response data on the first flow from each follower to the elected voter
+during one warm block read. Other voter flows and the holder and RDMA
+routes stay connected. The switch
+checks that it dropped data from both peers and that one authenticated
+holder read succeeded without switching leaders, reopening the attachment
+or sending any new RoCEv2 packets. The row still requires refusal after the
+subsequent voter kernel cuts. This tests recovery from a missed confirmation,
+not the cause of an unexplained I/O failure on an uncut link.
+
 Use `--issue-cut --blocks 8 --member-mib 192` with `--rxe-root` to lose the
 leader's reply to a queued writer. The test holds a real reader opener until
 the writer queues, then closes it and waits for both reader grants to return.
@@ -248,6 +258,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Cold read in minority | `--blocks 8 --member-mib 192 --minority-read` |
 | Direct write in minority | `--blocks 1 --member-mib 192 --minority-write` |
 | Warm read and control-route recovery | `--blocks 8 --member-mib 192 --warm-minority-read --reader-control-cut` |
+| Warm read and fresh voter recheck | `--blocks 8 --member-mib 192 --warm-minority-read --read-probe-cut` |
 | RXE partition and queued withdrawal | `--blocks 8 --member-mib 192 --rxe-cut --withdraw` |
 | Orderly handoff | `--blocks 8 --member-mib 192 --handoff` |
 | Retained Linux opener | `--blocks 8 --member-mib 192 --failed-drain` |

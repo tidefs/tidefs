@@ -188,7 +188,7 @@ def roce_packet(frame):
     return frame[udp+2:udp+4] == b'\x12\xb7'
 
 
-def holder_tcp(frame):
+def tcp_segment(frame):
     if len(frame) < 54 or frame[12:14] != b'\x08\x00' or frame[23] != 6:
         return None
     ip_len = (frame[14] & 15) * 4
@@ -201,7 +201,7 @@ def holder_tcp(frame):
         return None
     src = int.from_bytes(frame[tcp:tcp+2], 'big')
     dst = int.from_bytes(frame[tcp+2:tcp+4], 'big')
-    return (src, dst, frame[tcp+13], frame[tcp+tcp_len:end]) if 19202 in (src, dst) else None
+    return src, dst, frame[tcp+13], frame[tcp+tcp_len:end]
 
 
 def offers_alpn(payload, name):
@@ -220,6 +220,10 @@ class Lab:
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.cut_rxe = False
         self.cut_reader_control = False
+        self.read_probe_leader = None
+        self.read_probe_flows = {}
+        self.read_probe_calls = set()
+        self.dropped_probe_replies = Counter()
         self.dropped_rxe = Counter()
         self.dropped_reader_control = Counter()
         self.issue_cut = None
@@ -347,6 +351,23 @@ class Lab:
             return bool(payload or flags & 5)
         return False
 
+    def cut_read_probe(self, slot, dest, segment):
+        src, dst, _, payload = segment
+        leader = self.read_probe_leader
+        if slot == 6 and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-read/1'):
+            self.read_probe_calls.add((dest, src))
+        if not (dest == leader and slot <= 3 and src == 19201 and payload and
+                any(peer == leader for peer, _ in self.read_probe_calls)):
+            return False
+        # Lose data on the first response stream from each peer only. The
+        # failed check drops those streams; any fresh connection stays live.
+        if self.read_probe_flows.setdefault(slot, dst) != dst:
+            return False
+        if not self.dropped_probe_replies[slot]:
+            print(f'HOST: withholding voter {slot} response data to {leader}:{dst}', flush=True)
+        self.dropped_probe_replies[slot] += 1
+        return True
+
     def wait(self, what, done, limit, holders=()):
         deadline = time.monotonic() + limit
         while not done():
@@ -363,7 +384,8 @@ class Lab:
                         continue
                     if len(frame) < 14:
                         continue
-                    roce, tcp = roce_packet(frame), holder_tcp(frame)
+                    roce, segment = roce_packet(frame), tcp_segment(frame)
+                    tcp = segment if segment and 19202 in segment[:2] else None
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
                             continue
@@ -375,6 +397,8 @@ class Lab:
                             continue
                         if self.cut_reader_control and tcp and 6 in (slot, dest):
                             self.dropped_reader_control[slot, dest] += 1
+                            continue
+                        if self.read_probe_leader and segment and self.cut_read_probe(slot, dest, segment):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
@@ -615,6 +639,24 @@ def run(opts, tmp):
                 if 'CUT-EXACT read-sweep ' in line:
                     print(line, flush=True)
             print('Observed cold RoCEv2 datagrams:', dict(before), flush=True)
+        if opts.read_probe_cut:
+            elected = leader()
+            lab.read_probe_leader = elected
+            before = lab.roce.copy()
+            commands.write(b'READ-AFTER-PROBE-CUT\n')
+            commands.flush()
+            try:
+                lab.wait('exact warm read after one failed voter check',
+                         lambda: lab.has(6, 'CUT-READ-PROBE-RECOVERED'), 30)
+            finally:
+                print('Dropped peer response packets:', dict(lab.dropped_probe_replies),
+                      'holder read flows:', sorted(lab.read_probe_calls), flush=True)
+            require(set(lab.dropped_probe_replies) == set(votes) - {elected} and
+                    len(lab.read_probe_calls) == 1 and next(iter(lab.read_probe_calls))[0] == elected and
+                    lab.roce == before and
+                    {s for s in votes if lab.has(s, 'confirmed a fresh majority')} == {elected},
+                    'did not recover on the same leader after dropping both peers without a payload or another holder call')
+            lab.read_probe_leader = None
         if opts.reader_control_cut:
             before, controls = lab.roce.copy(), lab.traffic.copy()
             lab.cut_reader_control = True
@@ -786,6 +828,7 @@ def main():
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
+    parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
@@ -810,6 +853,9 @@ def main():
             '--write-leader-cut requires --write-cut and recovery over RXE')
     require(not opts.reader_control_cut or opts.warm_minority_read,
             '--reader-control-cut requires --warm-minority-read')
+    require(not opts.read_probe_cut or (opts.warm_minority_read and not opts.reader_control_cut and
+                                      opts.reader_cache_frames is None),
+            '--read-probe-cut requires --warm-minority-read with the default cache and no other reader fault')
     require(opts.reader_cache_frames is None or (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and

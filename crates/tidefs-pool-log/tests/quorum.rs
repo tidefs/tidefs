@@ -8,7 +8,7 @@ use openraft::{
     BasicNode, ServerState,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     num::NonZeroU64 as Nz,
     path::Path,
@@ -27,6 +27,8 @@ type Engine = Voter;
 struct Bus {
     nodes: BTreeMap<u64, Engine>,
     cut: Option<u64>,
+    refuse_next_probe: BTreeSet<(u64, u64)>,
+    refused_probes: BTreeSet<(u64, u64)>,
 }
 #[derive(Clone)]
 struct Factory {
@@ -36,13 +38,23 @@ struct Factory {
 struct Link {
     f: Factory,
     to: u64,
+    refuse_probe: bool,
 }
 impl RaftNetworkFactory<Types> for Factory {
     type Network = Link;
     async fn new_client(&mut self, target: u64, _: &BasicNode) -> Link {
+        // The settled leader's existing replication links are unaffected.
+        // OpenRaft 0.9.24 creates a new Link for each target of a read check.
+        let refuse_probe = self
+            .bus
+            .lock()
+            .unwrap()
+            .refuse_next_probe
+            .remove(&(self.me, target));
         Link {
             f: self.clone(),
             to: target,
+            refuse_probe,
         }
     }
 }
@@ -63,6 +75,15 @@ impl RaftNetwork<Types> for Link {
         msg: AppendEntriesRequest<Types>,
         _: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
+        if self.refuse_probe && msg.entries.is_empty() {
+            self.f
+                .bus
+                .lock()
+                .unwrap()
+                .refused_probes
+                .insert((self.f.me, self.to));
+            return Err(Unreachable::new(&io::Error::other("one probe refused")).into());
+        }
         self.peer()?
             .append(self.f.me, msg)
             .await
@@ -150,6 +171,44 @@ async fn live_leader(nodes: &BTreeMap<u64, Engine>, exclude: Option<u64>) -> u64
                 .collect::<Vec<_>>()
         )
     })
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn recheck_needs_a_new_quorum_on_the_same_voter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let d = Domain {
+        pool: [1; 16],
+        dataset: [2; 16],
+        root: [3; 32],
+        volume_bytes: 0,
+    };
+    let mut nodes = BTreeMap::new();
+    for id in 1..=3 {
+        nodes.insert(id, start(id, &bus, &d, tmp.path(), false).await);
+    }
+    nodes[&1].bootstrap().await.unwrap();
+    let leader = live_leader(&nodes, None).await;
+    let r = &nodes[&leader];
+    let term = r.metrics().current_term;
+    let refused: BTreeSet<_> = (1..=3)
+        .filter(|&id| id != leader)
+        .map(|id| (leader, id))
+        .collect();
+    bus.lock().unwrap().refuse_next_probe = refused.clone();
+    let reply = r.barrier().await;
+    assert_eq!(bus.lock().unwrap().refused_probes, refused);
+    reply.expect("a complete new round on the same leader");
+    assert_eq!(r.metrics().current_term, term);
+
+    bus.lock().unwrap().cut = Some(leader);
+    assert_eq!(
+        r.barrier().await.unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    bus.lock().unwrap().nodes.clear();
+    for (_, r) in nodes {
+        r.stop().await.unwrap();
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn isolated_leader_cannot_grant_and_new_majority_keeps_committed_reader() {
