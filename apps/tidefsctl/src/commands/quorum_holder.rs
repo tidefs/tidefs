@@ -8,6 +8,7 @@ use rustls::{
 use serde::Deserialize;
 use std::{
     fs, io, net::SocketAddr, num::NonZeroU64 as Nz, os::unix::fs::MetadataExt, path::PathBuf,
+    time::Duration,
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
 use tidefs_pool_log::{
@@ -15,6 +16,7 @@ use tidefs_pool_log::{
     write_rpc::{Client, TryGrant},
     Domain,
 };
+use tokio::time::{sleep, timeout};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,11 +229,68 @@ pub(super) async fn return_serial(
     grant: Nz,
     first: u64,
 ) -> io::Result<u64> {
-    let (id, permit) = route(first, async |id| client.prepare_return(id, h, grant).await).await?;
-    let permit =
-        permit.ok_or_else(|| io::Error::other("holder has not drained; grant not returned"))?;
-    let (_, committed) = route(id, async |id| client.finish_return(id, &permit).await).await?;
-    Ok(committed.get())
+    const RETURN_LIMIT: Duration = Duration::from_secs(24);
+    let mut slot = first;
+    let mut stage = "prepare exact recall";
+    let result = timeout(RETURN_LIMIT, async {
+        let mut permit = loop {
+            match route(slot, async |id| client.prepare_return(id, h, grant).await).await {
+                Ok((id, Some(permit))) => {
+                    slot = id;
+                    break permit;
+                }
+                Ok((_, None)) => return Err(io::Error::other("holder has not drained")),
+                Err(e) if routing_error(&e) => sleep(Duration::from_millis(100)).await,
+                Err(e) => return Err(e),
+            }
+        };
+        stage = "confirm exact return";
+        loop {
+            match route(slot, async |id| client.finish_return(id, &permit).await).await {
+                Ok((_, committed)) => return Ok(committed.get()),
+                Err(e) if routing_error(&e) => (),
+                Err(e) => return Err(e),
+            }
+            // A new leader can require a newer recall round. If the row is
+            // already gone, there is no new permit; keep querying its receipt.
+            match route(slot, async |id| client.prepare_return(id, h, grant).await).await {
+                Ok((id, Some(next))) => {
+                    let old = permit.binding().0;
+                    let new = next.binding().0;
+                    if new.correlation > old.correlation
+                        && new.term >= old.term
+                        && new.config >= old.config
+                    {
+                        slot = id;
+                        permit = next;
+                    }
+                }
+                Ok((_, None)) => return Err(io::Error::other("holder has not drained")),
+                Err(e) if routing_error(&e) => (),
+                Err(e) => return Err(e),
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+    result.map_err(|e| io::Error::new(e.kind(), format!("grant {grant}: {stage} unconfirmed: {e}")))
+}
+
+fn routing_error(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        ConnectionRefused
+            | ConnectionAborted
+            | ConnectionReset
+            | NotConnected
+            | UnexpectedEof
+            | TimedOut
+            | BrokenPipe
+            | HostUnreachable
+            | NetworkUnreachable
+    )
 }
 
 // A follower or interrupted connection may not supply a decision. A new
@@ -240,28 +299,12 @@ pub(super) async fn route<T>(
     first: u64,
     call: impl AsyncFn(u64) -> io::Result<T>,
 ) -> io::Result<(u64, T)> {
-    use io::ErrorKind::*;
-    let mut last = io::Error::from(NotConnected);
+    let mut last = io::Error::from(io::ErrorKind::NotConnected);
     for n in 0..3 {
         let id = (first - 1 + n) % 3 + 1;
         match call(id).await {
             Ok(value) => return Ok((id, value)),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ConnectionRefused
-                        | ConnectionAborted
-                        | ConnectionReset
-                        | NotConnected
-                        | UnexpectedEof
-                        | TimedOut
-                        | BrokenPipe
-                        | HostUnreachable
-                        | NetworkUnreachable
-                ) =>
-            {
-                last = e
-            }
+            Err(e) if routing_error(&e) => last = e,
             Err(e) => return Err(e),
         }
     }
