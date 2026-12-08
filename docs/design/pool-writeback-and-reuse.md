@@ -82,6 +82,16 @@ nor multi-member, replicated, directory, or asynchronous placement. It does not
 move retirement or reuse into the publication path. `ReceiptedCheckpoint.v`
 models these decisions, not the device's implementation of durability.
 
+The immutable dependency batch already syncs and reads back its records before
+returning. That same barrier covers the pre-root dependency cut on a directly
+attached singleton raw member if it is still at the batch's exact frontier and
+has no pending reclaim, pin, allocator, or private transaction work. Only a
+fresh successful barrier in the same Pool operation supplies this evidence;
+reused dependencies, other topologies, and pending Pool work still take the
+full pre-root barrier. Filesystem and volume publication share the rule
+without changing their append credit. The root payload, selecting receipt,
+and final acknowledgement barriers are separate and unchanged.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,

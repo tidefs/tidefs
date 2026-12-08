@@ -2122,12 +2122,7 @@ impl PoolRuntime {
         });
         self.pool
             .check_write_admission(DeviceIoClass::Data, staged_bytes)?;
-        self.pool
-            .pool_store_mut()
-            .put_prepublication_data_batch(entries)?;
-        // The batch proves its own objects durable, not pending Pool-wide
-        // authority (for example the allocator's reclaim and pin records).
-        self.pool.sync_all()?;
+        self.pool.prepare_canonical_root_dependencies(entries)?;
         Ok(())
     }
 
