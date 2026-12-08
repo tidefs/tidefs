@@ -343,12 +343,20 @@ OpenZFS slice reached extract plus fsync in 10.16 s; these separate runs
 establish a large remaining gap, not a repeatable speed ratio. The full
 archive remains gated.
 
-**Taken — session eight, small raw record reads on mounted close:** extend
-coalesced indexed reads to small filesystem and Pool authority records on
-bound raw members. Keep the existing decoder, range checks, independent
-receipt observations and split-read fallback. Count real member reads on
-the fixed 4,096-file Linux archive slice and repeat acknowledged-write
-recovery. Session three retains the protection walk and raw-window policy.
+Bound raw members now read indexed records up to 1 KiB in one window,
+using the same verifier as split reads. An inadmissible or failed window
+still uses the split reader. A successful read of corrupt bytes still
+refuses; receipt observations and storage barriers are unchanged.
+
+On installed builds from the same parent, the 4,096-file Linux archive
+slice used 105,767 versus 72,897 member reads during extract and
+102,418 versus 79,126 during two post-crash verify passes.
+Extract issued the same 4,139 member writes, 4,133 fdatasync and
+20 fsync calls. The untraced extract-plus-sync pair took
+27.39 s and 26.82 s; one pair does not establish a repeatable speedup.
+Every run verified all 4,322 paths and 18,318,872 file bytes on two passes
+after the fsync/owner-kill boundary and again after clean export and reopen.
+Full-tree acceptance and one-barrier-per-close serialization remain open.
 
 **Taken — session eight, mounted reclaim-queue cost after paging:** measure
 queue reads, hashing and publication on the installed archive workload.

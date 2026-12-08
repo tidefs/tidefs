@@ -679,24 +679,12 @@ impl RawReadLease {
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
-        let combined = if crate::is_pool_placement_receipt_key(location.key) {
-            LocalObjectStore::try_read_small_raw_receipt(
-                &self.current_file,
-                &self.path,
-                location,
-                self.data_end,
-            )
-        } else {
-            None
-        };
-        let (payload, compression) = combined.unwrap_or_else(|| {
-            LocalObjectStore::read_raw_record(
-                &self.current_file,
-                &self.path,
-                self.data_end,
-                location,
-            )
-        })?;
+        let (payload, compression) = LocalObjectStore::read_bound_raw_record(
+            &self.current_file,
+            &self.path,
+            self.data_end,
+            location,
+        )?;
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if compression != 0 {
@@ -10400,15 +10388,8 @@ impl LocalObjectStore {
                     .to_vec();
                 return Ok((payload, record.compression_algorithm));
             }
-            if self.pool_bound_block_member && crate::is_pool_placement_receipt_key(location.key) {
-                if let Some(result) = Self::try_read_small_raw_receipt(
-                    &self.current_file,
-                    path,
-                    location,
-                    data_end,
-                ) {
-                    return result;
-                }
+            if self.pool_bound_block_member {
+                return Self::read_bound_raw_record(&self.current_file, path, data_end, location);
             }
             return Self::read_raw_record(&self.current_file, path, data_end, location);
         }
@@ -10434,7 +10415,17 @@ impl LocalObjectStore {
         validate_location_record(location, decoded)
     }
 
-    fn try_read_small_raw_receipt(
+    fn read_bound_raw_record(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<(Vec<u8>, u8)> {
+        Self::try_read_small_raw_record(file, path, location, data_end)
+            .unwrap_or_else(|| Self::read_raw_record(file, path, data_end, location))
+    }
+
+    fn try_read_small_raw_record(
         file: &File,
         path: &Path,
         location: ObjectLocation,
@@ -13035,7 +13026,7 @@ mod block_device_open_tests {
     }
 
     #[test]
-    fn small_raw_receipt_read_verifies_the_full_record() {
+    fn small_bound_raw_reads_verify_receipts_markers_and_data() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);
         let mut store = LocalObjectStore::open_block_device_writable_existing(
@@ -13044,37 +13035,54 @@ mod block_device_open_tests {
             block_test_identity(),
         )
         .unwrap();
-        let mut key = [0x61; 32];
-        key[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
-        let key = ObjectKey::from_bytes32(key);
-        let payload = vec![0x71; 397];
+        let mut receipt_key = [0x61; 32];
+        receipt_key[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
+        for (key, payload) in [
+            (ObjectKey::from_bytes32(receipt_key), vec![0x71; 397]),
+            (crate::pool_receipt_generation_high_water_key(), vec![0x72; 64]),
+            (ObjectKey::from_name(b"small raw filesystem object"), vec![0x73; 800]),
+        ] {
+            store.put_pool_internal(key, &payload).unwrap();
+            store.sync_strict_pool_authority().unwrap();
+            let location = store.location_of(key).unwrap();
+            let end = block_bootstrap_data_end();
+            let read_window = |end| {
+                LocalObjectStore::try_read_small_raw_record(
+                    &store.current_file,
+                    &store.root,
+                    location,
+                    end,
+                )
+            };
+            assert_eq!(read_window(end).unwrap().unwrap(), (payload.clone(), 0));
+            assert_eq!(store.get(key).unwrap().as_ref(), Some(&payload));
+
+            let footer = location.payload_offset + location.payload_len;
+            let trailer = footer + RECORD_FOOTER_LEN_U64;
+            for offset in [location.record_offset, location.payload_offset, footer, trailer] {
+                let mut original = [0];
+                store.current_file.read_exact_at(&mut original, offset).unwrap();
+                store.current_file.write_all_at(&[original[0] ^ 1], offset).unwrap();
+                assert!(read_window(end).unwrap().is_err(), "window accepted damage at {offset}");
+                assert!(store.get(key).is_err(), "strict read accepted damage at {offset}");
+                store.current_file.write_all_at(&original, offset).unwrap();
+            }
+            assert!(read_window(trailer).is_none());
+            assert_eq!(store.get(key).unwrap(), Some(payload));
+        }
+
+        let key = ObjectKey::from_name(b"ordinary split raw record");
+        let payload = vec![0x74; 801];
         store.put_pool_internal(key, &payload).unwrap();
         store.sync_strict_pool_authority().unwrap();
         let location = store.location_of(key).unwrap();
-        let end = block_bootstrap_data_end();
-        let read_window = |end| {
-            LocalObjectStore::try_read_small_raw_receipt(
-                &store.current_file,
-                &store.root,
-                location,
-                end,
-            )
-        };
-        let read = || read_window(end).unwrap();
-        assert_eq!(read().unwrap(), (payload.clone(), 0));
-        assert_eq!(store.get(key).unwrap(), Some(payload.clone()));
-
-        let footer = location.payload_offset + location.payload_len;
-        let trailer = footer + RECORD_FOOTER_LEN_U64;
-        for offset in [location.record_offset, location.payload_offset, footer, trailer] {
-            let mut original = [0];
-            store.current_file.read_exact_at(&mut original, offset).unwrap();
-            store.current_file.write_all_at(&[original[0] ^ 1], offset).unwrap();
-            assert!(read().is_err(), "coalesced read accepted damage at {offset}");
-            assert!(store.get(key).is_err(), "strict read accepted damage at {offset}");
-            store.current_file.write_all_at(&original, offset).unwrap();
-        }
-        assert!(read_window(trailer).is_none());
+        assert!(LocalObjectStore::try_read_small_raw_record(
+            &store.current_file,
+            &store.root,
+            location,
+            block_bootstrap_data_end(),
+        )
+        .is_none());
         assert_eq!(store.get(key).unwrap(), Some(payload));
     }
 
