@@ -191,6 +191,13 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Taken — session eight, coalesced raw stop header:** avoid writing the
+final zero scan header twice when the exact successful raw prepublication
+batch already included it. Keep independent on-device header verification,
+real device sync, strict payload and receipt readback, and the existing tail
+write on empty batches and retry. This does not change receipt publication,
+member span selection, explicit fsync, or how close reports errors.
+
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
 and placement all consume one strict Pool read. Keep chunk receipt checks,
