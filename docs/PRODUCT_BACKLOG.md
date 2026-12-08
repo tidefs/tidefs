@@ -3531,6 +3531,13 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
+**Taken — session nine (clustered ublk validation only):** after handoff or
+lost issuance, have the successor write and flush only the new block, then
+compare it and the entire predecessor range. Keep the existing timeout and
+prove the successor did not rely on overwriting the old data. At 800
+blocks a diagnostic run timed out during final readback after 801 writes;
+this timeout is distinct from the healthy read EIO.
+
 A diagnostics-only build completed three 800-block issuance-cut runs and
 failed on the fourth before the cut: the source logged a quorum-control
 TLS EOF before SEND; the sink received EOF before posting the first half
