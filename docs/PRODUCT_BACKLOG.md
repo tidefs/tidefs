@@ -2151,6 +2151,18 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+The unmerged shared file/named checkpoint candidate `8a8bf18f6` exposed a
+second geometry failure on a 16 MiB raw member. Sustained writes through
+one mounted FUSE file and one named ublk attachment stopped after 632
+synced block overwrites and 79 synced file overwrites. Both raw selectors
+had selected epoch 3 with an empty 192 KiB append window, smaller than the
+ordinary data reserve. The next block write returned `ENOSPC` on the same
+open descriptor. A separate boot after killing the guest verified the
+acknowledged file and source bytes, the clone, and the restored volume
+snapshot. This was clean refusal, not sustained mixed reuse. The geometry
+fix must not publish a successor window in which ordinary data can never
+be admitted and another online checkpoint cannot start.
+
 On `master`, named-volume overwrites still do not retire superseded payloads.
 Sustained mixed workloads need bounded retirement and reclaim work before
 this can qualify against the matched OpenZFS baseline. The paced single-member
