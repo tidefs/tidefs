@@ -159,12 +159,13 @@ const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
 mod raw_inventory;
+mod raw_receipt_selection;
 mod raw_span;
 
 fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
     // Reject superseded development media before interpreting descriptors.
     let mut hash = blake3::Hasher::new();
-    hash.update(b"tidefs:raw-member:span-inventory");
+    hash.update(b"tidefs:raw-member:span-inventory-and-receipt-selection");
     hash.update(bytes);
     hash.finalize()
 }
@@ -875,6 +876,7 @@ pub struct LocalObjectStore {
     // Set on identity-validated Pool opens, before the live writer guard is installed.
     pool_bound_block_member: bool,
     raw_span: Option<raw_span::Active>,
+    raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<u64>,
     raw_read_generation: Arc<AtomicU64>,
@@ -1428,6 +1430,7 @@ impl LocalObjectStore {
             .map(raw_inventory::decode)
             .transpose()?
             .unwrap_or_default();
+        let canonical_receipt_key = crate::pool::canonical_root_receipt_key();
         let mut next_sequence = next_sequence.max(1);
         let sealed_count = sealed.len();
         let mut cursor = active.start;
@@ -1488,7 +1491,9 @@ impl LocalObjectStore {
                 }
                 match record.kind {
                     RecordKind::Put => {
-                        index.insert(record.key, location);
+                        if record.key != canonical_receipt_key {
+                            index.insert(record.key, location);
+                        }
                         history.entry(record.key).or_default().push(location);
                     }
                     RecordKind::Delete => {
@@ -1512,6 +1517,34 @@ impl LocalObjectStore {
             }
         }
         Ok((index, history, retired_raw_births, next_sequence, cursor))
+    }
+
+    fn apply_raw_receipt_selection(
+        file: &File,
+        path: &Path,
+        end: u64,
+        selection: raw_receipt_selection::Selection,
+        history: &StoreHistory,
+        index: &mut StoreIndex,
+    ) -> Result<()> {
+        let key = crate::pool::canonical_root_receipt_key();
+        index.remove(&key);
+        if let Some(birth) = selection.receipt() {
+            // The inventory is allowed to move the record without changing its lifetime.
+            let location = history.get(&key)
+                .and_then(|records| records.iter().find(|record| record.sequence == birth.sequence))
+                .copied().ok_or(StoreError::InvalidOptions {
+                    reason: "selected raw canonical receipt birth is absent",
+                })?;
+            let (bytes, compression) = Self::read_raw_record(file, path, end, location)?;
+            if compression != 0 || *blake3::hash(&bytes).as_bytes() != birth.digest {
+                return Err(StoreError::InvalidOptions {
+                    reason: "selected raw canonical receipt digest differs",
+                });
+            }
+            index.insert(key, location);
+        }
+        Ok(())
     }
 
     // The Pool frontier tracks a continuous, framed record stream, not byte
@@ -1940,6 +1973,7 @@ impl LocalObjectStore {
         // Establish an empty log before publishing the identity. Ordinary
         // record append maintains a new trailing terminator after every put.
         raw_span::Active::initialize(file, device_path, expected)?;
+        raw_receipt_selection::Selection::initialize(file, device_path, expected)?;
         file.write_all_at(&[0; RECORD_HEADER_LEN], Self::block_device_data_start())
             .and_then(|()| file.sync_data())
             .map_err(|source| {
@@ -2569,7 +2603,9 @@ impl LocalObjectStore {
                 reason: "unbound writer cannot open a Pool member with sealed spans",
             });
         }
-        let (index, history, retired_raw_births, next_sequence, current_offset) =
+        let receipt_selection =
+            raw_receipt_selection::Selection::recover(&file, &device_path, header.identity)?;
+        let (mut index, history, retired_raw_births, next_sequence, current_offset) =
             Self::scan_block_device_for_index(
                 &file,
                 &device_path,
@@ -2579,6 +2615,9 @@ impl LocalObjectStore {
                 checkpoint,
                 expected_identity.is_some(),
             )?;
+        Self::apply_raw_receipt_selection(
+            &file, &device_path, device_end, receipt_selection, &history, &mut index,
+        )?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
             &mut file,
@@ -2683,6 +2722,7 @@ impl LocalObjectStore {
             block_device_mode: true,
             pool_bound_block_member: expected_identity.is_some(),
             raw_span: expected_identity.map(|_| active),
+            raw_receipt_selection: Some(receipt_selection),
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
@@ -3044,6 +3084,7 @@ impl LocalObjectStore {
             block_device_mode: false,
             pool_bound_block_member: false,
             raw_span: None,
+            raw_receipt_selection: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
@@ -6302,14 +6343,51 @@ impl LocalObjectStore {
             });
         }
         self.enospc_bytes_written = self.enospc_bytes_written.saturating_add(payload_len);
-        let location = self.append_record(
+        let selecting_receipt = self.raw_receipt_selection.is_some()
+            && key == crate::pool::canonical_root_receipt_key();
+        if selecting_receipt && self.prepublication_tail_verification_deferred {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical receipt selection requires its own prepared append",
+            });
+        }
+        let append = self.append_record(
             RecordKind::Put,
             key,
             payload,
             checksum,
             sequence,
             compression_algorithm,
-        )?;
+        );
+        let location = match append {
+            Ok(location) => location,
+            Err(error) => {
+                if selecting_receipt && !matches!(error, StoreError::NoSpace) {
+                    self.raw_span_transition_uncertain = true;
+                }
+                return Err(error);
+            }
+        };
+        if selecting_receipt {
+            // Persist first, verify exact effective bytes, then expose the birth.
+            // No later append or projection may run on an unknown selection.
+            self.raw_span_transition_uncertain = true;
+            if !self.options.sync_on_write {
+                self.current_file.sync_data().map_err(|source| {
+                    io_error("sync staged raw canonical receipt", &self.root, source)
+                })?;
+            }
+            let (observed, encoding) = self.read_location_stored_payload(location)?;
+            if observed != payload || encoding != 0 {
+                return Err(StoreError::InvalidOptions {
+                    reason: "staged raw canonical receipt failed exact readback",
+                });
+            }
+            self.set_raw_receipt_selection(Some(raw_receipt_selection::ReceiptBirth {
+                sequence,
+                digest: *blake3::hash(payload).as_bytes(),
+            }))?;
+            self.raw_span_transition_uncertain = false;
+        }
         if self.index.contains_key(&key) {
             if !internal_metadata {
                 self.tombstone_count = self.tombstone_count.saturating_add(1);
@@ -6465,6 +6543,14 @@ impl LocalObjectStore {
         // transitions too. Only lower put_inner/put_preencoded_internal
         // callers bypass fault injection.
         let effective_payload = self.prepare_payload_with_fault_injection(payload)?;
+        if self.raw_receipt_selection.is_some()
+            && key == crate::pool::canonical_root_receipt_key()
+            && effective_payload.as_ref() != payload
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical receipt prepare changed the requested bytes",
+            });
+        }
         let pool_metadata_family = is_strict_pool_authority_key(key);
         if pool_metadata_family && self.options.replica_count() != self.replicas.len() {
             return Err(StoreError::InvalidOptions {
@@ -7748,7 +7834,36 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn delete_pool_internal(&mut self, key: ObjectKey) -> Result<bool> {
+        if key == crate::pool::canonical_root_receipt_key() && self.raw_receipt_selection.is_some() {
+            self.ensure_writable("clear canonical receipt selection")?;
+            if self.options.replica_count() != self.replicas.len() {
+                return Err(StoreError::InvalidOptions {
+                    reason: "canonical receipt deletion store replica is unavailable",
+                });
+            }
+            let existed = self.index.contains_key(&key);
+            if existed {
+                self.set_raw_receipt_selection(None)?;
+                self.remove_index_location(key);
+                self.checksums.remove(&key);
+            }
+            for replica in &mut self.replicas {
+                replica.delete_pool_internal(key)?;
+            }
+            return Ok(existed);
+        }
         self.delete_authorized(key, true)
+    }
+
+    fn set_raw_receipt_selection(
+        &mut self,
+        birth: Option<raw_receipt_selection::ReceiptBirth>,
+    ) -> Result<()> {
+        let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
+        self.raw_span_transition_uncertain = true;
+        selection.activate(&self.current_file, &self.root, birth)?;
+        self.raw_span_transition_uncertain = false;
+        Ok(())
     }
 
     pub fn compact_retaining(
@@ -8672,6 +8787,7 @@ impl LocalObjectStore {
         unreachable: &[(ObjectKey, ObjectKey)],
         retired_keys: &mut Vec<ObjectKey>,
     ) -> Result<(u64, usize)> {
+        self.ensure_writable("checkpoint raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok((0, 0));
         };
@@ -8869,7 +8985,7 @@ impl LocalObjectStore {
         }
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
-        self.repair_raw_span_selector()?;
+        self.repair_raw_selectors()?;
         // A tombstone is no longer consulted after publication. Require
         // the durable prefix to replay to this exact inventory first. The
         // old selected checkpoint, if any, already witnessed its prefix.
@@ -8883,7 +8999,7 @@ impl LocalObjectStore {
             active.identity(),
             self.capacity_bytes(),
         )?;
-        let (index, history, retired, sequence, end) = Self::scan_block_device_for_index(
+        let (mut index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
             sealed,
@@ -8891,6 +9007,11 @@ impl LocalObjectStore {
             self.current_offset,
             previous,
             true,
+        )?;
+        Self::apply_raw_receipt_selection(
+            &self.current_file, &self.root, self.capacity_bytes(),
+            self.raw_receipt_selection.expect("bound raw receipt selector"),
+            &history, &mut index,
         )?;
         if end != self.current_offset
             || index != self.index
@@ -9038,11 +9159,14 @@ impl LocalObjectStore {
             .map_err(|source| io_error("stage relocated checkpoint record", &self.root, source))
     }
 
-    fn repair_raw_span_selector(&mut self) -> Result<()> {
+    fn repair_raw_selectors(&mut self) -> Result<()> {
         if let Some(active) = self.raw_span.as_mut() {
             // Repair only under a live writer, not during Pool preflight or
             // read-only inspection. The surviving current copy is untouched.
             active.repair_if_needed(&self.current_file, &self.root)?;
+        }
+        if let Some(selection) = self.raw_receipt_selection.as_mut() {
+            selection.repair(&self.current_file, &self.root)?;
         }
         Ok(())
     }
@@ -9054,7 +9178,7 @@ impl LocalObjectStore {
         operation: &'static str,
     ) -> Result<()> {
         self.ensure_writable(operation)?;
-        self.repair_raw_span_selector()?;
+        self.repair_raw_selectors()?;
         let transition = self
             .raw_span
             .map(|active| active.prepare_seal(self.current_offset))
@@ -9389,7 +9513,7 @@ impl LocalObjectStore {
         compression_algorithm: u8,
     ) -> Result<ObjectLocation> {
         self.ensure_writable("append object record")?;
-        self.repair_raw_span_selector()?;
+        self.repair_raw_selectors()?;
         let payload_len = payload_len_u64(payload.len(), self.options.max_object_bytes())?;
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
@@ -13321,7 +13445,7 @@ mod block_device_open_tests {
         let open =
             || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
         let range_bytes = || {
-            let start = raw_span::DATA_START - 2 * raw_span::ALIGN;
+            let start = raw_span::SELECTOR;
             let mut table = vec![0; (2 * raw_span::ALIGN) as usize];
             disk.read_exact_at(&mut table, start).unwrap();
             (start, table)
@@ -13508,7 +13632,7 @@ mod block_device_open_tests {
             .unwrap();
         owner.sync_data().unwrap();
         let old_descriptor = owner.current_offset - raw_span::ALIGN;
-        let selector_start = raw_span::DATA_START - 2 * raw_span::ALIGN;
+        let selector_start = raw_span::SELECTOR;
         let mut initial = vec![0; (2 * raw_span::ALIGN) as usize];
         disk.read_exact_at(&mut initial, selector_start).unwrap();
         owner.put(key, b"new").unwrap();
