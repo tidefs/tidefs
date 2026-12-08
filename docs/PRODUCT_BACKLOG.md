@@ -307,11 +307,20 @@ Placement and durability publication are still serialized. Larger worker
 batches, overwrites of committed data and other ineligible shapes keep the
 existing path. This is not a throughput or power-loss result.
 
-**Taken — session six, standalone ublk status during a held member barrier.**
-Use the mounted carrier's retryable refusal for a busy live Pool Runtime;
-keep poisoned locks fatal. Check text and JSON, successful retry after the
-same flush, export and exact reopen. Do not change admin mutation or export
-admission.
+**Standalone ublk status during a held member barrier.** `bb3215d23`
+uses the same retryable `owner_busy` refusal as FUSE and keeps poisoned
+locks fatal. In the Linux `7.0.0-44-generic` guest, installed `fdebfb889`
+waited beyond two seconds in both text and JSON queries after a member
+sync was held. The exact installed `a9dd6f9a57a9437c4a947475b8b3b5cd42e42656`
+(CLI SHA-256 `e77387a5a2c9a547c7c53cad97766101630677b4a0abf27465aed72f3b3a8ce5`)
+returned both refusals before release, with no capacity, topology or
+fallback status. After the same flush completed, retry returned live
+capacity and member topology. Written and guard bytes matched after
+export and reattach. The mixed busy-export and exact cold-reopen gate
+also passed. The [live status model](../proofs/local-root/LivePoolStatus.v)
+distinguishes held and poisoned locks; those statements do not prove
+Linux scheduling latency. Status gate log SHA-256:
+`c5d14d01e4230cca78dd4c130abb3c43dabdb585c3345776c589d348d3c9ed2c`.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
@@ -320,7 +329,7 @@ owner. It does not report cached counters or use offline labels. The
 text and JSON refused before release (both waited on `3ed91bcbe`), then
 reported current topology, physical capacity, and FUSE counters on retry.
 The nonzero-offset child read still completed during the held writer.
-This changes neither stop/export completion nor standalone ublk status.
+Neither status change alters stop or export completion.
 
 **Taken — independent ready new-file closes (snajpagent):** reserve bounded
 preparation for the primary and one attached FUSE dataset separately. Hold
