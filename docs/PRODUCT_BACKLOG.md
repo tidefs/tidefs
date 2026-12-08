@@ -6297,6 +6297,28 @@ joint retry after a verified shrink, paying the continuation and the next
 publication, not just the first append. Two-pass recovery summary SHA-256:
 `04728714239963daee6acabec05332ff4413298bb763cf8e82b16a6c4a534b20`.
 
+A same-base comparison on `1c6d361` kept the default-size split-run
+placement fixed and changed only the mounted refill policy. Both policies
+passed the immediate 128 KiB replacement and exact recovery in strict and
+writeback FUSE on fresh 256 MiB Linux loop members. The prototype's early
+drain policy preserved all original lengths on copy two, then left
+`blob-000` at 3,801,088 of 4,194,304 bytes on copy three. The mounted retry
+that waited for the exact 132,642-byte payload claim to refuse selected a
+new window for that first write, but stopped copy two at 17,039,360 bytes
+and changed `blob-007` metadata in both profiles. Do not ship either policy.
+
+The first failed drain in that retry staged transaction metadata before a
+4,034-byte mutable inline reclaim queue replacement refused. Subsequent
+metadata plans saw only 7,498 append bytes, despite 11,233 inventory rows
+still available. Sending the queue through the identical singleton Metadata
+roster reproduced the refusal, so classifying it as control is not enough.
+Continuing after a retirement that did not select a new window recovered
+more space but later turned reclaim `ENOSPC` into mount-wide `EIO` in both
+profiles. The mounted admission contract must keep enough control space for
+the queue, typed roots, selection and recovery as well as the actual payload
+batch. Refuse before staging if the full successor is unfunded; never turn a
+proven pre-write refusal into a fence or ignore an uncertain outcome.
+
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
 child `mkdir` returned `ENOSPC`, and the commit's rollback removed the
