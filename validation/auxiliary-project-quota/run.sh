@@ -3,7 +3,7 @@
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case ${1-}:${2-} in /*:/*) ;; *) echo 'usage: unshare --mount --propagation private run.sh /absolute/tidefsctl /absolute/new-scratch' >&2; exit 2;; esac
+case ${1-}:${2-} in /*:/*) ;; *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch' >&2; exit 2;; esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
 test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
