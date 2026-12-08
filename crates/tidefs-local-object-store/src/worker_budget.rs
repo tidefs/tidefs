@@ -5,7 +5,14 @@ use std::sync::Arc;
 /// Shared admission for concurrent extra workers, not an executor. A failed
 /// reservation leaves the caller free to run its own batch inline.
 #[derive(Clone, Debug, Default)]
-pub struct WorkerBudget(Option<Arc<Budget>>);
+pub struct WorkerBudget {
+    pool: Option<Arc<Budget>>,
+    #[cfg(target_os = "linux")]
+    node: Option<Arc<node::SlotSet>>,
+}
+
+#[cfg(target_os = "linux")]
+mod node;
 
 #[derive(Debug)]
 struct Budget {
@@ -15,41 +22,87 @@ struct Budget {
 
 /// Keep this reservation until the admitted work has joined.
 #[must_use]
-pub struct WorkerPermit(Option<(Arc<Budget>, usize)>);
+pub struct WorkerPermit {
+    pool: Option<(Arc<Budget>, usize)>,
+    #[cfg(target_os = "linux")]
+    node: Option<(Arc<node::SlotSet>, u32)>,
+}
 
 impl WorkerBudget {
     pub const MAX_WORKERS: u8 = 32;
 
     pub const fn unlimited() -> Self {
-        Self(None)
+        Self {
+            pool: None,
+            #[cfg(target_os = "linux")]
+            node: None,
+        }
     }
 
     pub fn new(cap: Option<u8>) -> Self {
-        Self(cap.map(|cap| Arc::new(Budget {
+        let pool = cap.map(|cap| Arc::new(Budget {
             cap: usize::from(cap.min(Self::MAX_WORKERS)),
             active: AtomicUsize::new(0),
-        })))
+        }));
+        Self { pool, ..Self::unlimited() }
+    }
+
+    /// Join the fixed host slot set if an administrator has configured it.
+    /// A broken configured set must not be treated as an unlimited budget.
+    #[cfg(target_os = "linux")]
+    pub fn with_host_slots(self) -> Self {
+        match self.with_node_slots(std::path::Path::new("/run/tidefs/worker-slots")) {
+            Ok(budget) => budget,
+            Err(error) => {
+                eprintln!("worker admission: /run/tidefs/worker-slots: {error}; using inline work");
+                Self::new(Some(0))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn with_node_slots(mut self, directory: &std::path::Path) -> std::io::Result<Self> {
+        self.node = node::SlotSet::open(directory)?.map(Arc::new);
+        Ok(self)
     }
 
     pub fn limit(&self, desired: usize) -> usize {
-        self.0.as_ref().map_or(desired, |budget| desired.min(budget.cap))
+        let capped = self.pool.as_ref().map_or(desired, |pool| desired.min(pool.cap));
+        #[cfg(target_os = "linux")]
+        if let Some(node) = &self.node {
+            return capped.min(node.len());
+        }
+        capped
     }
 
     pub fn try_reserve(&self, count: usize) -> Option<WorkerPermit> {
-        let Some(budget) = &self.0 else {
-            return Some(WorkerPermit(None));
+        let mut permit = WorkerPermit {
+            pool: None,
+            #[cfg(target_os = "linux")]
+            node: None,
         };
-        budget.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
-            active.checked_add(count).filter(|&next| next <= budget.cap)
-        }).ok()?;
-        Some(WorkerPermit(Some((Arc::clone(budget), count))))
+        if let Some(pool) = &self.pool {
+            pool.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+                active.checked_add(count).filter(|&next| next <= pool.cap)
+            }).ok()?;
+            permit.pool = Some((Arc::clone(pool), count));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(node) = &self.node {
+            permit.node = Some((Arc::clone(node), node.try_reserve(count)?));
+        }
+        Some(permit)
     }
 }
 
 impl Drop for WorkerPermit {
     fn drop(&mut self) {
-        if let Some((budget, count)) = &self.0 {
-            budget.active.fetch_sub(*count, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        if let Some((node, mask)) = &self.node {
+            node.release(*mask);
+        }
+        if let Some((pool, count)) = &self.pool {
+            pool.active.fetch_sub(*count, Ordering::Relaxed);
         }
     }
 }

@@ -1793,6 +1793,12 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         let worker_budget = tidefs_local_object_store::worker_budget::WorkerBudget::new(
             config.runtime.active_worker_limit,
         );
+        #[cfg(target_os = "linux")]
+        let worker_budget = if config.mount_authority.is_cluster_authorized() || config.rebuild_only {
+            worker_budget
+        } else {
+            worker_budget.with_host_slots()
+        };
         let store_options_for_mode = |mode: EffectiveMountMode| StoreOptions {
             worker_budget: worker_budget.clone(),
             background_scrub_interval_secs: mode.background_scrub_interval_secs,

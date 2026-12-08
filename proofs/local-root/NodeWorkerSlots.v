@@ -1,0 +1,34 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List Lia.
+Import ListNotations.
+
+(* Each successful exclusive lock is a distinct slot in the same fixed
+   roster, including slots held temporarily by a failed reservation. *)
+Definition bounded (cap : nat) (held : list nat) :=
+  NoDup held /\ incl held (seq 0 cap).
+
+Theorem locks_bound_admission cap held : bounded cap held -> length held <= cap.
+Proof.
+  intros [Unique InRoster].
+  apply NoDup_incl_length in InRoster; [now rewrite length_seq in InRoster | exact Unique].
+Qed.
+
+Theorem acquire_free_slot cap held slot :
+  bounded cap held -> slot < cap -> ~ In slot held -> bounded cap (slot :: held).
+Proof.
+  intros [Unique InRoster] Range Free. split; [now constructor |].
+  intros s [Same | Old].
+  - subst. apply in_seq. lia.
+  - now apply InRoster.
+Qed.
+
+(* Rollback, successful join and owner exit only discard locks. *)
+Theorem release_slots cap before after :
+  bounded cap (before ++ after) -> bounded cap after.
+Proof.
+  intros [Unique InRoster]. split.
+  - clear InRoster. induction before as [|s rest IH].
+    + exact Unique.
+    + simpl in Unique. inversion Unique as [| y ys NotIn Tail]. now apply IH.
+  - intros s Member. apply InRoster. apply in_or_app. now right.
+Qed.
