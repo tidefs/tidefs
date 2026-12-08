@@ -371,6 +371,7 @@ mod tests {
             dataset: [2; 16],
             root: [3; 32],
             volume_bytes: 0,
+            peer_cache_slots: None,
         };
         let sender = Sender {
             id: 2,

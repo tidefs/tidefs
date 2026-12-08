@@ -62,6 +62,7 @@ pub(super) fn seed(dir: &Path, dataset: [u8; 16]) -> (Domain, PathBuf) {
             dataset: *root.dataset_id.as_bytes(),
             root: root.digest,
             volume_bytes: geometry.capacity_bytes,
+            peer_cache_slots: None,
         },
         seed,
     )

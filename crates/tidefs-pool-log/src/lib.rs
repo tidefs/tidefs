@@ -26,6 +26,10 @@ pub struct Domain {
     pub root: [u8; 32],
     /// Zero for control-only. A data voter must match its verified seed geometry.
     pub volume_bytes: u64,
+    /// Immutable count of 128 KiB managed-reader RAM allowances. Absent on
+    /// existing journals; zero explicitly provisions a retention-free domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_cache_slots: Option<u8>,
 }
 /// A control record binds its projection independently of voter-local paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,12 +45,20 @@ impl Domain {
     fn valid_mode(&self) -> bool {
         self.volume_bytes
             .is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64)
+            && self.peer_cache_slots.is_none_or(|slots| {
+                self.canonical_volume()
+                    && usize::from(slots) <= tidefs_delegation_rpc::authority::MAX_HOLDERS
+            })
     }
 
     fn wire_root(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
         h.update(&self.root);
         h.update(&self.volume_bytes.to_le_bytes());
+        if let Some(slots) = self.peer_cache_slots {
+            h.update(b"peer-cache-slots\0");
+            h.update(&[slots]);
+        }
         *h.finalize().as_bytes()
     }
 

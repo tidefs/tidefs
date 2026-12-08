@@ -367,6 +367,7 @@ mod tests {
             dataset: [2; 16],
             root: [3; 32],
             volume_bytes: 0,
+            peer_cache_slots: None,
         };
         let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();
         assert!(LogStore::reopen_node(&dir, &domain, 1).is_err());

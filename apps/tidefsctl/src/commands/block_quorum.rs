@@ -28,6 +28,7 @@ use tokio::time::{sleep, timeout_at, Instant};
 struct WriterConfig {
     genesis: String,
     volume_bytes: u64,
+    peer_cache_slots: Option<u8>,
     ca: PathBuf,
     peers: [PeerConfig; 3],
     writer_id: String,
@@ -76,6 +77,7 @@ fn launch_writer<S>(
         let quorum = Quorum {
             genesis: config.genesis,
             volume_bytes: config.volume_bytes,
+            peer_cache_slots: config.peer_cache_slots,
             ca: config.ca,
             peers: config.peers,
         };
@@ -231,7 +233,7 @@ struct ReaderConfig {
 
 #[cfg(target_os = "linux")]
 pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
-    use super::super::quorum_holder::check_address;
+    use super::super::quorum_holder::{acquire_reader, check_address};
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
@@ -260,8 +262,7 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
         }
         eprintln!("cluster block attach-reader: cache host admission {}", admission.status());
     }
-    // Tuple fields drop in order even when attachment or drain fails.
-    let cache_residency = (cache, reservation);
+    let wants_cache = reservation.as_ref().is_some_and(PeerReadReservation::permits_retention);
     let endpoint = ManagedEndpoint::bind(config.socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -271,7 +272,20 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let result = (|| {
         let (client, holder) = owner.start()?;
-        let (first, offer) = rt.block_on(acquire(&client, &holder, Access::Read, 1))?;
+        let (first, offer, cached) = rt.block_on(acquire_reader(&client, &holder, wants_cache))?;
+        let reservation = if wants_cache && !cached {
+            cache.set_frame_limit(0)
+                .map_err(|error| io::Error::other(format!("cache admission: {error:?}")))?;
+            eprintln!("cluster block attach-reader: cache cluster admission bypassed");
+            None
+        } else {
+            if cached {
+                eprintln!("cluster block attach-reader: cache cluster admission allowed");
+            }
+            reservation
+        };
+        // Tuple fields drop in order even when attachment or drain fails.
+        let cache_residency = (cache, reservation);
         // The device pin can retire after kernel and provider drain, but a
         // return must not let another holder spend this cache allowance yet.
         let (residency, _) = holder
