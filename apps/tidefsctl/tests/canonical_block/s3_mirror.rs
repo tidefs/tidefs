@@ -207,3 +207,256 @@ fn gateway_outage_and_repair_on_one_open_device() {
         "{st}"
     );
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn stalled_range_prefers_member_on_subsequent_direct_reads() {
+    use std::{
+        io::{BufRead, BufReader},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let d = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let member = d.path().join("member");
+    let local = d.path().join("packs");
+    fs::DirBuilder::new().mode(0o700).create(&local).unwrap();
+    let netrc = d.path().join("netrc");
+    let mut secret = [0; 48];
+    File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut secret)
+        .unwrap();
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    writeln!(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&netrc)
+            .unwrap(),
+        "machine 127.0.0.1 login {} password {}",
+        hex(&secret[..24]),
+        hex(&secret[24..]),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ranges = Arc::new(AtomicUsize::new(0));
+    let counted = ranges.clone();
+    let (end, stopped) = std::sync::mpsc::channel::<()>();
+    let proxy = thread::spawn(move || {
+        let mut objects = std::collections::BTreeMap::new();
+        // Keep the first connection open without sending any response, even
+        // while handling other connections. Only the client timeout ends it.
+        let mut stalled = None;
+        loop {
+            match stopped.try_recv() {
+                Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                Err(std::sync::mpsc::TryRecvError::Empty) => (),
+            }
+            let (socket, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Err(e) => panic!("loopback accept: {e}"),
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut fields = line.split_whitespace();
+            let method = fields.next().unwrap();
+            let key = fields.next().unwrap().to_owned();
+            assert!(key.starts_with("/bucket/"));
+            let mut length = 0;
+            let mut signed = false;
+            let mut create_only = false;
+            let mut range = None;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                let (name, value) = header.split_once(':').unwrap();
+                let value = value.trim();
+                match name.to_ascii_lowercase().as_str() {
+                    "authorization" => signed = value.starts_with("AWS4-HMAC-SHA256 "),
+                    "content-length" => length = value.parse::<usize>().unwrap(),
+                    "if-none-match" => create_only = value == "*",
+                    "range" => range = Some(value.to_owned()),
+                    _ => (),
+                }
+            }
+            assert!(signed);
+            if method == "PUT" {
+                assert!(create_only && range.is_none() && length == 12288);
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                assert!(objects.insert(key, bytes).is_none());
+                reader
+                    .into_inner()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            } else {
+                assert_eq!(method, "GET");
+                let bytes = &objects[&key];
+                let mut socket = reader.into_inner();
+                if let Some(range) = range {
+                    if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                        stalled = Some(socket);
+                        continue;
+                    }
+                    let (lo, hi) = range
+                        .strip_prefix("bytes=")
+                        .unwrap()
+                        .split_once('-')
+                        .unwrap();
+                    let (lo, hi) = (lo.parse::<usize>().unwrap(), hi.parse::<usize>().unwrap());
+                    assert!(stalled.is_some() && hi - lo + 1 == 4096);
+                    write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+                    socket.write_all(&bytes[lo..=hi]).unwrap();
+                } else {
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    )
+                    .unwrap();
+                    socket.write_all(bytes).unwrap();
+                }
+            }
+        }
+    });
+
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let expected: [u8; 12288] = std::array::from_fn(|i| (i % 251) as u8);
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
+    pool.create_volume(VOL, 16384).unwrap();
+    let floor = pool
+        .write_volume(VOL, 0, &expected)
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    let log = d.path().join("attach.log");
+    let server = Server(
+        export_command(&member, VOL, floor, None)
+            .arg("--pack-copy-dir")
+            .arg(&local)
+            .args([
+                "--pack-bytes",
+                "12288",
+                "--s3-read-fallback",
+                "--s3-region",
+                "us-east-1",
+                "--s3-mirror",
+                &format!("http://{addr}/bucket"),
+                "--s3-netrc",
+            ])
+            .arg(&netrc)
+            .stderr(Stdio::from(File::create(&log).unwrap()))
+            .spawn()
+            .unwrap(),
+    );
+    let (server, dev, _) = ublk::wait_for_export(server);
+    let direct = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let packs = loop {
+        let paths: Vec<_> = fs::read_dir(&local)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        if paths.len() == 2
+            && paths
+                .iter()
+                .all(|p| fs::metadata(p).is_ok_and(|m| m.len() == 12288))
+        {
+            break paths;
+        }
+        assert!(
+            Instant::now() < until,
+            "pack build: {}",
+            fs::read_to_string(&log).unwrap()
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut got = Page([0; 4096]);
+    let mut check = || {
+        got.0.fill(0);
+        direct.read_exact_at(&mut got.0, 0).unwrap();
+        assert_eq!(got.0, expected[..4096]);
+    };
+    // A read spanning both packs lets us witness installation without
+    // consulting unauthenticated pack headers or relying on name order.
+    #[repr(align(4096))]
+    struct Pages([u8; 12288]);
+    let mut all = Pages([0; 12288]);
+    wait_for_pack_read(&packs[0], || {
+        direct.read_exact_at(&mut all.0, 0).unwrap();
+        assert_eq!(all.0, expected);
+    });
+    for path in packs {
+        fs::remove_file(path).unwrap();
+    }
+    let start = Instant::now();
+    check();
+    let first = start.elapsed();
+    assert!(
+        first >= Duration::from_millis(1800),
+        "first read: {first:?}"
+    );
+    assert_eq!(ranges.load(Ordering::SeqCst), 1);
+    let start = Instant::now();
+    for _ in 0..3 {
+        check();
+    }
+    let following = start.elapsed();
+    assert_eq!(ranges.load(Ordering::SeqCst), 1);
+    eprintln!(
+        "direct_first_us={} direct_next_three_us={}",
+        first.as_micros(),
+        following.as_micros()
+    );
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    end.send(()).unwrap();
+    proxy.join().unwrap();
+    let text = fs::read_to_string(log).unwrap();
+    assert!(
+        text.contains("s3_frame_reads=0 s3_read_fallbacks=1"),
+        "{text}"
+    );
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        reader
+            .recover_pool(floor)
+            .unwrap()
+            .read_volume(VOL, 0, expected.len())
+            .unwrap(),
+        expected
+    );
+}

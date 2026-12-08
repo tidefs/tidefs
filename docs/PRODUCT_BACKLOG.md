@@ -4879,11 +4879,6 @@ volume test installed a refreshed map after a write and reopened with
 exact bytes. Both live-pack tests and all four signed loopback mirror
 cases passed. This checks worker pacing, not installed ublk throughput.
 
-**Taken — adaptive supply, S3 range timeout on canonical ublk:** test the
-existing five-second member preference from an ordinary Linux block read.
-Use a disposable member and signed loopback endpoint. No routing changes,
-clustered handback, or FUA validation.
-
 In the Linux signed loopback test on `tidefs/tidefs@67f010af4`, two
 consecutive reads after a local pack miss each issued a range GET to an
 endpoint that withheld its response. The reads took 2.07 s and 2.02 s,
@@ -4900,6 +4895,14 @@ without another GET. A damaged member frame still got its exact remote
 bytes during the preference window; a healthy member allowed another
 probe after it expired. The mirror remains non-authoritative. These are
 canonical volume owner results, not mounted ublk timings.
+
+The canonical ublk test also passed with Linux `7.0.0-44-generic`. On
+`tidefs/tidefs@7873ec776` with the test applied, the first 4 KiB direct read
+issued one range GET and timed out in 2.08 s. The next three reads took
+66 ms combined without issuing another GET. All four reads used the same
+open disk, and the volume's data matched after export and reopen. This
+is fault-path evidence from debug builds and a signed loopback endpoint,
+not a production latency estimate or a test of concurrent demand.
 
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still
