@@ -12,7 +12,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
-        "replayable-before", "replayable-partial", "replayable",
+        "replayable-before", "replayable-partial", "replayable", "replayable-store-error",
         "replayable-checkpoint", "replayable-wide-checkpoint",
     ) if replayable else (
         "prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published",
@@ -43,6 +43,10 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native):
                         text = log.read_text(errors="replace")
                         match = re.search(rf"(?m)^POWER-CUT {point} ([a-f0-9]{{64}})$", text)
                         if match:
+                            if point == "replayable-store-error":
+                                if text.count("\nINJECTED-PRIMARY-INTENT-EIO\n") != 1 or "\nLIVE-INTENT-FENCED\n" not in text:
+                                    raise RuntimeError("primary store error or live writer fence not observed")
+                                print("LIVE-INTENT-FENCED", flush=True)
                             digest = match[1]; proc.kill()
                             if proc.wait(10) != -9:
                                 raise RuntimeError("VM was not killed")

@@ -114,3 +114,47 @@ Definition rust_slot := "!gap".
 Definition rust_intent_offset := "START + ((g % 2) * LIMIT as u64 + n as u64) * SLOT as u64".
 Redirect "intent-accept-slot" Eval vm_compute in rust_slot.
 Redirect "intent-offset" Eval vm_compute in rust_intent_offset.
+
+(* The adapter reports success for one step only after the actual operation
+   succeeds. An exact read after the barrier compares the whole slot image.
+   Keeping the same stable prefix on failure is not retry authority: the
+   owner fences and a fresh reader rederives the recoverable prefix. *)
+Inductive Step := StoreBackup | StorePrimary | Stabilize | CheckBackup | CheckPrimary.
+Definition publication := [StoreBackup; StorePrimary; Stabilize; CheckBackup; CheckPrimary].
+
+Fixpoint accepted_prefix (success : Step -> bool) (steps : list Step) : list Step :=
+  match steps with
+  | nil => nil
+  | step :: rest => if success step then step :: accepted_prefix success rest else nil
+  end.
+
+Definition receipt success := Nat.eqb (List.length (accepted_prefix success publication)) 5.
+Definition acknowledged next success := if receipt success then S next else next.
+
+Theorem publication_receipt_exact success : receipt success = true <->
+  success StoreBackup = true /\ success StorePrimary = true /\
+  success Stabilize = true /\ success CheckBackup = true /\ success CheckPrimary = true.
+Proof.
+  unfold receipt, publication; simpl.
+  destruct (success StoreBackup), (success StorePrimary), (success Stabilize),
+    (success CheckBackup), (success CheckPrimary); simpl; intuition discriminate.
+Qed.
+
+Theorem failed_publication_keeps_acknowledged next success step :
+  In step publication -> success step = false -> acknowledged next success = next.
+Proof.
+  intros _ Failure. unfold acknowledged. destruct (receipt success) eqn:E; [|reflexivity].
+  apply publication_receipt_exact in E. destruct step; intuition congruence.
+Qed.
+
+Theorem publication_prefix_order success :
+  exists tail, List.app (accepted_prefix success publication) tail = publication.
+Proof.
+  assert (forall steps, exists tail, List.app (accepted_prefix success steps) tail = steps) as P.
+  { induction steps as [|s rest [tail IH]].
+    - exists nil. reflexivity.
+    - simpl. destruct (success s).
+      + exists tail. simpl. now rewrite IH.
+      + exists (s :: rest). reflexivity. }
+  apply P.
+Qed.

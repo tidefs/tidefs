@@ -62,9 +62,11 @@ fn acknowledged_block_write() {
             | "replayable-native"
             | "replayable-before"
             | "replayable-partial"
+            | "replayable-store-error"
             | "replayable-checkpoint"
             | "replayable-wide-checkpoint"
     ));
+    let store_error = point == "replayable-store-error";
     let native = point == "replayable-native";
     let wide = point == "replayable-wide-checkpoint";
     let checkpoint = wide || point == "replayable-checkpoint";
@@ -107,7 +109,7 @@ fn acknowledged_block_write() {
         let mut output = Page([0; 4096]);
         io.read_exact_at(&mut output.0, 0).unwrap();
         assert_eq!(output.0, want);
-        if wide {
+        if wide || store_error {
             io.read_exact_at(&mut output.0, 4096).unwrap();
             assert_eq!(output.0, [0; 4096]);
         }
@@ -223,7 +225,7 @@ fn acknowledged_block_write() {
         sector[328..4064].fill(0); // recover the exact ordinary descriptor body
         blake3::hash(&sector[..4064]).to_hex().to_string()
     };
-    if preack || checkpoint {
+    if preack || checkpoint || store_error {
         // Takeover itself has not happened yet. Its descriptor digest is
         // known after attach. The interposer receives that digest via a
         // guest-local file populated before submitting the real block write.
@@ -232,16 +234,19 @@ fn acknowledged_block_write() {
             export
                 .env("LD_PRELOAD", "/cut-before-seal.so")
                 .env("TIDEFS_TEST_CUT_POINT", &point)
-                .env(
-                    "TIDEFS_TEST_CUT_SEAL",
-                    (MEMBER_BYTES - LABEL_AREA_BYTES
-                        + if checkpoint {
-                            rel(generation + 1)
-                        } else {
-                            (156 + 48 * (generation % 2)) * 4096
-                        })
-                    .to_string(),
-                )
+                .env("TIDEFS_TEST_CUT_SEAL", {
+                    let offset = if checkpoint {
+                        rel(generation + 1)
+                    } else {
+                        (156 + 48 * (generation % 2)) * 4096
+                    };
+                    let copy = if store_error {
+                        0
+                    } else {
+                        MEMBER_BYTES - LABEL_AREA_BYTES
+                    };
+                    (copy + offset).to_string()
+                })
                 .spawn()
                 .unwrap(),
         ));
@@ -265,6 +270,32 @@ fn acknowledged_block_write() {
             // Make the last request observably different from every acknowledged intent.
             let result = io.write_at(&Page([0xef; 4096]).0, 0);
             panic!("checkpoint unexpectedly completed before the cut: {result:?}");
+        }
+        if store_error {
+            assert_eq!(
+                io.write_at(&Page(new).0, 0).unwrap_err().raw_os_error(),
+                Some(libc::EIO)
+            );
+            // No second attempt should reach the first slot or publish to a
+            // second slot after the uncertain write.
+            assert_eq!(
+                io.write_at(&Page([0xef; 4096]).0, 4096)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+            let at = (156 + 48 * (generation % 2)) * 4096;
+            let mut first = [0; 4096];
+            raw.read_exact_at(&mut first, at).unwrap();
+            assert_ne!(&first[..8], b"TIDEVINT");
+            raw.read_exact_at(&mut first, MEMBER_BYTES - LABEL_AREA_BYTES + at)
+                .unwrap();
+            assert_eq!(&first[..8], b"TIDEVINT");
+            println!("LIVE-INTENT-FENCED");
+            println!("POWER-CUT {point} {}", exact(generation));
+            loop {
+                thread::park();
+            }
         }
         // If the request returns, the cut missed the real publication.
         let result = io.write_at(&Page(new).0, 0);

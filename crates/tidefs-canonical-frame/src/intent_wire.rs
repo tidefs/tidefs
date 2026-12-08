@@ -69,6 +69,72 @@ pub fn encode_into(
     image[CHECKSUM..CHECKSUM + 32].copy_from_slice(&digest);
 }
 
+/// I/O against the same exclusively held member used to validate the base
+/// and reserve capacity to checkpoint the projected prefix. A failed store
+/// or barrier is uncertain: the caller must fence rather than reuse a slot.
+pub trait ReceiptIo {
+    type Error;
+
+    fn store(&mut self, offset: u64, image: &Image) -> Result<(), Self::Error>;
+    fn stabilize(&mut self) -> Result<(), Self::Error>;
+    fn read(&mut self, offset: u64, image: &mut Image) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ReceiptError<E> {
+    Io(E),
+    Readback,
+}
+
+/// Bind an intent to one in-window position on each mirror. `backup` is the
+/// start of the already validated backup label area of the held member.
+pub struct Pair([u64; 2]);
+
+impl Pair {
+    pub fn new(base: Base, index: usize, backup: u64) -> Option<Self> {
+        if index >= LIMIT {
+            return None;
+        }
+        let at = position(base.generation.get(), index);
+        let mirror = backup.checked_add(at)?;
+        (backup >= LABEL_AREA_BYTES && mirror.checked_add(SLOT as u64).is_some())
+            .then_some(Self([mirror, at]))
+    }
+
+    /// Confirm only after both full stores and a stability barrier. Neither
+    /// this function nor the backing port may publish an in-memory receipt
+    /// until both complete images have been read back exactly.
+    pub fn publish<P: ReceiptIo>(
+        &self,
+        port: &mut P,
+        image: &Image,
+        observed: &mut Image,
+    ) -> Result<(), ReceiptError<P::Error>> {
+        for offset in self.0 {
+            port.store(offset, image).map_err(ReceiptError::Io)?;
+        }
+        port.stabilize().map_err(ReceiptError::Io)?;
+        self.confirm(port, image, observed)
+    }
+
+    /// Recheck a previously acknowledged pair before folding the live
+    /// prefix into a checkpoint. Do not repair a mismatch from RAM.
+    pub fn confirm<P: ReceiptIo>(
+        &self,
+        port: &mut P,
+        image: &Image,
+        observed: &mut Image,
+    ) -> Result<(), ReceiptError<P::Error>> {
+        for offset in self.0 {
+            port.read(offset, observed).map_err(ReceiptError::Io)?;
+            if observed != image {
+                return Err(ReceiptError::Readback);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn current(
     base: Base,
     bank: u64,

@@ -3,7 +3,9 @@
 use super::*;
 use std::os::unix::fs::FileExt;
 
-use tidefs_canonical_frame::intent_wire::{self, position, Base, Image, ScanError};
+use tidefs_canonical_frame::intent_wire::{
+    self, Base, Image, Pair, ReceiptError, ReceiptIo, ScanError,
+};
 pub(super) use tidefs_canonical_frame::intent_wire::{LIMIT, WRITE_BYTES};
 
 pub(super) struct Write {
@@ -22,6 +24,32 @@ fn binding(r: &MemberReader, base: RootStamp) -> Base {
         identity: r.identity,
         generation: base.generation,
         digest: base.digest,
+    }
+}
+
+struct Port<'a>(&'a std::fs::File);
+
+impl ReceiptIo for Port<'_> {
+    type Error = std::io::Error;
+
+    fn store(&mut self, offset: u64, bytes: &Image) -> Result<(), Self::Error> {
+        self.0.write_all_at(bytes, offset)
+    }
+    fn stabilize(&mut self) -> Result<(), Self::Error> {
+        #[cfg(target_os = "linux")]
+        return self.0.sync_data();
+        #[cfg(not(target_os = "linux"))]
+        self.0.sync_all()
+    }
+    fn read(&mut self, offset: u64, bytes: &mut Image) -> Result<(), Self::Error> {
+        self.0.read_exact_at(bytes, offset)
+    }
+}
+
+fn receipt_error(error: ReceiptError<std::io::Error>) -> Error {
+    match error {
+        ReceiptError::Io(e) => Error::from(e),
+        ReceiptError::Readback => Error::ReadbackMismatch,
     }
 }
 
@@ -56,42 +84,31 @@ impl Batch {
         bytes
     }
 
-    fn confirm_pair(&self, r: &MemberReader, n: usize, bytes: &Image) -> Result<(), Error> {
-        let at = position(self.base.generation.get(), n);
-        for offset in [r.layout.backup() + at, at] {
-            let mut observed = [0; core::mem::size_of::<Image>()];
-            r.file.read_exact_at(&mut observed, offset)?;
-            if &observed != bytes {
-                return Err(Error::ReadbackMismatch);
-            }
-        }
-        Ok(())
-    }
-
     pub fn confirm_held(&self, r: &MemberReader) -> Result<(), Error> {
+        let mut observed = [0; core::mem::size_of::<Image>()];
+        let mut port = Port(&r.file);
         for (n, write) in self.writes.iter().enumerate() {
-            self.confirm_pair(r, n, &self.encode(r, n, write))?;
+            let pair = Pair::new(binding(r, self.base), n, r.layout.backup())
+                .ok_or(Error::InvalidVolumeIntent)?;
+            pair.confirm(&mut port, &self.encode(r, n, write), &mut observed)
+                .map_err(receipt_error)?;
         }
         Ok(())
     }
 
     pub fn append(&mut self, r: &MemberReader, w: Write) -> Result<(), Error> {
         let n = self.writes.len();
-        if n >= LIMIT || w.offset % WRITE_BYTES as u64 != 0 {
+        if w.offset % WRITE_BYTES as u64 != 0 {
             return Err(Error::InvalidVolumeIntent);
         }
-        let bytes = self.encode(r, n, &w);
-        let at = position(self.base.generation.get(), n);
-        let offsets = [r.layout.backup() + at, at];
-        for offset in offsets {
-            r.file.write_all_at(&bytes, offset)?;
-        }
-        // Both independently readable copies are complete before acknowledgment.
-        #[cfg(target_os = "linux")]
-        r.file.sync_data()?;
-        #[cfg(not(target_os = "linux"))]
-        r.file.sync_all()?;
-        self.confirm_pair(r, n, &bytes)?;
+        let pair = Pair::new(binding(r, self.base), n, r.layout.backup())
+            .ok_or(Error::InvalidVolumeIntent)?;
+        pair.publish(
+            &mut Port(&r.file),
+            &self.encode(r, n, &w),
+            &mut [0; core::mem::size_of::<Image>()],
+        )
+        .map_err(receipt_error)?;
         self.writes.push(w);
         Ok(())
     }
