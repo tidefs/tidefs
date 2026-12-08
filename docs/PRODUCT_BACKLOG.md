@@ -2669,6 +2669,15 @@ writer read EIO after issuance recovery. Observe the exact selected route
 and server-side refusal without adding retries to the consumer or changing
 Pool/journal apply, read-only peer fills, or the guest block carrier.
 
+A diagnostics-only build of the same revision logged failures at the writer
+read client and server boundaries. The full ordinary writer restart run
+verified all 1,024 blocks on both sides of the restart. Eight of nine
+issuance-cut reruns verified the distinct successor; the other failed
+earlier, on the second cold RXE block (sector 16400), before any issuance
+packet cut. The diagnostic did not catch the original writer-side failure
+or identify the cause of the earlier RXE failure. Neither result clears
+healthy acceptance.
+
 `cluster volume-seed` now reports the exact committed root, Pool and dataset
 IDs, and capacity of an exported, complete, unbound Pool volume. It reads
 and verifies the volume without binding it. The machine-cut gate now uses
