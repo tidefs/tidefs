@@ -27943,7 +27943,25 @@ impl Pool {
                 reason: "replicated repair requires at least two current class members",
             });
         }
-        let Some(receipt) = self.load_current_placement_receipt_strict(&indices, key)? else {
+        // Only a complete, stable two-member owner can reuse the verified
+        // copy from this observation. The refreshed comparison and final
+        // repair still make independent observations.
+        let reuse = workers.is_some()
+            && class == IoClass::Data
+            && !self.read_only
+            && self.expected_device_count == 2
+            && self.devices.len() == 2
+            && indices == [0, 1]
+            && self.device_label_indices.as_slice() == [0, 1]
+            && self.device_guids == self.durable_device_guids
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+            && !self.missing_member_rebuild_active
+            && self.replacement.is_none()
+            && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none()
+            && self.devices.iter().all(Device::has_single_raw_receipt_slot);
+        let (receipt, exact_targets) = self.observe_current_placement_receipt_strict(&indices, key, reuse)?;
+        let Some(receipt) = receipt else {
             return Ok(None);
         };
         if receipt.policy != exact_policy || receipt.targets.len() != 2 {
@@ -27951,7 +27969,7 @@ impl Pool {
                 reason: "replicated repair requires an exact two-copy current receipt",
             });
         }
-        self.verify_strict_receipt_target_copies(&receipt)?;
+        self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
 
         if let Some(workers) = workers {
             if let Some(targets) = self.read_repair_target_pair(&indices, &receipt, workers) {
