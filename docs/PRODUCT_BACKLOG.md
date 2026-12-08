@@ -1455,6 +1455,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — adaptive storage, singleton raw payload attribution:** split
+the measured FUSE chunk read into member reads and integrity checks.
+Diagnostic only; keep cache, layout, and verification behavior unchanged.
+
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
 with the raw allocation/reuse and mounted publication owners before extending
