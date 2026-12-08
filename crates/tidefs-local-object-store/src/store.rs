@@ -9395,7 +9395,7 @@ impl LocalObjectStore {
     /// Admit at most two synchronous positioned writes outside the whole
     /// selected control window. Borrowing the owner here is also required to
     /// change geometry; a worker only gets the exact open member and range.
-    fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
+    pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
         self.ensure_writable("reserve raw body")?;
         self.ensure_pool_raw_mutation_allowed()?;
         let Some(active) = self.raw_span.filter(|_| self.supports_raw_retirement()) else {
@@ -12196,7 +12196,7 @@ struct CheckedRecordRange {
 /// A held destination for synchronous work. The provider cannot select the
 /// frame or extend its address. An asynchronously posted operation would
 /// need to keep this token until its original completion, not just cancel.
-struct RawBodyReservation {
+pub(crate) struct RawBodyReservation {
     file: File,
     range: Arc<Range<u64>>,
     path: PathBuf,
@@ -12205,13 +12205,27 @@ struct RawBodyReservation {
 }
 
 impl RawBodyReservation {
-    fn install(self, key: ObjectKey, birth: u64, payload: &[u8]) -> Result<InstalledRawBody> {
+    pub(crate) fn bind(self, key: ObjectKey, birth: u64) -> RawBodyWrite {
+        RawBodyWrite { reservation: self, key, birth }
+    }
+}
+
+/// The Pool has spent the durable birth before this job can reach media.
+pub(crate) struct RawBodyWrite {
+    reservation: RawBodyReservation,
+    key: ObjectKey,
+    birth: u64,
+}
+
+impl RawBodyWrite {
+    fn install(self, payload: &[u8]) -> Result<InstalledRawBody> {
+        let Self { reservation, key, birth } = self;
         let destination = ObjectLocation {
             key,
             segment_id: 0,
-            record_offset: self.range.start,
-            payload_offset: self.range.start + RECORD_HEADER_LEN_U64,
-            payload_len: self.payload_len,
+            record_offset: reservation.range.start,
+            payload_offset: reservation.range.start + RECORD_HEADER_LEN_U64,
+            payload_len: reservation.payload_len,
             sequence: birth,
             payload_checksum: checksum64(payload),
         };
@@ -12228,9 +12242,9 @@ impl RawBodyReservation {
             compression_algorithm: 0,
         };
         let witness = LocalObjectStore::write_inventory_only_put(
-            &self.file, &self.path, destination, record, payload,
+            &reservation.file, &reservation.path, destination, record, payload,
         )?;
-        Ok(InstalledRawBody { reservation: self, witness })
+        Ok(InstalledRawBody { reservation, witness })
     }
 }
 
@@ -14655,25 +14669,27 @@ mod block_device_open_tests {
         pool.put(IoClass::Data, guard, b"guard").unwrap();
         pool.sync_all().unwrap();
         let payload = b"independent fresh data";
+        let a = ObjectKey::from_name(b"reserved body A");
+        let b = ObjectKey::from_name(b"detached body B");
+        let reserved_a = pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().unwrap();
+        let reserved_b = pool.reserve_plain_raw_body(b, payload.len() as u64).unwrap().unwrap();
+        assert!(reserved_a.reservation.range.end <= reserved_b.reservation.range.start
+            || reserved_b.reservation.range.end <= reserved_a.reservation.range.start);
+        assert_ne!(reserved_a.birth, reserved_b.birth);
+        assert!(pool.reserve_plain_raw_body(b, payload.len() as u64).unwrap().is_none());
         let store = pool.raw_primary_store_mut();
-        let reserved_a = store.reserve_raw_body(payload.len() as u64).unwrap().unwrap();
-        let reserved_b = store.reserve_raw_body(payload.len() as u64).unwrap().unwrap();
-        assert!(reserved_a.range.end <= reserved_b.range.start
-            || reserved_b.range.end <= reserved_a.range.start);
-        assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_none());
         let active = store.raw_span.unwrap();
-        for held in [&reserved_a.range, &reserved_b.range] {
+        for held in [&reserved_a.reservation.range, &reserved_b.reservation.range] {
             assert!(held.end <= active.start || active.end <= held.start);
         }
-        let key = ObjectKey::from_name(b"detached body B");
-        let installed = std::thread::spawn(move || reserved_b.install(key, 1 << 60, payload))
+        let installed = std::thread::spawn(move || reserved_b.install(payload))
             .join().unwrap().unwrap();
         let frame = installed.sync_and_verify().unwrap();
         assert!(store.reserve_raw_body(payload.len() as u64).unwrap().is_none());
         // Force a stale checkpoint to target the already held destination for
         // its metadata. Rejection must occur before selector or body I/O.
         let mut stale = store.plan_raw_checkpoint(&[], false, &[], &[]).unwrap().unwrap();
-        assert!(stale.transition.avoids(&reserved_a.range));
+        assert!(stale.transition.avoids(&reserved_a.reservation.range));
         assert!(stale.transition.avoids(&installed.reservation.range));
         let inventory = raw_inventory::encode(
             &store.index.read().unwrap(), &store.history,
@@ -14681,7 +14697,7 @@ mod block_device_open_tests {
         ).unwrap().unwrap();
         let held = store.raw_checkpoint_locations(&store.history).unwrap();
         stale.transition = active.prepare_checkpoint(
-            limit, inventory, reserved_a.range.start, held,
+            limit, inventory, reserved_a.reservation.range.start, held,
         ).unwrap().unwrap();
         assert_eq!(store.install_raw_checkpoint(stale, &mut Vec::new()).unwrap(), (0, 0));
         assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
@@ -14721,7 +14737,10 @@ mod block_device_open_tests {
         // No other mutation is allowed after dropping this live reservation.
         drop(installed);
         drop(pool);
-        let pool = open();
+        let mut pool = open();
+        let after_reopen = pool.reserve_plain_raw_body(a, payload.len() as u64).unwrap().unwrap();
+        assert!(after_reopen.birth > frame.sequence);
+        drop(after_reopen);
         assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(b"guard".as_slice()));
         let selected = pool.get(IoClass::Data, root).unwrap().unwrap();
         let key = ObjectKey::from_bytes32(selected.try_into().unwrap());

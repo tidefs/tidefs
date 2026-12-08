@@ -50,7 +50,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::data_append_credit;
+use crate::store::{data_append_credit, RawBodyWrite};
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -5917,6 +5917,27 @@ impl Pool {
         self.allocate_placement_receipt_generation_reporting_writeback(
             &mut persistent_write_started,
         )
+    }
+
+    /// Admit a detached plain body only on the ordinary raw singleton. The
+    /// generation reservation burns unused births on reopen; the body's birth
+    /// never consumes or leaves a hole in the contiguous control sequence.
+    pub(crate) fn reserve_plain_raw_body(
+        &mut self,
+        key: ObjectKey,
+        payload_len: u64,
+    ) -> Result<Option<RawBodyWrite>> {
+        self.ensure_writable("reserve plain raw body")?;
+        if !self.has_single_raw_checkpoint_inventory()
+            || self.devices[0].status().state != DeviceState::Online
+        {
+            return Ok(None);
+        }
+        let Some(range) = self.devices[0].store_mut().reserve_raw_body(payload_len)? else {
+            return Ok(None);
+        };
+        let birth = self.allocate_placement_receipt_generation()?;
+        Ok(Some(range.bind(key, birth)))
     }
 
     /// Extend durable receipt-generation authority for a known batch before
