@@ -5617,6 +5617,17 @@ in a strict-mode control; it did not protect the acknowledged group.
 Keep the prefix live across a clean refusal at any mounted admission
 boundary, and do not count root-refusing space as available to writes.
 
+A lab build from `d49b002` moved the drain ahead of both file and
+directory creation. Strict and writeback then reached the second copy
+without first-copy stale handles or I/O errors, but the first `O_TRUNC`
+was refused. The zero-length content write succeeded; a batch of 73,664
+transaction metadata objects (21,140,039 bytes before framing and receipts)
+failed before root selection in both profiles. Draining the older group
+safely is not enough if admission already acknowledged more metadata than
+the Pool can publish. Budget that metadata independently of the payload
+being replaced. The separate loop-member gate still accepted zero bytes
+on its second copy; these are not passing results.
+
 On `tidefs-dev-6c44`, the numeric-demand and alternating-bank candidate
 `8e80b1f7` passed both two-copy file-backed profiles and the model-independent
 selector prefix test. On a 256 MiB Linux loop member the third fill still
