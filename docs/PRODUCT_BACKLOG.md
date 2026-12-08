@@ -5988,11 +5988,25 @@ transaction and canonical member as the local carrier. Scope the first
 history to one writable attachment, one supported durable mutation, and
 refusal while a replacement lacks fence evidence. Do not change clustered
 block or RDMA routes.
-The read-only `cluster filesystem-seed` and offline
-`cluster filesystem-enroll` checks are complete. Next open the paired
-member and journal inside the actual voter, replay the exact committed
-filesystem prefix before serving, and publish the selected filesystem root
-and apply stamp together. Ordinary local access must remain refused.
+Verified seed reporting, offline enrollment, and fixed-roster voter start
+and reopen are complete. Next implement committed filesystem rename and
+publish the selected namespace root and exact apply stamp together. Ordinary
+local access must remain refused. Do not expose a holder or mounted writer
+until that path uses quorum authority and can reject a stale replacement.
+
+The locked Nix package from `cdcb42c711464eaae840cb6dba78acb8c2b63d22` passed
+`validation/clustered-filesystem/voter.py` on Linux `7.0.0-44-generic` in a
+single authorized guest with three independent processes, journals, member
+files, and TLS credentials. After a durable initial commit and process
+kills, the old leader alone could not confirm a majority. The other two
+original pairs elected a leader in a higher term; all three journals then
+committed that term. Missing or substituted journals, the control-only
+route, and repeated bootstrap were refused. Filesystem media did not
+change. Rocq and the pool-log tests also passed. This is process recovery of
+membership and election entries, not filesystem-operation or power-cut recovery.
+
+- Installed CLI SHA-256: `08064152f6cc02bc46ff1a760b8c24e898702bd31bf66643c4d2e46c9bfbe99b`.
+- Installed voter test log SHA-256: `47a6f977be44fea4a9a777a24ea70bcb9569b82e83db4c2ccec8ec6227d1ab85`.
 
 The locked Nix package from `f78cc789ca803a54f395c4fe3a509c957bd799dd` passed
 `validation/clustered-filesystem/enrollment.py` on Linux `7.0.0-44-generic`.
