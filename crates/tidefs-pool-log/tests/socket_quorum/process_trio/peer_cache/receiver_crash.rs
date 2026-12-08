@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Kill only the receiver after its own gate has reported Draining. No thread
-//! polls its CQ, publishes or returns on the crash arm. wc completion at the
-//! source, process status and voter epochs are not release certificates.
+//! polls its discard observer, publishes or returns on the crash arm. The
+//! source withholds SEND after the receive post; its return cannot drain the sink.
 use super::*;
+use tidefs_canonical_frame::encode_into;
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
+use tidefs_rdma_stage::peer::{DemandEndpoint, DiscardedReceive, IncomingDemand};
 fn signal(w: &mut Child, b: u8) {
     w.stdin.as_mut().unwrap().write_all(&[b]).unwrap()
 }
@@ -33,35 +35,43 @@ async fn sink() {
         me.key.clone_key(),
     )
     .unwrap();
+    let source = second_scope_for(&domain);
     let c = Client::new(domain, peers, roots, vec![me.cert], me.key).unwrap();
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
-    let cache = VolumeCache::default();
-    c.prepare_read(id, &cache, &h, o.serial, 0, 0)
-        .await
-        .unwrap()
-        .publish(&mut [])
-        .unwrap();
+    let reference = c.canonical_block_witness(id, &h, o, 0).await.unwrap()[0];
     let (_, pair) = retry(async |id| {
         c.read_pair(
             id,
             Lookup {
                 own: o,
-                other: second_scope(),
+                other: source,
                 side: Role::Sink,
             },
         )
         .await
     })
     .await;
-    let ep = Endpoint::open_inline(&h, &pair, Role::Sink, gids(), &cache, 0).unwrap();
-    let mut rx = ep
-        .receive(
-            &identity,
-            TcpStream::connect_timeout(&addr, Duration::from_secs(3)).unwrap(),
+    let ep = DemandEndpoint {
+        holder: &h,
+        pair: &pair,
+        identity: &identity,
+        gids: gids(),
+    };
+    let mut dst = [0x5a; MAX_PAYLOAD];
+    let (error, drain) = tokio::task::block_in_place(|| {
+        ep.receive_witnessed(
+            || TcpStream::connect_timeout(&addr, Duration::from_secs(3)),
             "localhost".try_into().unwrap(),
+            reference,
+            &mut dst,
         )
-        .unwrap();
-    report("posted", o.serial.to_string());
+        .expect_err("sender intentionally withheld SEND")
+        .into_parts()
+    });
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(dst, [0x5a; MAX_PAYLOAD]);
+    let mut drain = drain.expect("the posted receive still needs a definite discard");
+    report("discard-pending", o.serial.to_string());
     await_signal(1);
     assert!(matches!(
         retry(async |id| c.poll_recall(id, &h, o.serial).await)
@@ -71,13 +81,14 @@ async fn sink() {
     ));
     assert!(h.begin(o.serial, Access::Read).is_err());
     report("draining", o.serial.to_string());
-    // The crash arm never reaches this point, even when the WC is already queued.
+    // The crash arm never polls this discard observer.
     await_signal(2);
-    let mut dst = [0x5a; MAX_PAYLOAD];
-    assert!(matches!(
-        poll(&mut rx, &mut dst),
-        Err(Error::Read(CacheReadError::Gate(_)))
-    ));
+    assert_eq!(
+        drain
+            .wait_until(Instant::now() + Duration::from_secs(3))
+            .unwrap(),
+        DiscardedReceive::Flushed
+    );
     assert_eq!(dst, [0x5a; MAX_PAYLOAD]);
     let (_, RecallPoll::Ready(p)) = retry(async |id| c.poll_recall(id, &h, o.serial).await).await
     else {
@@ -90,7 +101,8 @@ async fn sink() {
 async fn experiment(crash: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (domain, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&domain));
     let holder = |scope, i: usize| {
         Holder::start(
             dir.path(),
@@ -101,22 +113,16 @@ async fn experiment(crash: bool) {
         )
         .unwrap()
     };
-    let w = holder(scope(), 6);
+    let w = holder(scope_for(&domain), 6);
     let wc = trio.client(&roots, &c[6]);
     let (_, wo) = trio.writer(&wc, &w).await;
-    let root = write_then_return(&wc, &w, wo, 0, b"verified source frame").await;
-    let h = holder(second_scope(), 8);
+    let data = holder_process::expected_block();
+    let root = write_then_return(&domain, &wc, &w, wo, 0, &data).await;
+    let h = holder(second_scope_for(&domain), 8);
     let rc = trio.client(&roots, &c[8]);
     let (id, o) = acquire(&rc, &h, Nz::MIN).await;
     assert_eq!(o.view.root_digest, root);
-    let cache = VolumeCache::default();
-    let mut bytes = [0; 21];
-    rc.prepare_read(id, &cache, &h, o.serial, 0, bytes.len())
-        .await
-        .unwrap()
-        .publish(&mut bytes)
-        .unwrap();
-    assert_eq!(&bytes, b"verified source frame");
+    let reference = rc.canonical_block_witness(id, &h, o, 0).await.unwrap()[0];
     let identity =
         Identity::new(roots.clone(), vec![c[8].cert.clone()], c[8].key.clone_key()).unwrap();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -140,7 +146,7 @@ async fn experiment(crash: bool) {
             id,
             Lookup {
                 own: o,
-                other: reader_scope(),
+                other: reader_scope_for(&domain),
                 side: Role::Source,
             },
         )
@@ -155,12 +161,27 @@ async fn experiment(crash: bool) {
         .into_std()
         .unwrap();
     sock.set_nonblocking(false).unwrap();
-    let ep = Endpoint::open_inline(&h, &pair, Role::Source, gids(), &cache, 0).unwrap();
-    let mut tx = ep.send_cached(&identity, sock).unwrap();
-    assert_eq!(poll(&mut tx, &mut []).unwrap(), Progress::Sent);
-    drop(tx);
+    let ep = DemandEndpoint {
+        holder: &h,
+        pair: &pair,
+        identity: &identity,
+        gids: gids(),
+    };
+    let prepared = tokio::task::block_in_place(|| {
+        let demand = IncomingDemand::accept(&identity, sock, &c[7].cert).unwrap();
+        demand
+            .prepare_witnessed_send(&ep, reference, |frame| {
+                assert_eq!(
+                    encode_into(reference.key, &data[..MAX_PAYLOAD], frame),
+                    Ok(reference)
+                );
+                Ok(())
+            })
+            .unwrap()
+    });
     let serial = pair.sink().0.serial.to_string();
-    assert_eq!(report_from(&d.join("posted"), ch).await, serial);
+    assert_eq!(report_from(&d.join("discard-pending"), ch).await, serial);
+    drop(prepared);
     let seq = inc(2);
     let (_, QueueResult::Waiting(ticket)) =
         retry(async |id| wc.queue_writer(id, &w, seq).await).await
@@ -171,7 +192,7 @@ async fn experiment(crash: bool) {
     assert_eq!(report_from(&d.join("draining"), ch).await, serial);
     let (_, RecallPoll::Ready(p)) = retry(async |id| rc.poll_recall(id, &h, o.serial).await).await
     else {
-        panic!("sender CQ already drained")
+        panic!("sender held no posted work")
     };
     let (_, source_return) = retry(async |id| rc.finish_return(id, &p).await).await;
     assert!(source_return > ticket);
@@ -189,18 +210,16 @@ async fn experiment(crash: bool) {
         };
         assert_eq!(next.view.root_digest, root);
         assert_ne!(
-            write_then_return(&wc, &w, next, 64, b"writer resumed").await,
+            write_then_return(&domain, &wc, &w, next, 4096, &data).await,
             root
         );
-        println!(
-            "control: matching receive drained; both releases committed and writer changed root"
-        );
+        println!("control: RXE flush completion drained the sink; both returns committed before the writer changed the root");
         return;
     }
     child.kill();
     assert!(!d.join("released").exists());
     assert!(
-        matches!(Holder::start(&d,reader_scope(),roots.clone(),vec![c[7].cert.clone()],c[7].key.clone_key()),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists)
+        matches!(Holder::start(&d,reader_scope_for(&domain),roots.clone(),vec![c[7].cert.clone()],c[7].key.clone_key()),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists)
     );
     assert_eq!(
         retry(async |id| wc.queue_writer(id, &w, seq).await).await.1,
@@ -211,7 +230,7 @@ async fn experiment(crash: bool) {
     assert_ne!(leader, replacement);
     assert_eq!(decision, QueueResult::Waiting(ticket));
     drop(trio);
-    let reopened = Trio::start(dir.path(), 2, &ca, &c);
+    let reopened = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&domain));
     let wc = reopened.client(&roots, &c[6]);
     assert_eq!(
         retry(async |id| wc.queue_writer(id, &w, seq).await).await.1,

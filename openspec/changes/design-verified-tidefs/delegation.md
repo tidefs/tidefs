@@ -599,8 +599,8 @@ remain on the source guest; this is not a three-host consensus test.
 ### Receiver death during recall
 
 The writer must wait for the **receiver's committed return**, not the sender's
-completion or return. To reproduce the crash check, use the same RXE guest and
-`TIDEFS_TEST_LOCAL_RC_GID` as above:
+return. To reproduce the crash check with canonical member stores, use the
+same RXE guest and `TIDEFS_TEST_LOCAL_RC_GID` as above:
 
 ```sh
 cargo test --locked -p tidefs-pool-log --features native-peer-tests \
@@ -608,19 +608,20 @@ cargo test --locked -p tidefs-pool-log --features native-peer-tests \
   process_trio::peer_cache::receiver_crash::dead_receiver_does_not_release_even_after_cold_replay
 ```
 
-Both runs begin with a successful send. A writer queues, the receiver observes
-`Draining` without polling its receive completion, and the sender returns its
-grant. In the control, the receiver polls, discards the recalled bytes, and
-returns. The same queued writer then commits a write. In the crash run, the
-receiver gets `SIGKILL` instead. Its existing state directory refuses a
+Both runs use a quorum-witnessed frame from a written 4 KiB block. The source
+negotiates the transfer but deliberately withholds SEND after the sink posts
+its receive. The sink times out with its destination unchanged and a discard
+observer still pending. A writer queues, the sink observes `Draining`, and the
+source returns its grant. In the control, the sink polls the RXE flush
+completion and returns. The same queued writer then commits a write. In the
+crash run, the receiver gets `SIGKILL` instead. Its existing state directory refuses a
 same-incarnation restart. The surviving majority, then all three voters
 reopened on their original stores, report `Waiting` for the same ticket.
 Cancelling the ticket succeeds, but a fresh write acquisition reports `Busy`.
 
-Both outcomes reproduced on three fresh guest boots. The receive was
-outstanding **at the holder gate**; the provider may already have queued a
-completion. The test does not observe DMA after process death or prove that
-device teardown fenced the receiver. A lost holder can still block writers
+The receive was outstanding **at the holder gate**; the provider may already
+have queued the flush completion. The test does not observe DMA after process
+death or prove that device teardown fenced the receiver. A lost holder can still block writers
 indefinitely. Do not remove its activation marker to fabricate a return.
 
 ## Sources, evidence and integration order

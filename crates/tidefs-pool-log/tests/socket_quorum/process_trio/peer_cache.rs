@@ -111,7 +111,7 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     for (i, b) in data.iter_mut().enumerate() {
         *b = seed.as_bytes()[i % 32] ^ (i / 32) as u8
     }
-    let root = write_then_return(&wc, &writer, wo, 0, &data).await;
+    let root = write_then_return(&domain(), &wc, &writer, wo, 0, &data).await;
     let h = holder(second_scope(), 8);
     let rc = trio.client(&roots, &c[8]);
     let identity =
@@ -218,7 +218,8 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     else {
         panic!("writer did not reacquire")
     };
-    let changed = write_then_return(&wc, &writer, w, 2 * MAX_PAYLOAD as u64, b"next").await;
+    let changed =
+        write_then_return(&domain(), &wc, &writer, w, 2 * MAX_PAYLOAD as u64, b"next").await;
     assert_ne!(changed, root);
     let (id, r) = acquire(&rc, &h, inc(3)).await;
     assert_eq!(r.view.root_digest, changed);
@@ -248,13 +249,14 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
 }
 
 pub(super) async fn write_then_return(
+    domain: &Domain,
     client: &Client,
     h: &Holder,
     o: GrantOffer,
     at: u64,
     data: &[u8],
 ) -> [u8; 32] {
-    let mut write = domain()
+    let mut write = domain
         .prepare_write(h, o.serial, Nz::MIN, o.view.root_digest, at, data)
         .unwrap();
     let (_, ack) = retry(async |id| client.write(id, write.request()).await).await;

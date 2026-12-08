@@ -179,7 +179,7 @@ async fn run_source(mode: Mode) {
         retry(async |id| wc.finish_return(id, &p).await).await;
         next.root
     } else {
-        write_then_return(&wc, &wh, wo, 0, &block).await
+        write_then_return(&domain(), &wc, &wh, wo, 0, &block).await
     };
     let h = holder(dir.path(), second_scope(), &roots, me);
     let c = trio.client(&roots, me);
@@ -530,7 +530,7 @@ async fn run_source(mode: Mode) {
     .await
     .unwrap();
     assert_ne!(
-        write_then_return(&wc, &wh, o, 0, b"after remote recall").await,
+        write_then_return(&domain(), &wc, &wh, o, 0, b"after remote recall").await,
         root
     );
     println!("two kernels: source committed a write after remote return");
