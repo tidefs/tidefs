@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Linux block observations. These reads do not establish device ownership:
 //! callers bracket them with diskseq or keep the attribute descriptor open.
-use crate::DeviceCapacity;
+use crate::{DeviceCapacity, UblkControlGetDevInfo2Error, UblkControlRuntime};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -71,12 +71,30 @@ impl UblkDiskIncarnation {
         })
     }
 
+    /// Confirm that Linux no longer retains the recorded ublk slot. A missing
+    /// node, a dead-but-allocated slot, and unrelated probe errors are not
+    /// evidence of retirement. A new attachment must allocate its own slot.
+    pub fn slot_retired(&self) -> io::Result<bool> {
+        self.require_current_boot()?;
+        let control = UblkControlRuntime::new()?;
+        match control.get_device_info(self.dev_id) {
+            Ok(_) => Ok(false),
+            Err(UblkControlGetDevInfo2Error::UblkCommandErrno(libc::ENODEV)) => Ok(true),
+            Err(error) => Err(io::Error::other(format!("ublk GET_DEV_INFO2: {error:?}"))),
+        }
+    }
+
+    fn require_current_boot(&self) -> io::Result<()> {
+        if self.diskseq == 0 || self.boot_id != boot_id()? {
+            return Err(io::Error::from_raw_os_error(libc::ESTALE));
+        }
+        Ok(())
+    }
+
     /// Hold the checked disk's kernel reference through the recovery commands.
     pub fn pin(&self) -> io::Result<File> {
         let stale = || io::Error::from_raw_os_error(libc::ESTALE);
-        if self.diskseq == 0 || self.boot_id != boot_id()? {
-            return Err(stale());
-        }
+        self.require_current_boot()?;
         let disk = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
