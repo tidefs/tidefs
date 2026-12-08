@@ -12,7 +12,10 @@ blocks in 24 files, takes a snapshot, overwrites one block in each file and
 writes another into a hole. After syncing the files and directories it kills
 only its FUSE owner, unmounts the disconnected filesystem and reopens the
 Pool. It checks every live and retained byte, including holes, and verifies
-live inode identity, size and sparse allocation. It repeats the live checks
-and snapshot scrub after clean export and read-only reopen. It leaves logs
-and the sparse member in private scratch. This tests owner-process loss, not
-hardware power loss.
+live inode identity, size, and sparse allocation. With the fixture pinned to
+128 KiB chunks, `SEEK_DATA` and `SEEK_HOLE` distinguish the filled range from
+holes that remain, before and after recovery. The checks include EOF errors
+and the descriptor offset after success or failure. The runner repeats the
+live checks and snapshot scrub after clean export and read-only reopen. It
+leaves logs and the sparse member in private scratch. This tests
+owner-process loss, not hardware power loss or FIEMAP.

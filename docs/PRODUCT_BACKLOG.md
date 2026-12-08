@@ -14,10 +14,13 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
-**Taken — adaptive storage, sparse seek across FUSE recovery:** add real
-`SEEK_DATA` and `SEEK_HOLE` checks to the file-backed sparse extent reopen
-companion. Verify filled and retained holes on the same fixtures, without
-claiming FIEMAP, trim or a runtime change.
+**Sparse seek after FUSE owner loss.** On Linux `7.0.0-44-generic`,
+24 live files with 128 KiB chunks reported the expected `SEEK_DATA` and
+`SEEK_HOLE` offsets before and after filling a hole, after owner `SIGKILL`,
+and after clean export and read-only reopen. Failed seeks at EOF returned
+`ENXIO` without changing the descriptor offset. Live and snapshot byte
+checks passed, including on the debug build at `f8732bcbd` with immutable
+extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
 **Optional S3 mirror and local pack installation.** On isolated Linux
 ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full

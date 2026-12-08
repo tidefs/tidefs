@@ -3,6 +3,7 @@
 """Verify live and retained sparse extents after Linux FUSE owner loss."""
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -26,10 +27,12 @@ mountpoint.mkdir()
 with member.open("xb") as image:
     image.truncate(128 << 20)
 pool = "extent" + secrets.token_hex(5)
-env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="49" * 32)
+chunk = 128 << 10
+env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="49" * 32,
+           TIDEFS_CONTENT_CHUNK_SIZE=str(chunk))
 owner = None
 files = 24
-file_bytes = 12 * 65536 + 315
+file_bytes = 6 * chunk + 315
 
 
 def ctl(*argv):
@@ -107,12 +110,40 @@ def expected(index, phase):
     return data
 
 
+def seek_exact(fd, path, start, whence, want):
+    sentinel = 7
+    assert os.lseek(fd, sentinel, os.SEEK_SET) == sentinel
+    try:
+        got = os.lseek(fd, start, whence)
+    except OSError as error:
+        assert want is None and error.errno == errno.ENXIO, (path, start, whence, error)
+        assert os.lseek(fd, 0, os.SEEK_CUR) == sentinel, (path, start, whence)
+    else:
+        assert got == want, (path, start, whence, got, want)
+        assert os.lseek(fd, 0, os.SEEK_CUR) == want, (path, start, whence)
+
+
+def check_seek(path, filled):
+    with path.open("rb") as f:
+        fd = f.fileno()
+        seek_exact(fd, path, chunk - 1, os.SEEK_HOLE, 2 * chunk)
+        seek_exact(fd, path, 2 * chunk, os.SEEK_HOLE, 2 * chunk)
+        seek_exact(fd, path, 2 * chunk, os.SEEK_DATA, 4 * chunk)
+        seek_exact(fd, path, 4 * chunk, os.SEEK_HOLE, (6 if filled else 5) * chunk)
+        seek_exact(fd, path, 5 * chunk, os.SEEK_DATA, 5 * chunk if filled else None)
+        seek_exact(fd, path, 6 * chunk, os.SEEK_HOLE, 6 * chunk)
+        seek_exact(fd, path, 6 * chunk, os.SEEK_DATA, None)
+        seek_exact(fd, path, file_bytes, os.SEEK_DATA, None)
+        seek_exact(fd, path, file_bytes, os.SEEK_HOLE, None)
+
+
 def check_live(paths, inode_ids):
     for i, path in enumerate(paths):
         stat = path.stat()
         assert stat.st_ino == inode_ids[i] and stat.st_size == file_bytes, (path, stat)
         assert stat.st_blocks * 512 < file_bytes, (path, stat)
         assert path.read_bytes() == expected(i, 1), path
+        check_seek(path, filled=True)
 
 
 root = mountpoint / "fragments"
@@ -123,12 +154,14 @@ try:
     root.mkdir()
     for i, path in enumerate(paths):
         mutate(i, 0, path)
+        check_seek(path, filled=False)
     sync_directory(root)
     sync_directory(mountpoint)
     saved = f"{pool}@before"
     ctl("snapshot", "create", saved)
     for i, path in enumerate(paths):
         mutate(i, 1, path)
+        check_seek(path, filled=True)
     inode_ids = [path.stat().st_ino for path in paths]
     sync_directory(root)
     sync_directory(mountpoint)
@@ -155,6 +188,7 @@ try:
     export()
     print(f"verified live and retained bytes for {files} sparse files after SIGKILL and export/reopen",
           flush=True)
+    print(f"verified sparse seeks on {files} live files before and after recovery", flush=True)
 finally:
     if owner is not None:
         if owner.poll() is None:
