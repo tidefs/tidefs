@@ -5908,6 +5908,17 @@ same mount, sync, owner kill, and cold readback preserved the exact image.
 This check uses an injected refusal; it does not show that the full device
 can publish or reuse space after truncate.
 
+A mounted zero truncate of a committed regular file on a raw singleton
+now attempts to publish older work before it joins the mutation group.
+Refusing that older publication before selection does not roll back an
+already acknowledged directory. The [isolation model](../proofs/local-root/MountedTruncateIsolation.v)
+checks the drain and selection outcomes separately. With an injected
+preselection refusal, both Linux FUSE profiles retained the acknowledged
+directory and exact existing file metadata and bytes, then recovered the
+same inode with replacement data after same-mount retry, sync, and owner
+kill. An uninstrumented full member still refused the first replacement
+write in both profiles. Space reuse and unrelated mutation paths remain open.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,

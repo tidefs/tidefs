@@ -15865,6 +15865,65 @@ mod tests {
     }
 
     #[test]
+    fn refused_mounted_zero_truncate_leaves_acknowledged_prefix_live() {
+        let (engine, dir, devices) = temp_fs_with_block_devices(1);
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (attr, fh) = engine.create(root, b"copy-target", 0o640, 0, &ctx()).unwrap();
+        let original = vec![0x4d; 32768];
+        engine.write(&fh, 0, &original, &ctx()).unwrap();
+        let before = {
+            let mut fs = engine.fs.borrow_mut();
+            fs.stop_background_scheduler();
+            fs.sync_all().unwrap();
+            fs.set_auto_commit(false).unwrap();
+            fs.set_max_uncommitted_mutations(2).unwrap();
+            fs.selected_committed_root_summary().unwrap()
+        };
+        let prior = engine.mkdir(root, b"acknowledged", 0o750, &ctx()).unwrap();
+        assert_eq!(
+            engine.fs.borrow_mut().selected_committed_root_summary().unwrap(),
+            before
+        );
+        crate::persistence::inject_next_sync_failure_after_boundary(
+            crate::types::FilesystemCommitBoundary::TransactionObjectsWritten,
+        );
+        let mut shrink = SetAttr::new();
+        shrink.valid = FATTR_SIZE;
+        shrink.size = 0;
+        assert_eq!(
+            engine.setattr(attr.inode_id, &shrink, Some(&fh), &ctx()).unwrap_err(),
+            Errno::EIO
+        );
+        {
+            let mut fs = engine.fs.borrow_mut();
+            assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+            let record = fs.stat("/acknowledged").unwrap();
+            assert_eq!(record.inode_id, prior.inode_id);
+            assert_eq!(record.mode, prior.posix.mode);
+        }
+        assert_eq!(
+            engine.read(&fh, 0, original.len() as u32, &ctx()).unwrap(),
+            original
+        );
+        let shrunk = engine.setattr(attr.inode_id, &shrink, Some(&fh), &ctx()).unwrap();
+        assert_eq!(shrunk.posix.size, 0);
+        let replacement = b"same inode after a clean refusal";
+        engine.write(&fh, 0, replacement, &ctx()).unwrap();
+        engine.fs.borrow_mut().close_mounted().unwrap();
+        drop(engine);
+        let fs = PoolDatasetOwner::open_with_block_devices(
+            dir.path().join("metadata"),
+            &devices,
+            tidefs_local_object_store::StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        )
+        .unwrap();
+        assert_eq!(fs.stat("/acknowledged").unwrap().inode_id, prior.inode_id);
+        assert_eq!(fs.stat("/copy-target").unwrap().inode_id, attr.inode_id);
+        assert_eq!(fs.read_file("/copy-target").unwrap(), replacement);
+    }
+
+    #[test]
     fn setattr_size_truncates_and_extends_file() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();

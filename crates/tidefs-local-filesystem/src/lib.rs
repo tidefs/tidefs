@@ -12867,6 +12867,22 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         size: u64,
     ) -> Result<InodeRecord> {
+        // A zero-size rewrite on a raw mounted Pool can fail before the
+        // selector even when its empty payload fits. It must not enroll in
+        // a delta that also undoes earlier acknowledged namespace work.
+        if size == 0
+            && !self.filesystem.in_transaction
+            && self.filesystem.mutation_delta.is_some()
+            && self.store.pool().has_single_raw_checkpoint_inventory()
+            && !self.filesystem.buffered_write_base_records.contains_key(&inode_id)
+            && self.inode(inode_id)
+                .is_ok_and(|record| record.kind() == NodeKind::File && record.size != 0)
+        {
+            // Nothing from this request has changed. A clean refusal leaves
+            // the prior acknowledged group live, not rolled back; an
+            // uncertain publication retains the existing reopen fence.
+            self.commit_with_cleanup()?;
+        }
         self.truncate_file_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
