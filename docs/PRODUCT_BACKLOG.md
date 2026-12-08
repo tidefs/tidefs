@@ -2690,6 +2690,15 @@ These are short nested-VM samples, not release acceptance.
 Paired log SHA-256 `4cfb7c73070bb391e167c6df6656a1402cc860ab3241e5424ab171a7eea54858`.
 Clean, cut and fault log SHA-256 `9254367108ffb151594a3e38e09b8b0686859f22bc247924bd93de51c707c8f5`.
 
+### M3/M7: reduce scalar kernel digest work during verification
+
+**Taken — release integration agent:** use a checked, fixed per-round word
+schedule in the scalar kernel BLAKE3 compressor instead of shuffling all
+16 message words between rounds. Keep the same digest, authentication,
+I/O and recovery semantics with no cache or additional per-writer RAM.
+The shared kernel bridge serves native block and native VFS; verify both
+carriers and compare native replayable writes against a matched control.
+
 ### M5: integrate clustered vhost-user-blk on master
 
 `block cluster-guest` uses the canonical voter-owned Pool and the same
