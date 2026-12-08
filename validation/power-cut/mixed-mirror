@@ -78,7 +78,9 @@ if [ "$mode" = busy-export ]; then
     if ! $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then
         echo "M2:mixed-export-removed-fuse rc=$rc"; exit 1
     fi
-    [ "$rc" = 1 ]; kill -0 "$client"; kill -0 "$owner"
+    [ "$rc" = 1 ]
+    $bb grep -Fq "block attachment 'v' is busy" /busy.log
+    kill -0 "$client"; kill -0 "$owner"
     [ "$($bb cat /sys/block/ublkb0/diskseq)" = "$before" ]
     m2-consumer advance "$order"
     echo M2:mixed-export-refused-with-carriers-live

@@ -214,6 +214,9 @@ later. An ordinary pool root mount restores filesystems created with automatic
 mounting enabled. Creation against exported devices only edits the catalog.
 
 `tidefsctl pool export <pool>` unmounts its filesystems and stops the FUSE owner.
+If that owner is serving a named ublk volume, export refuses before unmounting.
+Close the block users and stop the foreground `tidefsctl block attach` process,
+then retry export.
 To reopen an exported pool, run `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`
 with the same authentication key. `tidefsctl pool import` contacts a live owner;
 it does not start a FUSE mount.
