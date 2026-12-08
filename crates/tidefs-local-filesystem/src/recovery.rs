@@ -454,6 +454,23 @@ pub(crate) fn load_canonical_committed_state_for_dataset(
     Ok((state, root))
 }
 
+// Hydrate the selected filesystem before replay can publish another root.
+// The separately flushed usage records may lag either a grant or a release;
+// neither their maximum nor their sum can reconstruct the reservation.
+fn restore_space_accounting(runtime: &PoolRuntime, id: DatasetId, state: &mut FileSystemState) {
+    let pool = runtime.pool();
+    let keyspace = FilesystemObjectKeyspace::new(id);
+    let mut counters = *state.space_accounting.counters();
+    if let Ok(Some(bytes)) = pool.primary_store().get(keyspace.space_counters()) {
+        counters = crate::decode_space_counters(&bytes).unwrap_or_default();
+    }
+    if let Some(usage) = pool.raw_primary_store().get_dataset_usage(*id.as_bytes()) {
+        counters.logical_used_bytes = counters.logical_used_bytes.max(usage.bytes_used);
+    }
+    counters.reserved_bytes = runtime.filesystem_reserved_bytes(id);
+    state.space_accounting = SpaceAccounting::new(counters, state.space_accounting.domain_id());
+}
+
 pub(crate) fn recover_canonical_committed_state_for_dataset(
     runtime: &mut PoolRuntime,
     dataset_id: DatasetId,
@@ -462,6 +479,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
 ) -> Result<(FileSystemState, RootCommitRecord)> {
     let (mut state, mut root) =
         load_canonical_committed_state_for_dataset(runtime, dataset_id, root_authentication_key)?;
+    restore_space_accounting(runtime, dataset_id, &mut state);
     if !policy.allows_replay() {
         return Ok((state, root));
     }
@@ -675,6 +693,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset_admitting_pending_re
                 &reconciliations,
             )?;
             state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
+            restore_space_accounting(runtime, dataset_id, &mut state);
             Ok((state, root, reconciliations))
         }
     }

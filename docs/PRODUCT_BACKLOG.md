@@ -1318,10 +1318,15 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, recover selected file reservations:** cut the owner
-between filesystem-root selection and the later accounting writes. Verify
-that allocations and releases survive reopen and an unrelated metadata commit
-without losing or reviving the capacity protected from named volumes.
+**Recovery of selected file reservations.** Mounted recovery restores the
+filesystem's unwritten byte count from the selected Pool root before replay
+can publish another root. On a single 96 MiB member, a process exit after
+root selection but before the accounting flush used to lose a 16 MiB grant
+or revive a 16 MiB release, even after an unrelated rename was synced. With
+the grant, the named ublk volume synced 73 MiB and the FUSE file then synced
+all 16 MiB. With the release, the volume synced 88 MiB and the file remained
+sparse. Both reopened with the expected contents after another owner kill.
+This covers process loss, not media loss or general file-versus-file pricing.
 
 **Named volume pressure after file preallocation.** The selected Pool root now
 carries each filesystem's unwritten byte count. Growing a named volume's

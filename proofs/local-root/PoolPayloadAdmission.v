@@ -170,3 +170,24 @@ Proof.
   unfold replace in H. rewrite (proj2 (Nat.leb_gt _ _) G) in H; simpl in H.
   destruct (siblings + next <=? free - promised); inversion H; lia.
 Qed.
+
+(* The filesystem's selected root carries its unwritten byte count. The
+   mutable accounting pages are refreshed later. An owner can stop between
+   these steps on either an allocation or a release. *)
+Record file_ledger := { selected : nat; side_count : nat }.
+Inductive ledger_step := SelectFile (reserved : nat) | RefreshSide | MetadataOnly.
+Definition apply_ledger (s : file_ledger) (step : ledger_step) : file_ledger :=
+  match step with
+  | SelectFile n => {| selected := n; side_count := side_count s |}
+  | RefreshSide => {| selected := selected s; side_count := selected s |}
+  | MetadataOnly => {| selected := selected s; side_count := side_count s |}
+  end.
+Fixpoint replay_ledger (s : file_ledger) (steps : list ledger_step) : file_ledger :=
+  match steps with nil => s | cons a rest => replay_ledger (apply_ledger s a) rest end.
+Fixpoint last_choice (n : nat) (steps : list ledger_step) : nat :=
+  match steps with nil => n | cons a rest =>
+    last_choice (match a with SelectFile m => m | _ => n end) rest end.
+Lemma recover_reservation_at_any_cut s steps :
+  selected (replay_ledger s steps) = last_choice (selected s) steps.
+Proof. revert s. induction steps as [|a rest IH]; intro s; simpl; auto.
+  rewrite IH. destruct a; reflexivity. Qed.

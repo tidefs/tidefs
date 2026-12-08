@@ -3285,32 +3285,6 @@ impl<'a> MountedOpenRecoveryAuthority<'a> {
         }
     }
 
-    fn merge_space_counters_into(&self, state: &mut FileSystemState) {
-        if let Ok(Some(bytes)) = self
-            .store
-            .primary_store()
-            .get(self.keyspace.space_counters())
-        {
-            state.space_accounting = SpaceAccounting::new(
-                decode_space_counters(&bytes).unwrap_or_default(),
-                SpaceDomainId::NONE,
-            );
-        }
-    }
-
-    fn merge_dataset_usage_into(&self, state: &mut FileSystemState) {
-        if let Some(usage) = self
-            .raw_recovery_store()
-            .get_dataset_usage(*self.keyspace.dataset_id().as_bytes())
-        {
-            let mut counters = *state.space_accounting.counters();
-            counters.logical_used_bytes = counters.logical_used_bytes.max(usage.bytes_used);
-            counters.reserved_bytes = counters.reserved_bytes.max(usage.bytes_reserved);
-            state.space_accounting =
-                SpaceAccounting::new(counters, state.space_accounting.domain_id());
-        }
-    }
-
     fn load_orphan_index(&self) -> OrphanIndex {
         match self.store.primary_store().get(self.keyspace.orphan_index()) {
             Ok(Some(bytes)) => match OrphanIndex::recover_from_log(&bytes) {
@@ -5915,16 +5889,6 @@ impl PoolDatasetOwner {
 
         // Load persisted quota table; start empty if missing or corrupt.
         state.quota_table = open_recovery.load_quota_table();
-        // Load persisted space counters; start with default zeros if missing.
-        open_recovery.merge_space_counters_into(&mut state);
-
-        // Sync from the store-layer SpaceBook (which was loaded from the
-        // segment write pipeline during LocalObjectStore construction) to
-        // the engine-layer SpaceAccounting.  The SpaceBook may have been
-        // written with a higher TXG than the legacy space_counters_object,
-        // so we take the max of each counter to avoid regressing on crash
-        // recovery.
-        open_recovery.merge_dataset_usage_into(&mut state);
         // The canonical catalog property is the quota configuration
         // authority. Persisted space counters retain usage, but an older
         // counter value must not override a set, cleared, or inherited

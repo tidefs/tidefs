@@ -789,6 +789,13 @@ impl PoolRuntime {
         self.root.dataset_roots.get(&id)
     }
 
+    /// Unwritten bytes held by this filesystem in the selected Pool root.
+    /// A filesystem with no reservation has no entry in the index.
+    #[must_use]
+    pub fn filesystem_reserved_bytes(&self, id: DatasetId) -> u64 {
+        self.root.file_reservations.bytes.get(&id).copied().unwrap_or(0)
+    }
+
     /// Construct the exact immutable reference used by canonical dataset and
     /// snapshot roots. This does not write or publish the object.
     #[must_use]
