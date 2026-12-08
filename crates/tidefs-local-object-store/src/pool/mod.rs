@@ -9128,7 +9128,7 @@ impl Pool {
 
         let store = self.devices[0].store();
         let receipt_key = placement_receipt_object_key(current.object_key);
-        for location in store.version_locations_of(receipt_key) {
+        for location in store.receipt_evidence_locations(receipt_key)? {
             let bytes = store.get_at_location(location)?;
             let predecessor =
                 PlacementReceipt::decode(&bytes).ok_or(StoreError::InvalidOptions {
@@ -11122,7 +11122,7 @@ impl Pool {
         {
             for location in self.devices[survivor_runtime_index]
                 .store()
-                .version_locations_of(receipt_key)
+                .receipt_evidence_locations(receipt_key)?
             {
                 let Ok(raw) = self.devices[survivor_runtime_index]
                     .store()
@@ -11165,9 +11165,17 @@ impl Pool {
                 }
                 self.ensure_receipt_replay_authority(&predecessor)?;
                 validate_strict_receipt_structure(&predecessor)?;
-                let replace = match baseline_receipts.get(&predecessor.object_key) {
-                    Some(current) => receipt_supersedes(&predecessor, current)?,
-                    None => true,
+                // Canonical authority can be rolled back by selecting the
+                // predecessor bytes at a new physical birth. Its latest
+                // selection for the old roster wins, not a higher logical
+                // generation from earlier in the chain.
+                let replace = if receipt_key == canonical_root_receipt_key() {
+                    true
+                } else {
+                    match baseline_receipts.get(&predecessor.object_key) {
+                        Some(current) => receipt_supersedes(&predecessor, current)?,
+                        None => true,
+                    }
                 };
                 if replace {
                     baseline_receipts.insert(predecessor.object_key, predecessor);
@@ -11215,11 +11223,16 @@ impl Pool {
                         .all(|target| target.device_guid != evidence.old_device_guid)
             };
 
+            let verify_canonical_targets = |receipt: &PlacementReceipt| {
+                key != Self::canonical_root_key()
+                    || self.verify_strict_receipt_target_copies(receipt).is_ok()
+            };
             let current_preserves_predecessor = current.as_ref().is_some_and(|receipt| {
                 receipt.generation > predecessor.generation
                     && receipt.payload_len == predecessor.payload_len
                     && receipt.payload_digest == predecessor.payload_digest
                     && exact_successor(receipt)
+                    && verify_canonical_targets(receipt)
                     && matches!(
                         self.get_with_receipt(receipt),
                         Ok(Some(bytes))
@@ -11232,7 +11245,7 @@ impl Pool {
             let mut historical_successor: Option<PlacementReceipt> = None;
             for location in self.devices[survivor_runtime_index]
                 .store()
-                .version_locations_of(receipt_key)
+                .receipt_evidence_locations(receipt_key)?
             {
                 let Ok(raw) = self.devices[survivor_runtime_index]
                     .store()
@@ -11273,8 +11286,8 @@ impl Pool {
                         };
                         let store = self.devices[device_index].store();
                         let receipt_present = store
-                            .version_locations_of(receipt_key)
-                            .into_iter()
+                            .receipt_evidence_locations(receipt_key)
+                            .into_iter().flatten()
                             .any(|location| {
                                 store
                                     .get_at_location(location)
@@ -11297,6 +11310,7 @@ impl Pool {
                     historical_successor_is_durable
                         && current.generation >= historical.generation
                         && exact_successor(current)
+                        && verify_canonical_targets(current)
                         && matches!(self.get_with_receipt(current), Ok(Some(_)))
                 });
             let already_rebuilt =

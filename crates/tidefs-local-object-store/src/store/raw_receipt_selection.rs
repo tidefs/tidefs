@@ -12,6 +12,16 @@ pub(super) struct ReceiptBirth {
     pub digest: [u8; 32],
 }
 
+impl ReceiptBirth {
+    pub fn from_record(sequence: u64, parent: u64, payload: &[u8]) -> Self {
+        let mut hash = blake3::Hasher::new_derive_key("tidefs:raw-member:selected-receipt");
+        hash.update(&sequence.to_le_bytes());
+        hash.update(&parent.to_le_bytes());
+        hash.update(payload);
+        Self { sequence, digest: *hash.finalize().as_bytes() }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Choice {
     generation: u64,
