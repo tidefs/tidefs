@@ -195,3 +195,34 @@ Proof.
   change (recover DamagedBody = RefuseDamagedSelection) in after.
   rewrite before in after. discriminate after.
 Qed.
+
+(* The filesystem's singleton quota and feature-pointer tables have no
+   receipt-generation consumer. They may keep the existing publication
+   only when strict receipt lookup and a byte comparison establish the
+   exact desired value. The lookup and the prior publication's durability
+   are carrier obligations; this model does not attest either. *)
+Section TablePublication.
+Context {Bytes : Type}.
+Variable equal : Bytes -> Bytes -> bool.
+Hypothesis equality_exact : forall a b, equal a b = true <-> a = b.
+
+Definition may_reuse_table existing wanted :=
+  match existing with
+  | Some current => equal current wanted
+  | None => false
+  end.
+
+Theorem reuse_requires_exact_published_table existing wanted :
+  may_reuse_table existing wanted = true -> existing = Some wanted.
+Proof.
+  destruct existing as [current|]; cbn; try discriminate.
+  intros H. now apply equality_exact in H as ->.
+Qed.
+
+Theorem missing_or_changed_table_requires_publication existing wanted :
+  existing <> Some wanted -> may_reuse_table existing wanted = false.
+Proof.
+  intros Different. destruct (may_reuse_table existing wanted) eqn:Decision; auto.
+  exfalso. apply Different. now apply reuse_requires_exact_published_table.
+Qed.
+End TablePublication.

@@ -518,6 +518,20 @@ fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
         && !recovery::has_raw_recovery_slot_history(pool.raw_primary_store())
 }
 
+// These independently decoded filesystem tables have no new state to
+// publish when the currently receipted object already contains these bytes.
+fn persist_latest_filesystem_table(pool: &mut Pool, key: ObjectKey, bytes: &[u8]) -> Result<()> {
+    if pool.has_single_raw_checkpoint_inventory()
+        && pool
+            .get_with_current_receipt(DeviceIoClass::Data, key)?
+            .is_some_and(|(current, _)| current == bytes)
+    {
+        return Ok(());
+    }
+    pool.put(DeviceIoClass::Data, key, bytes)?;
+    Ok(())
+}
+
 fn pending_legacy_filesystem_reclaim_queue(
     pool: &Pool,
     keyspace: FilesystemObjectKeyspace,
@@ -16634,8 +16648,8 @@ impl PoolDatasetOwner {
         }
         // Persist quota table alongside committed state
         let keyspace = self.object_keyspace();
-        self.store.pool_mut().put(
-            DeviceIoClass::Data,
+        persist_latest_filesystem_table(
+            self.store.pool_mut(),
             keyspace.scope(quota_table_object_key()),
             &self.filesystem.state.quota_table.encode(),
         )?;
@@ -16696,8 +16710,8 @@ impl PoolDatasetOwner {
             {
                 Ok(roots) => {
                     let buf = roots.encode();
-                    if let Err(e) = self.store.pool_mut().put(
-                        DeviceIoClass::Data,
+                    if let Err(e) = persist_latest_filesystem_table(
+                        self.store.pool_mut(),
                         keyspace.feature_flags_roots(),
                         &buf,
                     ) {
