@@ -142,6 +142,20 @@ Theorem unscoped_change_withdraws_view reader writer view :
   scoped_read_after_change reader writer false view = None.
 Proof. reflexivity. Qed.
 
+(* A clean directory sync only accounts for an already durable state.
+   A dirty sync must withdraw before it can enter the full commit path. *)
+Definition directory_sync_view (clean authorized : bool) (view : option child_read_stamp) :=
+  if clean && authorized then view else None.
+
+Theorem clean_directory_sync_keeps_exact_view current :
+  admit_child_read (directory_sync_view true true (Some current)) current false = true.
+Proof. apply unrelated_root_barrier_allows_selection. Qed.
+
+Theorem dirty_or_refused_directory_sync_withdraws view :
+  directory_sync_view false true view = None /\
+  directory_sync_view true false view = None.
+Proof. split; reflexivity. Qed.
+
 (* The volume batch changes no filesystem binding. Only its append-only
    path keeps a view; the general fallback or a failed attempt withdraws it. *)
 Definition volume_read_view (append_only failed : bool) (view : option child_read_stamp) :=

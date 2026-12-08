@@ -2787,6 +2787,14 @@ impl SharedPoolDatasetOwner {
         })
     }
 
+    fn sync_open_directory(&self, path: &str) -> Result<()> {
+        let mut owner = self.lock_selected();
+        let withdraw = || self.open_file_reads.lock().unwrap().fill(None);
+        owner
+            .fsync_directory_with_withdrawal(path, &withdraw)
+            .inspect_err(|_| withdraw())
+    }
+
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
         let mut owner = self.lock_selected();
         if owner.new_file_image_size(inode).is_none() {
@@ -16777,13 +16785,17 @@ impl PoolDatasetOwner {
     /// Per §6.6 of the design spec, this must also cover rename atomicity:
     /// after a crash, either the old name or the new name exists, never both.
     pub fn fsync_directory(&mut self, path: impl AsRef<str>) -> Result<()> {
+        self.fsync_directory_with_withdrawal(path.as_ref(), &|| {})
+    }
+
+    fn fsync_directory_with_withdrawal(&mut self, path: &str, withdraw: &impl Fn()) -> Result<()> {
         self.ensure_mutation_allowed("synchronize directory")?;
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
         let started = Instant::now();
-        let attr = self.stat(path.as_ref())?;
+        let attr = self.stat(path)?;
         if attr.kind() != NodeKind::Dir {
             return Err(FileSystemError::NotDirectory {
-                path: path.as_ref().to_string(),
+                path: path.to_string(),
             });
         }
         if !self.directory_has_pending_sync_work(attr.inode_id) {
@@ -16795,6 +16807,8 @@ impl PoolDatasetOwner {
             );
             return Ok(());
         }
+        // A dirty directory sync can commit all dirty state and run reclaim.
+        withdraw();
         // Flush pending NamespaceSyncIntent entries before the committed-root
         // barrier. They remain replayable until do_commit() publishes the
         // already-applied namespace state and clears the covered entries.

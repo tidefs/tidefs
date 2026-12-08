@@ -32,6 +32,15 @@ def actor(kind, path, offset):
             assert buf[:] == expected
             print("verified", flush=True)
         os.close(fd)
+    elif kind == "dirsync":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            os.fsync(fd)
+            print("verified", flush=True)
+        finally:
+            os.close(fd)
     else:
         with open(path, "ab" if kind == "append" else "r+b", buffering=0) as f:
             print("open", flush=True)
@@ -44,7 +53,7 @@ def actor(kind, path, offset):
 
 
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
-             offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer):
+             offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer, directory_sync):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -154,7 +163,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert rejected.returncode != 0 and "not to an attached filesystem" in rejected.stderr, rejected
             assert not worker_threads(("tidefs-read-", "tidefs-write-", "tidefs-csum-"))
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
-        writer = start("append" if append_writer else "write", writer_path)
+        if directory_sync == "dirty":
+            (write_dir / "pending").mkdir()
+            writer = start("dirsync", write_dir)
+        else:
+            writer = start("append" if append_writer else "write", writer_path)
         reader = start("read-replaced" if replace_child else "read", read_dir / "readable")
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
@@ -163,6 +176,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             other_reader = start("read-second", other_dir / "readable")
             assert select([other_reader.stdout], [], [], 5)[0]
             assert other_reader.stdout.readline() == b"open\n"
+        if directory_sync == "clean":
+            fd = os.open(read_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         if observe_capacity == "pool-status":
             result = ctl("pool", "status", name, "--json")
             assert result.returncode == 0, (result.stderr, result.stdout)
@@ -242,6 +261,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if not other_completed:
                 assert other_reader.stdout.readline() == b"verified\n"
         expected_write = b"old" + UPDATE if append_writer else UPDATE
+        if directory_sync == "dirty":
+            expected_write = b"old"
         assert writer_path.read_bytes() == expected_write
         if status_mode:
             for process in pending_status:
@@ -274,13 +295,19 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert completed, f"independent {observer} did not complete before member release"
         if replace_child and (not offset or sibling_writer or other_reader):
             assert not completed, "a rewritten child must not use its withdrawn view"
-        if append_writer:
-            owner = mount("append-reopen", env)
+        if directory_sync == "dirty":
+            assert not completed, "a dirty directory commit must withdraw the view"
+        if append_writer or directory_sync:
+            owner = mount("verify-reopen", env)
             wait_ready(owner)
             assert writer_path.read_bytes() == expected_write
+            if directory_sync:
+                assert (read_dir / "readable").read_bytes() == readable
+                if directory_sync == "dirty":
+                    assert (write_dir / "pending").is_dir()
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
-            print("exact append after reopen")
+            print("exact state after reopen")
     finally:
         os.close(gate)
         if sync_gate is not None:
@@ -324,6 +351,8 @@ if __name__ == "__main__":
                             help="read a distinct exact range on a second attached child")
         parser.add_argument("--append-writer", action="store_true",
                             help="use O_APPEND and check the existing prefix and new bytes")
+        parser.add_argument("--directory-sync", choices=("clean", "dirty"),
+                            help="exercise a clean reader-directory fsync or hold a dirty writer-directory fsync")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -337,6 +366,11 @@ if __name__ == "__main__":
             parser.error("--second-child requires child --nonzero-offset without --active-worker-limit")
         if args.append_writer and (args.mode != "child" or args.read_first):
             parser.error("--append-writer requires child write-first")
+        if args.directory_sync and (args.mode != "child" or not args.nonzero_offset or args.read_first
+                                    or args.replace_child_before_write or args.append_writer
+                                    or args.second_child or args.observe_capacity
+                                    or (args.directory_sync == "dirty" and args.require_overlap)):
+            parser.error("--directory-sync requires the ordinary child --nonzero-offset row")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
@@ -344,4 +378,4 @@ if __name__ == "__main__":
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
-                 args.second_child, args.append_writer)
+                 args.second_child, args.append_writer, args.directory_sync)

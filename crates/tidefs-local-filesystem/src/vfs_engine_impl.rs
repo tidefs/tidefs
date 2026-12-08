@@ -8224,8 +8224,7 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         let path = self.inode_path(dh.inode_id)?;
         self.fs
-            .borrow_mut()
-            .fsync_directory(&path)
+            .sync_open_directory(&path)
             .map_err(|e| map_errno(&e))
     }
 

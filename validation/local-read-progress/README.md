@@ -65,6 +65,13 @@ or use `--observe-capacity statvfs` to query capacity after opening the cold
 reader. Neither observation should force the reader to wait for the later
 unrelated writer.
 
+Run `child --nonzero-offset --directory-sync clean --require-overlap`
+to sync the cold reader's clean directory after opening the file. The read
+must still finish during the later writer's member sync. Use
+`--directory-sync dirty` without `--require-overlap` to hold a dirty
+directory sync itself: it must withdraw the view before entering the
+member barrier. Both rows verify the exact state after reopening.
+
 Run `child --nonzero-offset --second-child --require-overlap` for two exact
 reads on separately attached children during one held primary member
 barrier. In that case the fixture asks for the reads sequentially. Add
