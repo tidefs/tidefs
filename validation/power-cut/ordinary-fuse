@@ -29,14 +29,41 @@ fuse-seed)
     m2-consumer fuse-seed /mnt
     export_pool
     echo 'M2:fuse-seed-exported';;
-fuse-cut)
+fuse-cut|fuse-receipt-cut|fuse-receipt-ack)
     export LD_PRELOAD=/checkpoint-cut.so
     mount_pool
     unset LD_PRELOAD
+    case "$1" in
+        fuse-receipt-cut) : > /observe-receipt; : > /cut-receipt;;
+        fuse-receipt-ack) : > /observe-receipt;;
+    esac
     : > /arm
     m2-consumer fuse-cut /mnt
+    if [ "$1" = fuse-receipt-ack ]; then
+        echo 'M2:fuse-receipt-acked'
+        while :; do $bb sleep 1; done
+    fi
     echo 'M2:fuse-unexpected-ack'
     exit 1;;
+fuse-receipt-probe:*)
+    args=${1#*:}; offset=${args%:*}
+    tidefsctl pool mount "$pool" /mnt --devices /dev/vda > /mount.log 2>&1 &
+    owner=$!
+    i=0
+    until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+        if ! $bb kill -0 "$owner"; then
+            if wait "$owner"; then exit 1; fi
+            $bb cat /mount.log
+            $bb grep -Eq "checksum mismatch at segment [0-9]+, offset $offset:" /mount.log
+            echo 'M2:fuse-receipt-damage-refused'
+            exit 0
+        fi
+        i=$((i+1)); [ "$i" -lt 600 ]
+        $bb sleep 0.05
+    done
+    m2-consumer fuse-verify /mnt
+    export_pool
+    echo 'M2:fuse-receipt-predecessor-exact';;
 fuse-verify)
     mount_pool
     m2-consumer fuse-verify /mnt

@@ -12,6 +12,19 @@
 static _Thread_local int root_fd = -1;
 static _Thread_local off_t root_offset;
 static _Thread_local uint64_t root_generation;
+static _Thread_local unsigned char root_key[32];
+static _Thread_local int receipt_fd = -1;
+static _Thread_local off_t receipt_offset;
+static _Thread_local uint64_t receipt_generation;
+
+static void mark(const char *which, off_t offset, uint64_t generation)
+{
+    int console = open("/dev/console", O_WRONLY);
+    if (console < 0 || dprintf(console, "M2:%s offset=%lld generation=%llu\n", which,
+                              (long long)offset, (unsigned long long)generation) <= 0)
+        _exit(26);
+    close(console);
+}
 
 ssize_t write(int fd, const void *buf, size_t count)
 {
@@ -29,7 +42,22 @@ ssize_t write(int fd, const void *buf, size_t count)
         root_offset = lseek(fd, 0, SEEK_CUR) - n;
         memcpy(&root_generation, (const char *)buf + 10, sizeof(root_generation));
         root_generation = le64toh(root_generation);
-        if (root_offset < 0 || !root_generation) _exit(22);
+        if (root_offset < 96 || !root_generation) _exit(22);
+        if (access("/observe-receipt", F_OK) == 0) {
+            unsigned char header[96];
+            if (pread(fd, header, sizeof(header), root_offset - sizeof(header)) != sizeof(header) ||
+                memcmp(header, "VLOSREC1", 8) != 0) _exit(27);
+            memcpy(root_key, header + 56, sizeof(root_key));
+        }
+    } else if (root_fd == fd && n >= 56 && access("/observe-receipt", F_OK) == 0 &&
+               memcmp(buf, "TFSPRC3\0", 8) == 0 &&
+               memcmp((const char *)buf + 8, root_key, sizeof(root_key)) == 0) {
+        if (receipt_fd != -1) _exit(28);
+        receipt_fd = fd;
+        receipt_offset = lseek(fd, 0, SEEK_CUR) - n;
+        memcpy(&receipt_generation, (const char *)buf + 48, sizeof(receipt_generation));
+        receipt_generation = le64toh(receipt_generation);
+        if (receipt_offset < 96 || !receipt_generation) _exit(29);
     }
     return n;
 }
@@ -38,17 +66,32 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == receipt_fd) {
+        int cut = access("/cut-receipt", F_OK) == 0;
+        if (cut) {
+            // Corrupt the receipt body while leaving the record framing intact.
+            // The writer never receives completion of this receipt append.
+            unsigned char byte;
+            if (pread(fd, &byte, 1, receipt_offset + 76) != 1) _exit(30);
+            byte ^= 0x80;
+            if (pwrite(fd, &byte, 1, receipt_offset + 76) != 1) _exit(31);
+        }
+        int rc = real(fd);
+        if (rc) return rc;
+        mark("fuse-selecting-receipt-written", receipt_offset, receipt_generation);
+        receipt_fd = -1;
+        root_fd = -1;
+        if (cut) for (;;) pause();
+        return rc;
+    }
     int rc = real(fd);
-    if (rc != 0 || fd != root_fd) return rc;
+    if (rc != 0 || fd != root_fd || access("/observe-receipt", F_OK) == 0) return rc;
     unsigned char header[18];
     uint64_t generation;
     if (pread(fd, header, sizeof(header), root_offset) != sizeof(header) ||
         memcmp(header, "TFSPOOL1\x02\x00", 10) != 0) _exit(24);
     memcpy(&generation, header + 10, sizeof(generation));
     if (le64toh(generation) != root_generation) _exit(25);
-    int console = open("/dev/console", O_WRONLY);
-    if (console < 0 || dprintf(console, "M2:fuse-root-payload-durable offset=%lld generation=%llu\n",
-                             (long long)root_offset, (unsigned long long)root_generation) <= 0)
-        _exit(26);
+    mark("fuse-root-payload-durable", root_offset, root_generation);
     for (;;) pause();
 }
