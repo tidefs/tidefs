@@ -59,7 +59,7 @@ async fn sink() {
     };
     let mut dst = [0x5a; MAX_PAYLOAD];
     let (error, drain) = tokio::task::block_in_place(|| {
-        ep.receive_witnessed(
+        ep.try_receive_witnessed(
             || TcpStream::connect_timeout(&addr, Duration::from_secs(3)),
             "localhost".try_into().unwrap(),
             reference,

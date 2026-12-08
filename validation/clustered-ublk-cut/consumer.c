@@ -109,6 +109,15 @@ static void direct_block(int fd, uint64_t block, int write, const unsigned char 
         fail("direct readback differs", block);
     }
 }
+static void refuse_direct_read(int fd, uint64_t block) {
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    memset(page, 0x55, sizeof(page));
+    ssize_t n = pread(fd, page, sizeof(page), (off_t)(block * BLOCK));
+    if (n != -1 || errno != EIO) fail("expected direct Linux EIO", block);
+    for (unsigned i = 0; i < BLOCK; ++i) {
+        if (page[i] != 0x55) { errno = EILSEQ; fail("refused read changed the destination", block); }
+    }
+}
 static int dead_source_read(const char *disk) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
@@ -119,15 +128,34 @@ static int dead_source_read(const char *disk) {
     char command[16];
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-COLD\n"))
         return 2;
-    _Alignas(BLOCK) unsigned char page[BLOCK];
-    memset(page, 0x55, sizeof(page));
-    ssize_t n = pread(fd, page, sizeof(page), (off_t)(FIRST * BLOCK));
-    if (n != -1 || errno != EIO) fail("expected direct Linux EIO", FIRST);
-    for (unsigned i = 0; i < BLOCK; ++i) {
-        if (page[i] != 0x55) { errno = EILSEQ; fail("refused read changed the destination", FIRST); }
-    }
+    refuse_direct_read(fd, FIRST);
     if (close(fd)) fail("close direct Linux reader", FIRST);
     puts("CUT-COLD-REFUSED");
+    return 0;
+}
+static int source_connect_refused(const char *disk) {
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", FIRST);
+    const unsigned char hole[BLOCK] = {0};
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    puts("CUT-CONNECT-ARM");
+    if (fflush(stdout)) fail("publish connect cut marker", FIRST);
+    char command[24];
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "REFUSE-CONNECT\n"))
+        return 2;
+    refuse_direct_read(fd, FIRST + 1);
+    refuse_direct_read(fd, FIRST + 1);
+    direct_block(fd, FIRST, 0, expected);
+    puts("CUT-CONNECT-REFUSED");
+    if (fflush(stdout)) fail("publish connect refusal marker", FIRST);
+    if (!fgets(command, sizeof(command), stdin) || strcmp(command, "RESTORE-CONNECT\n"))
+        return 2;
+    pattern(FIRST + 1);
+    direct_block(fd, FIRST + 1, 0, expected);
+    direct_block(fd, CAPACITY - 1, 0, hole);
+    if (close(fd)) fail("close direct Linux reader", FIRST);
+    puts("CUT-CONNECT-EXACT");
     return 0;
 }
 static void *read_after_election(void *arg) {
@@ -192,6 +220,8 @@ int main(int argc, char **argv) {
         return writer_leader_cut(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "dead-source-read"))
         return dead_source_read(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "source-connect-refused"))
+        return source_connect_refused(argv[2]);
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");

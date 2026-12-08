@@ -74,12 +74,13 @@ Proof. intro L. unfold publish_block. now apply late_block_refuses. Qed.
    A receive error, including one with no observer, is not that evidence.
    The next block begins with a fresh witness, not saved authorization. *)
 Inductive refusal := RefuseBlock | StopReader.
-Inductive fill_event := Settled | LookupInterrupted | LookupRejected | ReceiveFailed.
+Inductive fill_event :=
+ | Settled | LookupInterrupted | LookupRejected | ReceiveNotStarted | ReceiveFailed.
 Fixpoint capture_block remaining trace : (refusal + unit)%type :=
  match remaining, trace with
  | 0, _ => inr tt
  | S n, Settled :: tail => capture_block n tail
- | _, LookupInterrupted :: _ => inl RefuseBlock
+ | _, (LookupInterrupted | ReceiveNotStarted) :: _ => inl RefuseBlock
  | _, _ => inl StopReader
  end.
 Theorem interrupted_lookup_after_settled_fragment :
@@ -89,6 +90,10 @@ Theorem receive_error_stops_even_after_settled_fragment :
  capture_block 2 [ReceiveFailed] = inl StopReader /\
  capture_block 2 [Settled; ReceiveFailed] = inl StopReader.
 Proof. auto. Qed.
+Theorem receive_not_started_refuses_only_this_block :
+ capture_block 2 [ReceiveNotStarted] = inl RefuseBlock /\
+ capture_block 2 [Settled; ReceiveNotStarted] = inl RefuseBlock.
+Proof. auto. Qed.
 Definition finish_capture remaining trace h live q expected captured :=
  match capture_block remaining trace with
  | inl _ => None
@@ -97,6 +102,11 @@ Definition finish_capture remaining trace h live q expected captured :=
 Theorem interrupted_lookup_cannot_publish h live q expected captured :
  finish_capture 2 [LookupInterrupted] h live q expected captured = None /\
  finish_capture 2 [Settled; LookupInterrupted] h live q expected captured = None.
+Proof. auto. Qed.
+
+Theorem receive_not_started_cannot_publish h live q expected captured :
+ finish_capture 2 [ReceiveNotStarted] h live q expected captured = None /\
+ finish_capture 2 [Settled; ReceiveNotStarted] h live q expected captured = None.
 Proof. auto. Qed.
 
 (* Fixed local fragment indices, not the fixture's volume-wide frame packing.

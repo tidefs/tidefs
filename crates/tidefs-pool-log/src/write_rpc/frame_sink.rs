@@ -194,13 +194,13 @@ impl<'a> FrameSink<'a> {
                     Err(e) => return Err(FillError::Stop(e)),
                 };
                 self.slot = slot;
-                DemandEndpoint {
+                let received = DemandEndpoint {
                     holder,
                     pair: &pair,
                     identity: self.source.local_identity,
                     gids: self.source.gids,
                 }
-                .receive_witnessed(
+                .try_receive_witnessed(
                     || TcpStream::connect_timeout(&self.source.addr, WAIT),
                     self.name.clone(),
                     reference,
@@ -210,7 +210,12 @@ impl<'a> FrameSink<'a> {
                     let (cause, drain) = e.into_parts();
                     self.pending = drain;
                     FillError::Stop(cause)
-                })
+                })?;
+                if received {
+                    Ok(())
+                } else {
+                    Err(FillError::Unavailable)
+                }
             }) {
             Ok(block) => Ok(Some(block)),
             Err(FillError::Unavailable) => Ok(None),

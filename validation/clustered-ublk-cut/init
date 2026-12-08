@@ -48,6 +48,9 @@ mkdir -p /run/tidefs/import /state/private
 chmod 0700 /state/private
 printf 'CUT-BOOT %s %s\n' "$slot" "$(cat /proc/sys/kernel/random/boot_id)"
 if [ "$mode" = source ] || [ "$source" != 0 ]; then
+    if [ "$mode" = source ] && [ -n "$source_test_ip" ]; then
+        ip address add "$source_test_ip/32" dev "$iface" || fail 'add frame-only address'
+    fi
     for module in ib_core udp_tunnel ip6_udp_tunnel ib_uverbs rdma_rxe; do
         insmod "/$module.ko" || fail "load $module"
     done
@@ -90,7 +93,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-fragment-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -183,6 +186,25 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         # Report after the kernel error and shutdown have finished logging.
         echo 'CUT-MINORITY-WRITE-EIO AND RETIRED'
         poweroff -f
+    fi
+    if [ "$mode" = read-connect-cut ]; then
+        # Keep every voter and its holder address reachable. Only the frame
+        # address is temporarily claimed by loopback, with no listener.
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        # The consumer warms a block before reading commands on the serial
+        # fd. A private FIFO lets init change the route before forwarding them.
+        busybox mkfifo /direct.commands || fail 'create direct reader control'
+        (consumer source-connect-refused /dev/ublkb0 </direct.commands || { cat /holder.log; fail 'direct reader did not recover'; }) &
+        direct_pid=$!
+        exec 5>/direct.commands
+        IFS= read -r action </dev/ttyS0 && [ "$action" = REFUSE-CONNECT ] || fail 'missing connect cut command'
+        ip address add "$source_test_ip/32" dev lo || fail 'intercept frame address locally'
+        printf '%s\n' "$action" >&5
+        IFS= read -r action </dev/ttyS0 && [ "$action" = RESTORE-CONNECT ] || fail 'missing connect restore command'
+        ip address del "$source_test_ip/32" dev lo || fail 'restore frame route'
+        printf '%s\n' "$action" >&5
+        exec 5>&-
+        wait "$direct_pid" || fail 'direct reader did not recover'
     fi
     if [ "$mode" = read-fragment-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'

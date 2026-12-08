@@ -202,26 +202,27 @@ impl<'a> DemandEndpoint<'a, '_> {
             begin,
         )
     }
-    /// A successful receive copies only verified payload to private staging.
-    /// The caller owns any block-level publication; a timeout returns a drain.
-    pub fn receive_witnessed(
+    /// Copy verified payload to private staging. `Ok(false)` means no
+    /// endpoint was available or connect was refused before receive setup.
+    /// A timeout after posting may return a drain, not a settled refusal.
+    pub fn try_receive_witnessed(
         &self,
         dial: impl FnOnce() -> io::Result<TcpStream>,
         name: ServerName<'static>,
         reference: FrameRef,
         dst: &mut [u8],
-    ) -> Result<(), ReceiveError<'a>> {
+    ) -> Result<bool, ReceiveError<'a>> {
         if dst.len() != reference.payload_len as usize {
             return Err(invalid().into());
         }
         let (offer, _) = self.pair.sink();
-        let (flight, _) = self
-            .start(dial, name, reference.key.ordinal, |_| {
-                FrameUse::begin_witnessed(self.holder, *offer, reference)
-            })?
-            .ok_or(io::ErrorKind::WouldBlock)
-            .map_err(io::Error::from)?;
-        flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))
+        let Some((flight, _)) = self.start(dial, name, reference.key.ordinal, |_| {
+            FrameUse::begin_witnessed(self.holder, *offer, reference)
+        })? else {
+            return Ok(false);
+        };
+        flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))?;
+        Ok(true)
     }
     fn start(
         &self,

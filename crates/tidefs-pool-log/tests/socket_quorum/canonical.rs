@@ -465,6 +465,7 @@ async fn canonical_journey(_native: bool) {
         let dst_id = identity(5);
         let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listen.local_addr().unwrap();
+        drop(listen);
         let rt = tokio::runtime::Handle::current();
         tokio::task::block_in_place(|| {
             let bg = tokio::runtime::Builder::new_current_thread()
@@ -487,6 +488,17 @@ async fn canonical_journey(_native: bool) {
                     },
                 )
                 .unwrap();
+            assert_eq!(
+                std::net::TcpStream::connect(addr).unwrap_err().kind(),
+                std::io::ErrorKind::ConnectionRefused
+            );
+            // No listener, no receive and no partial block. Both refusals
+            // leave this sink usable for the exact cold read below.
+            for _ in 0..2 {
+                assert!(sink.prepare_block(&bg, block).unwrap().is_none());
+            }
+            sink.drain().unwrap();
+            let listen = std::net::TcpListener::bind(addr).unwrap();
             for interrupt_tail in [true, false] {
                 std::thread::scope(|t| {
                     let worker = t.spawn(|| {

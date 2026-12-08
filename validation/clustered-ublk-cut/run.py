@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 WRITERS = [str(n) * 32 for n in (1, 2, 3, 4, 5)]
 READERS = ['a4' * 16, 'b5' * 16]
 SOURCE_SLOT = 2
+SOURCE_TEST_IP = '192.0.2.22'
 
 
 def gid(slot):
@@ -125,6 +126,7 @@ def stage(opts, pool, dataset, genesis, tmp):
             'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
                        'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
         }
+        source_ip = SOURCE_TEST_IP if opts.source_connect_cut else f'192.0.2.{SOURCE_SLOT}'
         if opts.rxe_root:
             def credentials(i):
                 return {'id': READERS[i-1], 'incarnation': 1, 'certificate': f'/cert/r{i}.der',
@@ -134,12 +136,12 @@ def stage(opts, pool, dataset, genesis, tmp):
             if slot == SOURCE_SLOT:
                 shutil.copyfile(certs / 'r1.key', role / 'cert/r1.key')
                 source = {'quorum': quorum, 'source': credentials(1), 'sink': route(2, 6),
-                          'local_gid': gid(slot), 'listen': f'192.0.2.{slot}:19203'}
+                          'local_gid': gid(slot), 'listen': f'{source_ip}:19203'}
                 (role / 'source.json').write_text(json.dumps(source))
             if slot == 6:
                 shutil.copyfile(certs / 'r2.key', role / 'cert/r2.key')
                 reader = {'quorum': quorum, 'reader': credentials(2), 'source': route(1, SOURCE_SLOT),
-                          'source_address': f'192.0.2.{SOURCE_SLOT}:19203', 'source_name': 'r1',
+                          'source_address': f'{source_ip}:19203', 'source_name': 'r1',
                           'local_gid': gid(slot), 'socket': '/state/private/block.sock'}
                 if opts.reader_cache_frames is not None:
                     reader['cache_frames'] = opts.reader_cache_frames
@@ -161,7 +163,8 @@ def stage(opts, pool, dataset, genesis, tmp):
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nwriter5={WRITERS[4]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check)}\n')
+                                      f'cache_return_check={int(opts.cache_return_check)}\n'
+                                      f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -273,7 +276,7 @@ class Lab:
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
-                                    'read-fragment-cut', 'write-leader-cut', 'read-source-kill')
+                                    'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -636,6 +639,8 @@ def run(opts, tmp):
             mode = 'read-handoff'
         elif opts.fragment_control_cut:
             mode = 'read-fragment-cut'
+        elif opts.source_connect_cut:
+            mode = 'read-connect-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
         if opts.fragment_control_cut:
             lab.wait('cold reader before its first read', lambda: lab.has(6, 'CUT-FRAGMENT-ARM'), 60)
@@ -661,6 +666,20 @@ def run(opts, tmp):
             require(len(lab.fragment_demands) == 2, 'the refused read published a partial cache fill')
             commands.write(b'VERIFY-READER\n')
             commands.flush()
+        if opts.source_connect_cut:
+            lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-CONNECT-ARM'), 60)
+            before = lab.roce.copy()
+            require(before[source, 6] and before[6, source], 'guard did not use cross-kernel RXE')
+            commands = lab.vm[6].stdin
+            commands.write(b'REFUSE-CONNECT\n')
+            commands.flush()
+            lab.wait('two cold refusals and exact warm guard', lambda: lab.has(6, 'CUT-CONNECT-REFUSED'), 20)
+            require(lab.roce == before, 'a connect refusal forwarded RoCEv2')
+            commands.write(b'RESTORE-CONNECT\n')
+            commands.flush()
+            lab.wait('exact cold read on the original direct descriptor', lambda: lab.has(6, 'CUT-CONNECT-EXACT'), 30)
+            require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                    'the recovered cold block did not use cross-kernel RXE')
         if opts.leader_cut or opts.minority_read:
             lab.wait('live reader before leader cut', lambda: lab.has(6, 'CUT-LEADER-ARM'), 60)
             require(lab.has(6, 'CUT-EXACT read-one 1') and lab.roce[source, 6] and lab.roce[6, source],
@@ -913,6 +932,9 @@ def run(opts, tmp):
             print('PASS: previously issued grant returned after reply loss; distinct writer verified exact I/O', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
+        elif opts.source_connect_cut:
+            print('PASS: refused source connections left the same Linux reader usable for warm and restored cold I/O',
+                  flush=True)
         elif opts.rxe_source_kill:
             print('PASS: direct cold read refused without payload after source kernel loss; '
                   'sink returned and dead source still fenced the writer', flush=True)
@@ -954,6 +976,8 @@ def main():
     parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
     parser.add_argument('--successor-read-probe-cut', action='store_true',
                         help='withhold one voter confirmation round on the distinct successor writer’s first ublk read')
+    parser.add_argument('--source-connect-cut', action='store_true',
+                        help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
     parser.add_argument('--fragment-control-cut', action='store_true',
                         help='interrupt the sink pair lookup between two received fragments of one cold read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
@@ -962,6 +986,10 @@ def main():
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
+    require(not opts.source_connect_cut or (opts.rxe_root and opts.blocks == 2 and not (
+            opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
+            opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut)),
+            '--source-connect-cut requires RXE and --blocks 2 without another fault or handoff')
     require(not opts.rxe_cut or opts.rxe_root, '--rxe-cut requires --rxe-root')
     require(not opts.rxe_source_kill or (opts.rxe_cut and not (
             opts.minority_read or opts.write_cut or opts.return_cut)),

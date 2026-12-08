@@ -147,6 +147,13 @@ explicit busy decision. With `--withdraw`, another writer must queue and
 withdraw without attaching. This tests the fence, not how to recover a dead
 source's retained grant or qualify a physical RNIC.
 
+With `--rxe-root` and `--blocks 2`, add `--source-connect-cut` to refuse only
+connections to the frame endpoint, leaving the voter services reachable. On
+one `O_DIRECT` descriptor, the runner checks two cold reads return `EIO`
+without changing the destination, then reads the warm block. After restoring
+the route it verifies the cold block and a hole over RXE on the same
+descriptor. This is a pre-receive refusal, not recovery of a posted receive.
+
 ## Request an orderly writer handoff
 
 ```sh
