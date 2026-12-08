@@ -2182,6 +2182,11 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
+**Taken — Pool cache delivery, separate-kernel RBD reference:** run the
+exact 4 KiB direct-read consumer against kernel RBD with distinct Linux
+monitor/OSD guests and the same client VM limits as the TideFS RXE test.
+Keep authentication, replication, and flush enabled; no TideFS runtime change.
+
 The Ceph 19.2.3 block reference passed a carrier check on Linux 7.0. All
 three monitors were in quorum, all PGs were active and clean, and three
 BlueStore OSDs acted for the test object (`size=3`, `min_size=2`). With
