@@ -574,6 +574,11 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
+**Taken — mounted codec stage timing (snajpagent):** separate member and
+receipt validation, Zstd verification, and executor wait in a disposable
+mounted scrub comparison. Keep the unqualified codec lane disabled in the
+product and do not change foreground read or write authority.
+
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node
 cap of zero vs. three, the build that overlapped receipt reads with decode
