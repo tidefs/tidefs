@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
+mod filesystem_apply;
 mod filesystem_enrollment;
 pub use filesystem_enrollment::FilesystemEnrollment;
 mod tls;
@@ -75,13 +76,13 @@ impl Domain {
             }
             openraft::EntryPayload::Blank => e.log_id.index != 0 && e.log_id.leader_id.term != 0,
             openraft::EntryPayload::Normal(r) => {
-                !self.filesystem
-                    && e.log_id.index != 0
+                e.log_id.index != 0
                     && e.log_id.leader_id.term != 0
                     && r.domain == *self
                     && r.payload.len() <= MAX_PAYLOAD
                     && (ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
-                        || (self.has_volume() && volume::Entry::decode(self, &r.payload).is_some()))
+                        || (self.has_volume() && volume::Entry::decode(self, &r.payload).is_some())
+                        || (self.filesystem && filesystem_apply::Rename::decode(self, &r.payload).is_some()))
             }
         }
     }

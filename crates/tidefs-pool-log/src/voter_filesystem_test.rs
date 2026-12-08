@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use openraft::{storage::RaftLogStorageExt, CommittedLeaderId, EntryPayload, Membership};
+use std::fs;
+use tidefs_delegation_rpc::{
+    authority::{EnrolledHolder, WriteStatus},
+    Access, Scope,
+};
+use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, MemberReader};
+
+#[tokio::test]
+async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let dir = t.path().join("journal");
+    let id = MemberIdentity {
+        pool: [1; 16],
+        member: [2; 16],
+    };
+    let dataset = DatasetId([4; 16]);
+    let mut pool = LocalPool::create_new(
+        &path,
+        id,
+        2 * tidefs_local_member::LABEL_AREA_BYTES + 96 * tidefs_canonical_frame::FRAME_BYTES as u64,
+    )
+    .unwrap();
+    pool.create_filesystem(dataset).unwrap();
+    pool.create_file(dataset, b"a", b"verified inode content")
+        .unwrap();
+    drop(pool);
+    let seed = |path| {
+        MemberReader::open(path, id)
+            .unwrap()
+            .recover_pool(0)
+            .unwrap()
+            .verified_filesystem_seed(dataset)
+            .unwrap()
+    };
+    let root = seed(&path);
+    let oracle = t.path().join("oracle");
+    fs::copy(&path, &oracle).unwrap();
+    let mut oracle_writer = LocalPool::import(&oracle, id, 0).unwrap();
+    oracle_writer.rename_file(dataset, b"a", b"b").unwrap();
+    drop(oracle_writer);
+    let successor = seed(&oracle);
+    FilesystemEnrollment::create(&path, id, &dir, dataset, root, 1).unwrap();
+    let d = Domain {
+        pool: id.pool,
+        dataset: dataset.0,
+        root,
+        filesystem: true,
+        volume_bytes: 0,
+    };
+    let owner = EnrolledHolder {
+        scope: Scope {
+            pool: d.pool,
+            dataset: d.dataset,
+            holder: [7; 16],
+            incarnation: Nz::MIN,
+        },
+        leaf: vec![8; 64].into(),
+    };
+    let log_id = |index| Id::new(CommittedLeaderId::new(u64::from(index != 0), 1), index);
+    let normal = |index, payload| E {
+        log_id: log_id(index),
+        payload: EntryPayload::Normal(Record {
+            domain: d.clone(),
+            payload,
+        }),
+    };
+    let (mut store, _) = filesystem_enrollment::open_journal(id, &dir, &d, 1).unwrap();
+    let machine = Machine::new(d.clone(), None);
+    let genesis = E {
+        log_id: log_id(0),
+        payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+    };
+    machine.project([genesis.clone()]).unwrap();
+    let acquire = normal(
+        1,
+        machine.inspect(|t| {
+            t.acquire(owner.clone(), Access::Write)
+                .unwrap()
+                .log_payload()
+        }),
+    );
+    let [Decision::Waiting(ticket)] = machine.project([acquire.clone()]).unwrap()[..] else {
+        panic!("writer not queued")
+    };
+    let activate = normal(
+        2,
+        machine.inspect(|t| t.activate_writer(ticket).log_payload()),
+    );
+    let [Decision::Offered(offer)] = machine.project([activate.clone()]).unwrap()[..] else {
+        panic!("writer not activated")
+    };
+    let payload = |op: u64, old, new, from, to| {
+        let mut bytes = b"TFSRENA1".to_vec();
+        bytes.extend(d.pool);
+        bytes.extend(d.dataset);
+        bytes.extend(owner.scope.holder);
+        for n in [owner.scope.incarnation.get(), offer.serial.get(), op] {
+            bytes.extend(n.to_le_bytes());
+        }
+        bytes.extend(blake3::hash(&owner.leaf).as_bytes());
+        bytes.extend(old);
+        bytes.extend(new);
+        bytes.extend([1, 0, 1, 0, from, to]);
+        bytes
+    };
+    let first = normal(3, payload(1, root, successor, b'a', b'b'));
+    let retry = normal(4, payload(1, root, successor, b'a', b'b'));
+    let conflict = normal(5, payload(1, successor, root, b'b', b'a'));
+    let suffix = normal(6, payload(2, successor, root, b'b', b'a'));
+    store
+        .blocking_append([
+            genesis,
+            acquire,
+            activate,
+            first,
+            retry.clone(),
+            conflict.clone(),
+            suffix,
+        ])
+        .await
+        .unwrap();
+    store.save_committed(Some(log_id(2))).await.unwrap();
+    drop(store);
+    let before = fs::read(&path).unwrap();
+    let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
+    replay_canonical(&mut store, &mut m).await.unwrap();
+    assert_eq!(m.filesystem_cursor().count(), 0);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    drop(m);
+    store.save_committed(Some(log_id(3))).await.unwrap();
+    drop(store);
+    let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
+    replay_canonical(&mut store, &mut m).await.unwrap();
+    assert_eq!(m.filesystem_cursor().root(), successor);
+    assert_eq!(m.filesystem_cursor().count(), 1);
+    let applied = fs::read(&path).unwrap();
+    store.save_committed(Some(log_id(5))).await.unwrap();
+    let decisions = m.project([retry, conflict]).unwrap();
+    assert!(
+        matches!(decisions[0], Decision::Write(r) if r.status == WriteStatus::Written && r.index.get() == 3 && r.root == successor)
+    );
+    assert!(matches!(decisions[1], Decision::Write(r) if r.status == WriteStatus::Conflict));
+    assert_eq!(fs::read(&path).unwrap(), applied);
+    drop(m);
+    drop(store);
+    let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
+    replay_canonical(&mut store, &mut m).await.unwrap();
+    assert_eq!(m.filesystem_cursor().count(), 1);
+    assert_eq!(m.filesystem_cursor().root(), successor);
+    assert_eq!(fs::read(&path).unwrap(), applied);
+    drop(m);
+    drop(store);
+    FilesystemEnrollment::verify(&path, id, &dir, dataset, root, 1).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), applied);
+}

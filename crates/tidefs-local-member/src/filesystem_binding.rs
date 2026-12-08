@@ -217,8 +217,24 @@ pub(super) fn verify_root(
 }
 
 impl MemberReader {
-    /// A binding check does not grant writable access. Require the exact
-    /// locked journal identity supplied by its caller and a fully mirrored tip.
+    /// Verify the selected binding and logical root without granting access to
+    /// contents. The returned cursor is a claim to compare with the journal.
+    pub fn inspect_filesystem_binding(
+        &self,
+        expected: FilesystemBinding,
+    ) -> Result<(RootStamp, FilesystemApplyCursor), Error> {
+        let (_, view, _) = self.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
+        let selected = view
+            .filesystem_binding
+            .ok_or(Error::FilesystemBindingMismatch)?;
+        if selected.binding != expected {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        selected.check(&view)?;
+        Ok((view.stamp(), selected.cursor))
+    }
+
+    /// Enrollment readback additionally requires a fully mirrored genesis.
     pub fn verify_filesystem_binding(
         &self,
         expected: FilesystemBinding,
@@ -281,8 +297,13 @@ impl LocalPool {
 /// Its caller owns the verified journal and supplies the expected committed
 /// projection before any takeover publication or descriptor repair.
 pub struct FilesystemVoterMember {
-    owner: LocalPool,
+    owner: Option<FilesystemOwner>,
     selected: Enrollment,
+}
+
+enum FilesystemOwner {
+    Pending(Box<PendingTakeover>),
+    Active(Box<LocalPool>),
 }
 
 impl FilesystemVoterMember {
@@ -309,14 +330,49 @@ impl FilesystemVoterMember {
                 Ok(selected)
             },
         )?;
-        let (owner, ()) =
-            pending.finish(0, || Ok(()), JoinedMember::new, JoinedMember::publish_root)?;
-        selected.checked_view(owner.member.reader())?;
-        Ok(Self { owner, selected })
+        Ok(Self {
+            owner: Some(FilesystemOwner::Pending(Box::new(pending))),
+            selected,
+        })
     }
 
     pub fn cursor(&self) -> FilesystemApplyCursor {
         self.selected.cursor
+    }
+
+    /// Before listening, repair an incomplete selected publication only after
+    /// proving that the exact selected cursor is the final replay result.
+    /// A sound cold open without a pending rename does not rotate a root.
+    pub fn finish_replay(&mut self, expected: FilesystemApplyCursor) -> Result<(), Error> {
+        if self.cursor() != expected {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        let owner = self
+            .owner
+            .as_ref()
+            .ok_or(Error::FilesystemBindingMismatch)?;
+        let repair =
+            matches!(owner, FilesystemOwner::Pending(p) if p.scanned.missing_copies() != Some(0));
+        if repair {
+            let owner = self.take_owner()?;
+            let view = self.selected.checked_view(owner.member.reader())?;
+            if view.missing_root_copies() != Some(0) {
+                return Err(Error::AmbiguousRoots);
+            }
+            self.owner = Some(FilesystemOwner::Active(owner));
+        }
+        Ok(())
+    }
+
+    fn take_owner(&mut self) -> Result<Box<LocalPool>, Error> {
+        match self.owner.take().ok_or(Error::FilesystemBindingMismatch)? {
+            FilesystemOwner::Pending(pending) => {
+                let (owner, ()) =
+                    pending.finish(0, || Ok(()), JoinedMember::new, JoinedMember::publish_root)?;
+                Ok(Box::new(owner))
+            }
+            FilesystemOwner::Active(owner) => Ok(owner),
+        }
     }
 
     /// Apply a first-time successful rename already authorized by consensus.
@@ -329,11 +385,13 @@ impl FilesystemVoterMember {
         mode: RenameMode,
     ) -> Result<RootStamp, Error> {
         let next = self.selected.advance(stamp)?;
+        let reader = self.reader()?;
+        let view = self.selected.checked_view(reader)?;
+        view.verify_rename_result(self.selected.binding.dataset, from, to, mode, stamp.after)?;
+        let mut owner = self.take_owner()?;
         let result = (|| {
-            let stamp =
-                self.owner
-                    .publish_committed_rename(self.selected, stamp, from, to, mode)?;
-            let view = next.checked_view(self.owner.member.reader())?;
+            let stamp = owner.publish_committed_rename(self.selected, stamp, from, to, mode)?;
+            let view = next.checked_view(owner.member.reader())?;
             stamp.confirm_exact(view.stamp())?;
             if view.missing_root_copies() != Some(0) {
                 return Err(Error::AmbiguousRoots);
@@ -343,19 +401,34 @@ impl FilesystemVoterMember {
         match result {
             Ok(stamp) => {
                 self.selected = next;
+                self.owner = Some(FilesystemOwner::Active(owner));
                 Ok(stamp)
             }
             Err(e) => {
-                self.owner.member.fence();
+                owner.member.fence();
                 Err(e)
             }
         }
     }
 
+    fn reader(&self) -> Result<&MemberReader, Error> {
+        let reader = match self
+            .owner
+            .as_ref()
+            .ok_or(Error::FilesystemBindingMismatch)?
+        {
+            FilesystemOwner::Pending(pending) => &pending.member,
+            FilesystemOwner::Active(owner) => {
+                owner.member.require_writer()?;
+                owner.member.reader()
+            }
+        };
+        Ok(reader)
+    }
+
     pub fn read(&self, name: &[u8]) -> Result<Vec<u8>, Error> {
-        self.owner.member.require_writer()?;
         self.selected
-            .checked_view(self.owner.member.reader())?
+            .checked_view(self.reader()?)?
             .read_named_file(self.selected.binding.dataset, name)
     }
 }

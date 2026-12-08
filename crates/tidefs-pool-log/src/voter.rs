@@ -129,8 +129,7 @@ impl Voter {
         };
         Self::start(domain, node, network, store, applied, create).await
     }
-    /// Reopen an enrolled filesystem voter. This initial carrier admits
-    /// only fixed membership and election entries, not filesystem operations.
+    /// Reopen an enrolled filesystem voter and replay before starting Raft.
     pub async fn open_filesystem(
         dir: &Path,
         domain: Domain,
@@ -140,12 +139,12 @@ impl Voter {
         member_id: [u8; 16],
         bootstrap: bool,
     ) -> io::Result<Self> {
-        let member = tidefs_local_member::MemberIdentity { pool: domain.pool, member: member_id };
-        let (mut store, reader, _) = filesystem_enrollment::open_pair(member_path, member, dir, &domain, node)?;
-        if bootstrap && (node != 1 || !store.pristine()?) {
-            return Err(io::Error::other("filesystem bootstrap requires a pristine enrolled slot 1"));
-        }
-        let mut applied = Machine::filesystem(domain.clone(), reader);
+        let member = tidefs_local_member::MemberIdentity {
+            pool: domain.pool,
+            member: member_id,
+        };
+        let (mut store, mut applied) =
+            recover_filesystem(dir, &domain, node, member_path, member, bootstrap)?;
         replay_canonical(&mut store, &mut applied).await?;
         Self::start(domain, node, network, store, applied, bootstrap).await
     }
@@ -443,6 +442,32 @@ impl Voter {
     }
 }
 
+fn recover_filesystem(
+    dir: &Path,
+    domain: &Domain,
+    node: u64,
+    member_path: &Path,
+    member: tidefs_local_member::MemberIdentity,
+    bootstrap: bool,
+) -> io::Result<(LogStore, Machine)> {
+    let (store, binding) = filesystem_enrollment::open_journal(member, dir, domain, node)?;
+    if bootstrap && (node != 1 || !store.pristine()?) {
+        return Err(io::Error::other(
+            "filesystem bootstrap requires a pristine enrolled slot 1",
+        ));
+    }
+    let reader =
+        tidefs_local_member::FilesystemVoterMember::open(member_path, member, binding, |count| {
+            store
+                .filesystem_prefix(domain, count)
+                .map_err(tidefs_local_member::Error::from)
+        })
+        .map_err(io::Error::other)?;
+    let applied = Machine::new(domain.clone(), None);
+    applied.bind_filesystem(reader);
+    Ok((store, applied))
+}
+
 async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Result<()> {
     if let Some(committed) = store.read_committed().await.map_err(io::Error::other)? {
         let mut start = 0;
@@ -462,3 +487,7 @@ async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Re
     }
     applied.after_replay()
 }
+
+#[cfg(test)]
+#[path = "voter_filesystem_test.rs"]
+mod filesystem_tests;

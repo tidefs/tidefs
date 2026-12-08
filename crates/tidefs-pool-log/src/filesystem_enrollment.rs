@@ -57,25 +57,37 @@ impl FilesystemEnrollment {
             filesystem: true,
             volume_bytes: 0,
         };
-        let (_, _, stamp) = open_pair(path, member, dir, &domain, slot)?;
+        let (store, binding) = open_journal(member, dir, &domain, slot)?;
+        let reader = MemberReader::open(path, member).map_err(io::Error::other)?;
+        let (stamp, selected) = reader
+            .inspect_filesystem_binding(binding)
+            .map_err(io::Error::other)?;
+        if store.filesystem_prefix(&domain, selected.count())? != selected {
+            return Err(io::Error::other(
+                tidefs_local_member::Error::FilesystemBindingMismatch,
+            ));
+        }
         Ok(stamp)
     }
 }
 
-pub(super) fn open_pair(
-    path: &Path,
+pub(super) fn open_journal(
     member: MemberIdentity,
     dir: &Path,
     domain: &Domain,
     slot: u64,
-) -> io::Result<(LogStore, MemberReader, RootStamp)> {
+) -> io::Result<(LogStore, FilesystemBinding)> {
     if member.pool != domain.pool || !domain.filesystem || !domain.valid_mode() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let (journal, identity) = LogStore::reopen_filesystem(dir, domain, slot)?;
-    let reader = MemberReader::open(path, member).map_err(io::Error::other)?;
-    let stamp = reader.verify_filesystem_binding(FilesystemBinding {
-        dataset: DatasetId(domain.dataset), slot, seed: domain.root, journal: identity,
-    }).map_err(io::Error::other)?;
-    Ok((journal, reader, stamp))
+    Ok((
+        journal,
+        FilesystemBinding {
+            dataset: DatasetId(domain.dataset),
+            slot,
+            seed: domain.root,
+            journal: identity,
+        },
+    ))
 }

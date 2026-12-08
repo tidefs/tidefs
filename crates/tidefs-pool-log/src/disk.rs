@@ -196,6 +196,44 @@ impl LogStore {
         let identity = boundary.filesystem_journal;
         Ok((Self::opened(dir, owner, entries, boundary, log), identity))
     }
+    /// Reconstruct the expected selected cursor without allocating or trusting
+    /// any member-supplied prefix beyond a successfully applied cursor count.
+    pub(super) fn filesystem_prefix(
+        &self,
+        domain: &Domain,
+        count: u64,
+    ) -> io::Result<tidefs_local_member::FilesystemApplyCursor> {
+        let mut d = self.0.lock().map_err(|_| invalid())?;
+        if d.fenced || &d.boundary.domain != domain || !domain.filesystem {
+            return Err(invalid());
+        }
+        let machine = Machine::new(domain.clone(), None);
+        if count == 0 {
+            return Ok(machine.filesystem_cursor());
+        }
+        let end = d.boundary.committed.map_or(0, |id| id.index + 1);
+        for index in 0..end {
+            let Disk {
+                entries,
+                boundary,
+                binding,
+                log,
+                ..
+            } = &mut *d;
+            let row = *log
+                .get(usize::try_from(index).map_err(|_| invalid())?)
+                .ok_or_else(invalid)?;
+            let entry = journal::entry_at(entries, boundary, binding, row)?;
+            machine.project([entry]).map_err(io::Error::other)?;
+            let cursor = machine.filesystem_cursor();
+            if cursor.count() == count {
+                return Ok(cursor);
+            }
+        }
+        Err(io::Error::other(
+            "filesystem cursor is ahead of the committed journal",
+        ))
+    }
     pub(super) fn pristine(&self) -> io::Result<bool> {
         let d = self.0.lock().map_err(|_| invalid())?;
         Ok(d.boundary.vote.is_none() && d.boundary.committed.is_none() && d.log.is_empty())

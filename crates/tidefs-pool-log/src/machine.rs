@@ -17,8 +17,8 @@ struct Applied {
     members: Members,
     table: Reservations,
     volume: Option<volume::Volume>,
-    // Pin the verified member for the lifetime of the state machine, including shutdown.
-    filesystem: Option<tidefs_local_member::MemberReader>,
+    filesystem: Option<filesystem_apply::Projection>,
+    filesystem_member: Option<tidefs_local_member::FilesystemVoterMember>,
 }
 impl Applied {
     fn read_grant(
@@ -26,8 +26,14 @@ impl Applied {
         offer: tidefs_delegation_rpc::GrantOffer,
         leaf: &[u8],
     ) -> std::io::Result<&volume::Volume> {
-        let vol = self.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
-        if self.table.read_leaf(offer).is_none_or(|c| c.as_ref() != leaf)
+        let vol = self
+            .volume
+            .as_ref()
+            .ok_or(std::io::ErrorKind::Unsupported)?;
+        if self
+            .table
+            .read_leaf(offer)
+            .is_none_or(|c| c.as_ref() != leaf)
             || vol.root(&self.domain) != offer.view.root_digest
         {
             return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -46,17 +52,134 @@ impl Machine {
         let table = Reservations::from_genesis(domain.pool, domain.dataset);
         Self(Arc::new(Mutex::new(Applied {
             volume,
-            filesystem: None,
+            filesystem: domain
+                .filesystem
+                .then(|| filesystem_apply::Projection::new(domain.root)),
+            filesystem_member: None,
             domain,
             last: None,
             members: Members::default(),
             table,
         })))
     }
-    pub(super) fn filesystem(domain: Domain, reader: tidefs_local_member::MemberReader) -> Self {
-        let state = Self::new(domain, None);
-        state.0.lock().unwrap().filesystem = Some(reader);
-        state
+    pub(super) fn project(
+        &self,
+        entries: impl IntoIterator<Item = E>,
+    ) -> Result<Vec<Decision>, ErrStore> {
+        let mut s = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        for e in entries {
+            let id = e.log_id;
+            if s.last.map_or(0, |p| p.index + 1) != id.index || !s.domain.valid_entry(&e) {
+                return Err(failure(
+                    ErrorVerb::Write,
+                    "invalid or nonconsecutive committed entry",
+                ));
+            }
+            let rec = match e.payload {
+                EntryPayload::Membership(m) => {
+                    if id.index != 0
+                        || m.get_joint_config() != &[BTreeSet::from([1, 2, 3])]
+                        || m.nodes().count() != 3
+                    {
+                        return Err(failure(ErrorVerb::Write, "not fixed genesis"));
+                    }
+                    s.members = Members::new(Some(id), m);
+                    None
+                }
+                EntryPayload::Blank => None,
+                EntryPayload::Normal(r) => {
+                    if r.domain != s.domain {
+                        return Err(failure(ErrorVerb::Write, "foreign domain"));
+                    }
+                    Some(r)
+                }
+            };
+            let d = if id.index == 0 {
+                if s.members.log_id() != &Some(id) {
+                    return Err(failure(ErrorVerb::Write, "missing genesis"));
+                }
+                Decision::NoChange
+            } else {
+                let pos = LogPosition {
+                    index: Nz::new(id.index).unwrap(),
+                    term: Nz::new(id.leader_id.term)
+                        .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
+                    config: Nz::MIN,
+                };
+                let Applied {
+                    domain,
+                    table,
+                    volume,
+                    filesystem,
+                    filesystem_member,
+                    ..
+                } = &mut *s;
+                let root = if let Some(fs) = filesystem.as_ref() {
+                    fs.cursor.root()
+                } else {
+                    volume.as_ref().map_or(domain.root, |v| v.root(domain))
+                };
+                if let Some((fs, record)) =
+                    filesystem.as_mut().zip(rec.as_ref()).filter(|(_, record)| {
+                        filesystem_apply::Rename::decode(domain, &record.payload).is_some()
+                    })
+                {
+                    table.apply_committed(pos, root, None).map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid filesystem position: {e:?}"),
+                        )
+                    })?;
+                    fs.apply(
+                        domain,
+                        table,
+                        pos,
+                        &record.payload,
+                        filesystem_member.as_mut(),
+                    )
+                    .map_err(|e| failure(ErrorVerb::Write, e))?
+                } else if let Some(record) = rec.as_ref().filter(|r| r.payload.starts_with(b"TWRT"))
+                {
+                    table.apply_committed(pos, root, None).map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid write position: {e:?}"),
+                        )
+                    })?;
+                    volume
+                        .as_mut()
+                        .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
+                        .apply(domain, table, pos.index, pos.term.get(), &record.payload)
+                        .map_err(|e| failure(ErrorVerb::Write, e))?
+                } else {
+                    match rec {
+                        Some(r) => table.apply_committed_payload(pos, root, &r.payload),
+                        None => table.apply_committed(pos, root, None),
+                    }
+                    .map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid reservation apply: {e:?}"),
+                        )
+                    })?
+                }
+            };
+            if let Some(volume) = &s.volume {
+                volume
+                    .after_apply(id.index)
+                    .map_err(|e| failure(ErrorVerb::Write, e))?;
+            }
+            s.last = Some(id);
+            out.push(d);
+        }
+        Ok(out)
+    }
+    pub(super) fn bind_filesystem(&self, member: tidefs_local_member::FilesystemVoterMember) {
+        self.0.lock().unwrap().filesystem_member = Some(member);
+    }
+    pub(super) fn filesystem_cursor(&self) -> tidefs_local_member::FilesystemApplyCursor {
+        self.0.lock().unwrap().filesystem.as_ref().unwrap().cursor
     }
     pub(super) fn witness(
         &self,
@@ -165,10 +288,14 @@ impl Machine {
         Ok((volume.root(&s.domain), volume.read(at, n)?))
     }
     pub(super) fn after_replay(&self) -> std::io::Result<()> {
-        self.0
-            .lock()
-            .unwrap()
-            .volume
+        let mut s = self.0.lock().unwrap();
+        let cursor = s.filesystem.as_ref().map(|fs| fs.cursor);
+        if let Some((expected, member)) = cursor.zip(s.filesystem_member.as_mut()) {
+            member
+                .finish_replay(expected)
+                .map_err(std::io::Error::other)?;
+        }
+        s.volume
             .as_ref()
             .map_or(Ok(()), volume::Volume::after_replay)
     }
@@ -197,85 +324,7 @@ impl RaftStateMachine<Types> for Machine {
         I: IntoIterator<Item = E> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        let mut s = self.0.lock().unwrap();
-        let mut out = Vec::new();
-        for e in entries {
-            let id = e.log_id;
-            if s.last.map_or(0, |p| p.index + 1) != id.index {
-                return Err(failure(ErrorVerb::Write, "nonconsecutive apply"));
-            }
-            let rec = match e.payload {
-                EntryPayload::Membership(m) => {
-                    if id.index != 0
-                        || m.get_joint_config() != &[BTreeSet::from([1, 2, 3])]
-                        || m.nodes().count() != 3
-                    {
-                        return Err(failure(ErrorVerb::Write, "not fixed genesis"));
-                    }
-                    s.members = Members::new(Some(id), m);
-                    None
-                }
-                EntryPayload::Blank => None,
-                EntryPayload::Normal(r) => {
-                    if r.domain != s.domain || s.filesystem.is_some() {
-                        return Err(failure(ErrorVerb::Write, "foreign domain"));
-                    }
-                    Some(r)
-                }
-            };
-            let d = if id.index == 0 {
-                if s.members.log_id() != &Some(id) {
-                    return Err(failure(ErrorVerb::Write, "missing genesis"));
-                }
-                Decision::NoChange
-            } else {
-                let pos = LogPosition {
-                    index: Nz::new(id.index).unwrap(),
-                    term: Nz::new(id.leader_id.term)
-                        .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
-                    config: Nz::MIN,
-                };
-                let Applied {
-                    domain,
-                    table,
-                    volume,
-                    ..
-                } = &mut *s;
-                let root = volume.as_ref().map_or(domain.root, |v| v.root(domain));
-                if let Some(record) = rec.as_ref().filter(|r| r.payload.starts_with(b"TWRT")) {
-                    table.apply_committed(pos, root, None).map_err(|e| {
-                        failure(
-                            ErrorVerb::Write,
-                            format_args!("invalid write position: {e:?}"),
-                        )
-                    })?;
-                    volume
-                        .as_mut()
-                        .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
-                        .apply(domain, table, pos.index, pos.term.get(), &record.payload)
-                        .map_err(|e| failure(ErrorVerb::Write, e))?
-                } else {
-                    match rec {
-                        Some(r) => table.apply_committed_payload(pos, root, &r.payload),
-                        None => table.apply_committed(pos, root, None),
-                    }
-                    .map_err(|e| {
-                        failure(
-                            ErrorVerb::Write,
-                            format_args!("invalid reservation apply: {e:?}"),
-                        )
-                    })?
-                }
-            };
-            if let Some(volume) = &s.volume {
-                volume
-                    .after_apply(id.index)
-                    .map_err(|e| failure(ErrorVerb::Write, e))?;
-            }
-            s.last = Some(id);
-            out.push(d);
-        }
-        Ok(out)
+        self.project(entries)
     }
     async fn get_snapshot_builder(&mut self) -> Self {
         self.clone()
