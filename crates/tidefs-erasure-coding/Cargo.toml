@@ -13,6 +13,7 @@ authors.workspace = true
 description = "Cauchy Reed-Solomon erasure coding engine over GF(2^8) with replication-model integration"
 
 [dependencies]
+rayon = "=1.12.0"
 tidefs-replication-model = { workspace = true }
 
 [dev-dependencies]

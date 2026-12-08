@@ -2788,6 +2788,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "proptest",
+ "rayon",
  "tidefs-replication-model",
 ]
 

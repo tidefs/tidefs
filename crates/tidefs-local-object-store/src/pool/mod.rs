@@ -60,8 +60,8 @@ use tidefs_durability_layout::{
 };
 #[cfg(any(feature = "distributed-repair", test))]
 use tidefs_erasure_coding::{
-    encode_receipt_stripe, reconstruct_receipt_stripe, ErasureShard, ReceiptStripeError, ShardKind,
-    StripeConfig,
+    encode_receipt_stripe_with_workers, reconstruct_receipt_stripe_with_workers, ErasureShard,
+    ReceiptStripeError, ShardKind, StripeConfig,
 };
 use tidefs_placement_planner::{
     AllocationRequest, DeviceHealthCapacity, HashRingPlacementPlanner, PlacementDecision,
@@ -1951,6 +1951,8 @@ impl PreparedMemberReads {
 #[derive(Debug)]
 pub struct Pool {
     config: PoolConfig,
+    #[cfg(any(feature = "distributed-repair", test))]
+    parity_workers: std::sync::OnceLock<Option<rayon::ThreadPool>>,
     properties: PoolProperties,
     /// Whether this Pool was imported for side-effect-free inspection.
     read_only: bool,
@@ -3755,6 +3757,8 @@ impl Pool {
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
+            #[cfg(any(feature = "distributed-repair", test))]
+            parity_workers: std::sync::OnceLock::new(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             device_removal_marker: None,
@@ -4488,6 +4492,8 @@ impl Pool {
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
+            #[cfg(any(feature = "distributed-repair", test))]
+            parity_workers: std::sync::OnceLock::new(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             device_removal_marker: None,
@@ -6897,6 +6903,24 @@ impl Pool {
     }
 
     #[cfg(any(feature = "distributed-repair", test))]
+    fn parity_workers(&self, stripe: &StripeConfig) -> Option<&rayon::ThreadPool> {
+        // Bypass handoff for small metadata and narrow stripes. Ordinary
+        // 128 KiB file chunks on the 3+1 carrier qualify.
+        if stripe.shard_len < 32 * 1024 || stripe.data_capacity() < 128 * 1024 {
+            return None;
+        }
+        self.parity_workers.get_or_init(|| {
+            if std::thread::available_parallelism().ok()?.get() < 2 {
+                return None;
+            }
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|id| format!("tidefs-parity-{id}"))
+                .build().ok()
+        }).as_ref()
+    }
+
+    #[cfg(any(feature = "distributed-repair", test))]
     fn put_erasure_with_receipt(
         &mut self,
         key: ObjectKey,
@@ -6921,7 +6945,9 @@ impl Pool {
             parity_shards: parity_shards as usize,
             shard_len,
         };
-        let encoded = encode_receipt_stripe(&stripe_config, payload).map_err(|_| {
+        let encoded = encode_receipt_stripe_with_workers(
+            &stripe_config, payload, self.parity_workers(&stripe_config),
+        ).map_err(|_| {
             StoreError::InvalidOptions {
                 reason: "erasure encoder rejected pool placement payload",
             }
@@ -9563,7 +9589,12 @@ impl Pool {
             });
         }
 
-        let mut reconstructed = match reconstruct_receipt_stripe(&config, &available) {
+        let workers = if available.iter().any(Option::is_none) {
+            self.parity_workers(&config)
+        } else {
+            None
+        };
+        let mut reconstructed = match reconstruct_receipt_stripe_with_workers(&config, &available, workers) {
             Ok(reconstructed) => reconstructed,
             Err(ReceiptStripeError::InsufficientShards { .. }) => return Ok(None),
             Err(ReceiptStripeError::InvalidAvailableSet { .. }) => {

@@ -19,6 +19,7 @@
 //! uninitialized data from entering GF(2^8) multiplication. This is
 //! enforced by a `debug_assert!` in the reconstruction path.
 
+use rayon::prelude::*;
 use tidefs_replication_model::ReplicationIntent;
 
 // ---------------------------------------------------------------------------
@@ -317,8 +318,17 @@ pub fn encode_receipt_stripe(
     config: &StripeConfig,
     payload: &[u8],
 ) -> Result<ReceiptEncodedStripe, ReceiptStripeError> {
+    encode_receipt_stripe_with_workers(config, payload, None)
+}
+
+/// Encode one receipt stripe on the caller's bounded lane, never the global pool.
+pub fn encode_receipt_stripe_with_workers(
+    config: &StripeConfig,
+    payload: &[u8],
+    workers: Option<&rayon::ThreadPool>,
+) -> Result<ReceiptEncodedStripe, ReceiptStripeError> {
     receipt_stripe_width(config).ok_or(ReceiptStripeError::EncodeRejected)?;
-    let encoded = encode(config, payload).ok_or(ReceiptStripeError::EncodeRejected)?;
+    let encoded = encode_on(config, payload, workers).ok_or(ReceiptStripeError::EncodeRejected)?;
     Ok(ReceiptEncodedStripe {
         shards: encoded.shards,
         original_payload_len: encoded.original_payload_len,
@@ -328,6 +338,15 @@ pub fn encode_receipt_stripe(
 pub fn reconstruct_receipt_stripe(
     config: &StripeConfig,
     available: &[Option<ErasureShard>],
+) -> Result<ReceiptReconstructedStripe, ReceiptStripeError> {
+    reconstruct_receipt_stripe_with_workers(config, available, None)
+}
+
+/// Reconstruct the verified shard set; dedicated workers only calculate bytes.
+pub fn reconstruct_receipt_stripe_with_workers(
+    config: &StripeConfig,
+    available: &[Option<ErasureShard>],
+    workers: Option<&rayon::ThreadPool>,
 ) -> Result<ReceiptReconstructedStripe, ReceiptStripeError> {
     let Some(expected) = receipt_stripe_width(config) else {
         return Err(ReceiptStripeError::InvalidAvailableSet {
@@ -362,7 +381,7 @@ pub fn reconstruct_receipt_stripe(
     }
     let available_count = available.iter().filter(|shard| shard.is_some()).count();
     let reconstructed =
-        reconstruct(config, available, None).ok_or(ReceiptStripeError::InsufficientShards {
+        reconstruct_on(config, available, None, workers).ok_or(ReceiptStripeError::InsufficientShards {
             available: available_count,
             needed: config.data_shards,
         })?;
@@ -377,6 +396,14 @@ pub fn reconstruct_receipt_stripe(
 // ---------------------------------------------------------------------------
 
 pub fn encode(config: &StripeConfig, payload: &[u8]) -> Option<EncodedStripe> {
+    encode_on(config, payload, None)
+}
+
+fn encode_on(
+    config: &StripeConfig,
+    payload: &[u8],
+    workers: Option<&rayon::ThreadPool>,
+) -> Option<EncodedStripe> {
     if config.data_shards == 0 || config.shard_len == 0 || payload.len() > config.data_capacity() {
         return None;
     }
@@ -392,7 +419,7 @@ pub fn encode(config: &StripeConfig, payload: &[u8]) -> Option<EncodedStripe> {
         }
         data.push(b);
     }
-    let parity = compute_parity(config, &data);
+    let parity = compute_parity(config, &data, workers);
     let mut shards = Vec::with_capacity(config.stripe_width());
     for (i, d) in data.into_iter().enumerate() {
         shards.push(ErasureShard {
@@ -416,24 +443,56 @@ pub fn encode(config: &StripeConfig, payload: &[u8]) -> Option<EncodedStripe> {
 }
 
 /// Compute parity shards from data shards using the Cauchy encoding matrix.
-fn compute_parity(config: &StripeConfig, data: &[Vec<u8>]) -> Vec<Vec<u8>> {
+fn compute_parity(
+    config: &StripeConfig,
+    data: &[Vec<u8>],
+    workers: Option<&rayon::ThreadPool>,
+) -> Vec<Vec<u8>> {
     let k = config.data_shards;
-    let m = config.parity_shards;
-    let sl = config.shard_len;
-    let mat = build_cauchy_encoding(k, m);
-    let mut parity = vec![vec![0u8; sl]; m];
-    for (row, parity_row) in parity.iter_mut().enumerate() {
-        let r = k + row;
-        for (col, &c) in mat[r][..k].iter().enumerate() {
-            if c == 0 {
-                continue;
-            }
-            for (b, pb) in parity_row.iter_mut().enumerate().take(sl) {
-                *pb ^= gf_mul(c, data[col][b]);
+    let mat = build_cauchy_encoding(k, config.parity_shards);
+    multiply_rows(&mat[k..], data, config.shard_len, workers)
+}
+
+fn multiply_rows(
+    coefficients: &[Vec<u8>],
+    input: &[Vec<u8>],
+    len: usize,
+    workers: Option<&rayon::ThreadPool>,
+) -> Vec<Vec<u8>> {
+    const WINDOW: usize = 16 * 1024;
+    let evaluate = |output: &mut [u8], row: &[u8], start: usize| {
+        let end = start + output.len();
+        for (&coefficient, column) in row.iter().zip(input) {
+            match coefficient {
+                0 => (),
+                1 => {
+                    for (dst, &src) in output.iter_mut().zip(&column[start..end]) {
+                        *dst ^= src;
+                    }
+                }
+                coefficient => {
+                    for (dst, &src) in output.iter_mut().zip(&column[start..end]) {
+                        *dst ^= gf_mul(coefficient, src);
+                    }
+                }
             }
         }
+    };
+    let mut output = vec![vec![0; len]; coefficients.len()];
+    if let Some(workers) = workers.filter(|_| len >= 2 * WINDOW) {
+        workers.install(|| {
+            output.par_iter_mut().zip(coefficients).for_each(|(output, row)| {
+                output.par_chunks_mut(WINDOW).enumerate().for_each(|(window, bytes)| {
+                    evaluate(bytes, row, window * WINDOW);
+                });
+            });
+        });
+    } else {
+        for (output, row) in output.iter_mut().zip(coefficients) {
+            evaluate(output, row, 0);
+        }
     }
-    parity
+    output
 }
 
 // ---------------------------------------------------------------------------
@@ -445,6 +504,15 @@ pub fn reconstruct(
     config: &StripeConfig,
     available: &[Option<ErasureShard>],
     effective_k: Option<usize>,
+) -> Option<Reconstruction> {
+    reconstruct_on(config, available, effective_k, None)
+}
+
+fn reconstruct_on(
+    config: &StripeConfig,
+    available: &[Option<ErasureShard>],
+    effective_k: Option<usize>,
+    workers: Option<&rayon::ThreadPool>,
 ) -> Option<Reconstruction> {
     let w = config.stripe_width();
     if available.len() != w {
@@ -472,7 +540,7 @@ pub fn reconstruct(
     if missing.len() > config.parity_shards {
         return None;
     }
-    reconstruct_degraded(config, available, &present, &missing, eff_k)
+    reconstruct_degraded(config, available, &present, &missing, eff_k, workers)
 }
 
 #[allow(clippy::needless_range_loop)]
@@ -482,6 +550,7 @@ fn reconstruct_degraded(
     _present: &[usize],
     missing: &[usize],
     eff_k: usize,
+    workers: Option<&rayon::ThreadPool>,
 ) -> Option<Reconstruction> {
     let k = config.data_shards;
     let m = config.parity_shards;
@@ -523,18 +592,7 @@ fn reconstruct_degraded(
     // The tail stripe may produce fewer than k data fragments; zero-fill
     // the remaining slots to satisfy rebuild_parity's k-column contract.
     // data[col] = Σ_row inv[col][row] * rhs[row]
-    let mut data = vec![vec![0u8; sl]; eff_k];
-    for col in 0..eff_k {
-        for row in 0..k {
-            let c = inv[col][row];
-            if c == 0 {
-                continue;
-            }
-            for b in 0..sl {
-                data[col][b] ^= gf_mul(c, rhs[row][b]);
-            }
-        }
-    }
+    let data = multiply_rows(&inv[..eff_k], &rhs, sl, workers);
     debug_assert!(
         data.iter().all(|d| d.len() == sl),
         "reconstruction buffer must be fully allocated"
@@ -553,7 +611,7 @@ fn reconstruct_degraded(
         let bytes = if idx < k {
             padded_data[idx].clone()
         } else {
-            rebuild_parity(config, &padded_data, idx - k)
+            rebuild_parity(config, &padded_data, idx - k, workers)
         };
         let kind = if idx < k {
             ShardKind::Data
@@ -577,24 +635,17 @@ fn reconstruct_degraded(
     })
 }
 
-#[allow(clippy::needless_range_loop)]
-fn rebuild_parity(config: &StripeConfig, data: &[Vec<u8>], parity_idx: usize) -> Vec<u8> {
+fn rebuild_parity(
+    config: &StripeConfig,
+    data: &[Vec<u8>],
+    parity_idx: usize,
+    workers: Option<&rayon::ThreadPool>,
+) -> Vec<u8> {
     let k = config.data_shards;
-    let m = config.parity_shards;
-    let sl = config.shard_len;
-    let mat = build_cauchy_encoding(k, m);
-    let r = k + parity_idx;
-    let mut p = vec![0u8; sl];
-    for col in 0..k {
-        let c = mat[r][col];
-        if c == 0 {
-            continue;
-        }
-        for b in 0..sl {
-            p[b] ^= gf_mul(c, data[col][b]);
-        }
-    }
-    p
+    let mat = build_cauchy_encoding(k, config.parity_shards);
+    let row = &mat[k + parity_idx];
+    multiply_rows(std::slice::from_ref(row), data, config.shard_len, workers)
+        .pop().expect("one parity row")
 }
 
 // ---------------------------------------------------------------------------
