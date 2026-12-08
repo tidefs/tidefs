@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! One aligned logical block is one decision, even at the short last frame.
 use super::*;
-use tidefs_delegation_rpc::{VolumeCache, INLINE_BLOCK_BYTES as BLOCK};
+use tidefs_canonical_frame::MAX_PAYLOAD;
+use tidefs_delegation_rpc::{CacheReadError, VolumeCache, INLINE_BLOCK_BYTES as BLOCK};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let d = domain();
-    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut trio = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let wc = trio.client(&roots, &c[6]);
     let w = Holder::start(
         dir.path(),
-        scope(),
+        scope_for(&d),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
@@ -21,7 +22,7 @@ async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
     .unwrap();
     let (old, offer) = trio.writer(&wc, &w).await;
     let id = old as u64 + 1;
-    let at = tidefs_pool_log::VOLUME_BYTES - BLOCK as u64;
+    let at = d.volume_bytes - BLOCK as u64;
     let data: [u8; BLOCK] = std::array::from_fn(|i| ((i * 19 + i / 127 + 3) % 251) as u8);
     for (off, n) in [
         (at - 1, BLOCK),
@@ -103,7 +104,7 @@ async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
         }
     }
     drop(trio);
-    let cold = Trio::start(dir.path(), 2, &ca, &c);
+    let cold = Trio::start_fixture(dir.path(), 2, &ca, &c, false, Some(&d));
     let wc = cold.client(&roots, &c[6]);
     let (slot, o) = cold.writer(&wc, &w).await;
     assert_eq!(offer, o);
@@ -120,7 +121,10 @@ async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
     wc.finish_return(id, &permit).await.unwrap();
     let r = Holder::start(
         dir.path(),
-        reader_scope(),
+        Scope {
+            holder: [44; 16],
+            ..scope_for(&d)
+        },
         roots.clone(),
         vec![c[7].cert.clone()],
         c[7].key.clone_key(),
@@ -133,16 +137,27 @@ async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
     assert_eq!(o.view.root_digest, final_write.root);
     let cache = VolumeCache::default();
     for (off, expected) in [(adjacent, &other), (at, &data)] {
-        rc.prepare_read(id, &cache, &r, o.serial, off, BLOCK)
-            .await
+        let block = off / BLOCK as u64;
+        let refs = rc.canonical_block_witness(id, &r, o, block).await.unwrap();
+        cache
+            .prepare_witnessed_block::<CacheReadError>(&r, o, refs, |part, dst| {
+                let offset = (part.key.ordinal - 2 * block) as usize * MAX_PAYLOAD;
+                dst.copy_from_slice(&expected[offset..offset + dst.len()]);
+                Ok(())
+            })
             .unwrap()
             .publish(&mut dst)
             .unwrap();
         assert_eq!(&dst, expected)
     }
-    let late = rc
-        .prepare_read(id, &cache, &r, o.serial, at, BLOCK)
+    let refs = rc
+        .canonical_block_witness(id, &r, o, at / BLOCK as u64)
         .await
+        .unwrap();
+    let late = cache
+        .prepare_witnessed_block::<CacheReadError>(&r, o, refs, |_, _| {
+            panic!("expected a hit on the final block's verified frames")
+        })
         .unwrap();
     assert!(rc.prepare_return(id, &r, o.serial).await.unwrap().is_none());
     dst.fill(0x55);

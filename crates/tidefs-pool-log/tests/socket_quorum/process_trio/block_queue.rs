@@ -27,8 +27,8 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let d = domain();
-    let mut t = Trio::start_mode(dir.path(), 1, &ca, &c, true);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let mut t = Trio::start_fixture(dir.path(), 1, &ca, &c, true, Some(&d));
     let wc = t.client(&roots, &c[6]);
     let next = t.client(&roots, &c[8]);
     let holder = |s, i: usize| {
@@ -41,19 +41,26 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
         )
         .unwrap()
     };
-    let h = holder(scope(), 6);
-    let peer = holder(second_scope(), 8);
+    let writer = scope_for(&d);
+    let h = holder(writer, 6);
+    let peer = holder(
+        Scope {
+            holder: [45; 16],
+            ..writer
+        },
+        8,
+    );
     let (old, o) = t.writer(&wc, &h).await;
     let id = old as u64 + 1;
-    // A map-only read requires a frozen read view, not the writer's mutable root.
-    let cache = tidefs_delegation_rpc::VolumeCache::default();
-    assert!(wc
-        .prepare_reader_map(id, &cache, &h, o.serial)
-        .await
-        .is_err());
+    // A block witness requires a frozen read view, not the writer's mutable root.
+    let read = GrantOffer {
+        mode: Access::Read,
+        ..o
+    };
+    assert!(wc.canonical_block_witness(id, &h, read, 1).await.is_err());
     let mut q = wc
         .attach_block_queue(&h, o)
-        .expect("rejected map probe consumed the fresh writer");
+        .expect("rejected witness probe consumed the fresh writer");
     assert!(wc.attach_block_queue(&h, o).is_err());
     assert!(h.begin(o.serial, Access::Write).is_err());
     assert_eq!(q.flush().unwrap(), o.view.applied_index);
@@ -169,12 +176,13 @@ async fn refused_writer_reads_leave_grant_available_for_attachment() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let t = Trio::start(dir.path(), 1, &ca, &c);
+    let (d, _) = canonical::seed(dir.path(), [42; 16]);
+    let t = Trio::start_fixture(dir.path(), 1, &ca, &c, false, Some(&d));
     let wc = t.client(&roots, &c[6]);
     let next = t.client(&roots, &c[8]);
     let h = Holder::start(
         dir.path(),
-        scope(),
+        scope_for(&d),
         roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
@@ -183,13 +191,13 @@ async fn refused_writer_reads_leave_grant_available_for_attachment() {
     let (slot, o) = t.writer(&wc, &h).await;
     let id = slot as u64 + 1;
     // Local refusals must not consume this grant's one fresh attachment.
-    let mut probe = [0x55];
+    let mut probe = [0x55; BLOCK];
     for (client, slot, at) in [(&next, id, 0), (&wc, 0, 0), (&wc, id, u64::MAX)] {
         assert!(client
             .read_writer(slot, &h, o.serial, o.view.root_digest, at, &mut probe)
             .await
             .is_err());
-        assert_eq!(probe, [0x55]);
+        assert_eq!(probe, [0x55; BLOCK]);
     }
     let mut q = wc
         .attach_block_queue(&h, o)
