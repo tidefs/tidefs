@@ -48,6 +48,13 @@ exact bytes before the held barrier is released. Use `--read-first` to test
 the reverse stall order, or `--replace-child-before-write` to check the exact
 replacement range through the old handle without imposing a timing result.
 
+Add `--sibling-writer` to put the writer on a second attached dataset instead
+of the primary mount. With `--nonzero-offset --require-overlap`, the reader
+must return exact bytes before that sibling's held member barrier is released.
+Combining it with `--replace-child-before-write` instead checks that a rewrite
+in the reader's own dataset withdraws the view and the old handle returns only
+replacement bytes after release.
+
 Run `same --status-during-barrier busy` to check text and JSON `pool status`
 while the member write barrier is held. The live owner must return a
 retryable refusal, not cached or offline capacity. The fixture checks current

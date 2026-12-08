@@ -121,3 +121,22 @@ Theorem no_rotation_in_a_held_step before after :
   child_read_step before after -> raw_held before = true ->
   raw_generation (current_stamp before) = raw_generation (current_stamp after).
 Proof. destruct 1; simpl; congruence. Qed.
+
+(* A trusted typed file mutation affects only the selected logical dataset.
+   A global/uncertain mutation revokes regardless of dataset. Either way a
+   physical handoff still follows the separate raw-generation rules. *)
+Definition scoped_read_after_change (reader writer : nat) (scoped : bool)
+    (view : option child_read_stamp) : option child_read_stamp :=
+  if scoped && negb (Nat.eqb reader writer) then view else None.
+
+Theorem sibling_write_keeps_exact_view reader writer view : reader <> writer ->
+  scoped_read_after_change reader writer true view = view.
+Proof. intro H. apply Nat.eqb_neq in H. unfold scoped_read_after_change. now rewrite H. Qed.
+
+Theorem selected_dataset_write_withdraws_view dataset view :
+  scoped_read_after_change dataset dataset true view = None.
+Proof. unfold scoped_read_after_change. now rewrite Nat.eqb_refl. Qed.
+
+Theorem unscoped_change_withdraws_view reader writer view :
+  scoped_read_after_change reader writer false view = None.
+Proof. reflexivity. Qed.

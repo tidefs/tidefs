@@ -2603,26 +2603,30 @@ impl SharedPoolDatasetOwner {
         self.read_admitted_member_plan(plan)
     }
 
-    // Only the typed root-file operations below may preserve an open
-    // child read view. The selected engine and content store are dataset scoped.
-    // Alternate roots, admin, reclaim, attach/detach and child writes use
-    // ordinary mutable access and invalidate the slot before they can act.
-    fn root_file_change<T>(
+    // Only these typed file operations can preserve another dataset's open
+    // read view. The selected engine and content keys are dataset scoped.
+    // Alternate primary roots, global mutations and reclaim still revoke.
+    fn scoped_file_change<T>(
         &self,
         synchronized_file: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
-        self.root_file_change_locked(self.lock_selected(), synchronized_file, f)
+        self.scoped_file_change_locked(self.lock_selected(), synchronized_file, f)
     }
 
-    fn root_file_change_locked<T>(
+    fn scoped_file_change_locked<T>(
         &self,
         owner: MutexGuard<'_, PoolDatasetOwner>,
         synchronized_file: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
         let mut owner = SharedPoolOwnerGuard { owner, open_read: &self.open_file_read };
-        if self.attached || self.dataset != ROOT_DATASET_ID {
+        if self.attached {
+            let mut view = self.open_file_read.lock().unwrap();
+            if view.as_ref().is_some_and(|view| view.dataset == self.dataset) {
+                view.take();
+            }
+        } else if self.dataset != ROOT_DATASET_ID {
             self.open_file_read.lock().unwrap().take();
         }
         let result = f(&mut owner.owner);
@@ -2642,7 +2646,7 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
-        self.root_file_change(false, |owner| {
+        self.scoped_file_change(false, |owner| {
             owner.write_file_by_inode(inode, offset, bytes)?;
             if !bytes.is_empty() {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
@@ -2652,7 +2656,7 @@ impl SharedPoolDatasetOwner {
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
-        self.root_file_change(true, |owner| {
+        self.scoped_file_change(true, |owner| {
             if datasync {
                 owner.fdatasync_inode(inode, true)
             } else {
@@ -2664,7 +2668,7 @@ impl SharedPoolDatasetOwner {
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
         let mut owner = self.lock_selected();
         if owner.new_file_image_len(inode).is_none() {
-            return self.root_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
+            return self.scoped_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
         }
         // Keep one bounded image for the primary and one for any attached
         // mount. A saturated lane must not queue for credit with the owner
@@ -2682,11 +2686,11 @@ impl SharedPoolDatasetOwner {
         };
         let Some(image) = owner.pin_new_file(inode) else {
             drop(permit);
-            return self.root_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
+            return self.scoped_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
         };
         drop(owner);
         let prepared = PreparedNewFile::encode(&image.record, &image.bytes, &image.policy);
-        self.root_file_change(false, |owner| {
+        self.scoped_file_change(false, |owner| {
             let prepared = if owner.new_file_image_is_current(inode, &image) {
                 Some(prepared?)
             } else {
