@@ -2660,10 +2660,19 @@ checked child detach and a directory lookup with retention denied. These
 are accounting and correctness results, not latency isolation or OpenZFS
 parity. Block, node-wide and cluster-wide residency remain open.
 
-**Taken — Pool cache delivery, mounted clean payload replacement:** verify
-that ordinary mounted FUSE demand, not just insertion order, protects a
-recently reused whole-file copy under the existing dataset limit. Keep inode
-ARC, writeback, Pool open views, and block or cluster transport out of scope.
+Ordinary mounted FUSE now gives a clean whole-file copy a second chance
+when it serves a nonempty, generation-checked read. A new copy starts
+unreferenced; a hit sets one bit without moving the queue. Eviction clears
+that bit and skips the entry once. Entry, byte, dataset and host limits
+are unchanged.
+
+In the Linux mounted check, all 256 entries were occupied before the extra
+read. The control evicted the shorter reused file; the candidate's retained
+byte total showed that it evicted an untouched file instead. Reads were
+exact, including the overwritten bytes on the original descriptor and
+after a clean reopen. The Rocq model checks charge preservation and that
+eviction still progresses when every entry was referenced. This verifies
+replacement and invalidation, not a latency or OpenZFS parity result.
 
 The reverse mixed-read probe held the member payload `pread64` for a 4 KiB
 named-volume request. Already-open 128 and 512 KiB direct FUSE readers had
