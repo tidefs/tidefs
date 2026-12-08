@@ -26758,6 +26758,105 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_declines_geometry_before_reading_tentative_deletions() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties, &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let candidate = ObjectKey::from_name(b"maybe obsolete");
+        pool.put(IoClass::Data, root, b"prior canonical").unwrap();
+        pool.put(IoClass::Data, candidate, b"candidate").unwrap();
+        // Force an online attempt with most space occupied by retained
+        // objects. Later receipt damage must not be interpreted as absence.
+        for i in 0..12 {
+            let key = ObjectKey::from_name([i]);
+            pool.put(IoClass::Data, key, &vec![i; 3 << 20]).unwrap();
+        }
+        let retired = ObjectKey::from_name(b"tiny obsolete tail");
+        pool.put(IoClass::Data, retired, b"old").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.delete_unreachable_data(retired).unwrap());
+        assert!(pool.has_raw_online_checkpoint_work());
+        let latest = pool.plan_raw_pool_checkpoint_projection(root).unwrap().unwrap();
+        let receipt = placement_receipt_object_key(candidate);
+        // The current prefix is contiguous, so an intact short pair near
+        // its start cannot improve the tail even if it is proposed for removal.
+        assert!(pool.raw_primary_store().plan_raw_checkpoint(
+            &[], true, &[latest], &[(candidate, receipt)],
+        ).unwrap().is_none());
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
+        let location = pool.raw_primary_store().location_of(receipt).unwrap();
+        let mut byte = [0];
+        file.read_exact_at(&mut byte, location.payload_offset).unwrap();
+        byte[0] ^= 0x80;
+        file.write_all_at(&byte, location.payload_offset).unwrap();
+        file.sync_all().unwrap();
+        assert!(pool.plan_raw_pool_checkpoint_projection(candidate).is_err());
+        let frontier = pool.raw_primary_store().raw_member_next_record();
+        let before = std::fs::read(&config.devices[0].path).unwrap();
+        assert_eq!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[candidate]).unwrap(), (0, Vec::new()));
+        assert_eq!(std::fs::read(&config.devices[0].path).unwrap(), before);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier);
+        assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
+    }
+
+    #[test]
+    fn raw_checkpoint_checks_each_selected_omission_before_geometry_install() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let mut candidates = Vec::new();
+        for i in 0..12 {
+            let key = ObjectKey::from_name([i]);
+            pool.put(IoClass::Data, key, &vec![i; 3 << 20]).unwrap();
+            candidates.push(key);
+        }
+        pool.put(IoClass::Data, root, b"prior canonical").unwrap();
+        let retired = ObjectKey::from_name(b"tiny obsolete tail");
+        pool.put(IoClass::Data, retired, b"old").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.delete_unreachable_data(retired).unwrap());
+        assert!(pool.has_raw_online_checkpoint_work());
+        let receipt = placement_receipt_object_key(candidates[0]);
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
+        let offset = pool.raw_primary_store().location_of(receipt).unwrap().payload_offset;
+        let mut original = [0];
+        file.read_exact_at(&mut original, offset).unwrap();
+        file.write_all_at(&[original[0] ^ 0x80], offset).unwrap();
+        file.sync_all().unwrap();
+        let before = std::fs::read(&config.devices[0].path).unwrap();
+        assert!(pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates).is_err());
+        assert_eq!(std::fs::read(&config.devices[0].path).unwrap(), before);
+        assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
+
+        file.write_all_at(&original, offset).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let (bytes, mut removed) = pool.checkpoint_one_raw_member_online_with_retirement(None, &candidates).unwrap();
+        assert!(bytes > 0);
+        removed.sort_unstable();
+        candidates.sort_unstable();
+        assert_eq!(removed, candidates);
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
+        for key in candidates {
+            assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn raw_batch_deletion_replays_every_persisted_prefix_of_the_handoff() {
         use std::os::unix::fs::FileExt;
 
