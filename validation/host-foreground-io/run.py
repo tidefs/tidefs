@@ -13,6 +13,18 @@ import tempfile
 import time
 
 
+if sys.argv[1] == 'actor':
+    import mmap
+    fd = os.open(sys.argv[2], os.O_RDONLY | (os.O_DIRECT if sys.argv[3] == 'direct' else 0))
+    with mmap.mmap(-1, 1 << 20) as buffer:
+        print('open', flush=True)
+        assert sys.stdin.buffer.read(1) == b'g'
+        size = os.preadv(fd, [buffer], 0)
+        sys.stdout.buffer.write(buffer[:size])
+    os.close(fd)
+    raise SystemExit(0)
+
+
 cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
 scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
 assert scenario in ('read', 'serial-read-control', 'write')
@@ -143,12 +155,19 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 a.put('second', payload[::-1])
                 a.export()
                 a.start()
+                first, second = [sp.Popen([sys.executable, __file__, 'actor', a.mount / file, mode],
+                                           stdin=sp.PIPE, stdout=sp.PIPE)
+                                 for file, mode in [('first', 'direct'), ('second', 'buffered')]]
+                writers.extend([first, second])
+                from select import select
+                for child in (first, second):
+                    assert select([child.stdout], [], [], 10)[0] and child.stdout.readline() == b'open\n'
                 arm.touch()
-                first = a.read('first')
-                writers.append(first)
+                first.stdin.write(b'g')
+                first.stdin.flush()
                 until(ready.exists, first)
-                second = a.read('second', direct=False)
-                writers.append(second)
+                second.stdin.write(b'g')
+                second.stdin.flush()
                 if scenario == 'serial-read-control':
                     try:
                         second.communicate(timeout=1)
