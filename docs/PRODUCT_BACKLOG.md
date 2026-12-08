@@ -6101,6 +6101,27 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+The voter-local member now stages a rename with the canonical directory
+planner and selects its namespace and replay cursor in the same root.
+The caller must match the cursor to its committed journal before repair
+or writable takeover. The member tests injected five descriptor-copy
+states. Reopen either selected the old pair and applied the rename once,
+or selected the new pair without reapplying it. Local import and a wrong
+prefix were refused without changing media. These are injected file
+states, not observed machine or power cuts.
+
+The locked Nix package from `c8a1c14beb7711fd67bcff0c421fb46d464a86d2` passed
+`validation/clustered-filesystem/voter.py` on Linux `7.0.0-44-generic`
+with the expanded lifecycle leaf. The leaf is unreleased; recreate older
+filesystem enrollment fixtures. No legacy layout is accepted. The voter
+still starts only membership and election entries. Next connect the
+committed rename records and their replay to this member mutation port;
+do not expose a holder or mount before that boundary is checked.
+
+- Installed CLI SHA-256: `1157c200fc645fdd9bfe90f53a919e224f2ae1f2f1f798544e3b7bae9a2b08a6`.
+- Installed voter test log SHA-256: `58ff2bfb33bbcd46b3e85522f4f4f62368926b6bc59b8739ab4bf614b2904572`.
+- Canonical member recovery test log SHA-256: `a435442b0e585def4fa9316229c83a8673a84c3feb37e72d12e7f375ada1a5ec`.
+
 The locked Nix package from `cdcb42c711464eaae840cb6dba78acb8c2b63d22` passed
 `validation/clustered-filesystem/voter.py` on Linux `7.0.0-44-generic` in a
 single authorized guest with three independent processes, journals, member
