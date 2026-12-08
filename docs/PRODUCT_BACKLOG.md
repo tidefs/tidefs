@@ -4476,6 +4476,11 @@ import recovered both live byte sets and both pins, then exported cleanly.
 The regression still waits for the named production series to land; this is
 not a result on `master` or a throughput comparison.
 
+**Taken — adaptive pool delivery, idle pack worker:** reduce idle follow-mode
+polling without changing active-copy pacing, retry validation, or shutdown
+custody. Check fewer idle wakeups and prompt refresh on the canonical volume
+worker; no named-volume retirement changes.
+
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still
 run when the queue is full. Detach diagnostics report omitted retries. In
