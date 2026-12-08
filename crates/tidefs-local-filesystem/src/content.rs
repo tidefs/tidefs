@@ -960,30 +960,88 @@ pub(crate) struct MemberReadPlan {
 }
 
 #[cfg(target_os = "linux")]
+enum DeferredFileStage {
+    Manifest {
+        owner: crate::SharedPoolDatasetOwner,
+        record: InodeRecord,
+        identity: RawReceiptIdentity,
+    },
+    Chunks(ContentManifestObject),
+}
+
+#[cfg(target_os = "linux")]
 struct DeferredFileRead {
-    layout: Option<ContentLayout>,
-    read: tidefs_local_object_store::pool::DeferredMemberReads,
+    stage: Option<(DeferredFileStage, tidefs_local_object_store::pool::DeferredMemberReads)>,
     offset: u64,
     len: usize,
 }
 
 #[cfg(target_os = "linux")]
+impl DeferredFileRead {
+    fn poll_read(&mut self) -> std::task::Poll<Result<Option<Vec<u8>>>> {
+        use std::task::Poll;
+        loop {
+            let (_, read) = self.stage.as_mut().expect("polled after completion");
+            let output = match read.poll() {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(Some(output))) => output,
+                Poll::Ready(Ok(None)) => return Poll::Ready(Ok(None)),
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error.into())),
+            };
+            let (stage, read) = self.stage.take().expect("ready stage");
+            match stage {
+                DeferredFileStage::Chunks(manifest) => {
+                    return Poll::Ready(MemberReadPlan::assemble(
+                        ContentLayout::Chunked(manifest), self.offset, self.len, output,
+                    ));
+                }
+                DeferredFileStage::Manifest { owner, record, identity } => {
+                    let inode = record.inode_id;
+                    let owner = owner.borrow();
+                    let Some(current) = crate::SharedPoolDatasetOwner::member_read_record(&owner, inode)?
+                    else { return Poll::Ready(Ok(None)); };
+                    let reader = owner.mounted_content_reader();
+                    let key = reader.keyspace.content(inode, record.data_version);
+                    if (current.generation, current.data_version, current.size)
+                        != (record.generation, record.data_version, record.size)
+                        || reader.pool.raw_receipt_identity(DeviceIoClass::Data, key) != Some(identity)
+                    {
+                        return Poll::Ready(Ok(None));
+                    }
+                    let Some(bytes) = output.into_iter().next().transpose()? else {
+                        return Poll::Ready(Err(FileSystemError::CorruptState {
+                            reason: "leased read is missing its exact manifest result",
+                        }));
+                    };
+                    let layout = decode_and_validate_content_layout(inode, &current, &bytes)?;
+                    // There is no instant when a mutator owns the Pool between
+                    // retiring the manifest lease and admitting the children.
+                    drop(read);
+                    if matches!(layout, ContentLayout::Inline(_)) {
+                        return Poll::Ready(read_content_range_with(&layout, self.offset, self.len,
+                            |_, _| unreachable!("inline data has no chunks")).map(Some));
+                    }
+                    let Some((manifest, read)) = MemberReadPlan::select_layout(
+                        layout, reader.keyspace, inode, self.offset, self.len, 1,
+                        |keys| reader.pool.begin_deferred_member_reads(keys),
+                    )? else { return Poll::Ready(Ok(None)); };
+                    self.stage = Some((DeferredFileStage::Chunks(manifest), read));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl tidefs_vfs_engine::DeferredRead for DeferredFileRead {
     fn readiness(&self, out: &mut Vec<i32>) {
-        self.read.readiness(out);
+        if let Some((_, read)) = &self.stage {
+            read.readiness(out);
+        }
     }
 
     fn poll(&mut self) -> std::task::Poll<std::result::Result<Option<Vec<u8>>, tidefs_vfs_engine::Errno>> {
-        use std::task::Poll;
-        let output = match self.read.poll() {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Ok(None)) => return Poll::Ready(Ok(None)),
-            Poll::Ready(Ok(Some(output))) => output,
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(crate::vfs_engine_impl::map_errno(&error.into()))),
-        };
-        let layout = self.layout.take().expect("completion is consumed once");
-        let result = MemberReadPlan::assemble(layout, self.offset, self.len, output);
-        Poll::Ready(result.map_err(|error| crate::vfs_engine_impl::map_errno(&error)))
+        self.poll_read().map(|result| result.map_err(|error| crate::vfs_engine_impl::map_errno(&error)))
     }
 }
 
@@ -1043,23 +1101,25 @@ impl MemberReadPlan {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn begin_deferred(
-        reader: &MountedContentReadAuthority<'_>,
-        inode_id: InodeId,
-        record: &InodeRecord,
+        fs: &crate::SharedPoolDatasetOwner,
+        inode: InodeId,
         offset: u64,
         len: usize,
     ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>> {
+        let owner = fs.borrow();
+        let Some(record) = crate::SharedPoolDatasetOwner::member_read_record(&owner, inode)?
+        else { return Ok(None); };
         let len = record.size.saturating_sub(offset).min(len as u64) as usize;
         if !(1..=1024 * 1024).contains(&len) {
             return Ok(None);
         }
-        let selected = Self::select_layout(
-            reader.read_layout(inode_id, record)?, reader.keyspace, inode_id, offset, len, 1,
-            |keys| reader.pool.begin_deferred_member_reads(keys),
-        )?;
-        Ok(selected.map(|(manifest, read)| Box::new(DeferredFileRead {
-            layout: Some(ContentLayout::Chunked(manifest)), read, offset, len,
-        }) as Box<dyn tidefs_vfs_engine::DeferredRead>))
+        let reader = owner.mounted_content_reader();
+        let key = reader.keyspace.content(inode, record.data_version);
+        let Some((identity, read)) = reader.pool.begin_deferred_manifest(key)? else { return Ok(None); };
+        Ok(Some(Box::new(DeferredFileRead {
+            stage: Some((DeferredFileStage::Manifest { owner: fs.clone(), record, identity }, read)),
+            offset, len,
+        })))
     }
 
     fn prepare_layout(

@@ -2082,7 +2082,7 @@ pub struct PreparedMemberReads {
 #[cfg(target_os = "linux")]
 struct DeferredMemberRow {
     key: ObjectKey,
-    generation: u64,
+    generation: Option<u64>,
     plain_len: u64,
     payload: crate::store::LeasedRawRecord,
     receipt: crate::store::LeasedRawRecord,
@@ -2145,7 +2145,7 @@ impl DeferredMemberReads {
         if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
             || receipt.epoch != self.placement_epoch
             || receipt.targets[0].device_guid != self.device_guid
-            || receipt.generation != row.generation
+            || row.generation.is_some_and(|generation| receipt.generation != generation)
             || receipt.payload_len != row.plain_len
         {
             return Ok(None);
@@ -9833,15 +9833,34 @@ impl Pool {
         }))
     }
 
-    /// Submit bounded reads for an ordinary single-member manifest. The sole
-    /// receipt slot and payload index are captured under the live Pool owner.
-    /// Read and validate that exact receipt together with the payload instead
-    /// of synchronously reading the receipt during admission and again later.
+    /// Submit the manifest and its exact receipt without blocking ingress.
+    /// Keep the identity: the owner must compare it again before using those
+    /// bytes to admit child reads under a later owner borrow.
     #[cfg(target_os = "linux")]
-    pub fn begin_deferred_member_reads(
-        &self,
-        keys: &[(ObjectKey, u64, u64)],
-    ) -> Result<Option<DeferredMemberReads>> {
+    pub fn begin_deferred_manifest(&self, key: ObjectKey)
+        -> Result<Option<(RawReceiptIdentity, DeferredMemberReads)>>
+    {
+        let Some(identity) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        let len = identity.payload.payload_len;
+        if len > 128 * 1024 {
+            return Ok(None);
+        }
+        Ok(self.begin_deferred_rows([(key, None, len)].into_iter())?.map(|plan| (identity, plan)))
+    }
+
+    /// Select and pin the sole receipt slot and payload index in one owner
+    /// admission. Read the receipt and payload together on the host lane.
+    #[cfg(target_os = "linux")]
+    pub fn begin_deferred_member_reads(&self, keys: &[(ObjectKey, u64, u64)])
+        -> Result<Option<DeferredMemberReads>>
+    {
+        self.begin_deferred_rows(keys.iter().map(|&(key, generation, len)| (key, Some(generation), len)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_deferred_rows(&self, keys: impl ExactSizeIterator<Item = (ObjectKey, Option<u64>, u64)>)
+        -> Result<Option<DeferredMemberReads>>
+    {
         let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
         if self.locked
             || self.expected_device_count != 1
@@ -9867,8 +9886,8 @@ impl Pool {
         let mut budget = 2 * 1024 * 1024_usize;
         let mut rows = Vec::with_capacity(keys.len());
         let mut ranges = Vec::with_capacity(keys.len() * 2);
-        for &(key, generation, plain_len) in keys {
-            if self.pending_deletion_hides_generation(IoClass::Data, key, Some(generation)) {
+        for (key, generation, plain_len) in keys {
+            if self.pending_deletion_hides_generation(IoClass::Data, key, generation) {
                 return Ok(None);
             }
             let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };

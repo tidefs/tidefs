@@ -8457,11 +8457,8 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         if self.timestamp_policy != TimestampPolicy::Noatime {
             return Ok(None);
         }
-        let owner = self.fs.borrow();
-        let Some(record) = SharedPoolDatasetOwner::member_read_record(&owner, handle.inode_id)
-            .map_err(|error| map_errno(&error))? else { return Ok(None); };
-        crate::content::MemberReadPlan::begin_deferred(&owner.mounted_content_reader(),
-            handle.inode_id, &record, offset, len as usize).map_err(|error| map_errno(&error))
+        crate::content::MemberReadPlan::begin_deferred(&self.fs, handle.inode_id, offset, len as usize)
+            .map_err(|error| map_errno(&error))
     }
 
     fn live_pool_admin_request(

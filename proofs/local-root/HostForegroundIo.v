@@ -78,3 +78,16 @@ Proof.
   unfold accepts_chunk. repeat rewrite Bool.andb_true_iff.
   repeat rewrite Nat.eqb_eq. tauto.
 Qed.
+
+(* A later owner admission can only use a deferred manifest when both
+   the live file version and its exact receipted slot still match. *)
+Definition manifest_is_current file_version selected_version live_slot selected_slot :=
+  (file_version =? selected_version) && (live_slot =? selected_slot).
+
+Theorem no_chunk_selection_from_superseded_manifest v w a b :
+  v <> w \/ a <> b -> manifest_is_current v w a b = false.
+Proof.
+  intros H. destruct (manifest_is_current v w a b) eqn:E; [|reflexivity].
+  unfold manifest_is_current in E. apply andb_true_iff in E as [V S].
+  apply Nat.eqb_eq in V, S. tauto.
+Qed.
