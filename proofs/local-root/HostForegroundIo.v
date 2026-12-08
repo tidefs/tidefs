@@ -99,3 +99,11 @@ Definition write_fence uncertain completed := uncertain || negb completed.
 Theorem no_further_delegation_after_uncertain_write later :
   write_fence (write_fence false false) later = true.
 Proof. reflexivity. Qed.
+
+(* The adapter compares the accepted range generation at reply time,
+   serialized with updates to the same invalidation state. *)
+Definition reply_uses_old_bytes captured current := current <=? captured.
+
+Theorem overlapping_invalidation_rejects_delayed_reply captured current :
+  captured < current -> reply_uses_old_bytes captured current = false.
+Proof. unfold reply_uses_old_bytes. now apply Nat.leb_gt. Qed.

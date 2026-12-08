@@ -3054,8 +3054,14 @@ impl FusePruneNotifySink for UnsupportedFusePruneNotifySink {
 }
 
 #[cfg(target_os = "linux")]
-struct DeferredFuseRead {
+struct HostReadReply {
     pending: Box<dyn tidefs_vfs_engine::DeferredRead>,
+    snapshot: DataCacheGenerationSnapshot,
+}
+
+#[cfg(target_os = "linux")]
+struct DeferredFuseRead {
+    read: HostReadReply,
     ino: u64,
     fh: u64,
     offset: i64,
@@ -5661,7 +5667,7 @@ impl FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn begin_host_read(&self, ino: u64, fh: u64, offset: i64, size: u32,
-        lock_owner: Option<u64>) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredRead>>, Errno>
+        lock_owner: Option<u64>) -> Result<Option<HostReadReply>, Errno>
     {
         if !self.host_foreground_reads || self.timestamp_policy != TimestampPolicy::NoAtime
             || !(1..=1024 * 1024).contains(&size)
@@ -5679,13 +5685,14 @@ impl FuseVfsAdapter {
         if direct && (plan.offset % DIRECT_IO_ALIGNMENT != 0 || u64::from(size) % DIRECT_IO_ALIGNMENT != 0) {
             return Err(Errno::EINVAL);
         }
-        if !direct {
-            let snapshot = self.data_cache_generation_snapshot(ino, plan.offset, u64::from(size));
-            if self.page_cache.lock().unwrap().get_range(ino, plan.offset, size, snapshot.generation).is_some() {
-                return Ok(None);
-            }
+        let snapshot = self.data_cache_generation_snapshot(ino, plan.offset, u64::from(size));
+        if !direct && self.page_cache.lock().unwrap()
+            .get_range(ino, plan.offset, size, snapshot.generation).is_some()
+        {
+            return Ok(None);
         }
-        self.engine.lock().unwrap().begin_deferred_read(&handle, plan.offset, size)
+        Ok(self.engine.lock().unwrap().begin_deferred_read(&handle, plan.offset, size)?
+            .map(|pending| HostReadReply { pending, snapshot }))
     }
 
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
@@ -9492,21 +9499,33 @@ impl Filesystem for FuseVfsAdapter {
     fn poll_deferred_replies(&mut self, descriptors: &mut Vec<i32>) {
         let mut index = 0;
         while index < self.deferred_reads.len() {
-            match self.deferred_reads[index].pending.poll() {
+            match self.deferred_reads[index].read.pending.poll() {
                 std::task::Poll::Pending => {
-                    self.deferred_reads[index].pending.readiness(descriptors);
+                    self.deferred_reads[index].read.pending.readiness(descriptors);
                     index += 1;
                 }
                 std::task::Poll::Ready(result) => {
-                    let finished = self.deferred_reads.swap_remove(index);
-                    let DeferredFuseRead { pending, ino, fh, offset, size, lock_owner, ctx, reply } = finished;
-                    drop(pending); // Release the raw lease before normal dispatch.
-                    let result = match result {
-                        Ok(None) => self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner),
-                        Ok(Some(bytes)) => Ok(bytes),
-                        Err(error) => Err(error),
-                    };
+                    let DeferredFuseRead { read, ino, fh, offset, size, lock_owner, ctx, reply } =
+                        self.deferred_reads.swap_remove(index);
+                    let snapshot = read.snapshot;
+                    drop(read); // Release the raw lease before normal dispatch.
                     match result {
+                        Err(error) => {
+                            reply.reply_errno(error);
+                            continue;
+                        }
+                        Ok(Some(bytes)) => {
+                            let invalidations = self.data_cache_invalidations.lock().unwrap();
+                            if invalidations.snapshot_allows_range(ino, offset as u64, u64::from(size), snapshot) {
+                                // Do not hand old bytes back to the kernel after
+                                // an overlapping FUSE write or dataset fence.
+                                reply.data(&bytes);
+                                continue;
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                    match self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner) {
                         Ok(bytes) => reply.data(&bytes),
                         Err(error) => reply.reply_errno(error),
                     }
@@ -9935,9 +9954,9 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if self.deferred_reads.len() < 4 {
             match self.begin_host_read(ino, fh, offset, size, lock_owner) {
-                Ok(Some(pending)) => {
+                Ok(Some(read)) => {
                     self.deferred_reads.push(DeferredFuseRead {
-                        pending, ino, fh, offset, size, lock_owner, ctx, reply,
+                        read, ino, fh, offset, size, lock_owner, ctx, reply,
                     });
                     return;
                 }
