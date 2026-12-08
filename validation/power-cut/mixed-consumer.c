@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { PAGE = 4096, FILE_PAGES = 80, VOLUME_PAGES = 2048 };
@@ -42,8 +43,72 @@ static void verify(int fd, int volume, int later) {
         }
     }
 }
+/* One 64 KiB immutable payload is split by seven odd-block overwrites.
+ * Discard the last block and keep an independent guard in the next leaf. */
+#define SPAN_SENTINEL "TideFS span base receipt a654"
+static unsigned char span_expected[16 * PAGE] __attribute__((aligned(PAGE)));
+static unsigned char span_got[sizeof span_expected] __attribute__((aligned(PAGE)));
+static void span_range(int fd, int seed) {
+    for (unsigned p = 0; p < 16; ++p) {
+        fill(1234 + p);
+        memcpy(span_expected + p * PAGE, expected, PAGE);
+    }
+    memcpy(span_expected, SPAN_SENTINEL, sizeof SPAN_SENTINEL);
+    if (seed) {
+        if (pwrite(fd, span_expected, sizeof span_expected, 0) != sizeof span_expected)
+            fail("write base payload");
+        put(fd, 257, 112);
+        barrier(fd);
+    }
+    for (unsigned p = 1; p < 15; p += 2) {
+        if (seed) put(fd, p, 4321 + p);
+        fill(4321 + p);
+        memcpy(span_expected + p * PAGE, expected, PAGE);
+    }
+    memset(span_expected + 15 * PAGE, 0, PAGE);
+    if (seed) {
+        uint64_t discard[] = {15 * PAGE, PAGE};
+        if (ioctl(fd, BLKDISCARD, discard)) fail("discard tail block");
+        barrier(fd);
+        return;
+    }
+    int arm = open("/count-span-raw", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (arm < 0 || close(arm)) fail("arm raw read observation");
+    if (pread(fd, span_got, sizeof span_got, 0) != sizeof span_got)
+        fail("read fragmented spans");
+    if (unlink("/count-span-raw")) fail("disarm raw read observation");
+    if (memcmp(span_expected, span_got, sizeof span_got)) {
+        fputs("fragmented volume read disagrees with synced bytes or hole\n", stderr);
+        exit(1);
+    }
+    fill(112);
+    if (pread(fd, got, PAGE, 257 * PAGE) != PAGE) fail("read independent guard");
+    if (memcmp(expected, got, PAGE)) { fputs("wrong guard bytes\n", stderr); exit(1); }
+    puts("M2:volume-fragment-spans-exact");
+    struct timespec begin, end;
+    if (clock_gettime(CLOCK_MONOTONIC, &begin)) fail("start read timer");
+    const unsigned samples = 128;
+    for (unsigned i = 0; i < samples; ++i) {
+        if (pread(fd, span_got, sizeof span_got, 0) != sizeof span_got)
+            fail("repeat fragmented read");
+        if (memcmp(span_expected, span_got, sizeof span_got)) { fputs("wrong repeated bytes\n", stderr); exit(1); }
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &end)) fail("stop read timer");
+    double t = (end.tv_sec - begin.tv_sec) + (end.tv_nsec - begin.tv_nsec) / 1e9;
+    printf("M2:volume-fragment-read-ops-per-sec %.1f\n", samples / t);
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
+    const int span_seed = !strcmp(argv[1], "span-seed");
+    if (span_seed || !strcmp(argv[1], "span-verify")) {
+        const char *path = getenv("M2_MIXED_DISK");
+        int fd = open(path, (span_seed ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+        if (fd < 0) fail("open fragmented named volume");
+        span_range(fd, span_seed);
+        if (close(fd)) fail("close fragmented volume consumer");
+        return 0;
+    }
     if (!strcmp(argv[1], "old-disk")) {
         int flags = fcntl(9, F_GETFL);
         if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("bypass old disk page cache");

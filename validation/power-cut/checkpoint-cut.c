@@ -218,6 +218,24 @@ int fsync(int fd)
     return real(fd);
 }
 
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    static const char sentinel[] = "TideFS span base receipt a654";
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(43);
+    ssize_t n = real(fd, buf, count, offset);
+    if (n >= 64 * 1024 && access("/count-span-raw", F_OK) == 0 &&
+        memmem(buf, (size_t)n, sentinel, sizeof sentinel)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) == 0 && fstat(fd, &opened) == 0 &&
+            S_ISBLK(opened.st_mode) && opened.st_rdev == target.st_rdev) {
+            int out = open("/observed-span-raw", O_WRONLY | O_APPEND | O_CREAT, 0600);
+            if (out < 0 || write(out, "1\n", 2) != 2 || close(out)) _exit(53);
+        }
+    }
+    return n;
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");

@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -36,7 +36,7 @@ if [ "$mode" = refuse ]; then
     $bb grep -q 'raw canonical\|heterogeneous placement receipt\|checksum mismatch' /owner.log
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
-if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
+if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
@@ -81,7 +81,7 @@ attach() {
     id=${disk#/dev/ublkb}
     diskseq=/sys/block/ublkb$id/diskseq
 }
-case "$mode" in drain-fail|shutdown-fail|secondary-close-fail) export LD_PRELOAD=/checkpoint-cut.so;; esac
+case "$mode" in drain-fail|shutdown-fail|secondary-close-fail|span-verify) export LD_PRELOAD=/checkpoint-cut.so;; esac
 mount_owner "$@"
 unset LD_PRELOAD
 attach
@@ -239,6 +239,12 @@ elif [ "$mode" = shutdown-fail ] || [ "$mode" = shutdown-recover ] || [ "$mode" 
     $bb cmp /expected-secondary /secondary/receipt
     echo 'M2:mixed-secondary-exact'
     m2-consumer verify-seed "$order"
+elif [ "$mode" = span-seed ] || [ "$mode" = span-verify ]; then
+    m2-consumer "$mode" "$order"
+    if [ "$mode" = span-verify ]; then
+        [ -s /observed-span-raw ]
+        echo "M2:volume-fragment-base-fetches $($bb grep -c '^1$' /observed-span-raw) matched"
+    fi
 elif [ "$mode" = drain-recover ]; then
     m2-consumer verify-seed "$order"
 elif [ "$mode" = busy-export ]; then
