@@ -9045,6 +9045,19 @@ impl LocalObjectStore {
             && sidecar_files_unavailable(&self.root)
     }
 
+    /// Called immediately after verified singleton checkpoint selection. Its
+    /// second selector sync reached the same raw file as a full Store sync.
+    pub(crate) fn selector_covers_final_barrier(&self, birth: u64) -> bool {
+        birth.checked_add(1).is_some_and(|frontier| {
+            self.can_reuse_dependency_barrier(frontier)
+                && self.prepublication_append_start.is_none()
+                && self.raw_span.is_some_and(|span| !span.strict_barrier_has_work(self.current_offset))
+                && self.raw_receipt_selection.is_some_and(|choice| {
+                    !choice.needs_repair() && choice.receipt().is_some_and(|selected| selected.sequence == birth)
+                })
+        })
+    }
+
     /// Called only with the sequence returned by a successful receipt append
     /// under the same mutable Pool operation. The append flushed the record
     /// and terminator; the strict barrier may still have other media work.

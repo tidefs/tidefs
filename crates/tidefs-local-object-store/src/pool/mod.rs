@@ -8820,6 +8820,7 @@ impl Pool {
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, birth).map(|()| object);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), &result);
             result?;
+            self.finish_shared_checkpoint_barrier(birth)?;
             None
         } else if !newly_staged.is_empty() && authority_indices == [0] {
             self.direct_raw_dependency_frontier()
@@ -8840,6 +8841,16 @@ impl Pool {
             return None;
         }
         device.store().raw_member_next_record()
+    }
+
+    fn finish_shared_checkpoint_barrier(&mut self, birth: u64) -> Result<()> {
+        if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
+            && self.devices[0].store().selector_covers_final_barrier(birth)
+        {
+            self.ensure_writable("complete shared checkpoint barrier")?;
+            return self.validate_receipt_generation_high_water();
+        }
+        self.sync_all()
     }
 
     fn finish_canonical_root_dependencies(&mut self, batch: PreparedDependencyBatch) -> Result<()> {
@@ -9070,7 +9081,8 @@ impl Pool {
     /// dependencies plus the canonical checkpoint. `false` is an unmoved
     /// fallback, not an I/O failure. Dependencies are subject to the normal
     /// Data allowance; only the separately planned checkpoint can use its
-    /// own reservation. An attempted failure fences both raw and Pool writes.
+    /// own reservation. A successful shared publication includes the final
+    /// Pool barrier. An attempted failure fences both raw and Pool writes.
     pub fn try_put_canonical_root_with_shared_dependencies(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
@@ -27427,6 +27439,7 @@ mod tests {
         pool.put(IoClass::Data, root, b"old").unwrap();
         pool.sync_all().unwrap();
         let start = pool.raw_primary_store().raw_member_next_record().unwrap();
+        let syncs = pool.raw_primary_store().full_sync_calls;
         let mut started = false;
         let entries = [(reused, &b"retained"[..]), (absent, &b"new"[..]), (absent, &b"new"[..])];
         assert!(pool.try_put_canonical_root_with_shared_dependencies(&entries, 8, &mut started, |frontiers| {
@@ -27438,12 +27451,23 @@ mod tests {
         }).unwrap());
         assert!(started);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start + 4));
-        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_primary_store().full_sync_calls, syncs);
+        assert!(!pool.raw_primary_store().selector_covers_final_barrier(start + 2));
+        assert!(pool.raw_primary_store().selector_covers_final_barrier(start + 3));
+
+        // The exact selector append cannot cover metadata not yet written.
+        pool.raw_primary_store_mut().pin_snapshot_extent("after-selector", ReclaimObjectKey([0x51; 32]));
+        assert!(!pool.raw_primary_store().selector_covers_final_barrier(start + 3));
+        pool.finish_shared_checkpoint_barrier(start + 3).unwrap();
+        assert_eq!(pool.raw_primary_store().full_sync_calls, syncs + 1);
+        let pin_epoch = pool.raw_primary_store().snapshot_extent_pin_set().epoch();
+        assert!(pin_epoch > 0);
         drop(pool);
         let pool = Pool::open(config, properties, &options).unwrap();
         assert_eq!(pool.get(IoClass::Data, root).unwrap(), Some((start + 2).to_le_bytes().to_vec()));
         assert_eq!(pool.get(IoClass::Data, absent).unwrap().as_deref(), Some(&b"new"[..]));
         assert_eq!(pool.get(IoClass::Data, reused).unwrap().as_deref(), Some(&b"retained"[..]));
+        assert_eq!(pool.raw_primary_store().snapshot_extent_pin_set().epoch(), pin_epoch);
     }
 
     #[test]
