@@ -4427,6 +4427,12 @@ import recovered both live byte sets and both pins, then exported cleanly.
 The regression still waits for the named production series to land; this is
 not a result on `master` or a throughput comparison.
 
+**Taken — adaptive pool delivery, S3 mirror retry memory:** bound failed
+receipt retention in the optional canonical pack mirror. Verify that a
+local pack map can install across more failed uploads than the retry budget
+holds. Report omitted retries. No remote occupancy, durability, or named
+volume retirement changes.
+
 **Taken — live-packs delivery agent, named retirement witness retention:**
 on the shared raw inventory path, keep exact evidence for held old views
 without retaining every intervening publication or admitting an unselected
