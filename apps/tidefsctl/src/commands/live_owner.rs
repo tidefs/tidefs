@@ -1185,8 +1185,14 @@ fn is_exact_live_owner_status_refusal(
     let Some(detail) = detail.and_then(serde_json::Value::as_object) else {
         return false;
     };
-    detail.get("kind").and_then(serde_json::Value::as_str) == Some("unsupported_command")
-        && detail.get("command").and_then(serde_json::Value::as_str) == Some("pool")
+    let recognized = match detail.get("kind").and_then(serde_json::Value::as_str) {
+        Some("unsupported_command") => true,
+        Some("owner_busy") => {
+            detail.get("retryable").and_then(serde_json::Value::as_bool) == Some(true)
+        }
+        _ => false,
+    };
+    recognized && detail.get("command").and_then(serde_json::Value::as_str) == Some("pool")
         && detail.get("operation").and_then(serde_json::Value::as_str) == Some("status")
 }
 
@@ -2807,6 +2813,18 @@ mod tests {
                 "kind": "unsupported_command",
                 "command": "pool",
                 "operation": "remove",
+            })),
+            Some(serde_json::json!({
+                "kind": "owner_busy",
+                "command": "pool",
+                "operation": "status",
+                "retryable": false,
+            })),
+            Some(serde_json::json!({
+                "kind": "owner_busy",
+                "command": "device",
+                "operation": "status",
+                "retryable": true,
             })),
         ] {
             let mut value = serde_json::json!({"ok": false});

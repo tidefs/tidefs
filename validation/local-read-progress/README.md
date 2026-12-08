@@ -48,6 +48,12 @@ exact bytes before the held barrier is released. Use `--read-first` to test
 the reverse stall order, or `--replace-child-before-write` to check the exact
 replacement range through the old handle without imposing a timing result.
 
+Run `same --status-during-barrier busy` to check text and JSON `pool status`
+while the member write barrier is held. The live owner must return a
+retryable refusal, not cached or offline capacity. The fixture checks current
+capacity, topology, and FUSE counters after releasing the barrier. Use
+`same --status-during-barrier blocked` with the baseline to reproduce the wait.
+
 ### Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:

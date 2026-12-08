@@ -1,7 +1,7 @@
 (* Mounted status reports only independent observations made by the owner.
    Failure to obtain trusted identity/topology is not a partial status report.
    A successful status query is not a certificate of data integrity. *)
-From Coq Require Import String.
+From Stdlib Require Import String.
 
 Inductive Observation (A : Type) :=
 | Measured (value : A)
@@ -41,7 +41,33 @@ Section Status.
   Proof. reflexivity. Qed.
 End Status.
 
+Section Admission.
+  Context {Authority Physical Carrier : Type}.
+
+  Inductive StatusReply :=
+  | Busy
+  | Report (result : option (Authority * Observation Physical * Observation Carrier)).
+
+  (* None means the mounted owner was not acquired. Do not wait, substitute
+     an offline observation, or report a previous owner's measurements. *)
+  Definition observe (acquired : option Authority) (physical : Observation Physical)
+      (carrier : Observation Carrier) :=
+    match acquired with
+    | None => Busy
+    | Some owner => Report (report (Some owner) physical carrier)
+    end.
+
+  Theorem held_owner_returns_busy physical carrier : observe None physical carrier = Busy.
+  Proof. reflexivity. Qed.
+
+  Theorem successful_retry_uses_only_current_measurements owner physical carrier :
+    observe (Some owner) physical carrier = Report (Some (owner, physical, carrier)).
+  Proof. reflexivity. Qed.
+End Admission.
+
 Print Assumptions unavailable_carrier_keeps_authority_and_physical.
 Print Assumptions unavailable_physical_keeps_authority_and_carrier.
 Print Assumptions failed_observation_cannot_report_a_measurement.
 Print Assumptions absent_authority_never_yields_a_report.
+Print Assumptions held_owner_returns_busy.
+Print Assumptions successful_retry_uses_only_current_measurements.

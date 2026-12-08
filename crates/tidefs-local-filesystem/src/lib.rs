@@ -2379,6 +2379,13 @@ impl DerefMut for SharedPoolOwnerGuard<'_> {
 }
 
 impl SharedPoolOwnerGuard<'_> {
+    /// Project the same counters as FUSE statfs with the owner already held.
+    pub fn status_statfs(
+        &mut self,
+    ) -> std::result::Result<tidefs_types_vfs_core::StatFs, tidefs_types_vfs_core::Errno> {
+        fuse_statfs::engine_statfs(self).map_err(|error| error.to_errno())
+    }
+
     /// Idle protection planning changes only scratch state. Withdraw the open
     /// read view before any actual handoff to reclaim or physical checkpoint, not
     /// before inspecting the retained roots or advancing a planning cursor.

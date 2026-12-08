@@ -3,6 +3,7 @@
 """Observe an exact mounted cold read while a different file's fsync is held."""
 import argparse
 import hashlib
+import json
 import mmap
 import os
 import secrets
@@ -38,7 +39,7 @@ def actor(kind, path, offset):
             print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit, offset):
+def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit, offset, status_mode):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -56,6 +57,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
            check=True, timeout=30, env=clean_env)
     owner = writer = reader = None
+    pending_status = []
 
     def ctl(*args):
         return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
@@ -147,6 +149,25 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         while not ready.exists() and time.monotonic() < deadline and first.poll() is None:
             time.sleep(.01)
         assert ready.exists() and first.poll() is None, "no held member operation"
+        if status_mode:
+            for arguments in ([], ["--json"]):
+                process = sp.Popen([cli, "pool", "status", name, *arguments], env=env,
+                                   stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+                pending_status.append(process)
+                try:
+                    stdout, stderr = process.communicate(timeout=1.5)
+                except sp.TimeoutExpired:
+                    assert status_mode == "blocked", "mounted status waited behind the barrier"
+                else:
+                    assert status_mode == "busy" and process.returncode == 1, (stdout, stderr)
+                    if arguments:
+                        reply = json.loads(stdout)
+                        assert reply["kind"] == "owner_busy" and reply["retryable"] is True, reply
+                        assert reply["owner_response"] == "refused" and reply["status_facts_accepted"] is False, reply
+                        assert not ({"physical_capacity", "carrier_statfs", "members"} & reply.keys()), reply
+                    else:
+                        assert not stdout and "retry pool status" in stderr, (stdout, stderr)
+                    pending_status.remove(process)
         second.stdin.write(b"g")
         second.stdin.flush()
         completed = bool(select([second.stdout], [], [], 1.5)[0])
@@ -162,6 +183,16 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if not completed:
             assert second.stdout.readline() == b"verified\n"
         assert (mnt / "writer").read_bytes() == UPDATE
+        if status_mode:
+            for process in pending_status:
+                stdout, stderr = process.communicate(timeout=15)
+                assert process.returncode == 0, (stdout, stderr)
+            result = ctl("pool", "status", name, "--json")
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            reply = json.loads(result.stdout)
+            assert reply["owner_kind"] == "fuse" and reply["members_present"] == 1, reply
+            assert reply["physical_capacity"]["total_bytes"] > 0 and reply["carrier_statfs"]["total_blocks"] > 0, reply
+            print(f"mounted text and JSON status: {status_mode} during barrier, current after release")
         if active_worker_limit is not None:
             with (mnt / "second").open("xb") as f:
                 f.write(UPDATE)
@@ -181,7 +212,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not completed, "a rewritten child must not use the parked predecessor"
     finally:
         os.close(gate)
-        for process in (reader, writer, owner):
+        for process in (*pending_status, reader, writer, owner):
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
@@ -209,13 +240,18 @@ if __name__ == "__main__":
                             help="read a distinct range at 1 MiB, which cannot use the plan parked at open")
         parser.add_argument("--active-worker-limit", type=int, choices=(0, 2),
                             help="verify contention and release on a write during a held child read")
+        parser.add_argument("--status-during-barrier", choices=("blocked", "busy"),
+                            help="check live status while the mounted writer still holds the member")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
         if args.nonzero_offset and args.mode != "child":
             parser.error("--nonzero-offset requires child")
+        if args.status_during_barrier and (args.mode != "same" or args.read_first):
+            parser.error("--status-during-barrier requires same write-first")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first or args.require_overlap):
             parser.error("--replace-child-before-write requires child write-first without --require-overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
-                 args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0)
+                 args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
+                 args.status_during_barrier)

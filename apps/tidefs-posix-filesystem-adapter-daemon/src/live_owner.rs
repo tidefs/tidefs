@@ -34,7 +34,6 @@ use tidefs_block_volume_adapter_daemon::ublk_control_open::{
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{PoolHealth, PoolMemberStatus, PoolTopologyStatus};
-use tidefs_types_vfs_core::RequestCtx;
 use tidefs_vfs_engine::{
     ByteUnits, LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminRequest, LivePoolAdminResponse, VfsEngineStatFs, LIVE_POOL_ADMIN_PROTOCOL_VERSION,
@@ -2467,26 +2466,23 @@ fn pool_status(
         return live_admin_typed_error(err);
     }
 
-    let ctx = RequestCtx {
-        uid: 0,
-        gid: 0,
-        pid: 0,
-        umask: 0,
-        groups: vec![0],
-    };
     let (topology, carrier_statfs, capacity, read_cache_budget) = match admin {
-        LiveOwnerAdmin::Fuse {
-            engine, pool_owner, ..
-        } => {
-            let statfs = match engine.lock() {
-                Ok(engine) => engine
-                    .statfs(&ctx)
-                    .map_err(|errno| format!("live owner statfs failed with {errno:?}")),
-                Err(_) => {
-                    return LivePoolAdminResponse::error(1, "live owner engine lock poisoned")
-                }
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => {
+            // The engine's statfs would acquire this owner internally. Take
+            // the owner just once, without waiting behind member I/O, and
+            // use the ordinary statfs projection while it is held.
+            let Some(mut owner) = pool_owner.try_borrow_mut() else {
+                return LivePoolAdminResponse::error_machine_json(
+                    1,
+                    "live Pool owner busy or unavailable; retry pool status",
+                    json!({
+                        "kind": "owner_busy", "command": "pool", "operation": "status",
+                        "retryable": true,
+                    }).to_string(),
+                );
             };
-            let owner = pool_owner.borrow();
+            let statfs = owner.status_statfs()
+                .map_err(|errno| format!("live owner statfs failed with {errno:?}"));
             (
                 owner.pool_topology_status(),
                 Some(statfs),

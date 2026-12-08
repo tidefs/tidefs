@@ -46,7 +46,6 @@ use crate::encoding::{encode_content_manifest, encode_content_manifest_sparse};
 use crate::error::FileSystemError;
 use crate::fuse_getattr;
 use crate::fuse_setattr;
-use crate::fuse_statfs;
 use crate::helpers::{kind_bits, validate_name};
 use crate::open_dispatch::{self, FileHandleState, FileHandleTable};
 use crate::records::RootCommitRecord;
@@ -8444,8 +8443,7 @@ impl VfsLocalFileSystem {
 
 impl VfsEngineStatFs for VfsLocalFileSystem {
     fn statfs(&self, _ctx: &RequestCtx) -> std::result::Result<StatFs, Errno> {
-        let mut fs = self.fs.borrow_mut();
-        fuse_statfs::engine_statfs(&mut fs).map_err(|e| e.to_errno())
+        self.fs.borrow_mut().status_statfs()
     }
 
     fn live_pool_admin_request(
