@@ -864,10 +864,6 @@ unchanged member bytes, and normal unencrypted mount and export. Offline
 import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
 still gates a mounted crypto worker lane.
 
-**Taken — bounded Zstd context reuse (snajpagent):** compare reusable
-decode state for verified manifest-sized chunks in mounted reads and scrub.
-Keep acceptance, publication and worker placement unchanged.
-
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
 LZ4 must declare and produce the exact length. Receipt, encoded checksum,
@@ -881,6 +877,21 @@ rejected short, long, and truncated output. Across three alternating pairs
 per codec (`tidefs/tidefs@c6b9b20a4` vs. `tidefs/tidefs@3f77602fc`), median
 of run scrub p50s was 50 to 83 ms for Zstd and 67 to 87 ms for LZ4. Timings
 varied and do not qualify a performance or worker-pool change.
+
+A separate prototype (`tidefs/tidefs@6db054f24`) reset and reused a Zstd
+streaming context on the calling thread. It kept the manifest-sized output
+buffer and the clean end-of-stream check. A focused test matched the fresh
+decoder on valid, concatenated, short, oversized, truncated, and malformed
+streams. A mounted owner kill after acknowledged syncs also recovered the
+file byte for byte and passed live scrub after read-only reopen.
+
+In three alternating pairs per load on the same Linux FUSE binary, with
+context reuse off versus on, the median of run scrub p50s was 66 vs. 81 ms
+for scrub alone and 55 vs. 68 ms with concurrent direct reads. The three
+mixed-load run p95s for 1 MiB reads were 79, 37, and 85 ms without reuse
+and 41, 61, and 243 ms with reuse. Both paths returned exact data. These
+runs do not justify retaining decoder contexts by default; the prototype
+remains unmerged.
 
 The shared Zstd prototype passed byte-exact mounted reads and writes but
 was not merged. In three alternating runs with the same binary and a node
