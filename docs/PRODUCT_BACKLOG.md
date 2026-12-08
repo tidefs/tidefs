@@ -1064,10 +1064,6 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — exact trim interval exclusion diagnostic (snajpagent):** test
-single-member FUSE checkpoint progress around one already-free held interval.
-No discard, default changes, or mixed-carrier geometry/retention work.
-
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower
 compatibility helpers do not prove that the backing member released space.
@@ -1133,6 +1129,22 @@ before discard settles, foreground writes can run out of space. A production
 reservation must protect the exact interval without unnecessarily blocking
 checkpoint progress, and prevent a replacement owner from reusing it while
 any previously issued discard can still reach the device.
+
+The exact-interval diagnostic (`tidefs/tidefs@1e76f328d`) excluded one held
+range from checkpoint staging, copy destinations, and the next append
+window instead of deferring the whole checkpoint. Both 96 MiB mounted
+runs synced 70 more 1 MiB overwrites after the hold appeared, copied 201
+records during a checkpoint, selected a new window, and left the held
+bytes untouched. The release run completed all 160 overwrites. In the
+other run, killing the owner while the range was held recovered the new
+checkpoint and the last synced bytes. Writable reopen synced 34 more
+overwrites; a second cold reopen verified the live file, guard, and retained
+snapshot byte for byte.
+
+This tested interval exclusion in that layout, not a trim request. It did
+not establish that every layout has room to checkpoint around a reservation
+or that an outstanding discard cannot survive writer handoff. The
+prototype remains unmerged.
 
 On the exact default package at `tidefs/tidefs@8568c8f2` on Linux
 `7.0.0-44-generic`, a separate shutdown check did not reproduce the
