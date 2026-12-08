@@ -2862,6 +2862,17 @@ Rocq checked the staging disjointness and append-credit properties in
 virtual media. This does not qualify physical power loss or the OpenZFS
 throughput and p95 gate. Named retirement remains a separate delivery.
 
+**Taken — session three, bounded reclaim protection across mounted commits:**
+The shipped append geometry still refuses on a half-live 256 MiB raw member:
+with a 64 MiB guard, 32 MiB live file and its 32 MiB snapshot, ordinary FUSE
+accepted 126 unpaced synced MiB before `ENOSPC` and recovered them exactly
+after owner loss. Keep protection work bounded without restarting valid
+work on every foreground root change. Reclaim must still protect the latest
+selected root, every held view, and their indirect content dependencies.
+Scope: filesystem protection and its receipt identity checks; leave queue
+paging, array admission, named retirement evidence, and file-write
+preparation with their owners.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
