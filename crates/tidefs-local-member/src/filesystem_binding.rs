@@ -357,6 +357,21 @@ impl FilesystemVoterMember {
                 Ok(selected)
             },
         )?;
+        #[cfg(target_os = "linux")]
+        let pending = {
+            use std::os::unix::fs::FileTypeExt;
+            let mut pending = pending;
+            if pending.member.file.metadata()?.file_type().is_block_device() {
+                // The exact journal prefix has matched. Scan under the same
+                // claim before replay or service. No append, descriptor repair
+                // or mode change can happen to this pending owner before
+                // finish consumes it. Observations only hold shared borrows.
+                pending.raw_filesystem_frontier = Some(super::append_frontier(
+                    &pending.member, pending.first_free,
+                )?);
+            }
+            pending
+        };
         Ok(Self {
             owner: Some(FilesystemOwner::Pending(Box::new(pending))),
             selected,

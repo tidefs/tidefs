@@ -95,6 +95,7 @@ impl LocalPool {
             member,
             intent: None,
             usage: CatalogUse::Ordinary,
+            raw_filesystem_frontier: None,
         };
         let (mut owner, ()) = pending.finish(
             frames,

@@ -134,6 +134,14 @@ the final raw member against its original journal after the cut. Add
 `--seed-install-cut` (requires `strace`) to kill the installer during payload
 writes and check that the resulting device cannot be selected as a seed.
 
+Use `--raw-members --member-mib 512 --measure-raw-frontier --expect-prepared`
+to verify that the raw voters read their append suffix before the first
+mounted edit, not while that edit waits. Add `--abandoned-frame` to plant
+an unreferenced 4 KiB block beyond a zero gap after enrollment. The runner
+checks that the append arena through that block is unchanged after the
+cut and that new frames were appended above it. This scan can still take
+time proportional to raw capacity; it is not bounded startup recovery.
+
 ```sh
 python3 validation/clustered-filesystem/machine.py \
     /path/to/installed/bin/tidefsctl /path/to/vmlinuz /path/to/busybox /path/to/output

@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,21 @@ from seed import DATA, FS, POOL, Lab as Seed, durable, fingerprint, require
 
 HERE = Path(__file__).resolve().parent
 VOTERS = (1, 2, 3)
+BLOCK = 4096
+LABEL_AREA = 1 << 20
+ABANDONED = b'abandoned bytes; no root or journal names this slot'.ljust(BLOCK, b'\0')
+
+
+def append_prefix(path, end):
+    with path.open('rb') as member:
+        member.seek(LABEL_AREA)
+        digest = hashlib.sha256()
+        for start in range(LABEL_AREA, end, 1 << 20):
+            width = min(1 << 20, end - start)
+            chunk = member.read(width)
+            require(len(chunk) == width, 'truncated append arena')
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @contextmanager
@@ -73,7 +89,9 @@ def stage(opts):
     helpers['certificates'](cert)
     roots = set()
     for i in VOTERS:
-        seed.init(i)
+        seed.run('pool', 'create', POOL, *seed.member(i)[1], '--file-devices',
+                 '--member-bytes', str(opts.member_mib << 20))
+        seed.run('filesystem', 'create', f'{POOL}/{FS}', *seed.member(i)[1])
         with seed.mounted(i) as mount:
             durable(mount / 'source', DATA)
         root = seed.seed(i)
@@ -151,6 +169,14 @@ def stage(opts):
                         'block seed differs from the verified file seed or changed the media')
                 seed.run(*args, '--create')
                 seed.run(*args)
+            if opts.abandoned_frame:
+                offset = size // 2
+                with raw.open('r+b', buffering=0) as member:
+                    require(os.pread(member.fileno(), BLOCK, offset) == bytes(BLOCK),
+                            'expected a blank slot beyond the enrolled frontier')
+                    require(os.pwrite(member.fileno(), ABANDONED, offset) == BLOCK, 'short marker write')
+                    os.fsync(member.fileno())
+                (out / f'prefix-{i}.sha256').write_text(append_prefix(raw, offset + BLOCK))
         else:
             seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
                      '--slot', str(i), '--state-dir', journal, '--create')
@@ -233,7 +259,8 @@ class Machines:
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(out / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
-                    f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)}',
+                    f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)} '
+                    f'tfs_measure={int(self.opts.measure_raw_frontier)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -288,6 +315,10 @@ class Machines:
 
     def heard(self, slot, marker):
         return any(marker in line for line in self.messages.get(slot, ()))
+
+    def member_reads(self, slot):
+        return [int(line.split()[-1]) for line in self.messages[slot]
+                if line.startswith('FS-MEMBER-READ-SECTORS ')]
 
     def intercept(self, slot, dest, frame):
         if not self.drop_edit or 4 not in (slot, dest):
@@ -397,7 +428,15 @@ def check_sealed_records(opts, root):
                        '--root', root, '--slot', str(i), '--state-dir', scratch / 'journal')
 
         if opts.raw_members:
-            with block_view(opts.output / f'member-{i}.raw', read_only=True) as device:
+            raw = opts.output / f'member-{i}.raw'
+            if opts.abandoned_frame:
+                end = raw.stat().st_size // 2 + BLOCK
+                require(append_prefix(raw, end) == (opts.output / f'prefix-{i}.sha256').read_text(),
+                        f'voter {i} reused the append arena at or below an abandoned slot')
+                with raw.open('rb') as member:
+                    member.seek(end)
+                    require(any(member.read(1 << 20)), f'voter {i} did not append after the abandoned slot')
+            with block_view(raw, read_only=True) as device:
                 closed_member(device)
         else:
             closed_member(scratch / 'member')
@@ -446,6 +485,17 @@ def workload(opts):
         leader = next(i for i in VOTERS if m.heard(i, 'confirmed a fresh majority'))
         m.start(4, 'consumer', 'lost' if opts.reply_cut else 'first')
         m.wait('FUSE descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
+        if opts.measure_raw_frontier:
+            samples = {i: len(m.member_reads(i)) for i in VOTERS}
+            m.wait('idle raw counters', lambda: all(len(m.member_reads(i)) > samples[i] for i in VOTERS))
+            before = {i: m.member_reads(i)[-1] for i in VOTERS}
+            print(f'raw bytes read before mutation: {[512 * before[i] for i in VOTERS]}', flush=True)
+            if opts.expect_prepared:
+                # Blanks require reading the append suffix of almost the full
+                # device. The abandoned slot terminates the backwards scan early.
+                minimum = (opts.member_mib // (2 if opts.abandoned_frame else 1)) - 3
+                require(all(512 * sectors >= (minimum << 20) for sectors in before.values()),
+                        'a raw voter served before scanning its append suffix')
         m.drop_edit = opts.reply_cut
         m.send(4, 'MUTATE')
         if opts.reply_cut:
@@ -455,6 +505,14 @@ def workload(opts):
             m.drop_edit = False
         else:
             m.wait('mutation and fsync', lambda: m.heard(4, 'FS-ACKED-EDIT'))
+            if opts.measure_raw_frontier:
+                sampled = len(m.member_reads(leader))
+                m.wait('sample raw counters after successful fsync',
+                       lambda: len(m.member_reads(leader)) > sampled)
+                read_bytes = 512 * (m.member_reads(leader)[-1] - before[leader])
+                print(f'first mutation: {opts.member_mib} MiB device; leader {leader} read {read_bytes} bytes', flush=True)
+                if opts.expect_prepared:
+                    require(read_bytes < 1 << 20, 'leader read the raw append suffix again on its first mutation')
             m.stop(leader, cut=True)
             print(f'killed leader VM {leader} after Linux mutation and fsync returned', flush=True)
         others = tuple(i for i in VOTERS if i != leader)
@@ -494,8 +552,22 @@ def main():
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
     p.add_argument('--seed-install-cut', action='store_true', help='also kill the raw installer while it writes payload')
+    p.add_argument('--member-mib', type=int, default=8, choices=(8, 128, 512),
+                   help='member capacity for the cold append measurement')
+    p.add_argument('--measure-raw-frontier', action='store_true',
+                   help='sample raw voter read sectors around the first successful mutation')
+    p.add_argument('--expect-prepared', action='store_true',
+                   help='require the raw frontier scan before service, not on the first write')
+    p.add_argument('--abandoned-frame', action='store_true',
+                   help='plant an unreferenced nonzero block half way through each enrolled raw device')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
+    if (args.measure_raw_frontier or args.abandoned_frame or args.member_mib != 8) and not args.raw_members:
+        p.error('raw frontier tests require --raw-members')
+    if args.expect_prepared and not args.measure_raw_frontier:
+        p.error('--expect-prepared requires --measure-raw-frontier')
+    if args.measure_raw_frontier and args.reply_cut:
+        p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.seed_install_cut and not args.raw_members:
         p.error('--seed-install-cut requires --raw-members')
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),

@@ -747,6 +747,8 @@ struct PendingTakeover {
     first_free: u64,
     intent: Option<volume_intent::Batch>,
     usage: CatalogUse,
+    // Populated only by clustered raw voter admission on the held member.
+    raw_filesystem_frontier: Option<(u64, AppendRecovery)>,
 }
 impl PendingTakeover {
     fn inspect<T>(
@@ -793,6 +795,7 @@ impl PendingTakeover {
                 first_free,
                 intent,
                 usage,
+                raw_filesystem_frontier: None,
             },
             selected,
         ))
@@ -811,6 +814,7 @@ impl PendingTakeover {
             first_free,
             intent,
             usage,
+            raw_filesystem_frontier,
         } = self;
         // Offline edit admission may have used pre-replay view contents.
         if intent.is_some() && mutation_frames != 0 {
@@ -830,6 +834,8 @@ impl PendingTakeover {
                 takeover_budget(first_free, first_free, layout.backup())
                     .ok_or(Error::InvalidAllocation)?,
             )
+        } else if let Some(frontier) = raw_filesystem_frontier {
+            frontier
         } else {
             append_frontier(&member, first_free)?
         };
