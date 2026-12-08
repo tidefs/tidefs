@@ -27897,7 +27897,11 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
     ) -> Result<Option<ReplicatedReceiptEvidence>> {
-        self.replicated_receipt_evidence_inner(class, key, None::<fn() -> Option<&rayon::ThreadPool>>)
+        self.replicated_receipt_evidence_inner(
+            class,
+            key,
+            None::<fn() -> Option<&'static rayon::ThreadPool>>,
+        )
     }
 
     /// Run the two exact raw payload reads on the mounted scrub/repair lane
