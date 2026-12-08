@@ -2875,8 +2875,10 @@ on both read passes. These are traced calls, not elapsed-time or physical
 I/O estimates. A focused raw-member test also deleted a real stale shard,
 verified no write for an absent shard, and reopened the same receipt and
 payload. The change does not relax receipt publication or degraded reads.
-The shared-space owner still needs the integrated four-member run in both
-sync orders.
+The four-member file and ublk crash test passed on the `24521279` code
+and harness in both sync orders. The shard cut recovered the predecessor;
+the first-selector cut recovered the new edit. The damaged-prepare case
+refused without changing any member. This does not qualify degraded EC.
 
 In three untraced alternating runs of the 16 MiB comparison above, the
 patched TideFS build reached 0.831 / 0.798 / 0.715 MiB/s for write plus fsync
