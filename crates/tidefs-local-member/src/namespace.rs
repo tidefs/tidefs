@@ -511,6 +511,20 @@ impl PoolView<'_> {
         logical_root(self.reader, id, &names, &inodes).map(Some)
     }
 
+    pub(super) fn voter_lookup(&self, id: DatasetId, name: &[u8]) -> Result<Option<NamedFile>, Error> {
+        valid_name(name)?;
+        fs(&self.catalog, id)?.probe(self.reader, id, name)
+    }
+
+    pub(super) fn voter_inode(&self, id: DatasetId, inode: NonZeroU64, offset: u64, size: u32) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
+        let fs = fs(&self.catalog, id)?;
+        let Some(&placement) = fs.inodes.get(&inode) else { return Ok(None); };
+        let pin = fs.observe_pin(self.reader, id, inode, placement, None)?;
+        let (file_size, links) = pin.info();
+        let bytes = pin.read_at(self.reader, offset, size)?;
+        Ok(Some((NamedFile { inode, size: file_size, links }, bytes)))
+    }
+
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
         self.reader.read_frame(&p)

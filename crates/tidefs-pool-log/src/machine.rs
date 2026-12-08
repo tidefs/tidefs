@@ -181,6 +181,35 @@ impl Machine {
     pub(super) fn filesystem_cursor(&self) -> tidefs_local_member::FilesystemApplyCursor {
         self.0.lock().unwrap().filesystem.as_ref().unwrap().cursor
     }
+    pub(super) fn filesystem_read<T>(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        leaf: &[u8],
+        root: [u8; 32],
+        read: impl FnOnce(
+            &tidefs_local_member::FilesystemVoterMember,
+        ) -> Result<T, tidefs_local_member::Error>,
+    ) -> std::io::Result<T> {
+        use std::io::ErrorKind;
+        let s = self.0.lock().unwrap();
+        if s.table
+            .open_leaf(scope, grant, tidefs_delegation_rpc::Access::Write)
+            .is_none_or(|l| l.as_ref() != leaf)
+        {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let (fs, member) = s
+            .filesystem
+            .as_ref()
+            .zip(s.filesystem_member.as_ref())
+            .ok_or(ErrorKind::Unsupported)?;
+        if fs.cursor.root() != root || member.cursor() != fs.cursor {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        read(member).map_err(std::io::Error::other)
+    }
+
     pub(super) fn admit_rename(
         &self,
         request: filesystem_apply::RenameRequest<'_>,

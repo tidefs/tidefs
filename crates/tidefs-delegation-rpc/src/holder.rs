@@ -325,6 +325,15 @@ impl Use<'_> {
     pub fn principal(&self) -> (Scope, &CertificateDer<'static>) {
         self.holder.principal()
     }
+    /// Deliver authenticated filesystem metadata or bytes only on the exact
+    /// still-open writer. The callback must not reenter or perform network I/O.
+    pub fn publish_writer_observation<T>(&self, publish: impl FnOnce() -> T) -> Result<T, GateError> {
+        let gate = self.holder.lock()?;
+        if self.serial.get() <= gate.stopped || !gate.active.is_some_and(|o| o.mode == Access::Write && o.serial == self.serial) {
+            return Err(GateError::Retired);
+        }
+        Ok(publish())
+    }
     /// Copy an authority-read result only while this grant still admits it.
     /// Writers serialize all local uses; unknown writes keep that gate pinned.
     pub fn publish_committed(

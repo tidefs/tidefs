@@ -3,7 +3,7 @@ use super::*;
 use tidefs_delegation_rpc::authority::WriteStatus;
 use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, MemberReader};
 use tidefs_pool_log::{
-    write_rpc::{Client, Enrollment, Server, TryGrant},
+    write_rpc::{Client, Enrollment, FilesystemObservation as Observe, Server, TryGrant},
     FilesystemEnrollment,
 };
 
@@ -184,6 +184,13 @@ async fn authenticated_filesystem_rename_needs_committed_write_grant_and_majorit
         panic!("writer not granted")
     };
     first.offer(grant).unwrap();
+    let observed = c6
+        .observe_filesystem(l, &first, grant.serial, root, Observe::Lookup(b"a"), |r| r)
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!(observed.size, 22);
     let pin = first.begin(grant.serial, Access::Write).unwrap();
     assert!(client(8, &peers)
         .rename_filesystem(l, &stranger, grant.serial, Nz::MIN, root, b"a", b"b")
@@ -211,6 +218,78 @@ async fn authenticated_filesystem_rename_needs_committed_write_grant_and_majorit
         .await
         .is_err());
     pin.complete().unwrap();
+    assert!(c6
+        .observe_filesystem(
+            l,
+            &first,
+            grant.serial,
+            root,
+            Observe::Lookup(b"a"),
+            |_| panic!("stale root published")
+        )
+        .await
+        .is_err());
+    assert!(client(7, &peers)
+        .observe_filesystem(
+            l,
+            &replacement,
+            grant.serial,
+            next,
+            Observe::Lookup(b"b"),
+            |_| panic!("foreign use published")
+        )
+        .await
+        .is_err());
+    assert!(c6
+        .observe_filesystem(l, &first, grant.serial, next, Observe::Lookup(b"a"), |r| r)
+        .await
+        .unwrap()
+        .is_none());
+    let (at_new_name, data) = c6
+        .observe_filesystem(l, &first, grant.serial, next, Observe::Lookup(b"b"), |r| r)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_new_name, observed);
+    assert!(data.is_empty());
+    let (inode, bytes) = c6
+        .observe_filesystem(
+            l,
+            &first,
+            grant.serial,
+            next,
+            Observe::Inode {
+                inode: observed.inode,
+                offset: 9,
+                size: 1024,
+            },
+            |r| r,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inode, observed);
+    assert_eq!(bytes, b"inode content");
+    assert_eq!(
+        c6.observe_filesystem(
+            l,
+            &first,
+            grant.serial,
+            next,
+            Observe::Inode {
+                inode: observed.inode,
+                offset: u64::MAX,
+                size: 16
+            },
+            |r| r
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .1,
+        b""
+    );
+
     timeout(Duration::from_secs(8), async {
         while nodes.values().any(|v| {
             v.metrics()
@@ -236,6 +315,17 @@ async fn authenticated_filesystem_rename_needs_committed_write_grant_and_majorit
             .is_err(),
         "minority returned historical success"
     );
+    assert!(c6
+        .observe_filesystem(
+            l,
+            &first,
+            grant.serial,
+            next,
+            Observe::Lookup(b"b"),
+            |_| panic!("minority published filesystem data")
+        )
+        .await
+        .is_err());
     let (p, h) = tasks.remove(&l).unwrap();
     p.abort();
     h.abort();
@@ -249,6 +339,28 @@ async fn authenticated_filesystem_rename_needs_committed_write_grant_and_majorit
     }
     let (nodes, tasks, peers) = start(false).await;
     let leader = leader(&nodes).await;
+    let fresh = client(6, &peers);
+    assert_eq!(
+        fresh
+            .observe_filesystem(
+                leader,
+                &first,
+                grant.serial,
+                next,
+                Observe::Inode {
+                    inode: observed.inode,
+                    offset: 0,
+                    size: 1024
+                },
+                |r| r
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+        b"verified inode content"
+    );
+
     assert_eq!(
         client(6, &peers)
             .rename_filesystem(leader, &first, grant.serial, Nz::MIN, root, b"a", b"b")

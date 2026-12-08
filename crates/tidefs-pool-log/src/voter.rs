@@ -289,6 +289,20 @@ impl Voter {
             outcome,
         })
     }
+    pub(crate) async fn filesystem_read<T>(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        leaf: &[u8],
+        root: [u8; 32],
+        read: impl FnOnce(
+            &tidefs_local_member::FilesystemVoterMember,
+        ) -> Result<T, tidefs_local_member::Error>,
+    ) -> io::Result<T> {
+        self.data_barrier().await?;
+        self.applied.filesystem_read(scope, grant, leaf, root, read)
+    }
+
     pub(crate) async fn rename(
         &self,
         request: filesystem_apply::RenameRequest<'_>,

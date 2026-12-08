@@ -22,6 +22,8 @@ mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod block_witness;
+mod filesystem_read;
+pub use filesystem_read::FilesystemObservation;
 mod filesystem_rename;
 mod read;
 mod write_receipt;
@@ -145,6 +147,11 @@ impl Client {
         } else {
             ALPN
         };
+        let read_alpn = if domain.filesystem {
+            filesystem_read::ALPN
+        } else {
+            READ_ALPN
+        };
         Ok(Self {
             domain,
             peers,
@@ -171,7 +178,7 @@ impl Client {
                 key.clone_key(),
             )?,
             pair_tls: tls::client(pairing::ALPN, roots.clone(), chain.clone(), key.clone_key())?,
-            read_tls: tls::client(READ_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
+            read_tls: tls::client(read_alpn, roots.clone(), chain.clone(), key.clone_key())?,
             tls: tls::client(data_alpn, roots, chain, key)?,
             round: AtomicU64::new(1),
             calls: Semaphore::new(12),
@@ -357,7 +364,7 @@ impl Server {
             return Err(denied());
         }
         let protocols: &[&[u8]] = if domain.filesystem {
-            &[filesystem_rename::ALPN, ACQUIRE_ALPN]
+            &[filesystem_rename::ALPN, filesystem_read::ALPN, ACQUIRE_ALPN]
         } else {
             &[
                 ALPN,
@@ -392,6 +399,7 @@ impl Server {
         if self.domain.filesystem {
             return match protocol {
                 filesystem_rename::ALPN => self.rename(&mut s, &leaf, v).await,
+                filesystem_read::ALPN => self.observe_filesystem(&mut s, &leaf, v).await,
                 ACQUIRE_ALPN => self.acquire(&mut s, &leaf, v).await,
                 _ => Err(denied()),
             };

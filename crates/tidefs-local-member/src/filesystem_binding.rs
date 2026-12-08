@@ -443,6 +443,26 @@ impl FilesystemVoterMember {
         )
     }
 
+    pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
+        self.selected
+            .checked_view(self.reader()?)?
+            .voter_lookup(self.selected.binding.dataset, name)
+    }
+
+    pub fn read_inode(
+        &self,
+        inode: std::num::NonZeroU64,
+        offset: u64,
+        size: u32,
+    ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
+        self.selected.checked_view(self.reader()?)?.voter_inode(
+            self.selected.binding.dataset,
+            inode,
+            offset,
+            size,
+        )
+    }
+
     pub fn read(&self, name: &[u8]) -> Result<Vec<u8>, Error> {
         self.selected
             .checked_view(self.reader()?)?
