@@ -877,6 +877,10 @@ The returned label verifies without a serialize-and-decode round trip.
 The previously failing checksum test and the corruption refusal both pass.
 The on-disk encoding and checksum verification rules are unchanged.
 
+**Taken — adaptive storage, raw Store reopen attribution:** measure the
+separate access probe, receipt preflight and activation scans on a Linux
+FUSE recovery fixture before changing scan reuse. No runtime change.
+
 **Regular-file Store preflight retains the writable member handles.**
 Ordinary writable Store open checks receipts through duplicates of the
 retained handles and rescans the original handles for activation. A
