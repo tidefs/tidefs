@@ -20,7 +20,7 @@ EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").diges
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA}
 
 
-def actor(kind, path):
+def actor(kind, path, child_sync):
     flags = os.O_WRONLY
     if kind in NEW_FILES:
         flags |= os.O_CREAT | os.O_EXCL
@@ -34,6 +34,10 @@ def actor(kind, path):
         os.fsync(fd)
     if kind == "extra-new":
         print("closing", flush=True)
+    if kind == "child" and child_sync != "close":
+        (os.fsync if child_sync == "fsync" else os.fdatasync)(fd)
+        print("synced", flush=True)
+        assert sys.stdin.buffer.read(1) == b"g"
     os.close(fd)
     if kind in ("root-new", "extra-new"):
         with open(path, "rb", buffering=0) as f:
@@ -41,7 +45,7 @@ def actor(kind, path):
     print("done", flush=True)
 
 
-def scenario(cli, work, mode):
+def scenario(cli, work, mode, child_sync):
     with tempfile.TemporaryDirectory(prefix="tidefs-preparation-", dir=work) as row:
         row = Path(row)
         mnt = row / "mnt"
@@ -84,7 +88,7 @@ def scenario(cli, work, mode):
             raise AssertionError((phase, (row / f"{phase}.log").read_text()))
 
         def start(kind, path):
-            return sp.Popen([sys.executable, __file__, "actor", kind, path],
+            return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync],
                             stdin=sp.PIPE, stdout=sp.PIPE)
 
         def expect(process, token, timeout=8):
@@ -94,6 +98,12 @@ def scenario(cli, work, mode):
         def go(process):
             process.stdin.write(b"g")
             process.stdin.flush()
+
+        def finish_child():
+            if child_sync != "close":
+                expect(child, b"synced\n")
+                go(child)
+            expect(child, b"done\n")
 
         def fsync(path, flags):
             fd = os.open(path, flags)
@@ -161,9 +171,9 @@ def scenario(cli, work, mode):
                 completed = bool(select([root.stdout], [], [], 1.5)[0])
                 if completed:
                     expect(root, b"done\n")
-                assert not select([child.stdout], [], [], 0)[0], "held close already replied"
+                assert not select([child.stdout], [], [], 0)[0], "held operation already replied"
                 os.write(releases[""], b"g")
-                expect(child, b"done\n")
+                finish_child()
                 if not completed:
                     expect(root, b"done\n")
                 print("root fsync completed during preparation" if completed else "root fsync waited for preparation")
@@ -171,7 +181,7 @@ def scenario(cli, work, mode):
             else:
                 go(child)
                 go(root)
-                expect(child, b"done\n")
+                finish_child()
                 expect(root, b"done\n")
             assert child.wait(timeout=10) == root.wait(timeout=10) == 0
             fsync(child_path, os.O_RDONLY)
@@ -201,11 +211,14 @@ def scenario(cli, work, mode):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3])
+        actor(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
         parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap"))
+        parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         args = parser.parse_args()
-        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
+        if args.child_sync != "close" and args.mode.startswith("ready-"):
+            parser.error("--child-sync applies to plain, serial, and overlap")
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.child_sync)

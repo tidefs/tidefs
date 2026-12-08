@@ -23,6 +23,12 @@ Both check exact bytes after reopen. The injected wait is absent from the
 normal build. This is not a test of concurrent Pool publication, power-loss
 recovery, or throughput.
 
+Add `--child-sync fsync` or `--child-sync fdatasync` to the `plain`, `serial`,
+or `overlap` case to test explicit sync on the open child file. The child
+reports the sync reply separately, and the fixture does not let it close
+until that reply is checked. In `overlap`, the root must sync before the
+held child sync can reply, and both files must still match after reopen.
+
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
 second encoder holds the owner; on the candidate `pool status` still reports
