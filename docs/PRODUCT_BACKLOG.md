@@ -730,6 +730,11 @@ from 34 to 443 ms across run medians. That scope includes work and wait,
 not just queue time. The uninstrumented control also ran slower with the
 worker path enabled (176 vs. 283 ms, median of run p50s).
 
+**Taken — mounted codec runnable wait (snajpagent):** repeat the matched
+scrub comparison with exact member reads and measure worker scheduling
+wait separately from decode CPU time. No default, worker, or publication
+change in this measurement.
+
 A second comparison kept the exact member-read and receipt checks the
 same. Decoding on the read workers instead of handing off to separate
 codec workers put median command p50 at 451 vs. 366 ms. The runs
