@@ -1555,9 +1555,27 @@ still requires the exact selected leaf, a clean range, and verification of the
 admitted extent. Retaining metadata does not pin payload extents. No changes
 to the existing FUSE cache, raw installer, or format.
 
-**Taken — adaptive storage, mounted manifest scaling:** measure metadata
-work for an identical read window as the backing file grows. Singleton
-read-only FUSE only; no cache, allocator, or runtime changes.
+**Whole-file manifest work grows even for a fixed read window.** The
+instrumented `tidefs/tidefs@80926ecb1` build repeated the same 8 MiB read
+from byte offset 4 MiB in dense 16, 64, and 256 MiB files. It used singleton
+read-only Linux FUSE after clean export and reopen. Each size ran three
+times, rotating the order. All 18 windows and nine full-file SHA-256 checks
+matched. Each window generated 64 in-range FUSE reads of 128 KiB and one
+additional read just past the window, excluded from the metadata counts.
+
+| File size | Manifest bytes per in-range request | Manifest payload per window | Median manifest time, first / repeat |
+| --- | ---: | ---: | ---: |
+| 16 MiB | 5,172 | 0.32 MiB | 11.44 / 10.37 ms |
+| 64 MiB | 20,532 | 1.25 MiB | 21.50 / 18.60 ms |
+| 256 MiB | 81,972 | 5.00 MiB | 79.74 / 97.72 ms |
+
+These counts are verified manifest payloads, not physical I/O. Timings are
+summed per window and include guest scheduling and instrumentation; first
+pass wall times did not rank consistently. A bounded mapping leaf addresses
+the dependence on total file size. Measure its actual parent walks and byte
+cost before claiming a speedup. No runtime change or new parity result.
+Run log SHA-256:
+`042fa169d2e27a703097e692617328ff9f06f652c8f58a4ccf84ce9b03670f4e`.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
