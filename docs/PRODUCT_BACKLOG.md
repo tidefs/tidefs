@@ -4451,6 +4451,25 @@ restarted on the same disks. Console archive for those two rows SHA-256
 This closes the injected single-round fault, not the unexplained healthy
 writer EIO, matched OpenZFS gate, or physical RNIC qualification.
 
+The full 13-row matrix then passed on that same `5cb39a769` executable.
+It includes minority read and write refusal, elected voter loss, recovery
+from dropped reader control routes, RDMA partition and writer withdrawal,
+orderly handoff and failed drain with an external opener, and lost issuance,
+return and write replies. Both write-reply rows recorded exactly two data
+submissions and one receipt query; one killed the elected kernel. The
+1,024-block row read exact in 173.113 seconds after the restart, with
+32,896 forward and 2,056 reverse RoCEv2 packets. Matrix console archive
+SHA-256 `810247b0e88189909f4a5d0bd24fe305eb288879a9af2130aa76fe2a7fbfef2a`.
+
+On the identical executable the tracked matched comparison verified all
+1,024 blocks in all six trials. TideFS median throughput was 0.044815 MiB/s
+and median trial p95 was 130.022 ms; the local three-way OpenZFS mirror
+reached 1.404708 MiB/s and 5.157 ms. This fails the performance gate on
+both measures. It compares three authenticated loopback voters and ublk
+with a local zvol on the same ext4-backed host, not equivalent physical
+failure domains. Comparison log SHA-256
+`eda8cde34414a4f8a0826c78dc533b4233a2c7e3b021e0a892399a29e1981a05`.
+
 A third diagnostics-only build of `8b9e0b456` passed three eight-block
 lost-issuance rows and three 1,024-block all-voter restart rows. Per-peer
 heartbeat admission sometimes refused on one lane while cold reads still
