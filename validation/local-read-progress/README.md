@@ -55,6 +55,11 @@ Combining it with `--replace-child-before-write` instead checks that a rewrite
 in the reader's own dataset withdraws the view and the old handle returns only
 replacement bytes after release.
 
+Run `child --nonzero-offset --require-overlap --observe-capacity pool-status`
+or use `--observe-capacity statvfs` to query capacity after opening the cold
+reader. Neither observation should force the reader to wait for the later
+unrelated writer.
+
 Run `same --status-during-barrier busy` to check text and JSON `pool status`
 while the member write barrier is held. The live owner must return a
 retryable refusal, not cached or offline capacity. The fixture checks current

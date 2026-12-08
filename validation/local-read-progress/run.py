@@ -39,7 +39,7 @@ def actor(kind, path, offset):
             print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit, offset, status_mode, sibling_writer):
+def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit, offset, status_mode, sibling_writer, observe_capacity):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -139,6 +139,14 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
+        if observe_capacity == "pool-status":
+            result = ctl("pool", "status", name, "--json")
+            assert result.returncode == 0, (result.stderr, result.stdout)
+            status = json.loads(result.stdout)
+            assert status["physical_capacity"]["total_bytes"] > 0, status
+            assert status["carrier_statfs"]["total_blocks"] > 0, status
+        elif observe_capacity == "statvfs":
+            assert os.statvfs(read_dir).f_blocks > 0
         if replace_child:
             # Keep the original read handle open. The old plan must not
             # return old bytes once another handle rewrites the inode.
@@ -249,6 +257,8 @@ if __name__ == "__main__":
                             help="use a separate attached mount for the writer")
         parser.add_argument("--status-during-barrier", choices=("blocked", "busy"),
                             help="check live status while the mounted writer still holds the member")
+        parser.add_argument("--observe-capacity", choices=("pool-status", "statvfs"),
+                            help="query capacity between opening the reader and arming the writer")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -256,9 +266,11 @@ if __name__ == "__main__":
             parser.error("--nonzero-offset and --sibling-writer require child")
         if args.status_during_barrier and (args.mode != "same" or args.read_first):
             parser.error("--status-during-barrier requires same write-first")
+        if args.observe_capacity and (args.mode != "child" or args.read_first or args.replace_child_before_write):
+            parser.error("--observe-capacity requires child write-first without --replace-child-before-write")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first or args.require_overlap):
             parser.error("--replace-child-before-write requires child write-first without --require-overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
-                 args.status_during_barrier, args.sibling_writer)
+                 args.status_during_barrier, args.sibling_writer, args.observe_capacity)

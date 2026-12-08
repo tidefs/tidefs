@@ -100,6 +100,7 @@ Record child_read_state := ChildReadState {
 
 Inductive child_read_step : child_read_state -> child_read_state -> Prop :=
 | root_write_step s : child_read_step s s
+| observe_capacity s : child_read_step s s
 | admit_step current published :
     admit_child_read published current false = true ->
     child_read_step (ChildReadState current published false)

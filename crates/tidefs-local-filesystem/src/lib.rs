@@ -2383,7 +2383,9 @@ impl SharedPoolOwnerGuard<'_> {
     pub fn status_statfs(
         &mut self,
     ) -> std::result::Result<tidefs_types_vfs_core::StatFs, tidefs_types_vfs_core::Errno> {
-        fuse_statfs::engine_statfs(self).map_err(|error| error.to_errno())
+        // The accounting refresh changes neither the selected namespace nor
+        // raw-record lifetimes. Do not use the revoking DerefMut path here.
+        fuse_statfs::engine_statfs(&mut self.owner).map_err(|error| error.to_errno())
     }
 
     /// Idle protection planning changes only scratch state. Withdraw the open
