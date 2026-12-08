@@ -4759,6 +4759,17 @@ post-reserve minimum at the allocator boundary; checking the current tail
 again does not fund it. The existing root path prices canonical publication
 after sealing file content, too late to authorize that earlier append.
 
+The first failed checkpoint had a legal alternative: a private replay
+moved 83 retained records (5,406,709 framed bytes) into predecessor-free
+staging and used the normal selector protocol. With the stock reserve
+intact, the first replacement wrote 1,179,648 bytes instead of zero, then
+failed on the next write with a dirty file. That projection had at most
+11,968,731 free bytes after inventory, below a 4 MiB replacement plus the
+8,371,328-byte reserve even with perfect packing. Selecting a window that
+funds the first write is necessary but insufficient: the next handoff must
+have workspace and preserve the already admitted prefix. The replay still
+left 25 files short and is not a candidate for release.
+
 The [full-copy recovery companion](../validation/fuse-full-copy-reuse/)
 landed in `66bf76b9`. Against the installed `387161cb` CLI, strict and
 writeback both copied 257,687,552 bytes and 61 complete files on pass one,
