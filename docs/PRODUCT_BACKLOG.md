@@ -732,6 +732,26 @@ Keep protection work with session three; optimizing queue encoding or tree
 removal would not address the measured delay. Phase summary SHA-256:
 `134d5225e573f583954ea24a2861298ba434ffb9c975bb3e345584b47e1c11b3`.
 
+**Mounted reclaim reuses exact checked edges on raw mirrors.** In
+`tidefs/tidefs@359732bb`, eligible two-member Pools no longer reread every
+unchanged metadata object and content chunk at each rotating handoff.
+The protection walk still authenticates the selected and retained roots
+and enumerates their entries. A hit requires both members' unchanged
+payload and receipt records; changes, absent copies, pending deletions,
+and lifecycle transitions do not permit reuse. The fallback-root path and
+cold recovery remain strict. The [model](../proofs/local-root/PublishedMetadataProtection.v)
+checks the cache rule, not the Rust implementation or media durability.
+
+On Linux `7.0.0-44-generic`, a paired baseline/candidate/candidate/baseline
+run on fresh 768 MiB loop members took 6.40 / 4.83 / 4.95 / 6.31 s for
+1,920 creates and 600 unlinks with intermediate file barriers. Each arm
+then published a final snapshot, killed the mount owner, and verified all
+1,320 live files and bytes from the held snapshot after cold read-only
+reopen. The rebased candidate also verified recovery on one and two loop
+members. This is not the pinned copy chain, full archive, the OpenZFS gate,
+or a physical power cut. Session four owns the pinned copy-chain recheck.
+Paired log SHA-256: `8284d294681859f3bfe41b84b1349ef2d8ab75ec2cf798476ac2502a6d379d34`.
+
 **Backing-file allocation did not explain the gap.** The same unmodified
 `77ef2720` build ran the 16,384-file slice on fresh, equal-size 2 GiB ext4
 files. Each member was either sparse or reserved with `fallocate` and
@@ -5671,6 +5691,13 @@ bytes increased the short count to 18. None of those candidates is a
 fix. Test separate staging, control and data runs before reducing reserve
 again. The selected checkpoint must bind both runs and the one replay
 sequence, and staging must preserve both predecessor prefixes.
+
+Selecting two disjoint physical runs (one for root/control records, one
+for payloads) likewise passed the immediate-write/recovery gate and
+restored the second copy in both modes. Both still left seven files short
+on copy three. More available bytes in one run cannot pay a claim on the
+other. This candidate is not on `master`; do not turn the separate claims
+into one scalar or reduce the recovery reserve to pass the copy gate.
 
 The pinned row on `dee4ebf` exposed an additional failure in the same
 workload. Both profiles acknowledged a directory creation. A later
