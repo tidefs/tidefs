@@ -240,3 +240,12 @@ the runner starts a fresh worker and QEMU, not a reconnect. The new guest
 and a separate Linux host FUSE mount must both return the expected bytes.
 FUSE must also refuse the pre-reset root digest and leave the member
 unchanged when it unmounts. No post-stop callback is injected by this test.
+
+Add `--inflight` to hold a second write in the worker after the first file
+and directory sync. This mode needs `cc` to build a test-only interposer.
+The runner observes QEMU's queue-disable request, checks that stop has not
+been acknowledged, then releases the write. It requires both stop replies,
+no syscall result on the old guest console, and the exact updated contents
+through both fresh guest virtiofs and host FUSE. The second write is not
+replayed; its bytes are read from the recovered member. This mode exercises
+synchronous drain, not a callback injected after the worker has stopped.

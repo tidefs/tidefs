@@ -739,11 +739,18 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
-### M4: hold a virtiofs completion across guest reset
+### M4: drain an in-flight virtiofs write on guest reset
 
-**Taken — release integration agent:** use a real mounted virtiofs guest to
-hold one canonical write while QEMU requests queue stop. Verify drain and
-that the following attachment cannot observe an old completion.
+`validation/guest-virtiofs/reset.py --inflight` held a second canonical
+write after the guest's first file and directory sync. On QEMU 8.2.2 and
+ARM64 Linux 6.8.0-31, the old queue started disabling without returning a
+stop acknowledgment while the write was held. After release both queues
+returned their cursors. The old guest never reported a return from that
+write. A fresh virtiofs guest and pinned host FUSE read the committed bytes.
+Releasing before reset let the old syscall return and failed the trace
+check. The baseline and two held runs passed with the focused worker build
+and earlier installed CLI; exact-package validation remains open. This
+checks synchronous drain before stop, not an injected post-stop callback.
 
 ### M4: virtiofs reset and host FUSE reopen
 

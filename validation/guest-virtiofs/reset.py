@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import runpy
 import shutil
 import socket
@@ -18,10 +19,16 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 helpers = runpy.run_path(str(HERE.parent / 'guest-block/reset.py'))
 child, until, lines, qmp_reset = (helpers[k] for k in ('child', 'until', 'lines', 'qmp_reset'))
+STOP_REQ, STOP_ACK, ENABLE_REQ, NEW_RING = (helpers[k] for k in (
+    'STOP_REQUEST', 'STOP_REPLY', 'QUEUE_ENABLE_REQUEST', 'NEW_RING'))
 POOL, MEMBER, DATASET = '11' * 16, '12' * 16, '13' * 16
 RAM = 192 << 20
 SIZE = 811
-EXPECTED = hashlib.sha256(bytes((i * 29 + 17) % 256 for i in range(SIZE))).hexdigest()
+PAYLOAD = bytes((i * 29 + 17) % 256 for i in range(SIZE))
+EXPECTED = hashlib.sha256(PAYLOAD).hexdigest()
+HELD_EXPECTED = hashlib.sha256(bytes([0xcb]) * 64 + PAYLOAD[64:]).hexdigest()
+HOLD = 'guest-block hold-member-write'
+RELEASE = 'guest-block release-member-write'
 
 
 def sha(path):
@@ -59,10 +66,42 @@ def markers(console, expected):
         raise RuntimeError(f'{console}: expected {expected}, observed {seen}')
 
 
+def release_write(gate):
+    with os.fdopen(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), 'wb') as f:
+        f.write(b'x')
+
+
+def reset_mounted(opts, dir, console, log, vm, wt, qmp, inflight):
+    online, ack = 'm4:linux-online', 'm4:file-and-directory-synced'
+    until(lambda: ack in lines(console), vm, wt)
+    qmp_log = opts.out / 'qmp.log'
+    release = None
+    if inflight:
+        until(lambda: HOLD in lines(log), vm, wt)
+        start = len(lines(console))
+
+        def release(control, out):
+            until(lambda: ENABLE_REQ in lines(console)[start:], vm, wt)
+            if select.select([control], [], [], 0.1)[0] or STOP_ACK in lines(console)[start:]:
+                raise RuntimeError('queue acknowledged stop while its write was held')
+            print('old queue stop request observed while member write was held', file=out, flush=True)
+            release_write(dir / 'hold')
+
+    with qmp_reset(qmp, qmp_log, release):
+        until(lambda: lines(console).count(online) == 2, vm)
+    markers(console, [online, ack, online])
+    if inflight:
+        trace = lines(console)[start:]
+        stops = [line for line in trace if line in (STOP_REQ, STOP_ACK)]
+        if stops != [STOP_REQ, STOP_ACK] * 2 or NEW_RING in trace or lines(log)[:2] != [HOLD, RELEASE]:
+            raise RuntimeError('held write did not drain before the old worker stopped')
+
+
 def boot_guest(opts, work, member, initrd, tip, edit):
     name = 'reset' if edit else 'reopen'
     path, qmp = (work / f'{name}.{tag}' for tag in ('sock', 'qmp'))
     console, log = (opts.out / f'{name}.{tag}' for tag in ('console', 'worker'))
+    inflight = edit and opts.inflight
     ram = os.memfd_create('tidefs-virtiofs-reset', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
         os.ftruncate(ram, RAM)
@@ -77,6 +116,12 @@ def boot_guest(opts, work, member, initrd, tip, edit):
                '-append', 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4',
                '-qmp', f'unix:{qmp},server=on,wait=off', '-chardev', f'socket,id=fs,path={path}',
                '-device', f'vhost-user-fs-pci,chardev=fs,queue-size=16,tag=tidefs-{mode}']
+        env = os.environ.copy()
+        if inflight:
+            cmd += ['-trace', 'enable=vhost_user_write', '-trace', 'enable=vhost_user_read']
+            env.update(LD_PRELOAD=str(work / 'hold-write.so'),
+                       TIDEFS_TEST_GUEST_MEMBER=str(member),
+                       TIDEFS_TEST_GUEST_WRITE_GATE=str(work / 'hold'))
         with socket.socket(socket.AF_UNIX) as listen:
             listen.bind(str(path))
             listen.listen(1)
@@ -89,27 +134,25 @@ def boot_guest(opts, work, member, initrd, tip, edit):
                     worker = [opts.worker, member, POOL, MEMBER, DATASET, str(tip['generation']),
                               str(vm.pid), '0', '0', str(0x40000000), str(RAM), '0', '8',
                               *cfg, tip['root_digest']]
-                    with child(worker, log, stdin=rx) as wt:
+                    with child(worker, log, stdin=rx, env=env) as wt:
                         # Only QEMU and the worker keep the connected stream.
                         peer.close()
                         tx.close()
                         rx.close()
                         online = 'm4:linux-online'
-                        ack = 'm4:file-and-directory-synced'
                         until(lambda: online in lines(console), vm, wt)
-                        vm.stdin.write(b'write\n' if edit else b'read\n')
+                        action = 'inflight' if inflight else 'write' if edit else 'read'
+                        vm.stdin.write((action + '\n').encode())
                         vm.stdin.flush()
                         if edit:
-                            until(lambda: ack in lines(console), vm, wt)
-                            with qmp_reset(qmp, opts.out / 'qmp.log', None):
-                                until(lambda: lines(console).count(online) == 2, vm)
-                            markers(console, [online, ack, online])
+                            reset_mounted(opts, work, console, log, vm, wt, qmp, inflight)
                         else:
                             if vm.wait(timeout=25) != 0:
                                 raise RuntimeError(f'fresh guest failed: {console}')
-                            markers(console, [online, f'm4:guest-sha256={EXPECTED}', 'm4:init-exit=0'])
+                            markers(console, [online, f'm4:guest-sha256={opts.expected}', 'm4:init-exit=0'])
+                        prefix = [HOLD, RELEASE] if inflight else []
                         if wt.wait(timeout=8) != 0 or not re.fullmatch(
-                                r'TIDEFS-BASES [0-9]+ [0-9]+\n', log.read_text()):
+                                r'TIDEFS-BASES [0-9]+ [0-9]+', '\n'.join(lines(log)[len(prefix):])):
                             raise RuntimeError(f'worker did not return final cursors: {log}')
                         if edit and vm.poll() is not None:
                             raise RuntimeError('reset guest exited before fenced detach')
@@ -125,7 +168,7 @@ def handback(opts, work, member, initial, tip):
     runtime = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
     for lib in runtime(opts.cli):
         install(tree, lib.relative_to('/'), lib)
-    (tree / 'expected').write_text(' '.join((sha(member), EXPECTED, str(tip['generation']),
+    (tree / 'expected').write_text(' '.join((sha(member), opts.expected, str(tip['generation']),
                                            initial['root_digest'], tip['root_digest'])) + '\n')
     files = work / 'member-fs'
     files.mkdir()
@@ -145,7 +188,7 @@ def handback(opts, work, member, initial, tip):
     with child(cmd, console) as vm:
         if vm.wait(timeout=30) != 0:
             raise RuntimeError(f'FUSE VM failed: {console}')
-    markers(console, ['m4:fuse-stale-refused', f'm4:fuse-sha256={EXPECTED}',
+    markers(console, ['m4:fuse-stale-refused', f'm4:fuse-sha256={opts.expected}',
                       'm4:fuse-detached', 'm4:fuse-exit=0'])
 
 
@@ -157,6 +200,10 @@ def run(opts, work):
     sp.run([os.environ.get('GUEST_CC', 'aarch64-linux-gnu-gcc'), '-std=c11', '-O2', '-static',
             '-Wall', '-Wextra', '-Werror', HERE / 'reset.c', '-o', tree / 'bin/probe'], check=True)
     initrd = archive(tree, work / 'guest.cpio')
+    if opts.inflight:
+        os.mkfifo(work / 'hold', 0o600)
+        sp.run(['cc', '-shared', '-fPIC', '-Wextra', '-Wall', '-Werror',
+                HERE.parent / 'guest-block/hold-write.c', '-ldl', '-o', work / 'hold-write.so'], check=True)
     member = opts.out / 'member'
     common = ['--canonical-member', MEMBER, '--devices', member]
     sp.run([opts.cli, 'pool', 'create', POOL, *common, '--file-devices', '--member-bytes', '8388608'], check=True, timeout=15)
@@ -200,7 +247,9 @@ def main():
         p.add_argument(arg, type=file)
     p.add_argument('--guest-virtiofs', type=file, metavar='MODULE', help='matching uncompressed virtiofs module')
     p.add_argument('--scratch', type=file, default=Path('/dev/shm'), help='work directory parent (not backing media)')
+    p.add_argument('--inflight', action='store_true', help='hold a second write while QEMU stops the queues')
     opts = p.parse_args()
+    opts.expected = HELD_EXPECTED if opts.inflight else EXPECTED
     opts.out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='tfs-vf.', dir=opts.scratch) as work:
         run(opts, Path(work))
