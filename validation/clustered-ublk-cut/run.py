@@ -763,6 +763,24 @@ def run(opts, tmp):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
+            if opts.read_timing:
+                for order in (('hot', 'miss'), ('miss', 'hot'), ('hot', 'miss')):
+                    for arm in order:
+                        rx, tcp = lab.roce.copy(), lab.traffic.copy()
+                        start = len(lab.lines[6])
+                        commands.write(f'time-{arm}\n'.encode())
+                        commands.flush()
+                        marker = f'CUT-TIMING {arm} 32 '
+                        lab.wait(marker, lambda: any(line.startswith(marker)
+                                 for line in lab.lines[6][start:]), 240)
+                        fwd = lab.roce[source, 6] - rx[source, 6]
+                        rev = lab.roce[6, source] - rx[6, source]
+                        require((fwd == rev == 0) if arm == 'hot' else (fwd >= 64 and rev >= 64),
+                                f'{marker}: unexpected RXE traffic {fwd}/{rev}')
+                        require(any(lab.traffic[s, 6] > tcp[s, 6] for s in votes),
+                                f'{marker}: no voter response')
+                        print(f'TIMING {arm}: {fwd}/{rev} RXE datagrams (includes conditioning)', flush=True)
+                # The last measured read warmed the last block again.
             if opts.reader_cache_frames is None:
                 commands.write(b'READ-WARM\n')
                 commands.flush()
@@ -1022,6 +1040,8 @@ def main():
                         help='compare hard zero or one dataset RAM allowance with a free host slot')
     parser.add_argument('--ram-contention', action='store_true',
                         help='test one peer RAM allowance with two live readers and voter failover')
+    parser.add_argument('--read-timing', action='store_true',
+                        help='time paired RAM hits and RXE misses on the same live device')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
@@ -1071,6 +1091,9 @@ def main():
             '--reader-host-ram requires --reader-cache-frames 2')
     require(opts.peer_cache_slots is None or opts.reader_host_ram == 'free',
             '--peer-cache-slots requires --reader-host-ram free')
+    require(not opts.read_timing or (opts.warm_minority_read and opts.reader_cache_frames == 2
+                                     and opts.reader_host_ram == 'free' and opts.peer_cache_slots == 1),
+            '--read-timing needs a two-frame reader with one cluster slot and a free host slot')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),

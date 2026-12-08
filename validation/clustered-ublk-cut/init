@@ -282,6 +282,10 @@ write|write-minority|probe|probe-busy|read|read-cut|read-leader-cut|read-minorit
         consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
+        while [ "$action" = time-hot ] || [ "$action" = time-miss ]; do
+            consumer "$action" /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact timed direct read'; }
+            IFS= read -r action </dev/ttyS0 || fail 'missing post-timing command'
+        done
         if [ "$action" = PROBE-CACHE ]; then
             consumer read-one "$socket" "$count" || { cat /holder.log; fail 'exact last block probe'; }
             echo 'CUT-CACHE-LAST'

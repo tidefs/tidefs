@@ -152,6 +152,15 @@ returns, a new reader on a third route must receive the slot; the already
 attached bypassed reader must remain uncached. The runner does not measure
 comparative performance or qualify a physical RNIC.
 
+For latency attribution on the same live device, add `--read-timing` to
+`--warm-minority-read --reader-cache-frames 2 --reader-host-ram free
+--peer-cache-slots 1`. The runner alternates three 32-probe pairs. Each
+sample times an exact 4 KiB direct read of the last block; an untimed read
+either primes that block or displaces its frames. It reports batch p50,
+p95 and guest CPU steal. Packet counts include the untimed reads. A Linux
+EIO fails the run; completed batches before it are diagnostics, not a
+passing benchmark or a Ceph comparison.
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer
