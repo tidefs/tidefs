@@ -269,11 +269,9 @@ the logical length from the selected file size and canonical plain chunk
 geometry. Bind the file version and size in the selected file root, not in
 every retained page: that root must authenticate the exact page chain for
 its view. This allows copy-on-write reuse of unchanged pages without
-allowing a cached old view to authorize a new one. If truncation changes
-the last chunk, the publisher must replace or unlink the affected references;
-extending the file later must not expose bytes discarded by truncation. Check
-lengths before narrowing them to the proposed row's 32-bit fields. Do not
-treat this size table as an encoder or a claim that arbitrary redundancy fits.
+allowing a cached old view to authorize a new one. Check lengths before
+narrowing them to the proposed row's 32-bit fields. Do not treat this size
+table as an encoder or a claim that arbitrary redundancy fits.
 
 [AuthenticatedMappingBudget.v](../../proofs/local-root/AuthenticatedMappingBudget.v)
 checks the byte count, including why 64 rows with the same fields need
@@ -308,6 +306,46 @@ interleaving, count additional walks explicitly; the uninterrupted bound
 must not justify an unbounded retry loop. Start with this geometry rather
 than extra read-ahead or a full-tree cache; measure small random reads,
 wide streaming, and publication cost before retaining it.
+
+#### Remove truncated mappings before publishing the new size
+
+A shrink must change the live mapping, not just lower EOF. With fixed
+plain chunks, keep the full prefix, unlink complete suffix subtrees, and
+replace the one materialized chunk that straddles the cut with a verified
+copy of its retained prefix. A cut at a chunk boundary, or through an
+authenticated hole, needs no payload rewrite. Publish the exact changed
+mapping and size together through the selected file root. An unselected
+replacement does not change the live view. A snapshot retains its own root
+and continues to see the old bytes.
+
+Growth makes the new range read as zero until written. If growth changes
+an existing partial data chunk's canonical length, prepare a replacement
+with that verified prefix and a zero-filled tail. Do not reattach the old
+extent even if a snapshot still holds it. This keeps the plain extent rule
+that the verified stored length matches the selected logical chunk length.
+For reads spanning the resize boundary, validate the entire reply against
+one authorized view and its dirty state. An old physical lease preserves
+custody, not permission to supply stale bytes or an old EOF. A failed
+metadata read or failed authentication is not an authoritative hole.
+
+[AuthenticatedMappingResize.v](../../proofs/local-root/AuthenticatedMappingResize.v)
+checks the logical effect: exact prefix, zero live tail after regrowth, and
+unchanged snapshot bytes. Its negative control shows why changing EOF alone
+can expose the old tail. The model also checks that at most one chunk
+straddles a cut. It does not implement subtree edits or establish durability.
+A carrier test should shrink a nonzero file inside a chunk, sync and reopen,
+then regrow and verify the live bytes and the retained snapshot. Repeat at a
+chunk boundary and across a held read.
+
+Budget at most one boundary payload rewrite per resize, plus the changed
+mapping path and publication dependencies. Unlink whole suffix subtrees
+without loading their payloads. Queue their retirement under the existing
+protection and custody rules; charge the remaining work rather than counting
+it as free space. This bounds foreground payload work on small hosts. At
+checkpoint scale, a resize storm or retained snapshots can still exhaust
+metadata or retirement credit. Reserve space for the commit and a durable
+retirement entry before admission. Charge the later drain and recovery work
+when comparing performance at equal guarantees.
 
 ### Select a bounded mapping update, not a new member inventory
 

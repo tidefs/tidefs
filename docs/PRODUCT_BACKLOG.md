@@ -1647,9 +1647,11 @@ bytes including raw framing; 64 references need 7,008. Fanout 32 adds a
 parent level for the dense 256 MiB fixture. This is a byte-count model,
 not an encoder, measured carrier cost, or format change.
 
-**Taken — adaptive storage, truncate and regrow in authenticated mappings:**
-check exact live visibility and snapshot retention for the partial last
-chunk. Design only; no raw install, pin, or runtime changes.
+The [authenticated mapping resize model](design/foreground-storage-redesign.md#remove-truncated-mappings-before-publishing-the-new-size)
+checks that shrink removes the live suffix, regrowth returns zero there,
+and an older snapshot keeps its bytes. At most one plain chunk straddles
+the cut. The future carrier must select the changed mapping and size together.
+No format, raw install, read pin, or runtime behavior changed.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
 Review the [foreground storage redesign](design/foreground-storage-redesign.md)
