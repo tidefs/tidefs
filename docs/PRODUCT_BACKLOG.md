@@ -1516,7 +1516,7 @@ carrier conformance separate. Start with the existing
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-38 current model mappings cover selected observations; the remaining rows
+42 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
@@ -1570,6 +1570,15 @@ foreign bytes in the preexisting sparse targets, exact acknowledged range
 images, and 999 dense file images per row on writeback. The pinned forced
 shutdown, scratch filesystem checks, and native K7 remain open. `SEEK_DATA`
 and `SEEK_HOLE` observations do not qualify FIEMAP.
+
+The [sparse growth and sync model](../proofs/xfstests/README.md#sparse-growth-and-durable-sync-generic046-through-generic049)
+adds `generic/046`–`049`. Writeback FUSE recovered the exact sparse-growth
+images and the 999 file-only `fsync` images. Plain `syncfs` on the tested
+Linux carrier returned zero without dispatching the daemon barrier, and
+neither batch survived owner loss. This is an open durability gap, not an
+end-to-end pass. Session five owns the privileged `FUSE_HAS_SYNCFS`
+negotiation and mounted qualification on a kernel that advertises it;
+unsupported mounts must not be reported as durable `syncfs` carriers.
 
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted

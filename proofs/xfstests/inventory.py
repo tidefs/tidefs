@@ -51,6 +51,10 @@ MODELS = {
     "generic/043": "CrashRanges.v",
     "generic/044": "CrashRanges.v",
     "generic/045": "CrashRanges.v",
+    "generic/046": "SyncRecovery.v",
+    "generic/047": "SyncRecovery.v",
+    "generic/048": "SyncRecovery.v",
+    "generic/049": "SyncRecovery.v",
     "generic/486": "Xattr.v",
 }
 

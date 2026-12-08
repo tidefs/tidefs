@@ -54,3 +54,6 @@ Extraction "alias_replay.ml" AliasReplay.plan AliasReplay.keys AliasReplay.expec
 Require CrashRanges.
 Extraction "crash_ranges.ml" CrashRanges.no_foreign_bytes CrashRanges.range_image
   CrashRanges.covered CrashRanges.durable_dense SparseTruncate.read.
+Require SyncRecovery.
+Extraction "sync_recovery.ml" SyncRecovery.optional_extent SyncRecovery.required_extent
+  SyncRecovery.pattern_bytes SyncRecovery.volume_receipt.

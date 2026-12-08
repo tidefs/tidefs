@@ -51,7 +51,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **38 rows to observation models** and leaves **1,852 unmapped**.
+The TSV maps **42 rows to observation models** and leaves **1,848 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -233,6 +233,41 @@ Mounted owner-loss companions on TideFS `63bf9a7`:
 These companions do not substitute for the pinned forced shutdown, `042`'s
 nested scratch format, `043`–`045`'s filesystem checker or no-new-sync
 schedule, a power cut, or native K7.
+
+## Sparse growth and durable sync: generic/046 through generic/049
+
+`046` allows absent or empty files and requires at least one reported
+non-hole extent for each nonempty file. A sparse tail is not a failure.
+`047`–`049` instead require every name, the prescribed EOF, and at least
+one extent. Those rows do not check exact bytes or forbid holes. The
+`SyncRecovery.v` extent checker requires a complete logical map and
+rejects missing data evidence for nonempty files.
+
+The byte model proves that growing a written file preserves its prefix
+and initializes the new tail to zero. The receipt model starts from an
+already durable parent and an immutable batch. A successful file receipt
+covers its own file; successful filesystem-wide persistence covers the
+batch. A kernel return of zero without delivery to the owner does not
+establish a filesystem-wide persistence receipt. This model does not
+constrain which unsynced names the implementation may persist separately.
+
+Writeback FUSE companions at `63bf9a7` on Linux `7.0.0-44-generic`:
+
+- `046`: all 999 files retained their exact synced 32 KiB prefix after
+  unacknowledged growth and owner loss. After acknowledged growth, all
+  recovered at 64 KiB with a zero tail. `SEEK_HOLE` reported EOF, not the
+  start of the zero tail; the byte result does not establish a physical hole.
+- `047`: syncing each file, without syncing the parent, preserved all 999
+  names, inode identities, and exact 32 KiB images after owner loss.
+- `048` and `049`: `syncfs` returned zero without sending opcode 50. A
+  separate trace control captured opcode 20 for `fsync`. The fresh mounts
+  contained none of the 12 tested 10 MiB files or the 999 tested 32 KiB files.
+  Explicit file and directory `fsync` preserved all names, identities and
+  bytes in separate controls. These controls do not qualify `syncfs`.
+
+The full `048` batch, pinned shutdown, FIEMAP, filesystem checker, power
+cut, and native K7 remain unverified. See the [FUSE capability matrix](../../docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md#3-opcode-coverage-matrix)
+for the mount-wide sync qualification requirement.
 
 ## Extended attributes: generic/020 and generic/486
 

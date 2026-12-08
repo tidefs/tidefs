@@ -206,7 +206,7 @@ stub placeholders.
 | `FUSE_IOCTL` | `ioctl()` | **Partial-boundary** | `FS_IOC_FSGETXATTR` and `TIDEFS_IOC_DEFRAG` are wired; other commands reaching the daemon return `EOPNOTSUPP`. `FS_IOC_FIEMAP` does not reach this callback on ordinary FUSE and generic VFS returns `EOPNOTSUPP`. |
 | `FUSE_POLL` | `poll()` | **Implemented** | Regular-file readiness and schedule-notify registration bookkeeping |
 | `FUSE_COPY_FILE_RANGE` | `copy_file_range()` | **Implemented** | Engine copy path plus writeback-cache fallback |
-| `FUSE_SYNCFS` | `syncfs()` | **Callback-only; carrier-unreachable** | The daemon callback and internal barrier exist, but ordinary Linux `/dev/fuse` leaves `fuse_conn::sync_fs` disabled; only virtiofs enables it. ABI negotiation cannot make the selected `tidefsctl pool mount` carrier receive opcode 50. |
+| `FUSE_SYNCFS` | `syncfs()` | **Callback present; ordinary mount not qualified** | On `7.0.0-44-generic`, `syncfs` returned zero without sending opcode 50, and the unsynced files were absent after owner loss. Linux `v7.4-rc1` adds a privileged [`FUSE_HAS_SYNCFS` INIT capability](https://github.com/torvalds/linux/blob/v7.4-rc1/include/uapi/linux/fuse.h), but TideFS does not yet negotiate it. Do not rely on `syncfs` alone as a durability barrier on the tested mount. |
 | `FUSE_STATX` | `statx()` | **Implemented** | Encodes `ReplyStatx` from adapter metadata projection |
 | `FUSE_BMAP` | `bmap()` | **Explicitly unsupported** | Current userspace adapter returns `EOPNOTSUPP`; BMAP would require real block-device address authority. FIEMAP is also unsupported on ordinary FUSE; sparse discovery uses `FUSE_LSEEK` with `SEEK_DATA`/`SEEK_HOLE`. |
 | `FUSE_DESTROY` | `destroy()` | **Implemented** | |
