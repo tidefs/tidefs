@@ -1846,11 +1846,11 @@ its summary still printed `Passed` but the run did not finish and no copy
 witness was published. These were harness checks, not matched performance
 runs. The timed xfstests and representative OpenZFS gates remain open.
 
-**Taken — session four, local mounted rename cost:** isolate mandatory
-publication, member barriers, and any repeated work in the ordinary local
-FUSE rename path. Preserve the existing acknowledged rename and recovery
-boundary. This does not claim clustered rename, shared close, reclaim
-policy, or the separate OpenZFS comparison.
+**Taken — session four, local mounted rename verification:** recheck the
+copy-chain row on the installed integrated master build and verify the
+reclaim fix once it lands. Session three owns reclaim ordering and root
+protection. Keep the existing acknowledged rename and recovery boundary;
+clustered rename, shared close, and OpenZFS are separate lanes.
 
 The complete pinned `generic/001` row passed on installed FUSE candidate
 `8b6b7de2` and ext4 over Linux RAID1. Both independent copy witnesses matched.
@@ -1949,6 +1949,21 @@ and independent copy witness still passed. Request times may overlap;
 this trace locates costs at the carrier, not inside the filesystem or Pool.
 Trace summary SHA-256:
 `58c288bed3e8da4ac54d6de3436ba82659b622b37dc6a131ee518183badfa073`.
+
+**Foreground reclaim dominates rename latency.** A second trace used
+entry and return probes on the installed `960d26d4` binary on Linux
+`7.0.0-44-generic`. Both the pinned row and independent copy witness
+passed; all 200 FUSE renames succeeded without overlap. Of 108.13 s in
+those requests, 84.05 s were inside 124 foreground reclaim calls, 13.23 s
+were inside root preparation and publication, and 0.71 s were in the
+final member sync. The namespace edit itself took 0.04 s. The trace did
+not enter the singleton checkpoint selector or canonical reclaim
+protection helper, so the singleton speedups do not establish a fix for
+this mirrored path. This diagnostic is not a new `syncfs` comparison:
+the kernel did not forward it. Session three owns the shared reclaim fix;
+session four will recheck the copy-chain row and acknowledged rename
+recovery on the resulting installed revision. Phase summary SHA-256:
+`0008dc8d51eac66e170ba5e20f0e7b2780911fd1f6f784ce90c3aa027f4909f7`.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
