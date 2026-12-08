@@ -45,7 +45,7 @@ async fn committed_map_selects_member_and_recall_waits_for_consumer() {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let dir = tempfile::tempdir().unwrap();
-    let group = Group::start(dir.path()).await;
+    let group = Group::inline_reader_fixture(dir.path()).await;
     let [(rc, r), (wc, w)] = &group.owners;
     let (id, offer, written) = grant_reader_at(&group).await;
     let data = DatasetId(offer.scope.dataset);

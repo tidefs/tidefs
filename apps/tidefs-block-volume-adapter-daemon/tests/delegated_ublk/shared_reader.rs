@@ -11,7 +11,7 @@ async fn closing_one_device_cannot_return_the_other() {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let group = Group::start(tmp.path()).await;
+    let group = Group::inline_reader_fixture(tmp.path()).await;
     let [(rc, r), (wc, w)] = &group.owners;
     let (id, offer) = grant_reader(&group).await;
     let off = 7 * 4096;
@@ -122,7 +122,7 @@ async fn sibling_close_refuses_fully_fetched_read() {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let group = Group::start(tmp.path()).await;
+    let group = Group::inline_reader_fixture(tmp.path()).await;
     let [(rc, r), _] = &group.owners;
     let (id, offer) = grant_reader(&group).await;
     let cache = VolumeCache::default();
@@ -250,7 +250,7 @@ async fn eviction_after_fetch_refuses_one_read_not_the_device() {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let group = Group::start(tmp.path()).await;
+    let group = Group::inline_reader_fixture(tmp.path()).await;
     let [(rc, r), _] = &group.owners;
     let (id, offer) = grant_reader(&group).await;
     let cache = Arc::new(VolumeCache::default());

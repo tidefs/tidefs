@@ -69,7 +69,9 @@ async fn socket_recall_closes_partial_client_before_handoff() {
     assert!(operate(&old_name, 3, 0, None).unwrap().is_none());
     assert_eq!(operate(&old_name, 1, 5, None).unwrap().unwrap(), payload);
     assert_eq!(
-        operate(&old_name, 1, 8, None).unwrap_err().raw_os_error(),
+        operate(&old_name, 1, CANONICAL_BYTES / 4096, None)
+            .unwrap_err()
+            .raw_os_error(),
         Some(libc::EINVAL)
     );
     let [(minor, _)] = possible().try_into().expect("only the managed stub");

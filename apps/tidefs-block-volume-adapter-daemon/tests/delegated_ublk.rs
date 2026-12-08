@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![cfg(all(target_os = "linux", feature = "delegated-volume"))]
-//! Destructive only to our fresh 32 KiB device. Never discover an arbitrary
+//! Destructive only to the fixture's own fresh block device. Never discover an arbitrary
 //! disk by name: require an isolated guest, no initial ublk exports, and the
 //! expected service PID both before and after opening the block device.
 use std::{
@@ -30,6 +30,8 @@ mod cluster;
 mod managed;
 const CONTROL: &str = "/dev/ublk-control";
 const ISOLATED: &str = "TIDEFS_TEST_ISOLATED_UBLK";
+const CANONICAL_BYTES: u64 = 64 << 20;
+const LAST_BLOCK: u64 = CANONICAL_BYTES - 4096;
 const WAIT: Duration = Duration::from_secs(15);
 fn possible() -> Vec<(u32, PathBuf)> {
     fs::read_dir("/sys/class/block")
@@ -115,13 +117,13 @@ fn open_owned_direct_except(pid: u32, write: bool, exclude: Option<u32>) -> (u32
     };
     assert_eq!(attr(&sys, "ro"), u64::from(!write));
     if !write {
+        assert_eq!(attr(&sys, "size"), 64);
         assert_eq!(
             attr(&sys, "queue/write_zeroes_max_bytes"),
             0,
             "read-only device advertises write zeroes"
         );
     }
-    assert_eq!(attr(&sys, "size"), 64);
     assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
     (n, dev)
 }
@@ -187,10 +189,10 @@ fn raw_consumer() {
         }
         thread::sleep(Duration::from_millis(15))
     };
-    assert_eq!(attr(&sys, "size"), 64);
+    assert_eq!(attr(&sys, "size"), CANONICAL_BYTES / 512);
     assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
     assert_eq!(attr(&sys, "queue/max_hw_sectors_kb"), 4);
-    let off = 7 * 4096;
+    let off = LAST_BLOCK;
     let mut dst = [0x55; 4096];
     let bytes = pattern();
     if write {
@@ -235,8 +237,8 @@ fn raw_consumer() {
             assert_eq!(read.0, expected);
         }
         println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}; write through, no native FUA, misaligned direct I/O refused; block and hole unchanged");
-        // Make zeroing observable: the target must not still be a hole. Its
-        // right neighbour shares a canonical frame with it.
+        // Make zeroing observable: the target must not still be a hole. The
+        // adjacent previously written block must survive.
         let target = off - 4096;
         let seed = Aligned([0x69; 4096]);
         assert_eq!(direct.write_at(&seed.0, target).unwrap(), 4096);
@@ -378,7 +380,7 @@ async fn flush_and_recall_through_two_fresh_devices() {
     // A read past the volume is not a use of the first writer.
     let mut dst = [0x55];
     assert!(group.voters[id as usize - 1]
-        .read_volume(h, o.serial, tidefs_pool_log::VOLUME_BYTES, &mut dst)
+        .read_volume(h, o.serial, group.domain.volume_bytes, &mut dst)
         .await
         .is_err());
     assert_eq!(dst, [0x55]);
@@ -418,7 +420,7 @@ async fn flush_and_recall_through_two_fresh_devices() {
     // Queue service rejects new I/O after recall, but teardown cannot pass
     // TRY_STOP_DEV with this opener. Do not rely on absence of a log line.
     let mut read = Aligned([0x55; 4096]);
-    assert!(retained_fd.read_at(&mut read.0, 7 * 4096).is_err());
+    assert!(retained_fd.read_at(&mut read.0, LAST_BLOCK).is_err());
     assert!(Path::new(&format!("/sys/class/block/ublkb{minor}")).exists());
     assert!(matches!(wait.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert_eq!(
@@ -459,10 +461,10 @@ async fn flush_and_recall_through_two_fresh_devices() {
     assert!(g.view.applied_index > released);
     // A write prepared for another volume must not spend the successor's
     // first use either. No pending write is constructed or submitted.
-    let mut dataset = g.scope.dataset;
-    dataset[0] ^= 1;
-    assert!(tidefs_pool_log::Domain::empty_volume(g.scope.pool, dataset)
-        .prepare_write(n, g.serial, Nz::MIN, g.view.root_digest, 0, b"foreign")
+    let mut foreign = group.domain.clone();
+    foreign.dataset[0] ^= 1;
+    assert!(foreign
+        .prepare_write(n, g.serial, Nz::MIN, g.view.root_digest, 0, &[0x69; 4096])
         .is_err());
     let (deleted, teardown) = mpsc::channel();
     let (refuse, decision) = mpsc::channel();

@@ -11,12 +11,15 @@ use std::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
 use tidefs_delegation_rpc::{authority::EnrolledHolder, Scope};
+use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Enrollment, Server, SplitLimits},
     Domain, Voter,
 };
+use tidefs_pool_runtime::PoolRuntime;
 use tokio::net::TcpListener;
 struct Cred {
     cert: CertificateDer<'static>,
@@ -32,14 +35,54 @@ async fn listeners() -> [TcpListener; 3] {
 pub(super) struct Group {
     pub owners: [(Arc<Client>, Arc<Holder>); 2],
     pub voters: Vec<Voter>,
-    domain: Domain,
+    pub(super) domain: Domain,
     roots: RootCertStore,
     data: [Peer; 3],
     recall: [std::net::SocketAddr; 3],
     creds: [Cred; 8],
 }
+fn owner(dir: &Path, path: &Path) -> PoolRuntime {
+    PoolRuntime::open_block_devices(
+        dir,
+        &[path.to_owned()],
+        "tank",
+        PoolRedundancyPolicy::default(),
+        &StoreOptions::default(),
+    )
+    .unwrap()
+}
+fn canonical_seed(dir: &Path) -> (Domain, PathBuf) {
+    let seed = dir.join("seed.member");
+    fs::File::create(&seed).unwrap().set_len(96 << 20).unwrap();
+    let mut pool = owner(dir, &seed);
+    let dataset = DatasetId::from_bytes([52; 16]);
+    pool.create_volume(
+        "vol",
+        dataset,
+        CANONICAL_BYTES,
+        vec![],
+        DatasetFlags::NONE,
+        SyncGuarantee::Local,
+    )
+    .unwrap();
+    let (root, geometry) = pool.verified_cluster_seed("vol").unwrap();
+    let d = Domain {
+        pool: pool.pool().pool_guid(),
+        dataset: *root.dataset_id.as_bytes(),
+        root: root.digest,
+        volume_bytes: geometry.capacity_bytes,
+    };
+    (d, seed)
+}
 impl Group {
     pub async fn start(dir: &Path) -> Self {
+        let (domain, seed) = canonical_seed(dir);
+        Self::launch(dir, domain, Some(&seed)).await
+    }
+    pub async fn inline_reader_fixture(dir: &Path) -> Self {
+        Self::launch(dir, Domain::empty_volume([51; 16], [52; 16]), None).await
+    }
+    async fn launch(dir: &Path, d: Domain, seed: Option<&Path>) -> Self {
         let ca_key = KeyPair::generate().unwrap();
         let mut cp = CertificateParams::default();
         cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -58,7 +101,6 @@ impl Group {
                 key: PrivatePkcs8KeyDer::from(k.serialize_der()).into(),
             }
         });
-        let d = Domain::empty_volume([51; 16], [52; 16]);
         let net = listeners().await;
         let data = listeners().await;
         let recalls = listeners().await;
@@ -100,9 +142,24 @@ impl Group {
                 creds[i].key.clone_key(),
             )
             .unwrap();
-            let v = Voter::create(&dir.join(format!("voter-{id}")), d.clone(), id, net.clone())
+            let journal = dir.join(format!("voter-{id}"));
+            let v = if let Some(seed) = seed {
+                let member = dir.join(format!("member-{id}"));
+                fs::copy(seed, &member).unwrap();
+                Voter::open_canonical(
+                    &journal,
+                    d.clone(),
+                    id,
+                    net.clone(),
+                    owner(dir, &member),
+                    "vol".to_owned(),
+                    true,
+                )
                 .await
-                .unwrap();
+            } else {
+                Voter::create(&journal, d.clone(), id, net.clone()).await
+            }
+            .unwrap();
             let srv = Server::new(
                 d.clone(),
                 id,
