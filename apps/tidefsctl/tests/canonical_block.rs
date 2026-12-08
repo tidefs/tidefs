@@ -1406,6 +1406,19 @@ fn auxiliary_linked_pack_sync_failure_retires_only_the_created_pack() {
     aux_pack_prepare_failure(true);
 }
 
+fn pack_fault_library(dir: &Path) -> PathBuf {
+    let library = dir.join("fail_pack_prepare.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/canonical_block/fail_pack_prepare.c"))
+        .arg("-ldl")
+        .status()
+        .unwrap()
+        .success());
+    library
+}
+
 fn aux_pack_prepare_failure(fail_directory_sync: bool) {
     use std::{
         os::{
@@ -1428,15 +1441,7 @@ fn aux_pack_prepare_failure(fail_directory_sync: bool) {
     if fail_directory_sync {
         fs::write(&foreign, b"preexisting output").unwrap();
     }
-    let library = t.path().join("fail_pack_prepare.so");
-    assert!(Command::new("cc")
-        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
-        .arg(&library)
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/canonical_block/fail_pack_prepare.c"))
-        .arg("-ldl")
-        .status()
-        .unwrap()
-        .success());
+    let library = pack_fault_library(t.path());
     let sent = Pages([0x19; 12288]);
     let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
     pool.create_volume(VOL, 4 * 4096).unwrap();
@@ -1505,6 +1510,116 @@ fn aux_pack_prepare_failure(fail_directory_sync: bool) {
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let view = reader.recover_pool(floor).unwrap();
     assert!(view.read_volume(VOL, 0, sent.0.len()).unwrap() == sent.0);
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn auxiliary_unlink_is_credited_only_after_directory_sync() {
+    use std::{
+        os::{
+            fd::AsRawFd,
+            unix::fs::{symlink, DirBuilderExt, OpenOptionsExt},
+        },
+        process::Stdio,
+    };
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    for persistent in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let member = t.path().join("member");
+        let packs = t.path().join("packs");
+        fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+        let foreign = packs.join(format!("{}.tpack", "c2".repeat(32)));
+        fs::write(&foreign, b"preexisting output").unwrap();
+        let library = pack_fault_library(t.path());
+        let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
+        pool.create_volume(VOL, 4 * 4096).unwrap();
+        let floor = pool.write_volume(VOL, 0, &[0x19; 4096]).unwrap().generation.get();
+        drop(pool);
+
+        let log = t.path().join("attach.log");
+        let notice = t.path().join("sync-failed");
+        let retiring = t.path().join("retiring-pack");
+        let mut command = export_command(&member, VOL, floor, None);
+        command
+            .arg("--pack-copy-dir")
+            .arg(&packs)
+            .args(["--pack-bytes", "12288", "--pack-follow"])
+            .env("LD_PRELOAD", &library)
+            .env("TIDEFS_TEST_AUX_PACK_DIR", packs.canonicalize().unwrap())
+            .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice)
+            .env("TIDEFS_TEST_AUX_RETIRING_PACK", &retiring)
+            .stderr(Stdio::from(File::create(&log).unwrap()));
+        if persistent {
+            command.env("TIDEFS_TEST_AUX_RETIRE_PERSISTENT", "1");
+        }
+        let (server, dev, _) = wait_for_device(Server(command.spawn().unwrap()), true);
+        let end = Instant::now() + Duration::from_secs(8);
+        let old = loop {
+            if let Some(path) = fs::read_dir(&packs)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p != &foreign)
+            {
+                break path;
+            }
+            assert!(
+                Instant::now() < end,
+                "no pack: {}",
+                fs::read_to_string(&log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let direct = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+            .unwrap();
+        let mut got = Page([0; 4096]);
+        wait_for_pack_read(&old, || {
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, [0x19; 4096]);
+        });
+        symlink(&old, &retiring).unwrap();
+        let next = Page([0x83; 4096]);
+        direct.write_all_at(&next.0, 0).unwrap();
+        direct.sync_all().unwrap();
+        let end = Instant::now() + Duration::from_secs(8);
+        while !notice.exists() {
+            assert!(
+                Instant::now() < end,
+                "retirement sync not reached: {}",
+                fs::read_to_string(&log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!old.exists(), "fault must follow unlink");
+        direct.read_exact_at(&mut got.0, 0).unwrap();
+        assert_eq!(got.0, next.0);
+        drop(direct);
+        drop(dev);
+        stop_export(server);
+        let events = fs::read_to_string(log).unwrap();
+        assert!(events.contains("Input/output error"), "{events}");
+        assert_eq!(fs::read(&foreign).unwrap(), b"preexisting output");
+        if persistent {
+            assert!(events.contains("detach retirement stopped:"), "{events}");
+            assert!(events.contains(" retired=0 "), "{events}");
+            assert_eq!(fs::read_dir(&packs).unwrap().count(), 2);
+        } else {
+            assert!(!events.contains("detach retirement stopped:"), "{events}");
+            assert!(events.contains(" retired=2 "), "{events}");
+            assert_eq!(fs::read_dir(&packs).unwrap().count(), 1);
+        }
+        let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+        let view = reader.recover_pool(floor + 1).unwrap();
+        assert_eq!(view.read_volume(VOL, 0, 4096).unwrap(), next.0);
+    }
 }
 
 #[test]
