@@ -11378,27 +11378,40 @@ impl LocalObjectStore {
             return Ok(0);
         }
 
-        let mut hex_ids: Vec<String> = Vec::with_capacity(count);
         #[cfg(test)]
         let saved_current_dataset_id = self.current_dataset_id.take();
 
         let result = (|| -> Result<()> {
-            for rec in &records {
-                let hex = rec
-                    .dataset_id
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>();
-                hex_ids.push(hex.clone());
-                let key_name = format!("__space_acct_{hex}");
-                let payload = rec.to_bytes().to_vec();
-                let _ = self.put_named(key_name.as_bytes(), &payload)?;
+            // Raw members need not have loaded every dataset into SpaceBook.
+            // Extend the committed listing, not the set of locally dirty records.
+            let mut manifest = self.get_named(SPACE_ACCOUNTING_MANIFEST)?.unwrap_or_default();
+            // Track only the dirty IDs while scanning the existing listing.
+            let mut additions: BTreeSet<_> = records.iter()
+                .map(|rec| u128::from_be_bytes(rec.dataset_id))
+                .collect();
+            let invalid = || StoreError::InvalidOptions {
+                reason: "invalid dataset ID in space accounting manifest",
+            };
+            let listing = std::str::from_utf8(&manifest).map_err(|_| invalid())?;
+            for id in listing.split_terminator('\n') {
+                if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Err(invalid());
+                }
+                additions.remove(&u128::from_str_radix(id, 16).map_err(|_| invalid())?);
             }
-
-            // These are persistence metadata writes, not raw fixture writes.
-            let manifest: Vec<u8> = hex_ids.join("\n").into_bytes();
-            let _ = self.put_named(SPACE_ACCOUNTING_MANIFEST, &manifest)?;
-
+            for rec in &records {
+                let id = u128::from_be_bytes(rec.dataset_id);
+                self.put_named(format!("__space_acct_{id:032x}"), &rec.to_bytes())?;
+            }
+            if !additions.is_empty() {
+                for id in additions {
+                    if !manifest.is_empty() && !manifest.ends_with(b"\n") {
+                        manifest.push(b'\n');
+                    }
+                    write!(&mut manifest, "{id:032x}").expect("writing to Vec cannot fail");
+                }
+                self.put_named(SPACE_ACCOUNTING_MANIFEST, &manifest)?;
+            }
             Ok(())
         })();
 
@@ -11406,9 +11419,10 @@ impl LocalObjectStore {
         {
             self.current_dataset_id = saved_current_dataset_id;
         }
-
-        result?;
-
+        if let Err(error) = result {
+            self.space_book.retry_dirty_records(&records);
+            return Err(error);
+        }
         Ok(count)
     }
 

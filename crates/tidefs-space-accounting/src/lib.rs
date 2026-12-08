@@ -738,6 +738,12 @@ impl SpaceBook {
         records
     }
 
+    /// Requeue a failed persistence batch. The next flush takes the current
+    /// counters, not the snapshots from the failed attempt.
+    pub fn retry_dirty_records(&mut self, records: &[DatasetSpaceUsage]) {
+        self.dirty.extend(records.iter().map(|record| record.dataset_id));
+    }
+
     /// Get the space usage for a single dataset.
     #[must_use]
     pub fn get_dataset_usage(&self, dataset_id: [u8; 16]) -> Option<DatasetSpaceUsage> {

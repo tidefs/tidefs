@@ -1627,6 +1627,22 @@ append credit; its content, transaction manifest, extent maps, reclaim queue
 and publication receipts all used the same member. The fix must account for
 publication costs as well as payload before acknowledging competing growth.
 
+With a fixed sibling, a separate 4 KiB direct write and `fsync` for each
+page still exhausted a 16 MiB reservation early on a 96 MiB member. On
+`df4c7953`, a 48 MiB sibling left 11,239,424 bytes writable; a 64 MiB
+sibling left 3,522,560. Retaining just the verified current filesystem
+counter pair at checkpoint changed those results to 7,806,976 and
+4,063,232 bytes. The checkpoint change was not shipped. All four runs
+recovered the synced prefix, zero tail and sibling after a mount-owner kill.
+
+**Dataset usage listing.** Flushing one filesystem's usage record keeps
+previously listed siblings and does not append another manifest when its
+membership is unchanged. The root and child both remained discoverable
+after independent flushes, a mount-owner kill, and read-only reopen. This
+fix does not reconstruct records omitted by older writers until those
+datasets flush again. The listing is not the selected reservation ledger
+and the change does not guarantee writes into a preallocated file.
+
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
 Pool payload claims before adding unwritten bytes. On a 96 MiB member, a
