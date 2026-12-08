@@ -77,7 +77,11 @@ instead of a second writer grant for recovery readback. The guest tree must
 contain `bin/rdma`, `bin/ibv_devinfo`, their runtime libraries and RXE provider
 under `lib`, `lib64` or `usr`, `etc/libibverbs.d`, and the matching uncompressed
 `ib_core.ko`, `udp_tunnel.ko`, `ip6_udp_tunnel.ko`, `ib_uverbs.ko` and
-`rdma_rxe.ko` at its root. The build host also supplies iproute2 `ip`.
+`rdma_rxe.ko` at its root. Keep the provider at its original absolute path
+within the guest tree, for example `usr/lib/x86_64-linux-gnu/libibverbs/`
+on Ubuntu. The runner also copies the default Nix CLI's matching RXE
+provider and configuration at their Nix store paths; the host tools'
+provider does not substitute for them. The build host supplies iproute2 `ip`.
 The fixture enables IPv6 link-local and installs the known neighbor entry at
 both ends of its private link; the source and sink pin those trusted GIDs.
 

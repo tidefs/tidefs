@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Run the installed clustered ublk CLI on private disks, cutting all voters."""
 import argparse
+import errno
 from collections import Counter
 from contextlib import ExitStack
 import hashlib
@@ -77,11 +78,15 @@ def stage(opts, pool, dataset, genesis, tmp):
     quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static', HERE / 'consumer.c',
           '-o', base / 'bin/consumer')
     paths = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
-    for lib in paths(opts.cli):
-        p = base / lib.relative_to('/')
+    def stage_runtime(path):
+        p = base / path.relative_to('/')
         p.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(lib, p)
+        shutil.copyfile(path, p)
         p.chmod(0o755)
+
+    cli_runtime = paths(opts.cli)
+    for lib in cli_runtime:
+        stage_runtime(lib)
     if opts.rxe_root:
         for name in ('bin/rdma', 'bin/ibv_devinfo', 'etc/libibverbs.d', 'lib', 'lib64',
                      'usr', 'ib_core.ko', 'udp_tunnel.ko', 'ip6_udp_tunnel.ko', 'ib_uverbs.ko', 'rdma_rxe.ko'):
@@ -96,10 +101,17 @@ def stage(opts, pool, dataset, genesis, tmp):
         (base / 'bin/ip-full').write_bytes(ip.read_bytes())
         (base / 'bin/ip-full').chmod(0o755)
         for lib in paths(ip):
-            dst = base / lib.relative_to('/')
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(lib, dst)
-            dst.chmod(0o755)
+            stage_runtime(lib)
+        for lib in cli_runtime:
+            prefix = lib.parent.parent
+            if lib.name != 'libibverbs.so.1' or prefix.parent != Path('/nix/store'):
+                continue
+            # The packaged libibverbs loads its own provider by absolute
+            # store path; the distro provider in the RXE kit serves its tools.
+            providers = list((prefix / 'lib/libibverbs').glob('librxe-rdmav*.so'))
+            require(len(providers) == 1, 'expected exactly one packaged RXE provider')
+            stage_runtime(providers[0])
+            stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
     certificates(certs)
@@ -328,6 +340,8 @@ class Lab:
             require(remain > 0, f'timeout: {what}')
             for key, _ in self.poll.select(remain):
                 slot, kind = key.data
+                if slot not in self.vm:
+                    continue  # The console EOF retired this wire in the same poll.
                 if kind == 'wire':
                     try:
                         frame = key.fileobj.recv(65535)
@@ -352,6 +366,13 @@ class Lab:
                         try:
                             wire.send(frame)
                         except (BlockingIOError, ConnectionRefusedError):
+                            continue
+                        except OSError as e:
+                            # A holder may close its QEMU socket before the
+                            # console EOF. EOF still requires a clean exit and
+                            # the caller still checks the holder's final marker.
+                            if e.errno != errno.ENOTCONN or dest not in holders:
+                                raise
                             continue
                         if roce:
                             self.roce[slot, dest] += 1
