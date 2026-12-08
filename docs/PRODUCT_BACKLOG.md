@@ -489,6 +489,12 @@ The baseline `5d5984314` waited. Dirty directory sync still withdraws
 views before its commit, and a same-file rewrite still returns only the
 replacement bytes. The namespace and file bytes matched after reopen.
 
+**Taken — mounted ublk payload read without the Pool owner (snajpagent):**
+select a bounded clean read within one authenticated volume span, then read
+the pinned singleton member without the owner. Check a FUSE sync during
+the held payload read, exact bytes and guarded dirty reads. No standalone,
+clustered, allocation or publication change.
+
 ### Local filesystem: repeat the source-tree gate
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
