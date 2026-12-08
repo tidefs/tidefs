@@ -1414,15 +1414,37 @@ clean run log `1f0205cafcab4d5e804e0d5c4cba3e771b9663c0e8eb3266011c681cba5c2e76`
 diagnostic run log `44fc25b44b4e046c1bbc1362d510f7ae7e90d05e96dc39d7a8b0ac0eb286c767`.
 The diagnostic module is not a release artifact.
 
-**Taken — release integration agent:** test whether the native writer can
-avoid verifying the same data placement more than once *within* each
-retained-graph walk. Model equivalence for an already authenticated,
-complete binding under the writer's locked append-only profile. Keep the
-prospective and physical post-publication walks independent; do not carry
-any proof of bytes across them or across writes. Keep descriptor checks,
-range and lifetime checks, and same-root alias rejection. Add a corruption
-regression as well as comparable VM cuts and latency. This does not claim
-ordinary Pool or clustered ublk optimization.
+The native inspection now authenticates unchanged data once per retained
+graph walk. It reuses only complete binding equality at the same offset
+in the preceding authenticated root of this walk. Every edge is still
+marked for the range, lifetime, unique-placement and identity checks.
+Metadata is still read and decoded. The prospective and observed walks
+start independently, and nothing is reused across requests. The
+`SharedFrame.retained_data_exact` and `new_walk_requires_authentication`
+proofs and generated verifier branch audit passed.
+
+The same installed candidate CLI seeded and recovered both arms. With
+fresh media per run and the old and new modules alternating, the median
+of three trials per arm was:
+
+| Seed pages | Previous MiB/s | Candidate MiB/s | Previous p95 ms | Candidate p95 ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 80 | 0.2916 | 0.4348 | 14.532 | 9.462 |
+| 240 | 0.1270 | 0.2106 | 31.188 | 19.127 |
+
+All twelve VM cuts recovered every byte and hole through ublk. Corrupting
+an unchanged reachable data sector after native attach caused `EIO` on
+both the next write and the following flush, with no change to either
+descriptor copy on either module. All flat and indexed block admission,
+write and VM-cut regressions and the FUSE-to-native VFS check with a live
+ublk neighbor passed on the candidate. This compares two TideFS modules;
+it does not establish OpenZFS parity or a physical power-loss result.
+
+Candidate package source `f172b6914aaad6e335d3b414daef0cfe176aa89e`.
+SHA-256: installed CLI `4e67dda26471f4d8b575b00b9e31c9c8f67f69da16dfc676243e06fee221818a`,
+block module `0d3af9f2415c74a2794cb270be3b25da0d978f86eb40f98eeaee711522781eaf`,
+VFS module `da27909c03687fb1e91df107ffa6ad2e6fe5f3c881bb382ac18725b03f028619`,
+run log `4e938c3d86caaace230da905672077f8bfa89b83be462abfc1fa1e8a5e7c1c6f`.
 
 ### M5: integrate clustered vhost-user-blk on master
 
