@@ -70,7 +70,10 @@ impl Prefix<'_> {
         d
     }
     fn replay(&self) -> Reservations {
-        let mut r = Reservations::from_genesis(POOL, DATASET);
+        self.replay_dataset(DATASET)
+    }
+    fn replay_dataset(&self, dataset: [u8; 16]) -> Reservations {
+        let mut r = Reservations::from_genesis(POOL, dataset);
         let mut file = File::open(self.path).unwrap();
         for (i, want) in self.expected.iter().enumerate() {
             let mut term = [0; 8];
@@ -90,6 +93,78 @@ impl Prefix<'_> {
         r
     }
 }
+#[test]
+fn reader_return_is_bound_to_the_dataset_and_the_exact_grant() {
+    const SIBLING: [u8; 16] = [9; 16];
+    let dir = tempfile::tempdir().unwrap();
+    let path_a = dir.path().join("committed-a");
+    let path_b = dir.path().join("committed-b");
+    let prefix = |path| Prefix { path, index: 0, term: 1, expected: Vec::new() };
+    let (mut la, mut lb) = (prefix(&path_a), prefix(&path_b));
+    let mut a = Reservations::from_genesis(POOL, DATASET);
+    let mut b = Reservations::from_genesis(POOL, SIBLING);
+    let k = KeyPair::generate().unwrap();
+    let mut cp = CertificateParams::default();
+    cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = cp.self_signed(&k).unwrap();
+    let server = leaf(&ca, &k, ExtendedKeyUsagePurpose::ServerAuth);
+    let client = leaf(&ca, &k, ExtendedKeyUsagePurpose::ClientAuth);
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let rx = ReturnReceiver::new(roots.clone(), vec![server.cert.clone()], server.key).unwrap();
+    let ca = EnrolledHolder {
+        scope: Scope { pool: POOL, dataset: DATASET, holder: [1; 16], incarnation: Nz::MIN },
+        leaf: client.cert.clone(),
+    };
+    let cb = EnrolledHolder {
+        scope: Scope { dataset: SIBLING, ..ca.scope },
+        leaf: ca.leaf.clone(),
+    };
+    let holder = Holder::start(dir.path(), ca.scope, roots, vec![client.cert], client.key).unwrap();
+    let request = |t: &Reservations, client: &EnrolledHolder, sequence| {
+        t.try_acquire(client.clone(), Access::Read, nz(sequence)).unwrap()
+    };
+    let issue = |t: &mut Reservations, log: &mut Prefix<'_>, client, sequence| {
+        let cmd = request(t, client, sequence);
+        let Decision::Offered(offer) = log.append(t, cmd) else { panic!("expected a reader") };
+        offer
+    };
+    let ga = issue(&mut a, &mut la, &ca, 1);
+    let gb = issue(&mut b, &mut lb, &cb, 1);
+    assert_eq!(ga.serial, gb.serial);
+    holder.offer(ga).unwrap();
+    let ra = a.recall(ga).unwrap();
+    let rb = b.recall(gb).unwrap();
+    assert_eq!(la.append(&mut a, ra), Decision::Recalling);
+    assert_eq!(lb.append(&mut b, rb), Decision::Recalling);
+    let pa = a.pending(ca.scope, ga.serial).unwrap();
+    let pb = b.pending(cb.scope, gb.serial).unwrap();
+    assert_eq!(pa.recall.correlation, pb.recall.correlation);
+    let evidence = returned(&rx, &server.cert, &pa, holder.recall(&pa.recall).unwrap().unwrap());
+    assert!(b.propose_return(&evidence).is_none());
+    let release = a.propose_return(&evidence).unwrap();
+    // Both journals have the same term and position; only the full scope differs.
+    assert_eq!(b.apply_committed_payload(
+        LogPosition { index: nz(3), term: Nz::MIN, config: Nz::MIN }, ROOT, &release.log_payload(),
+    ), Err(ApplyError::WrongDataset));
+    assert_eq!(b.pending(cb.scope, gb.serial).unwrap(), pb);
+    assert_eq!(la.append(&mut a, release.clone()), Decision::Released);
+    assert_eq!(a.release_receipt(&pa), Some(nz(3)));
+
+    a = la.replay();
+    la.term = 2;
+    let successor = issue(&mut a, &mut la, &ca, 2);
+    assert_ne!(successor.serial, ga.serial);
+    let close_successor = a.recall(successor).unwrap();
+    assert_eq!(la.append(&mut a, close_successor), Decision::Recalling);
+    let next = a.pending(ca.scope, successor.serial).unwrap();
+    assert_eq!(la.append(&mut a, release), Decision::Stale);
+    assert_eq!(a.pending(ca.scope, successor.serial), Some(next));
+    assert_eq!(a.release_receipt(&pa), Some(nz(3)));
+    assert!(la.replay().blockers().any(|offer| offer == successor));
+    assert!(lb.replay_dataset(SIBLING).blockers().any(|offer| offer == gb));
+}
+
 #[test]
 fn two_reader_returns_must_apply_before_writer_and_replay_survives_round_change() {
     let dir = tempfile::tempdir().unwrap();
