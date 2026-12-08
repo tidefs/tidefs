@@ -332,13 +332,12 @@ impl RaftLogStorage<Types> for LogStore {
 mod tests {
     #[test]
     fn peer_cache_budget_preserves_legacy_bytes_and_binds_the_journal() {
-        use super::*;
-
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("voter");
         // The serialized shape before the budget was introduced.
-        let legacy = serde_json::json!({"pool": [1; 16].to_vec(), "dataset": [2; 16].to_vec(),
-                                       "root": [3; 32].to_vec(), "volume_bytes": 65536});
+        let legacy = serde_json::json!({
+            "pool": ([1; 16]), "dataset": ([2; 16]), "root": ([3; 32]), "volume_bytes": 65536,
+        });
         let uncapped: Domain = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(uncapped.peer_cache_slots, None);
         assert_eq!(serde_json::to_value(&uncapped).unwrap(), legacy);
