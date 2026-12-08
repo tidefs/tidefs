@@ -4117,6 +4117,17 @@ and all three matched runs recovered exact bytes. Median TideFS throughput
 rose from 20.811 to 22.964 MiB/s and p95 fell from 110.876 to 105.439 ms.
 OpenZFS reached 494.719 MiB/s and 5.083 ms p95. The gate remains open.
 
+**Taken — session three, successor chunk evidence at mounted publication.**
+After the mounted content batch's strict Pool readback, publication rereads
+new direct chunks through receipts. In the geometry-first trace, checking
+content manifest entries cost 6.085 ms median on ordinary overwrites, versus
+4.879 ms summed across the observed barriers. Carry exact sealed direct
+chunk births from the content builder into publication; a changed birth,
+redirect, stale reference, or different topology still requires the
+existing strict read. No change to Pool barriers, mounted reads, snapshot
+closure, EC, or packed-media layout. This is separate from the EC barrier
+trial and retained partial-chunk work.
+
 **Taken — session three, mixed raw checkpoint geometry:** the integrated
 `33d173f0` candidate reproduced unpaced `ENOSPC` after 718 block overwrites
 and 90 file overwrites on one 16 MiB member, with the live file, source,
