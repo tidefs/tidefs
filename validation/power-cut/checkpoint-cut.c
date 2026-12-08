@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -34,6 +35,26 @@ static void mark(const char *which, off_t offset, uint64_t generation)
                               (long long)offset, (unsigned long long)generation) <= 0)
         _exit(26);
     close(console);
+}
+
+/* Stop the installed owner before either publication, with the guest and
+ * Linux kernel still alive. The same test distinguishes a pending record
+ * written before allocation from the final disk record after START_DEV. */
+int rename(const char *old, const char *new)
+{
+    int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
+    if (!real) _exit(70);
+    const char *basename = strrchr(new, '/');
+    if (basename && !strncmp(new, "/run/tidefs/pools/", sizeof("/run/tidefs/pools/") - 1)) {
+        if ((!strcmp(basename, "/owner.json") && unlink("/pause-ublk-before-slot") == 0) ||
+            (!strcmp(basename, "/ublk-disk") && !access("/sys/class/block/ublkb0", F_OK) &&
+             unlink("/pause-ublk-after-start") == 0)) {
+            int marker = open("/ublk-startup-paused", O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (marker < 0 || close(marker)) _exit(71);
+            if (kill(getpid(), SIGSTOP)) _exit(72);
+        }
+    }
+    return real(old, new);
 }
 
 ssize_t write(int fd, const void *buf, size_t count)

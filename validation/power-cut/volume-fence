@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /retry.log /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -28,6 +28,53 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+startup-*)
+    cut=${phase#startup-}
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 A
+    close_disk
+    check_startup() {
+        arm=$1
+        : > "/pause-ublk-$arm"
+        LD_PRELOAD=/checkpoint-cut.so tidefsctl block attach "$volume" --devices /dev/vda --queue-depth 8 >/owner.log 2>&1 & owner=$!
+        tries=0
+        until [ -f /ublk-startup-paused ]; do
+            kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+        done
+        case "$arm" in
+        before-slot) [ ! -e /sys/class/ublk-char/ublkc0 ]; [ ! -e /dev/ublkb0 ];;
+        after-start)
+            [ -b /dev/ublkb0 ]; [ -e /sys/class/ublk-char/ublkc0 ]
+            previous=$($bb cat /sys/class/block/ublkb0/diskseq)
+            ;;
+        esac
+        kill -KILL "$owner"; wait "$owner" || [ "$?" = 137 ]
+        rm -f /ublk-startup-paused
+        echo "M2:ublk-startup-owner-killed-$arm"
+        if [ "$cut" = blocked ]; then
+            if tidefsctl block attach "$volume" --devices /dev/vda >/retry.log 2>&1; then exit 1; fi
+            $bb cat /retry.log
+            $bb grep -q 'refuse ublk recovery.*recorded disk incarnation' /retry.log
+            echo M2:ublk-startup-old-retry-blocked
+            return
+        fi
+        if tidefsctl pool mount "$pool" /mnt --devices /dev/vda >/mount.log 2>&1; then exit 1; fi
+        $bb grep -q 'retains same-boot carrier custody' /mount.log
+        attach
+        if [ "$arm" = after-start ]; then
+            [ "$previous" != "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
+        fi
+        m2-consumer volume-sibling-check /dev/ublkb0 A
+        close_disk
+        tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+        echo "M2:ublk-startup-recovered-$arm"
+    }
+    check_startup before-slot
+    if [ "$cut" != blocked ]; then check_startup after-start; fi
+    exit 0
+    ;;
 siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen)
     sibling="$pool/sibling"
     if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ]; then
