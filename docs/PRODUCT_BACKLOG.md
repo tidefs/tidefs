@@ -7860,11 +7860,13 @@ The [same-host zvol comparison](../validation/auxiliary-pack-zvol/README.md#firs
 remains below the performance gate; this is a syscall reduction, not a
 latency or tier qualification.
 
-**Taken — Pool cache delivery, adjacent member root reads:** coalesce
-the two adjacent non-redo descriptor slots on each side of the member.
-Keep the existing per-pair selection and exact-read fallback, and check
-the successful call count and failure behavior on canonical ublk. No
-format or replayable-root change.
+Canonical non-redo members now read both adjacent descriptor slots on
+each side together, then use the same pair selection. Any incomplete
+side read retries the original exact, pair-ordered path. Append-only
+Linux ublk traces showed two root calls instead of four at both request
+sizes with and without packs. Forced short backup reads exercised the
+four-sector retry and still returned exact bytes. The [zvol comparison](../validation/auxiliary-pack-zvol/README.md#adjacent-member-root-reads)
+still missed the gate. No format, authority or replayable-root change.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

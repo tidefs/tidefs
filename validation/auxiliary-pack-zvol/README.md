@@ -82,3 +82,29 @@ The untraced candidate still missed the zvol gate. Each pack round had
 389 vs. 754 IOPS and 6.09 vs. 2.99 ms p95. At 128 KiB they were
 143 vs. 200 IOPS and 35.33 vs. 5.63 ms p95. Guest CPU steal varied;
 this comparison does not establish a latency benefit from coalescing.
+
+## Adjacent member root reads
+
+Add `--expect-root-pairs` to the append-only `--trace-reads` run to
+require two 8 KiB root calls instead of four 4 KiB calls. The candidate
+`267a632d6` did so at every sampled 4 KiB and 128 KiB offset, with and
+without packs. All arena and pack call counts matched the control.
+
+To exercise fallback in a separate run, compile the fault shim on the QA
+guest and pass its absolute path as `--short-root-read` instead of
+`--expect-root-pairs`:
+
+```sh
+cc -Wall -Wextra -Werror -fPIC -shared -o /tmp/short-root.so \
+  validation/auxiliary-pack-zvol/short-root.c -ldl
+```
+
+The shim shortens only the 8 KiB backup read on the fixture member. The
+trace showed one complete combined read, the shortened backup read and
+four individual retries per request. All requests returned exact bytes.
+
+The untraced candidate still missed the zvol gate. Each pack round had
+9,490 hits and no fallbacks. At 4 KiB, median pack and zvol results were
+597 vs. 1,253 IOPS and 3.99 vs. 3.76 ms p95. At 128 KiB, they were
+784 vs. 1,363 IOPS and 4.05 vs. 3.39 ms p95. These runs do not establish
+an end-to-end latency benefit from reducing the number of root calls.
