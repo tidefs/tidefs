@@ -220,24 +220,45 @@ def backing_counts(member, packs, trace, intervals, replayable):
             match = PREAD.fullmatch(syscall)
             assert match, f'unparsed in-flight read: {line}'
             path, requested, offset, result = match.groups()
-            assert requested == result == str(BLOCK), line
+            assert requested == result, line
             at = int(offset)
             file = Path(path)
             if file == member:
+                assert int(result) == BLOCK, line
                 if at in roots:
                     counts['root'] += 1
                 else:
                     assert label_bytes <= at < backup, line
                     counts['arena'] += 1
             elif file.parent == packs and file.suffix == '.tpack':
-                counts['pack_body' if at else 'pack_header'] += 1
+                if at == 0 and int(result) == 2 * BLOCK:
+                    counts['pack_first'] += 1
+                else:
+                    assert int(result) == BLOCK, line
+                    counts['pack_body' if at else 'pack_header'] += 1
             else:
                 raise RuntimeError(f'unclassified backing read: {line}')
             break
     return results
 
 
-def profile(cli, work, replayable):
+def damage_first_pack_frame(fd, page, packs, data):
+    paths = [p for p in packs.glob('*.tpack') if p.read_bytes()[BLOCK + 64:2 * BLOCK] == data[:CHUNK]]
+    assert len(paths) == 1, paths
+    with paths[0].open('r+b', buffering=0) as pack, memoryview(page)[:BLOCK] as buf:
+        for at in (0, BLOCK + 64):
+            pack.seek(at)
+            byte = pack.read(1)
+            try:
+                pack.seek(at)
+                assert pack.write(bytes([byte[0] ^ 1])) == 1
+                assert os.preadv(fd, [buf], 0) == BLOCK and buf == data[:BLOCK]
+            finally:
+                pack.seek(at)
+                assert pack.write(byte) == 1
+
+
+def profile(cli, work, replayable, expect_combined):
     member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
     for tag in ('member', 'pack'):
@@ -258,17 +279,28 @@ def profile(cli, work, replayable):
                         assert os.preadv(fd, [buf], at) == size
                         intervals.append((start, time.time_ns()))
                         assert buf == data[at:at + size]
+                if dest and expect_combined:
+                    damage_first_pack_frame(fd, page, packs, data)
         if dest:
             hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
-            assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
+            if expect_combined:
+                assert f'auxiliary pack reads={hits + 1} fallbacks=3 ' in log.read_text(), log.read_text()
+                print('damaged header: both frames fell back; damaged first body: only that frame fell back', flush=True)
+            else:
+                assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
         for (size, at), counts in zip(requests, backing_counts(member, packs, trace, intervals, replayable)):
             frames = frame_reads(size, [at])
             assert counts['root'] == (6 if replayable else 4) and counts['arena'] > 0, counts
             if dest:
-                assert counts['pack_header'] > 0 and counts['pack_body'] == frames, counts
+                assert counts['pack_header'] + counts['pack_first'] > 0, counts
+                assert counts['pack_body'] + counts['pack_first'] == frames, counts
+                if not expect_combined:
+                    assert counts['pack_first'] == 0, counts
+                elif at == 0 or size > BLOCK:
+                    assert counts['pack_first'] > 0, counts
                 assert counts['arena'] + frames == expected[size, at], counts
             else:
-                assert counts['pack_header'] == counts['pack_body'] == 0, counts
+                assert counts['pack_header'] == counts['pack_body'] == counts['pack_first'] == 0, counts
                 expected[size, at] = counts['arena']
             print(json.dumps(dict(counts, arm=tag, offset=at, size=size)), flush=True)
 
@@ -280,7 +312,11 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--trace-reads', action='store_true', help='count only member and pack preads; no timing')
     parser.add_argument('--replayable', action='store_true', help='use a fresh replayable member instead of append-only')
+    parser.add_argument('--expect-combined', action='store_true',
+                        help='require combined first-frame reads and exercise corrupt header/frame fallback')
     opts = parser.parse_args()
+    if opts.expect_combined and not opts.trace_reads:
+        parser.error('--expect-combined requires --trace-reads')
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
     assert os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1' and os.geteuid() == 0
@@ -293,7 +329,7 @@ if __name__ == '__main__':
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
     if opts.trace_reads:
-        profile(cli, work, opts.replayable)
+        profile(cli, work, opts.replayable, opts.expect_combined)
     else:
         print(command('zfs', 'version'), flush=True)
         compare(cli, work, opts.replayable)

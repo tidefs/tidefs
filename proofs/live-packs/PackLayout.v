@@ -51,6 +51,17 @@ Proof.
   destruct held, observed; unfold reopen_exact; simpl.
   rewrite andb_true_iff, !Nat.eqb_eq. intros [-> ->]. reflexivity.
 Qed.
+(* Collecting contiguous sectors does not authenticate either one. *)
+Definition first_frame (header_ok frame_ok : nat -> bool) (pair : nat * nat) :=
+  if header_ok (fst pair) && frame_ok (snd pair) then Some (snd pair) else None.
+
+Theorem combined_first_frame_requires_both_checks header_ok frame_ok h f bytes :
+  first_frame header_ok frame_ok (h, f) = Some bytes ->
+  bytes = f /\ header_ok h = true /\ frame_ok f = true.
+Proof.
+  unfold first_frame; simpl. destruct (header_ok h && frame_ok f) eqn:E;
+    [|discriminate]. apply andb_true_iff in E. intros [= <-]. tauto.
+Qed.
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).
