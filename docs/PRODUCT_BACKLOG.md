@@ -2892,6 +2892,10 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, signed rebake header admission:** test a
+strict receipt-derived body budget and split header read on a staged
+signed root. Disposable diagnostic; no production API or loader change.
+
 In two Linux raw-singleton runs (`tidefs/tidefs@5e38f8f0c`), the exact
 member reader returned the staged typed root (192 bytes) and its receipt.
 For a retained chunk it refused the 131,072-byte decoded length and
