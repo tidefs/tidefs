@@ -3310,6 +3310,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, canonical rebake prefix flight:** hold a posted
+prefix write and test conflicting append refusal before and after abandoned
+completion. Scratch singleton fixture only; no selector or allocator change.
+
 Two Linux singleton sweeps (`tidefs/tidefs@da784fa11` plus a scratch patch)
 checked the encoded prefix against the live owner, exact selected receipt,
 and append frontier. The fixture refused a foreign owner, 1,531 bytes of
