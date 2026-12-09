@@ -11033,12 +11033,24 @@ were omitted. Live and reopened volume bytes matched. This bounds retry
 memory, not remote occupancy or durability; the test used the canonical
 volume owner and signed HTTP requests, not a mounted ublk device.
 
-**Taken — session 926a, standalone named-volume space reuse.** Verify that an
-ordinary `block attach --devices` export on one raw member can reclaim space
-under its existing Pool owner without needing a FUSE mount. Keep the same
-open disk, do not move retirement into the flush path, and verify exact live
-and snapshot data in a separate cold boot. This does not claim FUSE reclaim,
-clustered or native exports, or a change to the durable-write protocol.
+**Shipped — standalone named-volume space reuse on one raw member.**
+An ordinary `block attach --devices` export can retire obsolete named-volume
+records without FUSE or closing the disk. Its existing Pool owner runs the
+bounded retirement pass during idle time and, if due, before taking new
+append credit. It does not run the pass inside the durable flush.
+
+On Linux `7.0.0-44-generic`, a 16 MiB raw member held an 8 MiB volume and
+snapshot. The earlier matched parent stopped at 1,448 synced overwrites
+with `ENOSPC`. The release test of `6aa7d8735` finished 4,096 direct 4 KiB
+write-and-sync operations and wrote a previously empty block after write
+3,072 through the original descriptor. Both raw inventory selectors had
+advanced to epoch 7. A whole-VM cut with that descriptor still open and a
+fresh boot verified the acknowledged bytes, guard, and earlier snapshot.
+Separate cuts before, between and after the raw inventory selector writes
+recovered all 750 acknowledged operations and the same snapshot in every
+arm. The landed change uses the same standalone retirement path; intervening
+edits concern other carriers and debug-only capacity checks. This is not
+native or clustered reuse, S3 tiering, or durable-write parity.
 
 **Shipped — named volume retirement on one ordinary local raw member.**
 `20716298f` through `fe3ed29e0` let the mounted Pool owner retire obsolete

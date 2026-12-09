@@ -69,6 +69,16 @@ persisted torn descriptor, not power removal from the Proxmox host or a
 physical drive. The recovery test alone does not check proof/circuit correspondence, install
 the supplied executable, or qualify a complete release.
 
+## Standalone named ublk: live space reuse and cold recovery
+
+Run the mounted recovery command above on a Linux host with KVM and add
+`--ordinary-ublk-reuse`. The fixture creates a 16 MiB raw member. Without
+mounting FUSE, it syncs 4,096 direct overwrites and allocates a previously
+empty block after write 3,072 through the original ublk descriptor. The
+host kills QEMU while the descriptor remains open and checks that both raw
+inventory selectors have advanced. A fresh guest verifies the live bytes
+and guard, then rolls back the snapshot and verifies its bytes and holes.
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,
