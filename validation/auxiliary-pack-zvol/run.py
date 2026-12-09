@@ -293,7 +293,7 @@ def damage_inside_span(fd, page, packs, data):
             assert os.pwrite(pack.fileno(), byte, at) == 1
 
 
-def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans):
+def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span):
     member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
     for tag in ('member', 'pack'):
@@ -302,9 +302,11 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
         requests = [(size, at) for size in READ_SIZES for at in (0, size, size * 2)]
         intervals = []
         damaged = None
-        inject = None if short_root is None else (
-            '-E', f'LD_PRELOAD={short_root.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}',
-        )
+        inject = None
+        if short_root:
+            inject = ('-E', f'LD_PRELOAD={short_root.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}')
+        elif dest and fail_span:
+            inject = ('-E', f'LD_PRELOAD={fail_span.resolve(strict=True)}', '-E', f'TIDEFS_FAIL_PACK_SPAN={packs}')
         with attach(args, log, dest, trace, inject) as disk:
             if dest is not None:
                 wait_for_packs(packs, log)
@@ -324,7 +326,12 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                     damaged = damage_inside_span(fd, page, packs, data)
         if dest:
             hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
-            if expect_spans:
+            if fail_span:
+                report = log.read_text()
+                assert report.count('injected pack span EIO') == 6, report
+                assert re.search(r'^auxiliary pack reads=\d+ fallbacks=0 ', report, re.M), report
+                print('wide pack I/O error: exact reads retried through the checked pack', flush=True)
+            elif expect_spans:
                 # The trace proves all measured hits independently of warm-up.
                 assert re.search(r'^auxiliary pack reads=\d+ fallbacks=1 ', log.read_text(), re.M), log.read_text()
             elif expect_combined:
@@ -347,6 +354,8 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
             if dest:
                 assert counts['pack_header'] + counts['pack_first'] > 0, counts
                 assert counts['pack_body'] + counts['pack_first'] + counts['span_frames'] == frames, counts
+                if fail_span:
+                    assert not counts['pack_span'], counts
                 if expect_spans:
                     if size == BLOCK:
                         assert not counts['pack_span'], counts
@@ -379,6 +388,7 @@ if __name__ == '__main__':
                         help='require combined first-frame reads and exercise corrupt header/frame fallback')
     parser.add_argument('--expect-root-pairs', action='store_true', help='require two combined root reads')
     parser.add_argument('--expect-spans', action='store_true', help='require bounded wide reads and test interior damage')
+    parser.add_argument('--fail-pack-span', type=Path, help='inject wide pack I/O errors with this shim')
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
@@ -387,6 +397,8 @@ if __name__ == '__main__':
         parser.error('--expect-combined requires --trace-reads')
     if opts.expect_spans and (not opts.trace_reads or opts.expect_combined):
         parser.error('--expect-spans requires --trace-reads without --expect-combined')
+    if opts.fail_pack_span and (not opts.trace_reads or opts.expect_spans or opts.expect_combined or opts.short_root_read):
+        parser.error('--fail-pack-span requires a separate --trace-reads run')
     if (opts.expect_root_pairs or opts.short_root_read) and (not opts.trace_reads or opts.replayable):
         parser.error('root-pair options require an append-only --trace-reads run')
     if opts.control and (opts.trace_reads or opts.replayable):
@@ -409,7 +421,7 @@ if __name__ == '__main__':
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
     if opts.trace_reads:
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs,
-                opts.short_root_read, opts.expect_spans)
+                opts.short_root_read, opts.expect_spans, opts.fail_pack_span)
     else:
         print(command('zfs', 'version'), flush=True)
         compare(cli, work, opts.replayable, control)
