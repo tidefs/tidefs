@@ -8755,6 +8755,13 @@ initialized filesystem root; the selector change does not remove that dependency
 
 ### Local block volume and shared transaction owner
 
+**Taken — session 926a, raw Store append path lookups.** Profiled ordinary
+named Linux ublk with the member open. `append_record_once` still classifies
+the member pathname for each frame in an in-memory prepare batch. Use the
+already-open Store's backing kind; keep the exact writer, placement, error,
+readback and flush ordering. Check stat syscalls on the same ublk carrier
+and the exact acknowledged bytes in a fresh guest after a cut.
+
 **Named ublk: exact reopen, below the OpenZFS performance target.** The
 installed default package from `35b69f59ef529a5dd39784ced50ea682a6835280`
 ran three interleaved pairs on Linux `7.0.0-44-generic` against a thin
