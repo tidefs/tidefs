@@ -309,7 +309,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "pool import",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "request owner-mediated import; explicit devices are import inputs",
+        summary: "start a userspace owner and mount the root, or query the existing owner",
     },
     CommandSurface {
         path: "pool export",

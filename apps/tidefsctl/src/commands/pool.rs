@@ -172,17 +172,19 @@ pub enum PoolCommand {
         json: bool,
     },
 
-    /// Request import through an existing pool owner
-    ///
-    /// To reopen an exported pool through FUSE, use `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`.
+    /// Start a userspace pool owner and mount the root filesystem
     Import {
         /// Name of the pool.
         #[arg(value_parser = parse_pool_name)]
         pool_name: String,
 
-        /// Identify the pool from these devices; this does not start an owner
+        /// Import an exported pool from these member devices
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
+
+        /// Mount the root filesystem at this path; omit to use a private runtime directory
+        #[arg(long, requires = "devices")]
+        mountpoint: Option<PathBuf>,
 
         /// Request read-only import; this does not remount a live pool
         #[arg(long = "read-only")]
@@ -583,6 +585,7 @@ pub fn handle_pool(cmd: PoolCommand) {
         PoolCommand::Import {
             pool_name,
             devices,
+            mountpoint,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -590,6 +593,7 @@ pub fn handle_pool(cmd: PoolCommand) {
         } => handle_pool_import(
             pool_name,
             devices,
+            mountpoint,
             read_only,
             lock_dir,
             encryption_envelope,
@@ -1113,6 +1117,7 @@ fn handle_pool_create(
                 &outcome.pool_name,
                 &devices,
                 encryption_envelope.as_deref().filter(|_| encrypt_pool),
+                false,
             ) {
                 Ok(pid) => Some((pid, mount.mountpoint.clone())),
                 Err(err) => {
@@ -1279,6 +1284,7 @@ pub(super) fn hex_guid(bytes: &[u8; 16]) -> String {
 fn handle_pool_import(
     pool_name: String,
     devices: Option<Vec<PathBuf>>,
+    mountpoint: Option<PathBuf>,
     read_only: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
@@ -1310,6 +1316,9 @@ fn handle_pool_import(
     };
 
     let mut owner_args = live_args;
+    if let Some(path) = mountpoint.as_ref() {
+        owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(path.display().to_string()));
+    }
     owner_args.0.insert(
         "devices".to_string(),
         LivePoolAdminArg::Array(
@@ -1332,22 +1341,38 @@ fn handle_pool_import(
         owner_args,
     );
 
-    if json {
-        let json_out = serde_json::json!({
-            "ok": false,
-            "command": "pool import",
+    let launch = || -> Result<(u32, PathBuf), String> {
+        if lock_dir.as_deref().is_some_and(|path| path != std::path::Path::new("/run/tidefs/import")) {
+            return Err("starting the owner requires the standard /run/tidefs/import lock directory".into());
+        }
+        if encryption_envelope.is_some() {
+            return Err(tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported.to_string());
+        }
+        let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid)?;
+        let pid = mount.start(&pool_name, &devices, None, read_only)?;
+        Ok((pid, mount.mountpoint.clone()))
+    };
+    match launch() {
+        Ok((pid, path)) if json => println!("{}", serde_json::json!({
             "pool_name": pool_name,
-            "pool_uuid": hex_guid(&config.pool_uuid),
-            "state": config.state.to_string(),
-            "error": "standalone import would activate a pool without a live owner",
-            "owner_required": true,
-        });
-        println!("{}", serde_json::to_string_pretty(&json_out).unwrap());
-    } else {
-        eprintln!("tidefsctl pool import: refusing standalone import of pool '{pool_name}': no live owner");
-        eprintln!("To reopen the pool through FUSE, run: tidefsctl pool mount {pool_name} <mountpoint> --devices <device>...");
+            "pool_uuid": config.pool_uuid.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "state": "Active",
+            "owner_kind": "fuse",
+            "mountpoint": path,
+            "operation": "import",
+            "pid": pid,
+            "already_owned": false,
+        })),
+        Ok((pid, path)) => println!("pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}", path.display()),
+        Err(err) => {
+            if json {
+                println!("{}", serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool_name, "error": err}));
+            } else {
+                eprintln!("tidefsctl pool import: {err}");
+            }
+            process::exit(1);
+        }
     }
-    process::exit(1);
 }
 
 // ---------------------------------------------------------------------------

@@ -224,9 +224,11 @@ mounting enabled. Creation against exported devices only edits the catalog.
 If that owner is serving a named ublk volume, export refuses before unmounting.
 Close the block users and stop the foreground `tidefsctl block attach` process,
 then retry export.
-To reopen an exported pool, run `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`
-with the same authentication key. `tidefsctl pool import` contacts a live owner;
-it does not start a FUSE mount.
+To reopen an exported pool, set the same authentication key and run
+`tidefsctl pool import <pool> --devices <device>...`. This starts the
+userspace owner and mounts the root filesystem. Use `--mountpoint <path>`
+to choose the destination; otherwise the command reports the private
+runtime mountpoint. Importing an already live pool does not remount it.
 
 To serve named volumes without mounting FUSE, start `tidefsctl block attach
 <pool>/<volume> --devices <device>...` in the foreground. While it serves the

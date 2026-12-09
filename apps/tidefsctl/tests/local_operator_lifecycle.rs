@@ -148,6 +148,50 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_import_starts_the_root_owner_and_reopens_data() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "import");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    fs::create_dir(&pool.mount).unwrap();
+    let check_import = || {
+        let imported = json(ctl()
+            .args(["pool", "import", &pool.name, "--devices"])
+            .arg(&pool.member)
+            .arg("--mountpoint")
+            .arg(&pool.mount));
+        assert_eq!(imported["mountpoint"], pool.mount.to_string_lossy().as_ref());
+        assert_eq!(imported["state"], "Active");
+        assert_eq!(imported["already_owned"], false);
+        assert_eq!(imported["owner_kind"], "fuse");
+        imported["pid"].as_u64().unwrap()
+    };
+    fs::write(pool.mount.join("guard"), b"not a pool file").unwrap();
+    let refusal = ctl().args(["pool", "import", &pool.name, "--devices"])
+        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount).output().unwrap();
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("empty directory"), "{refusal:?}");
+    assert_eq!(fs::read(pool.mount.join("guard")).unwrap(), b"not a pool file");
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&pool.member));
+    assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED");
+    fs::remove_file(pool.mount.join("guard")).unwrap();
+
+    let pid = check_import();
+    let repeated = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(repeated["already_owned"], true);
+    assert_eq!(repeated["pid"], pid);
+    let payload = pool.mount.join("payload");
+    fs::write(&payload, b"persisted across owner changes").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(!payload.exists());
+    assert_ne!(check_import(), pid);
+    assert_eq!(fs::read(payload).unwrap(), b"persisted across owner changes");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn get_all_projects_configured_and_read_only_properties() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "getall");

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Start the ordinary FUSE carrier on behalf of `pool create`.
+//! Start the ordinary FUSE carrier on behalf of `pool create` and `pool import`.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Read;
@@ -17,17 +17,31 @@ pub(super) struct AutoMount {
     pub(super) mountpoint: PathBuf,
     runtime: PathBuf,
     executable: PathBuf,
-    keep_mountpoint: bool,
+    remove_failed_mountpoint: bool,
 }
 
 impl AutoMount {
     pub(super) fn prepare(mountpoint: Option<&Path>) -> Result<Self, String> {
+        Self::prepare_inner(mountpoint, None)
+    }
+
+    pub(super) fn prepare_import(
+        mountpoint: Option<&Path>,
+        uuid: [u8; 16],
+    ) -> Result<Self, String> {
+        Self::prepare_inner(mountpoint, Some(uuid))
+    }
+
+    fn prepare_inner(
+        mountpoint: Option<&Path>,
+        imported_uuid: Option<[u8; 16]>,
+    ) -> Result<Self, String> {
         OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/fuse")
             .map_err(|err| {
-                format!("cannot open /dev/fuse: {err}; use --no-mount to create an offline pool")
+                format!("cannot open /dev/fuse: {err}")
             })?;
         let executable =
             std::env::current_exe().map_err(|err| format!("locate tidefsctl: {err}"))?;
@@ -62,21 +76,28 @@ impl AutoMount {
                 .join(leaf);
             path.to_str()
                 .ok_or_else(|| format!("mountpoint {} is not valid UTF-8", path.display()))?;
-            fs::create_dir(&path).map_err(|err| {
-                format!(
-                    "create mountpoint {}: {err} (destination must not already exist)",
-                    path.display()
-                )
-            })?;
-            Ok(path)
+            match fs::create_dir(&path) {
+                Ok(()) => Ok((path, true)),
+                #[cfg(target_os = "linux")]
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::AlreadyExists
+                        && imported_uuid.is_some() =>
+                {
+                    tidefs_posix_filesystem_adapter_daemon::live_owner::inspect_mount_directory(
+                        &path, true,
+                    )?;
+                    Ok((path, false))
+                }
+                Err(err) => Err(format!("create mountpoint {}: {err}", path.display())),
+            }
         })();
         match prepared {
-            Ok(mountpoint) => Ok(Self {
-                uuid,
+            Ok((mountpoint, remove_failed_mountpoint)) => Ok(Self {
+                uuid: imported_uuid.unwrap_or(uuid),
                 mountpoint,
                 runtime,
                 executable,
-                keep_mountpoint: false,
+                remove_failed_mountpoint,
             }),
             Err(err) => {
                 let cleanup = fs::remove_dir(&runtime);
@@ -93,6 +114,7 @@ impl AutoMount {
         pool: &str,
         devices: &[PathBuf],
         envelope: Option<&Path>,
+        read_only: bool,
     ) -> Result<u32, String> {
         let log_path = self.runtime.join("mount.log");
         let log = OpenOptions::new()
@@ -107,6 +129,9 @@ impl AutoMount {
             .arg(&self.mountpoint);
         if let Some(envelope) = envelope {
             cmd.arg("--encryption-envelope").arg(envelope);
+        }
+        if read_only {
+            cmd.arg("--read-only");
         }
         cmd.arg("--devices")
             .args(devices)
@@ -155,7 +180,7 @@ impl AutoMount {
                 &self.mountpoint,
                 remaining,
             ) {
-                self.keep_mountpoint = true;
+                self.remove_failed_mountpoint = false;
                 return Ok(pid);
             }
             thread::sleep(Duration::from_millis(50));
@@ -165,10 +190,11 @@ impl AutoMount {
 
 impl Drop for AutoMount {
     fn drop(&mut self) {
-        if !self.keep_mountpoint {
+        if self.remove_failed_mountpoint {
             let _ = fs::remove_dir(&self.mountpoint);
-            let _ = fs::remove_dir(&self.runtime);
         }
+        // A nonempty runtime directory contains the startup log. Keep it.
+        let _ = fs::remove_dir(&self.runtime);
     }
 }
 

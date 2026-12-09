@@ -59,7 +59,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `pool scan` | `public-operator` | `offline-discovery-or-import-input` | `unguarded` | `visible` | scan explicit devices for pool labels |
 | `pool list` | `public-operator` | `live-owner` | `unguarded` | `visible` | list discovered live userspace pools |
 | `pool status` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | query one or all live owners, or scan explicit offline devices |
-| `pool import` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | request owner-mediated import; explicit devices are import inputs |
+| `pool import` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | start a userspace owner and mount the root, or query the existing owner |
 | `pool export` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export through the live owner, or operate on exported explicit devices |
 | `pool destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy through the live owner, or operate on exported explicit devices |
 | `pool get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | read pool properties through owner authority or explicit offline devices |

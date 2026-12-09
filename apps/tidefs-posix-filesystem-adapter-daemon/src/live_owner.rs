@@ -431,7 +431,8 @@ impl FuseExportUnmount {
 }
 
 #[cfg(target_os = "linux")]
-fn inspect_mount_directory(path: &Path, require_empty: bool) -> Result<(), String> {
+/// Refuse mountpoints that would hide files or another mount.
+pub fn inspect_mount_directory(path: &Path, require_empty: bool) -> Result<(), String> {
     if !path.is_absolute() {
         return Err("filesystem mountpoint must be absolute".into());
     }
@@ -2890,6 +2891,12 @@ fn already_owned(
         return live_admin_typed_error(err);
     }
 
+    if let Ok(Some(path)) = request_arg_str(&request.args, "mountpoint") {
+        if Path::new(path).canonicalize().ok().as_deref() != Some(Path::new(&manifest.mountpoint)) {
+            return LivePoolAdminResponse::error(1, "pool is already imported; import does not move its mount");
+        }
+    }
+
     let value = json!({
         "pool_name": manifest.pool_name,
         "pool_uuid": manifest.pool_uuid,
@@ -3365,12 +3372,13 @@ fn validate_request_arg_names(
 fn validate_pool_import_request_args(args: &LivePoolAdminArgs) -> Result<(), LivePoolAdminError> {
     validate_request_arg_names(
         args,
-        &["read_only", "lock_dir", "encryption_envelope", "devices"],
+        &["read_only", "lock_dir", "encryption_envelope", "devices", "mountpoint"],
     )?;
     request_arg_bool(args, "read_only")?;
     request_arg_str(args, "lock_dir")?;
     request_arg_str(args, "encryption_envelope")?;
     request_arg_string_array(args, "devices")?;
+    request_arg_str(args, "mountpoint")?;
     Ok(())
 }
 
