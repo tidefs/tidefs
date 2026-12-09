@@ -87,6 +87,11 @@ the candidate to replace a short predecessor tail with a full chunk and
 add new data beyond a hole. `serial --extents extend-tail-partial` leaves
 old tail bytes in place and must still wait. Reopen checks the exact prefix,
 tail, sparse gap, and new bytes.
+Use `--extents extend-suffix` with `serial` on the baseline and `overlap` on
+the candidate for a 64 KiB suffix starting 96 KiB inside a wholly new chunk.
+Reopen checks the zero prefix and both touched chunks. `serial --extents
+extend-suffix-over-limit` writes 448 KiB at the same offset and stays guarded:
+the 96 KiB zero prefix puts preparation over the byte limit.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

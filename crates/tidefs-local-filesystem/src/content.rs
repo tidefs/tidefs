@@ -3220,8 +3220,9 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
-// Every touched chunk must be supplied in full. A growing short predecessor
-// tail must also be replaced, since its old length cannot remain selected.
+// Every touched predecessor chunk must be supplied in full. A growing short
+// predecessor tail must be replaced, since its old length cannot stay selected.
+// An unaligned suffix can zero-fill its prefix if the whole chunk is new.
 pub(crate) fn detached_replacement_bytes(
     grain: u32,
     base_size: u64,
@@ -3239,12 +3240,16 @@ pub(crate) fn detached_replacement_bytes(
     for (start, len) in extents {
         let len = len as u64;
         let end = start.checked_add(len)?;
-        if start % grain != 0 || len == 0 || end > size || (end != size && end % grain != 0) {
+        let chunk_start = start - start % grain;
+        let prefix = start - chunk_start;
+        if len == 0 || end > size || (end != size && end % grain != 0)
+            || (prefix != 0 && (chunk_start < base_size || end != size))
+        {
             return None;
         }
         tail_supplied |= start <= tail_start && tail_start < end;
         reaches_eof |= end == size;
-        total = total.checked_add(len)?;
+        total = total.checked_add(end - chunk_start)?;
     }
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
@@ -3275,7 +3280,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             let grain_bytes = u64::from(grain);
             let replaced = request.patches.iter().flat_map(|patch| {
                 let first = patch.offset / grain_bytes;
-                first..first + (patch.bytes.len() as u64).div_ceil(grain_bytes)
+                first..patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes)
             });
             let complete_chunks = detached_replacement_bytes(
                 grain, predecessor.file_size, size,

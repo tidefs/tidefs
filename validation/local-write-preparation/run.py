@@ -37,8 +37,9 @@ APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
+SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
-              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS)
+              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SUFFIX_EXTENSIONS)
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
@@ -82,6 +83,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape in SUFFIX_EXTENSIONS:
+        length = (64 if shape == "extend-suffix" else 448) << 10
+        return [(EXTENSION_START + (96 << 10), LARGE_OVERWRITE[:length])]
     if shape in TAIL_EXTENSIONS:
         start = (256 if shape == "extend-tail" else 288) << 10
         return [(start, CHILD[start:]), tail]
@@ -179,6 +183,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                               "extend-disjoint": "16", "extend-disjoint-partial": "16",
                               "extend-mixed": "16", "extend-mixed-partial": "16",
                               "extend-tail": "2", "extend-tail-partial": "2",
+                              "extend-suffix": "17", "extend-suffix-over-limit": "17",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -407,7 +412,11 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                     hole_start = 512 << 10
                     assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                     first_extension = next(offset for offset, _ in extents if offset >= len(previous))
-                    assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == first_extension
+                    next_data = os.lseek(f.fileno(), hole_start, os.SEEK_DATA)
+                    if shape in SUFFIX_EXTENSIONS:
+                        assert EXTENSION_START <= next_data <= first_extension
+                    else:
+                        assert next_data == first_extension
                     if shape in DISJOINT_EXTENSIONS:
                         hole_start = (1 << 20) + (128 << 10)
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start

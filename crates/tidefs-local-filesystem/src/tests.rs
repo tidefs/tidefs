@@ -177,6 +177,18 @@ fn detached_tail_growth_is_rejected_after_an_overlapping_write() {
     );
 }
 
+#[test]
+fn detached_unaligned_suffix_charges_its_zero_prefix() {
+    let grain = content_chunk_size();
+    let chunk = u64::from(grain);
+    let start = 16 * chunk + chunk / 4;
+    let len = (chunk / 2) as usize;
+    let eof = start + len as u64;
+    assert_eq!(detached_replacement_bytes(grain, 3 * chunk, eof, [(start, len)]), Some(3 * chunk / 4));
+    assert_eq!(detached_replacement_bytes(grain, start, eof, [(start, len)]), None);
+    assert_eq!(detached_replacement_bytes(grain, 3 * chunk, 18 * chunk, [(start, len), (17 * chunk, chunk as usize)]), None);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");

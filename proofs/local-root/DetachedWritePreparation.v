@@ -379,3 +379,22 @@ Proof.
   assert (B : (tail_start + offset <? stop) = true) by (apply Nat.ltb_lt; lia).
   now rewrite A, B.
 Qed.
+
+(* The first touched chunk lies entirely beyond the predecessor EOF.
+   Its unwritten prefix is zero, and its visible suffix is the patch. *)
+Theorem sparse_suffix_prepares_visible_chunk old_eof chunk_start start stop prior patch index :
+  old_eof <= chunk_start -> chunk_start <= index < stop ->
+  (forall i, old_eof <= i -> prior i = 0) ->
+  overwrite_range_byte start stop prior patch index =
+    if index <? start then 0 else patch (index - start).
+Proof.
+  intros Hbase [Hstart Hend] Hhole. unfold overwrite_range_byte.
+  destruct (index <? start) eqn:H.
+  - apply Nat.ltb_lt in H.
+    assert (A : (start <=? index) = false) by (apply Nat.leb_gt; lia).
+    rewrite A. cbn. apply Hhole. lia.
+  - apply Nat.ltb_ge in H.
+    assert (A : (start <=? index) = true) by (apply Nat.leb_le; lia).
+    assert (B : (index <? stop) = true) by (apply Nat.ltb_lt; lia).
+    now rewrite A, B.
+Qed.
