@@ -5806,9 +5806,9 @@ impl Pool {
         &mut self,
         device_index: usize,
         payload_len: usize,
-        result: &Result<StoredObject>,
+        succeeded: bool,
     ) {
-        if result.is_ok() {
+        if succeeded {
             self.device_layout_stats[device_index].write_allocations += 1;
             self.device_layout_stats[device_index].bytes_written += payload_len as u64;
         } else {
@@ -6811,19 +6811,41 @@ impl Pool {
             let birth = self.devices[idx].store_mut().stage_raw_canonical_receipt(encoded)?;
             prepared.push((idx, birth));
         }
+        self.seal_canonical_roster_prepare(indices, receipt, encoded, &prepared, false)
+    }
+
+    fn seal_canonical_roster_prepare(
+        &mut self,
+        indices: &[usize],
+        receipt: &PlacementReceipt,
+        encoded: &[u8],
+        prepared: &[(usize, u64)],
+        buffered: bool,
+    ) -> Result<()> {
         // Every prepared receipt and root target must be sealed before the
         // first choice. A later selection error is not grounds for rollback.
         for &idx in indices {
             self.devices[idx].sync_strict_pool_authority()?;
         }
         self.verify_canonical_roster_targets(receipt)?;
+        if buffered {
+            // Buffered appends have not read back the prepare at the append
+            // call. Verify both exact births and parents before choosing one.
+            for &(idx, birth) in prepared {
+                if self.devices[idx].store().find_raw_canonical_prepare(encoded)? != Some(birth) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "canonical mirror member did not seal the exact prepared receipt",
+                    });
+                }
+            }
+        }
         #[cfg(test)]
         if std::mem::take(&mut self.fail_placement_receipt_verification_once) {
             return Err(StoreError::InvalidOptions {
                 reason: "test fault: placement receipt verification failed",
             });
         }
-        self.select_canonical_roster_receipt(indices, receipt, encoded, &prepared)
+        self.select_canonical_roster_receipt(indices, receipt, encoded, prepared)
     }
 
     fn select_canonical_roster_receipt(
@@ -7024,6 +7046,27 @@ impl Pool {
             && class == IoClass::Data
             && key == Self::canonical_root_key()
             && self.has_single_raw_checkpoint_inventory();
+        // Test the clean append frontier before staging the predecessor's
+        // reclaim rows. The strict prepare barrier below still seals those rows.
+        let mirror_prepare = durability.is_immediate()
+            && class == IoClass::Data
+            && key == Self::canonical_root_key()
+            && old_receipt.is_some()
+            && authority_indices == [0, 1]
+            && self.can_batch_raw_mirror_checkpoint(payload.len());
+        if mirror_prepare {
+            // Preserve the serial publisher's requirement that both old
+            // targets are readable. The batched path never rewrites them
+            // after a failed prepare; recovery follows the old receipt.
+            let predecessor = old_receipt.expect("mirror batch requires an existing checkpoint");
+            for idx in [0, 1] {
+                if self.replicated_rollback_payload(idx, key, Some(predecessor))?.is_none() {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "canonical mirror predecessor payload is missing",
+                    });
+                }
+            }
+        }
         let pending_obsolete_placements = match old_receipt {
             Some(old_receipt) if !inventory_owns_retirement => {
                 self.persist_pending_obsolete_placements(old_receipt, receipt.generation)?
@@ -7033,6 +7076,9 @@ impl Pool {
         self.persist_active_labels_if_needed()?;
 
         let stored = match receipt.policy {
+            PoolRedundancyPolicy::Replicated { copies: 2 } if mirror_prepare => {
+                self.publish_batched_raw_mirror_checkpoint(payload, &mut receipt)
+            }
             PoolRedundancyPolicy::Replicated { .. } => self.put_replicated_with_receipt_durability(
                 key,
                 payload,
@@ -7172,6 +7218,56 @@ impl Pool {
         )
     }
 
+    fn can_batch_raw_mirror_checkpoint(&self, len: usize) -> bool {
+        const MAX_MIRROR_PREPARE_BYTES: u64 = 256 * 1024;
+        self.has_complete_raw_protection_mirror()
+            && self.persisted_label_epoch == Some(self.placement_epoch)
+            && self.placement_receipt_record_bytes().is_ok_and(|receipt| {
+                self.devices.iter().all(|member| {
+                    let bound = member.payload_append_cost(len as u64).saturating_add(receipt);
+                    bound <= MAX_MIRROR_PREPARE_BYTES
+                        && member.store().can_share_raw_checkpoint_prefix(bound)
+                })
+            })
+    }
+
+    fn publish_batched_raw_mirror_checkpoint(
+        &mut self,
+        payload: &[u8],
+        receipt: &mut PlacementReceipt,
+    ) -> Result<StoredObject> {
+        for target in &mut receipt.targets {
+            target.stored_digest = receipt.payload_digest;
+        }
+        self.validate_placement_receipt_publication(receipt, ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false })?;
+        let encoded = receipt.encode()?;
+        let result = (|| {
+            let append = |this: &mut Self, idx: usize| {
+                this.devices[idx].begin_prepublication_append_batch();
+                let result = this.append_raw_checkpoint(idx, payload, receipt, &encoded);
+                this.record_device_write_result(idx, payload.len(), result.is_ok());
+                result
+            };
+            let (_, left) = append(self, 0)?;
+            let (last, right) = append(self, 1)?;
+            self.seal_canonical_roster_prepare(&[0, 1], receipt, &encoded, &[(0, left), (1, right)], true)?;
+            self.cleanup_stale_replicated_copies(receipt.object_key, &[0, 1], receipt);
+            Ok(last)
+        })();
+        for device in &mut self.devices {
+            device.clear_prepublication_batch_readback();
+        }
+        if result.is_err() {
+            // An unselected append cannot displace the receipted predecessor.
+            // Never flush an unfinished buffered pair from this owner later.
+            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.store(false, Ordering::Release);
+        }
+        self.health = compute_health(&self.devices);
+        self.record_health_transitions();
+        result
+    }
+
     /// Both raw records remain unreachable until this one member's real
     /// prepare barrier, exact readback, and normal selector publication.
     fn publish_single_raw_checkpoint(
@@ -7183,7 +7279,7 @@ impl Pool {
         let encoded = self.prepare_single_raw_checkpoint(receipt, predecessor)?;
         self.devices[0].begin_prepublication_append_batch();
         let result = (|| {
-            let (object, birth) = self.append_single_raw_checkpoint(payload, receipt, &encoded)?;
+            let (object, birth) = self.append_raw_checkpoint(0, payload, receipt, &encoded)?;
             self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
             self.select_single_raw_checkpoint(payload, receipt, &encoded, birth)?;
             Ok(object)
@@ -7218,14 +7314,16 @@ impl Pool {
         Ok(encoded)
     }
 
-    fn append_single_raw_checkpoint(
+    fn append_raw_checkpoint(
         &mut self,
+        member: usize,
         payload: &[u8],
         receipt: &PlacementReceipt,
         encoded: &[u8],
     ) -> Result<(StoredObject, u64)> {
-        let object = self.devices[0].put_prepublication(receipt.object_key, payload)?;
-        let birth = self.devices[0].store_mut().stage_raw_canonical_receipt(encoded)?;
+        let device = &mut self.devices[member];
+        let object = device.put_prepublication(receipt.object_key, payload)?;
+        let birth = device.store_mut().stage_raw_canonical_receipt(encoded)?;
         Ok((object, birth))
     }
 
@@ -7254,7 +7352,7 @@ impl Pool {
 
     fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, result: &Result<StoredObject>) {
         self.devices[0].store_mut().clear_prepublication_batch_readback();
-        self.record_device_write_result(0, len, result);
+        self.record_device_write_result(0, len, result.is_ok());
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
         if result.is_err() {
@@ -7420,7 +7518,7 @@ impl Pool {
                     }
                 }
             };
-            self.record_device_write_result(idx, payload.len(), &result);
+            self.record_device_write_result(idx, payload.len(), result.is_ok());
             match result {
                 Ok(object) => {
                     receipt.targets[target_pos].stored_digest = receipt.payload_digest;
@@ -7587,7 +7685,7 @@ impl Pool {
                     self.devices[idx].put_prepublication(shard_key, &shard.bytes)
                 }
             };
-            self.record_device_write_result(idx, shard.bytes.len(), &result);
+            self.record_device_write_result(idx, shard.bytes.len(), result.is_ok());
             match result {
                 Ok(_) => {
                     receipt.targets[target_pos].stored_digest = digest32(&shard.bytes);
@@ -8984,7 +9082,7 @@ impl Pool {
                 receipt.generation = self.allocate_placement_receipt_generation()?;
                 receipt.payload_digest = digest32(&bytes);
                 let encoded = self.prepare_single_raw_checkpoint(&mut receipt, shared.root.predecessor.as_ref())?;
-                let (object, birth) = self.append_single_raw_checkpoint(&bytes, &receipt, &encoded)?;
+                let (object, birth) = self.append_raw_checkpoint(0, &bytes, &receipt, &encoded)?;
                 let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
                 if object.sequence != required || required.checked_add(1) != Some(birth) {
                     return Err(StoreError::InvalidOptions {
@@ -22456,6 +22554,50 @@ mod tests {
     }
 
     #[test]
+    fn raw_mirror_checkpoint_prepare_reopens_or_keeps_the_predecessor() {
+        for fault in [None, Some("right append"), Some("before selection")] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"prior").unwrap();
+            pool.sync_all().unwrap();
+            assert!(pool.can_batch_raw_mirror_checkpoint(4));
+            match fault {
+                Some("right append") => pool.devices[1].store_mut().enable_fault_injection(
+                    crate::FaultInjectionConfig {
+                        write_failure_probability: 1.0,
+                        ..crate::FaultInjectionConfig::off()
+                    },
+                ),
+                Some("before selection") => pool.fail_placement_receipt_verification_once = true,
+                _ => {}
+            }
+            let result = pool.put_with_receipt(IoClass::Data, root, b"next");
+            let (bytes, receipt) = if let Some(fault) = fault {
+                assert!(result.is_err(), "{fault}");
+                assert!(pool.sync_all().is_err(), "{fault}");
+                assert!(pool.put_with_receipt(IoClass::Data, root, b"blocked").is_err(), "{fault}");
+                (b"prior".to_vec(), prior)
+            } else {
+                let (_, current) = result.unwrap();
+                pool.sync_all().unwrap();
+                (b"next".to_vec(), current)
+            };
+            drop(pool);
+            let mut reopened = Pool::open(config, properties, &options).unwrap();
+            assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((bytes, receipt)), "{fault:?}");
+            reopened.put_with_receipt(IoClass::Data, root, b"advance").unwrap();
+            reopened.sync_all().unwrap();
+        }
+    }
+
+    #[test]
     fn mirrored_raw_reclaim_witness_requires_both_current_payload_and_receipt_slots() {
         let dir = tempfile::tempdir().unwrap();
         let options = StoreOptions::default();
@@ -32846,7 +32988,7 @@ impl Pool {
             self.record_device_write_result(
                 repaired_index,
                 current.clean_source_payload().len(),
-                &target_write,
+                target_write.is_ok(),
             );
             target_write?;
             self.devices[repaired_index].sync_strict_pool_authority()?;
@@ -33181,7 +33323,7 @@ impl Pool {
             .map_err(|error| progress.failure(error))?;
 
         let target_write = self.devices[corrupt_index].put(key, &source_payload);
-        self.record_device_write_result(corrupt_index, source_payload.len(), &target_write);
+        self.record_device_write_result(corrupt_index, source_payload.len(), target_write.is_ok());
         target_write.map_err(|error| progress.failure(error))?;
         self.devices[corrupt_index]
             .sync_strict_pool_authority()
