@@ -161,13 +161,15 @@ with left.attached('follow', follow=True) as (a, alog), right.attached('follow',
         assert os.fstat(pinned.fileno()).st_nlink == 0
         assert quota(22) == 28672
     until(lambda: quota(22) == 16384, blog.read_text)
+    until(lambda: not old_a.exists(), alog.read_text)
+    until(lambda: quota(21) == BLOCK, alog.read_text)
     for _ in range(20):
         exact(a, 0x45)
         exact(b, 0x56)
-        assert left.packs() == {old_a} and quota(21) == 16384
+        assert not left.packs() and quota(21) == BLOCK
         assert quota(22) == 16384
         time.sleep(0.03)
-    print('16 KiB project stayed capped; sibling replaced its 12 KiB pack', flush=True)
+    print('16 KiB project retired its stale pack; sibling replaced its 12 KiB pack', flush=True)
     print('Sibling charged 28 KiB with old inode open, 16 KiB after close', flush=True)
 assert 'Disk quota exceeded' in alog.read_text(), alog.read_text()
 assert ' retired=1 ' in alog.read_text(), alog.read_text()
@@ -227,32 +229,32 @@ set_limit(22, 16)
 with left.attached('recovery-guard', readonly=True) as (a, _), right.attached('quota-recovery', follow=True) as (b, log):
     old = installed(right, b, 0x67)
     seq = right.diskseq
-    write(b, 0x89)
-
-    def stays_bypassed():
-        for _ in range(24):
-            exact(a, 0x78)
-            exact(b, 0x89)
-            assert right.packs() == {old} and quota(22) == 4 * BLOCK
-            time.sleep(0.04)
-
-    stays_bypassed()
-    set_limit(22, 40)
-    stays_bypassed()  # Extra room alone never retries the same committed view.
+    with old.open('rb') as pinned:
+        write(b, 0x89)
+        until(lambda: not old.exists(), log.read_text)
+        assert os.fstat(pinned.fileno()).st_nlink == 0
+        assert not right.packs() and quota(22) == 4 * BLOCK
+        exact(a, 0x78)
+        exact(b, 0x89)
+    until(lambda: quota(22) == BLOCK, log.read_text)
+    for _ in range(24):
+        exact(a, 0x78)
+        exact(b, 0x89)
+        assert not right.packs() and quota(22) == BLOCK
+        time.sleep(0.04)  # Actual free space alone does not retry the refused root.
     write(b, 0x9a)
-    new = installed(right, b, 0x9a, old)
-    until(lambda: right.packs() == {new}, log.read_text)
-    # Unlink precedes the directory sync and close of the retire descriptor.
-    until(lambda: quota(22) == 4 * BLOCK, log.read_text)
+    new = installed(right, b, 0x9a)
+    assert right.packs() == {new} and quota(22) == 4 * BLOCK
     assert right.diskseq == seq
     exact(a, 0x78)
     exact(b, 0x9a)
-assert ' quota_bypasses=1 error=None' in log.read_text(), log.read_text()
+assert ' retired=2 ' in log.read_text() and ' quota_bypasses=1 error=None' in log.read_text(), log.read_text()
 assert not right.packs() and quota(22) == BLOCK
 with right.attached('quota-recovery-reopen', readonly=True) as (b, _):
     exact(b, 0x9a)
-print('PASS: quota-bypassed view stayed uncached; a newer view recovered on the same live device', flush=True)
+print('PASS: an unlinked pack stayed charged until close; a newer root fit the unchanged limit', flush=True)
 
+set_limit(22, 40)
 with right.attached('inode-substitution', follow=True) as (b, log):
     pack = installed(right, b, 0x9a)
     seq = right.diskseq

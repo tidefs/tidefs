@@ -63,6 +63,20 @@ Theorem quota_bypass_waits_for_new_root prior root :
   quota_stage (Some prior) root = true <-> prior <> root.
 Proof. unfold quota_stage. now rewrite negb_true_iff, Nat.eqb_neq. Qed.
 
+(* A quota refusal can withdraw only an older installed copy owned by
+   this worker, while the refused root is still current. Dropping that
+   reference cannot retire a pack if any other pin remains. *)
+Definition quota_withdraw owns (refused current installed : nat) :=
+  owns && (refused =? current) && negb (installed =? current).
+
+Theorem quota_withdraw_requires_owned_stale_copy owns refused current installed :
+  quota_withdraw owns refused current installed = true ->
+  owns = true /\ refused = current /\ installed <> current.
+Proof.
+  unfold quota_withdraw. rewrite !andb_true_iff, Nat.eqb_eq, negb_true_iff, Nat.eqb_neq.
+  tauto.
+Qed.
+
 (* The online worker may advance past a confirmed retirement, but must
    not keep writing after losing proof of custody or durability. *)
 Inductive retire_result := NoCandidate | Confirmed | MissingName | Conflict | FailedSync.

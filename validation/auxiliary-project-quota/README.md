@@ -20,6 +20,10 @@ It unmounts the loop image on exit; the scratch files and logs remain.
 
 The first directory's 16 KiB ceiling covers one 12 KiB pack plus the
 directory block, but not a replacement while the first pack remains.
+On quota refusal the worker withdraws its stale installed copy and leaves
+the refused view uncached. Holding that old pack open keeps the project
+charged at 16 KiB after unlink. Closing it lowers the charge to 4 KiB;
+a later committed root installs at the same limit without reattaching.
 The second directory can refresh its pack on the same filesystem.
 Holding its retired pack open keeps the project's charge at 28 KiB
 after unlink; closing that descriptor lowers it to 16 KiB. Both devices

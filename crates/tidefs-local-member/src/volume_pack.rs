@@ -144,6 +144,16 @@ impl AttachedVolume {
             None
         }
     }
+    pub(crate) fn take_stale_pack_after_quota_refusal(
+        &mut self,
+        store: &Arc<PackDirectory>,
+        refused: RootStamp,
+    ) -> Result<Option<PackedVolume>, Error> {
+        if self.pack_current_root()? != refused || self.packed_root() == Some(refused) {
+            return Ok(None);
+        }
+        Ok(self.take_pack_copy(store))
+    }
     pub fn packed_root(&self) -> Option<RootStamp> {
         self.packed.as_ref().map(PackedVolume::stamp)
     }
