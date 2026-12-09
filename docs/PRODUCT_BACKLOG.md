@@ -7278,6 +7278,12 @@ power-loss or full mmap coherency qualification.
 
 ### Local pool lifecycle, retention and jobs
 
+**Taken — release integration agent:** repeat both local missing-mirror
+rebuild owner cuts with the same `25412ec7b` installed package as the M2–M4
+handoffs. Check honest pending status and access, replacement identity, and
+exact live and retained readback. This is the two-way local mirror only, not
+EC repair or clustered placement.
+
 `0858221f` checks local erasure support before automatic pool creation.
 On Linux, ordinary creation and `--zero` both refused `erasure=3+1` in a
 build without `distributed-repair`. Full digests of all four 48 MiB members
