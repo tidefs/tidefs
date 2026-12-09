@@ -10712,11 +10712,28 @@ No on-media layout, standalone carrier custody or durable-write barrier
 changed. Output manifest SHA-256:
 `5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
-**Taken — session 926a, mounted receipt-ceiling read-error fence.**
-After the raw member's receipt-generation marker read fails during a clean
-named ublk FLUSH, check admission on the same volume, a sibling block
-handle, and the mounted filesystem. This tests live propagation of an
-already-closed Pool mutation gate, not marker repair, lifecycle, or layout.
+The mounted Pool now refuses buffered edits when its lower receipt-generation
+gate closes (`8c34f5f50`, regression and checked model `a2d8feccd`). Before
+this fix, an injected receipt-ceiling read error during a clean ublk FLUSH
+returned `EIO` but both named ublk handles still accepted buffered writes.
+With the fix, after removing the read fault, both original attachments refused
+writes and flushes; the held FUSE file and directory refused sync and a new
+directory was refused. The healthy control acknowledged and recovered its
+new bytes. After separate whole-VM `SIGKILL` cuts, fresh mounts recovered
+the expected volume and file bytes, and a fresh snapshot clone recovered
+its original bytes, guard and holes. The fault case retained both selectors
+at generation 7 and birth 88. This is a raw singleton Linux guest test,
+not physical power loss or a change to the format or publication barriers.
+
+The five-boot carrier retest used installed release source `6a314ad4e` on
+Linux `7.0.0-44-generic`; output manifest SHA-256:
+`d68129a0046ae1e3acc3e05cbc91c8359b91f98b6b2622dd7bbb3e3931980d77`.
+The Pool Runtime suite passed 74 tests and the focused raw Store suite
+passed four. The focused runtime regression and `VolumeOwnerFence.v` were
+rechecked after reconciliation as `53f25a5a4`; the landed Pool/Runtime
+sources and proof are unchanged from that recheck. The landed revisions
+also retain subsequent member-read and FUSE changes not in the carrier
+binary. This check is not OpenZFS parity or a pack acceptance result.
 
 The installed `6db4b2747` release also passed a mixed-carrier selector
 error test on Linux `7.0.0-44-generic`. With two named ublk volumes and a
