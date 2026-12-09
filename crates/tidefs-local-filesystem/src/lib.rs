@@ -2526,6 +2526,9 @@ impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
                 || !owner.allows_detached_file_encoding()
                 || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
             {
+                if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+                    eprintln!("tidefs-diagnostic: withdraw staged write ino={} version={}", self.inode.get(), self.version);
+                }
                 return Ok(None);
             }
             owner.ensure_mutation_allowed("accept stable detached write")?;

@@ -10097,7 +10097,12 @@ impl Filesystem for FuseVfsAdapter {
         let ctx = Self::ctx_from_req(req);
         match self.dispatch_open_entry(&ctx, ino, flags as u32) {
             Ok(dispatch) => reply.opened(dispatch.adapter_fh, dispatch.open_flags),
-            Err(errno) => reply.reply_errno(errno),
+            Err(errno) => {
+                if fuse_op_diagnostics_enabled() {
+                    eprintln!("tidefs-diagnostic: fuse open refused unique={} ino={ino} flags={flags:#x} errno={errno:?}", req.unique());
+                }
+                reply.reply_errno(errno)
+            }
         }
     }
 
