@@ -2058,6 +2058,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, scoped partial-read completion:** define and check
+when a verified unit can reply after an unrelated commit, overlapping dirty
+write, or authority change. Design/model only; leave mounted ownership as is.
+
 **A held partial read cannot reply under a superseded Pool root.**
 The [raw-singleton regression](../crates/tidefs-local-object-store/src/store/selected_partial_reply_tests.rs)
 matched the selected root receipt to an exact raw location and held a
