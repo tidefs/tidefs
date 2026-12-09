@@ -695,10 +695,12 @@ the root synced while the encoder for the 64 KiB suffix was paused; on
 the over-limit and partial-predecessor controls still waited. Exact contents
 and the sparse gap survived reopen. Publication is unchanged.
 
-**Taken — detached shared new FUSE chunks (snajpagent):**
-prepare up to four dirty extents that partially cover wholly new chunks.
-Charge each touched chunk once, including zero fill, and keep partial
-predecessor chunks guarded. Preserve publication and placement order.
+**Detached shared new FUSE chunks:** up to four dirty extents can prepare
+partially written new chunks outside the Pool owner. Each touched chunk
+counts once, including zero fill. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the shared-chunk encoder was paused; on `a8cf0536a`
+it waited. Partial predecessor and over-limit cases still waited. Reopen
+verified the exact writes, intervening zeros, and leading hole.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
