@@ -5408,6 +5408,14 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
+### M2: install and cut-test the mounted snapshot admission candidate
+
+**Taken — release integration agent:** use a fresh Nix installation of the
+integrated package for the local mounted replacement and ublk VM cuts and the
+mounted filesystem snapshot refusal gate with an outstanding named-volume
+write. Use the existing Linux fixtures. This does not claim snapshot or
+cluster implementation work, or substitute for physical power interruption.
+
 ### M2: repeat mounted replacement and ublk recovery on the installed package
 
 The installed package from `25412ec7b5c12c2778336b1b771965c2821d3d42` passed the four-boot
