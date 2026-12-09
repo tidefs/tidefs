@@ -62,6 +62,21 @@ Theorem only_confirmed_retirement_is_accounted r :
   next_follow r = Account -> r = Confirmed.
 Proof. destruct r; discriminate || reflexivity. Qed.
 
+(* The Linux credential operation reports whether local pack writes can start.
+   A successful operation changes the worker only; kernel quota enforcement
+   and operator configuration are outside this model. *)
+Inductive restriction := AlreadyRestricted | DropSucceeded | DropFailed | GetFailed.
+Definition local_pack_writer (result : restriction) (carrier : bool) :=
+  (match result with AlreadyRestricted | DropSucceeded => true | _ => false end, carrier).
+Theorem local_pack_writes_require_restriction result carrier :
+  fst (local_pack_writer result carrier) = true ->
+  result = AlreadyRestricted \/ result = DropSucceeded.
+Proof. destruct result; simpl; intuition discriminate. Qed.
+Theorem failed_worker_restriction_preserves_carrier failure carrier :
+  failure = DropFailed \/ failure = GetFailed ->
+  local_pack_writer failure carrier = (false, carrier).
+Proof. intros [-> | ->]; reflexivity. Qed.
+
 Inductive check := SameInode | SoleLink | ExactSize | HeaderIdentity.
 Definition required := [SameInode;SoleLink;ExactSize;HeaderIdentity].
 Definition allowed (holds:check->bool) := forallb holds required.

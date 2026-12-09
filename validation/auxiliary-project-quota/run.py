@@ -14,6 +14,7 @@ import time
 CLI, ROOT, DEVICE = sys.argv[1:]
 ROOT = Path(ROOT)
 BLOCK = 4096
+SYS_RESOURCE = 1 << 24
 
 
 def until(fn, detail):
@@ -54,7 +55,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
-        args = ['setpriv', '--bounding-set=-sys_resource', CLI, 'block', 'attach', self.target,
+        args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
         if follow:
             args += ['--pack-copy-dir', self.directory, '--pack-bytes', '12288', '--pack-follow']
@@ -68,7 +69,7 @@ class Volume:
                 return re.search(r'^tidefs ublk carrier: serving (/dev/ublkb\d+)$', log.read_text(), re.M)
             path = until(serving, log.read_text)[1]
             status = dict(line.split(':', 1) for line in Path(f'/proc/{child.pid}/status').read_text().splitlines())
-            assert all(not int(status[key], 16) & (1 << 24) for key in ('CapEff', 'CapBnd'))
+            assert all(int(status[key], 16) & SYS_RESOURCE for key in ('CapEff', 'CapBnd')), status
             self.sysfs = Path('/sys/class/block', Path(path).name)
             flags = os.O_DIRECT | os.O_CLOEXEC | (os.O_RDONLY if readonly else os.O_RDWR)
             direct = until(lambda: os.open(path, flags) if Path(path).exists() else None, log.read_text)

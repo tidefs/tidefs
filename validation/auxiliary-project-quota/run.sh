@@ -26,8 +26,7 @@ chattr -p 22 +P "$tier/b"
 cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
 "$root/quota" "$dev" 21 16
 "$root/quota" "$dev" 22 40
-# Keep the Python supervisor privileged to inspect quota and ublk. Remove
-# CAP_SYS_RESOURCE from the bounding set of each TideFS child in run.py.
+# Launch with CAP_SYS_RESOURCE. Only TideFS's pack writer should drop it.
 python3 -I "$here/run.py" "$1" "$root" "$dev"
 umount "$tier"
 test -z "$(losetup -j "$root/tier.img")"

@@ -122,6 +122,21 @@ impl Drop for PackWorker {
         }
     }
 }
+#[cfg(target_os = "linux")]
+fn respect_local_quota() -> rustix::io::Result<()> {
+    use rustix::thread::{capabilities, set_capabilities, CapabilitySet};
+
+    let current = capabilities(None)?;
+    let mut restricted = current;
+    restricted.effective.remove(CapabilitySet::SYS_RESOURCE);
+    restricted.permitted.remove(CapabilitySet::SYS_RESOURCE);
+    restricted.inheritable.remove(CapabilitySet::SYS_RESOURCE);
+    if restricted != current {
+        set_capabilities(None, restricted)?;
+    }
+    Ok(())
+}
+
 struct CopyService {
     owner: Weak<Mutex<AttachedVolume>>,
     store: Arc<PackDirectory>,
@@ -333,6 +348,16 @@ impl PackWorker {
         let h = thread::Builder::new()
             .name("tidefs-pack-copy".into())
             .spawn(move || {
+                // Change only this thread, before it creates any pack files.
+                // Direct writes to the member and the carrier keep their
+                // credentials. A failed restriction disables optional copying.
+                #[cfg(target_os = "linux")]
+                if let Err(e) = respect_local_quota() {
+                    if let Ok(mut p) = svc.progress.lock() {
+                        p.error = Some(format!("auxiliary quota credential setup: {e}"));
+                    }
+                    return;
+                }
                 let mut scheduler = BackgroundScheduler::new(ServiceBudget {
                     max_items: frames,
                     max_bytes: (per * frames + overhead) * BLOCK,
