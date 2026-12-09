@@ -270,22 +270,6 @@ impl<'a> TransactionManifestIndex<'a> {
         Ok((entry.checksum == checksum64(current_bytes)).then(|| entry.clone()))
     }
 
-    fn contains_metadata_entry(
-        &self,
-        key: ObjectKey,
-        role: TransactionManifestObjectRole,
-    ) -> Result<bool> {
-        let Some(entry) = self.entry(key) else {
-            return Ok(false);
-        };
-        if entry.role != role {
-            return Err(FileSystemError::CorruptState {
-                reason: "current transaction metadata key has the wrong manifest role",
-            });
-        }
-        Ok(true)
-    }
-
     fn content_entries(
         &self,
         inode: &InodeRecord,
@@ -514,32 +498,6 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
-fn current_transaction_metadata_writes(
-    state: &FileSystemState,
-    index: &TransactionManifestIndex<'_>,
-    keyspace: FilesystemObjectKeyspace,
-) -> Result<(BTreeSet<InodeId>, BTreeSet<InodeId>)> {
-    let transaction_id = index.manifest.transaction_id;
-    let mut inode_write_ids = BTreeSet::new();
-    let mut directory_write_ids = BTreeSet::new();
-    for inode in state.inodes.values() {
-        if index.contains_metadata_entry(
-            keyspace.transaction_inode(transaction_id, inode.inode_id),
-            TransactionManifestObjectRole::TransactionInode,
-        )? {
-            inode_write_ids.insert(inode.inode_id);
-        }
-        if inode.carries_child_namespace()
-            && index.contains_metadata_entry(
-                keyspace.transaction_directory(transaction_id, inode.inode_id),
-                TransactionManifestObjectRole::TransactionDirectory,
-            )?
-        {
-            directory_write_ids.insert(inode.inode_id);
-        }
-    }
-    Ok((inode_write_ids, directory_write_ids))
-}
 #[cfg(test)]
 pub(crate) fn persist_state(
     store: &mut LocalObjectStore,
@@ -640,12 +598,15 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     let source_dataset_id = state.dataset_id();
     let (prior_manifest, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
-    let (PreparedFilesystemTransaction {
-        signed,
-        manifest,
-        extent_map_write_ids,
-        sealed_metadata,
-    }, entries) = stage_state_with_pool_at_transaction(
+    let (
+        PreparedFilesystemTransaction {
+            signed,
+            manifest,
+            writes,
+            sealed_metadata,
+        },
+        entries,
+    ) = stage_state_with_pool_at_transaction(
         runtime.pool(),
         state,
         identity,
@@ -665,12 +626,6 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
-    let successor_index = TransactionManifestIndex::new(&successor_manifest)?;
-    let (inode_write_ids, directory_write_ids) = current_transaction_metadata_writes(
-        state,
-        &successor_index,
-        FilesystemObjectKeyspace::new(source_dataset_id),
-    )?;
     let bytes = encode_root_commit(&signed);
     let mut snapshot_roots = Vec::new();
     let mut consumed_snapshot_predecessors = BTreeSet::new();
@@ -732,6 +687,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     ));
     let reclaim = if let Some(queue) = mounted_reclaim_queue {
         let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
+        let successor_index = TransactionManifestIndex::new(&successor_manifest)?;
         obsolete.extend(superseded_transaction_metadata(
             &prior_manifest,
             &successor_index,
@@ -777,9 +733,9 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     )?;
     Ok(FilesystemStatePublication {
         root: signed,
-        inode_write_ids,
-        directory_write_ids,
-        extent_map_write_ids,
+        inode_write_ids: writes.inodes,
+        directory_write_ids: writes.directories,
+        extent_map_write_ids: writes.extent_maps,
         sealed_metadata,
     })
 }
@@ -848,12 +804,19 @@ pub(crate) fn prepare_vacant_snapshot_transaction(
     .map(|prepared| prepared.signed)
 }
 
+#[derive(Default)]
+struct TransactionMetadataWrites {
+    inodes: BTreeSet<InodeId>,
+    directories: BTreeSet<InodeId>,
+    extent_maps: Vec<InodeId>,
+}
+
 // The staged transaction stays private until its exact objects are sealed.
 // A cold caller without an authenticated predecessor needs only its signed root.
 struct PreparedFilesystemTransaction {
     signed: RootCommitRecord,
     manifest: Option<TransactionManifestRecord>,
-    extent_map_write_ids: Vec<InodeId>,
+    writes: TransactionMetadataWrites,
     sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
@@ -914,7 +877,9 @@ fn stage_state_with_pool_at_transaction(
     let mut chunk_evidence = chunk_evidence;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
-        let mut extent_map_write_ids = Vec::new();
+        // Each candidate transaction owns its own write set. A vacant-key
+        // retry discards both the encoded batch and its notes.
+        let mut writes = TransactionMetadataWrites::default();
         let root = persist_transaction_objects_impl(
             &mut batch,
             state,
@@ -926,7 +891,7 @@ fn stage_state_with_pool_at_transaction(
             keyspace,
             prior_index.as_ref(),
             false,
-            &mut extent_map_write_ids,
+            prior_index.is_some().then_some(&mut writes),
         )?;
         // Probe the exact staged batch, including any independently
         // durable manifest page of a previously interrupted attempt.
@@ -969,7 +934,12 @@ fn stage_state_with_pool_at_transaction(
                 .cloned().collect()
         } else { Vec::new() };
         return Ok((
-            PreparedFilesystemTransaction { signed, manifest, extent_map_write_ids, sealed_metadata },
+            PreparedFilesystemTransaction {
+                signed,
+                manifest,
+                writes,
+                sealed_metadata,
+            },
             batch.into_entries(),
         ));
     }
@@ -1023,7 +993,7 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
         keyspace,
         None,
         false,
-        &mut Vec::new(),
+        None,
     )?;
     if stop_after == Some(FilesystemCommitBoundary::TransactionObjectsWritten) {
         return Ok(FilesystemCommitBoundary::TransactionObjectsWritten);
@@ -1373,7 +1343,7 @@ pub(crate) fn persist_received_transaction_objects(
         FilesystemObjectKeyspace::new(state.dataset_id()),
         None,
         true,
-        &mut Vec::new(),
+        None,
     )?;
     let entries = batch.into_entries();
     persist_staged_transaction_metadata(pool, &entries)?;
@@ -1396,7 +1366,7 @@ fn persist_raw_transaction_objects(
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         None,
         receive_extent_maps,
-        &mut Vec::new(),
+        None,
     )
 }
 
@@ -1438,7 +1408,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&TransactionManifestIndex<'_>>,
     receive_extent_maps: bool,
-    extent_map_write_ids: &mut Vec<InodeId>,
+    mut writes: Option<&mut TransactionMetadataWrites>,
 ) -> Result<RootCommitRecord> {
     use TransactionManifestObjectRole::TransactionInode;
 
@@ -1518,6 +1488,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             None => {
                 let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
                 store.put_transaction_metadata(inode_key, &current_bytes)?;
+                if let Some(writes) = writes.as_deref_mut() {
+                    writes.inodes.insert(inode.inode_id);
+                }
                 TransactionManifestEntry {
                     role: TransactionInode,
                     object_key: inode_key,
@@ -1568,6 +1541,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 None => {
                     let key = keyspace.transaction_directory(transaction_id, inode.inode_id);
                     store.put_transaction_metadata(key, &bytes)?;
+                    if let Some(writes) = writes.as_deref_mut() {
+                        writes.directories.insert(inode.inode_id);
+                    }
                     TransactionManifestEntry { role, object_key: key, checksum: checksum64(&bytes) }
                 }
             };
@@ -1650,7 +1626,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         } else {
             store.put_transaction_metadata(ext_key, &ext_bytes)?;
         }
-        extent_map_write_ids.push(inode_id);
+        if let Some(writes) = writes.as_deref_mut() {
+            writes.extent_maps.push(inode_id);
+        }
         manifest_entries.push(TransactionManifestEntry {
             role,
             object_key: ext_key,
@@ -1838,7 +1816,7 @@ mod prior_manifest_tests {
             keyspace,
             None,
             false,
-            &mut Vec::new(),
+            None,
         )
         .unwrap();
         let signed = sign_root_commit(&root, auth).unwrap();
@@ -1977,6 +1955,8 @@ mod prior_manifest_tests {
             )
         };
         let (prepared, _) = stage(&candidate).unwrap();
+        assert!(prepared.writes.inodes.is_empty());
+        assert!(prepared.writes.directories.is_empty());
         let new = TransactionManifestIndex::new(prepared.manifest.as_ref().unwrap()).unwrap();
         assert_eq!(
             new.content_entries(&data, data_key, keyspace).unwrap(),
@@ -2261,17 +2241,14 @@ mod prior_manifest_tests {
             owner.create_file("/pending", 0o600).unwrap();
             *owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
         };
-        let (current, inode_writes, directory_writes) = {
+        let current = {
             let owner = child.borrow();
             assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
             let current = owner
                 .pool_runtime()
                 .capture_filesystem_root_replacement(id)
                 .unwrap();
-            let index = TransactionManifestIndex::new(prepared.manifest.as_ref().unwrap()).unwrap();
-            let (inode_writes, directory_writes) =
-                current_transaction_metadata_writes(&candidate, &index, keyspace).unwrap();
-            (current, inode_writes, directory_writes)
+            current
         };
         child.publish_open_read(inode, 9, 1);
         let old_read = {
@@ -2323,9 +2300,9 @@ mod prior_manifest_tests {
                 owner.filesystem.inode_cache.borrow_mut().invalidate(inode);
                 owner.mark_metalogue_committed(
                     next.transaction_id,
-                    &inode_writes,
-                    &directory_writes,
-                    &prepared.extent_map_write_ids,
+                    &prepared.writes.inodes,
+                    &prepared.writes.directories,
+                    &prepared.writes.extent_maps,
                 )?;
                 Ok(())
             })
@@ -2452,6 +2429,52 @@ mod prior_manifest_tests {
         let partial = b"previous incomplete transaction".to_vec();
         pool.put_prepublication_metadata_batch(&[(occupied, partial.clone())])
             .expect("leave one durable metadata object without a manifest or root");
+        // A mounted attempt can encounter the same occupied transaction.
+        // Force both inode and directory records into its pending batch.
+        let fake_prior = TransactionManifestRecord {
+            transaction_id: first - 1,
+            generation: 1,
+            entries: Vec::new(),
+        };
+        let (staged, objects) = stage_state_with_pool_at_transaction(
+            &pool,
+            &state,
+            TransactionIdentity::VacantRingSuccessor(first),
+            auth,
+            Some(&fake_prior),
+            None,
+            false,
+        )
+        .unwrap();
+        let new = first + FILESYSTEM_ROOT_SLOT_COUNT;
+        assert_eq!(staged.signed.transaction_id, new);
+        let id = state.inodes.keys().copied().next().unwrap();
+        assert_eq!(staged.writes.inodes, BTreeSet::from([id]));
+        assert_eq!(staged.writes.directories, BTreeSet::from([id]));
+        for (role, key) in [
+            (
+                TransactionManifestObjectRole::TransactionInode,
+                keyspace.transaction_inode(new, id),
+            ),
+            (
+                TransactionManifestObjectRole::TransactionDirectory,
+                keyspace.transaction_directory(new, id),
+            ),
+        ] {
+            let bytes = objects
+                .iter()
+                .find(|(k, _)| *k == key)
+                .unwrap()
+                .1
+                .as_slice();
+            assert!(staged
+                .manifest
+                .as_ref()
+                .unwrap()
+                .entries
+                .contains(&manifest_entry(role, key, bytes)));
+        }
+        assert!(!objects.iter().any(|(key, _)| *key == occupied));
         let root = prepare_vacant_snapshot_transaction(&mut pool, &state, first, auth).unwrap();
         assert_eq!(root.transaction_id, first + 1);
         let root = prepare_state_with_pool_at_transaction_inner(
