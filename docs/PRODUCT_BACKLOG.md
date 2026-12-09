@@ -967,16 +967,30 @@ Bracket log SHA-256:
 Newer trace summary SHA-256:
 `6623cded40356385c114ee1e618976726c80bbca90a371ed31c3ab1ec4f8b7be`.
 
-**Taken — session eight, shared prepare for ordinary filesystem roots.**
-Try the existing bounded raw-singleton shared prepare for immutable typed
-filesystem roots selected by the ordinary mounted metadata publisher.
-Leave separately published filesystem metadata, receipt and selector
-machinery, reclaim-only updates, named volumes, and the new-file and
-existing-file write/acknowledgement paths unchanged. Require exact
-readback, both selector writes, the existing conservative fallback, and
-the existing uncertain-publication fence. Require injected failure and
-reopen coverage and count member syncs from the actual mounted writer;
-do not call a syscall reduction parity.
+**Do not use the bounded shared prepare for this mounted path yet.** An
+unshipped draft called the existing raw-singleton shared prepare on all
+135 filesystem root publications in the same 128-file diagnostic. Every
+call fell back to serial publication; the trace still counted 2,247 member
+`fdatasync` calls, including 17 per file sync except for one with 18. The
+operator-visible recovery result was unchanged: both passes matched the
+archive after the immediate owner kill. No timing improvement is claimed.
+
+The raw member already had a pending reclaim queue update at 134 of the
+135 eligibility checks. A separate trace found a raw queue update inside
+filesystem persistence on 134 publications, and another in the space
+accounting step of 127 file syncs. The remaining call failed the check for
+an empty commit group. Do not remove either guard to put a canonical
+receipt ahead of unresolved authority. An earlier small-queue indexing
+experiment also regressed a mounted space-reuse test; this draft did not
+change that layout. Stage trace summary SHA-256:
+`8e49e45b016ba91684f8376b91af2100fff6a5daf1244297f93a96744f597d54`.
+
+On installed `91ca5cc3`, a separate traced 4,096-file recovery run spent
+0.020 s in inode-to-path lookup and 0.025 s resolving paths during a
+4.633 s warm exact byte pass. Both passes again matched all paths, bytes,
+and the symlink target after the owner kill. Avoiding that lookup alone
+would not materially close the measured gap. Trace summary SHA-256:
+`a1e8ea6cc74b8c929ecfbee503078f85bd3a078109db7315562878db4ae6e13b`.
 
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
