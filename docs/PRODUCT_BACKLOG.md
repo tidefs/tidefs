@@ -8137,6 +8137,11 @@ checks refusal and retained custody, not return of the faulted grant or
 readback of its failed range. The VMs share a physical host; this does
 not cover physical fencing or sustained clustered ublk load.
 
+**Taken — release integration (b851), clustered guest block on the installed host-handoff package.**
+Use the archived separate-voter fixture with installed `598684abd` for
+minority refusal and leader loss during a withheld write reply. Include
+cold exact readback and guest-to-host ublk-to-guest grant handoff.
+
 ### M5: clustered guest block and host ublk handoff
 
 The locked Nix package at `3deb3c5895418bd8cd444bdca9d01c9ef92d3c72`
