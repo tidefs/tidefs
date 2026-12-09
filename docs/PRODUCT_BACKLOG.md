@@ -820,6 +820,23 @@ the six runs and warm exact readback varied from 2.07 to 42.18 s. This
 does not isolate a wall-clock gain, explain the long stalls, or establish
 Linux source-tree or OpenZFS acceptance.
 
+The installed default from signed `d66b1e04` repeated the small trace with
+1,088 file-sync callbacks, no whole-cache rebuilds, one root publication,
+and no lost records. Both mounted member fault tests returned `EIO` on the
+affected `close` and recovered the earlier acknowledgements on two passes.
+
+The same build extracted the first 4,096 regular files of Linux 7.0 in
+187.68 s, then synced all 4,096 files in 82.94 s and 226 directories
+(including the mount root) in 5.33 s. After the immediate owner kill, a
+fresh mount matched all 4,322 paths, modes and lengths, 18,318,872 file
+bytes, and one symlink target on both passes. Names and stats took
+35.92 and 6.71 s; exact byte passes took 95.46 and 39.80 s. A third pass
+matched after clean export and reopen. This single run is not a matched
+OpenZFS comparison or a full-archive pass. Installed CLI SHA-256:
+`90bbc145588f7a088cfcab65c686deec4cbf8dbf579ef357ca20aa246b85a8ad`.
+Archive SHA-256: `ef6de4ac123f5bdad259e442fa367d063348fae1bd6fd04620cc82f3d44cad30`.
+Run log SHA-256: `ddba1814fe59891fe6ae3cb5d6f72085721933476712c84796b8aa2a2997d640`.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
