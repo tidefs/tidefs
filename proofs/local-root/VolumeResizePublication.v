@@ -152,3 +152,47 @@ Qed.
 Print Assumptions unfunded_mounted_snapshot_leaves_tail_and_name.
 Print Assumptions prepared_mounted_snapshot_preserves_selected_name.
 Print Assumptions mounted_snapshot_leaves_held_payload_credit.
+
+(* A complete raw mirror places the pending logical write on both members.
+   Each has its own post-reserve credit and exact administrative append cost.
+   Summing the free tails would allow one member to spend the other's copy.
+   Selector ordering and errors on a member that starts I/O remain external. *)
+Definition mirror_admission protected credit_a cost_a credit_b cost_b : bool :=
+  (protected + cost_a <=? credit_a) && (protected + cost_b <=? credit_b).
+
+Definition mirrored_snapshot protected credit_a cost_a credit_b cost_b (selected : bool) :=
+  if mirror_admission protected credit_a cost_a credit_b cost_b
+  then if selected then Selected else Prepared
+  else Refused.
+
+Lemma unfunded_mirror_member_leaves_both_tails_and_name
+    protected credit_a cost_a credit_b cost_b old new selected :
+  credit_a < protected + cost_a \/ credit_b < protected + cost_b ->
+  let create := mirrored_snapshot protected credit_a cost_a credit_b cost_b selected in
+  appended create = false /\ visible create old new = old.
+Proof.
+  intro H. simpl. unfold mirrored_snapshot, mirror_admission.
+  destruct H as [H|H]; rewrite (proj2 (Nat.leb_gt _ _) H).
+  - split; reflexivity.
+  - now rewrite andb_false_r.
+Qed.
+
+Lemma mirrored_snapshot_leaves_both_held_copies
+    protected credit_a cost_a credit_b cost_b :
+  mirrored_snapshot protected credit_a cost_a credit_b cost_b true = Selected ->
+  protected <= credit_a - cost_a /\ protected <= credit_b - cost_b.
+Proof.
+  unfold mirrored_snapshot. destruct (mirror_admission _ _ _ _ _) eqn:H;
+    [intros _|discriminate].
+  unfold mirror_admission in H. apply andb_true_iff in H as [Ha Hb].
+  apply Nat.leb_le in Ha. apply Nat.leb_le in Hb. lia.
+Qed.
+
+Lemma prepared_mirrored_snapshot_does_not_select
+    protected credit_a cost_a credit_b cost_b old new :
+  visible (mirrored_snapshot protected credit_a cost_a credit_b cost_b false) old new = old.
+Proof. unfold mirrored_snapshot. now destruct (mirror_admission _ _ _ _ _). Qed.
+
+Print Assumptions unfunded_mirror_member_leaves_both_tails_and_name.
+Print Assumptions mirrored_snapshot_leaves_both_held_copies.
+Print Assumptions prepared_mirrored_snapshot_does_not_select.
