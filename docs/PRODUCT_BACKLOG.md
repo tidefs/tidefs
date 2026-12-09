@@ -5089,6 +5089,14 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
+### M2/M3: interrupt native recovery before the primary descriptor reaches media
+
+**Taken — release integration agent:** cut the native VFS takeover itself
+at the lower primary-descriptor write, after both initial append-only cut
+shapes. Check raw sectors, reopen the exact selected bytes through FUSE,
+retry native takeover and verify a newly acknowledged write after another
+VM cut. This is a software prerequisite, not a physical power test.
+
 ### M3: native VFS recovery of interrupted append-only publication
 
 The installed `ded9c1c777565f1a62e5cca4e78e2212e17b856f` candidate passed native recovery after cuts before
