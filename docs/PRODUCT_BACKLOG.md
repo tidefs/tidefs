@@ -518,11 +518,15 @@ and returned replacement bytes, and the other child still overlapped. There
 is at most one view per dataset. Reclaim and other unscoped mutations
 still withdraw both views.
 
-**Taken — bounded second cold FUSE file view per dataset (snajpagent):**
-admit two distinct inodes on an attached dataset without spending the last
-Pool-wide slot needed by a sibling. Keep withdrawal dataset-wide for writes
-and Pool-wide for reclaim. Verify the extra file and the sibling during a
-real writer barrier, and verify exact bytes after rewrite and reopen.
+**Bounded second cold FUSE file view per dataset:** up to two distinct
+inodes on one attached dataset and three per Pool can retain open read views.
+In the [Linux FUSE regression](../validation/local-read-progress/README.md),
+both files and a sibling returned exact ranges during the held member
+barrier; on `69358edb6` the second file waited. A rewrite withdrew both
+views on the affected dataset, not the sibling's. Exact contents survived
+reopen. An earlier candidate run also saw the first child wait, including
+in a one-file control. That wait did not recur on the same binary or on
+the final rebase; its cause remains open. The raw pin limit is unchanged.
 
 **Concurrent detached raw reads:** in the [two-gate Linux FUSE regression](../validation/local-read-progress/README.md),
 the second child returned its exact 1 MiB range while the first child's
