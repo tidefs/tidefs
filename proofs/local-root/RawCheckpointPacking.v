@@ -34,3 +34,28 @@ Proof.
   intros H ->. unfold offered, enough, selectable_credit.
   rewrite (proj2 (Nat.leb_le _ _) (Nat.lt_le_incl _ _ H)). exact H.
 Qed.
+
+(* The final budget sample uses the actual staging capacity when it falls
+   below the preset cap. Bytes [stage] and [metadata] denote aligned bounds
+   computed by the planner. [copied] is the sum of framed source extents. *)
+Definition clamped_copy_budget stage metadata preset :=
+  Nat.min preset (stage - metadata).
+
+Theorem useful_copy_below_preset_fits_exact_staging_budget
+    stage metadata preset copied :
+  metadata + copied <= stage -> copied <= preset ->
+  copied <= clamped_copy_budget stage metadata preset.
+Proof. unfold clamped_copy_budget; lia. Qed.
+
+Theorem clamped_pack_reserves_no_bytes_outside_staging gap metadata preset :
+  first gap + metadata <= limit gap ->
+  let budget := clamped_copy_budget (limit gap - first gap) metadata preset in
+  within (low gap (metadata + budget)) gap /\
+  within (high gap (metadata + budget)) gap.
+Proof.
+  intros Fits; cbn zeta. apply pack_at_either_end_fits.
+  unfold clamped_copy_budget; lia.
+Qed.
+
+Print Assumptions useful_copy_below_preset_fits_exact_staging_budget.
+Print Assumptions clamped_pack_reserves_no_bytes_outside_staging.

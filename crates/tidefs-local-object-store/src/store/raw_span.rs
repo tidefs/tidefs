@@ -651,11 +651,15 @@ pub(super) fn plan_relocation(
     let mut best = None;
     let mut score = direct.max(previous);
     for stage in staging.iter().take(4) {
-        for budget in budgets {
-            let pack_len = metadata.checked_add(budget)?;
-            if stage.end - stage.start < pack_len {
-                break;
+        let Some(copy_ceiling) = (stage.end - stage.start).checked_sub(metadata) else {
+            continue;
+        };
+        for (index, preset) in budgets.into_iter().enumerate() {
+            let budget = preset.min(copy_ceiling);
+            if index > 0 && budget == budgets[index - 1] {
+                continue;
             }
+            let pack_len = metadata + budget;
             for start in [stage.start, stage.end - pack_len] {
                 let pack = start..start + pack_len;
                 let Some((target, bytes)) = relocation_window(limit, &pack, &retained, budget)
@@ -678,6 +682,11 @@ pub(super) fn plan_relocation(
                         descriptor: start + budget,
                     });
                 }
+            }
+            // Try the exact remaining capacity once rather than stopping at
+            // the last preset that fit in this staging gap.
+            if budget == copy_ceiling {
+                break;
             }
         }
     }
