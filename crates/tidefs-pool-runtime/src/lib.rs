@@ -1136,6 +1136,47 @@ impl PoolRuntime {
         Ok(self.pool.stage_canonical_replacement_dependencies(&captured.receipt, entries, protected)?)
     }
 
+    /// Seal authenticated filesystem transaction objects and the corresponding
+    /// typed root as one protected batch. The caller authenticates and validates
+    /// the semantic bytes. Neither staging nor the returned receipt selects it.
+    pub fn stage_filesystem_replacement_root(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        semantic_generation: u64,
+        bytes: &[u8],
+        metadata: &[(ObjectKey, &[u8])],
+    ) -> Result<Option<(DatasetRootRef, PlacementReceipt)>> {
+        if semantic_generation <= captured.source.semantic_generation {
+            return Err(PoolRuntimeError::InvalidFilesystem(
+                "replacement must advance the captured filesystem generation",
+            ));
+        }
+        // Count the typed root itself, and refuse before hashing or allocating
+        // for an oversized submission.
+        if metadata.is_empty()
+            || metadata.len() >= Pool::MAX_REPLACEMENT_STAGING_OBJECTS
+            || metadata.iter().fold(bytes.len(), |n, (_, payload)| n.saturating_add(payload.len()))
+                > Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
+        {
+            return Err(PoolRuntimeError::InvalidFilesystem(
+                "replacement transaction metadata does not fit one batch",
+            ));
+        }
+        let reference = make_dataset_root_ref(
+            captured.source.dataset_id, DatasetRootKind::Filesystem, semantic_generation, bytes,
+        );
+        let mut entries = Vec::with_capacity(metadata.len() + 1);
+        entries.extend_from_slice(metadata);
+        entries.push((reference.object_key, bytes));
+        let Some(mut receipts) = self.stage_filesystem_replacement_dependencies(captured, &entries)? else {
+            return Ok(None);
+        };
+        let receipt = receipts.pop().ok_or(PoolRuntimeError::CorruptRoot(
+            "staged filesystem root lacks placement receipt",
+        ))?;
+        Ok(Some((reference, receipt)))
+    }
+
     /// Select one already verified and staged filesystem-root replacement.
     /// The caller still owns semantic validation, staging admission, mounted
     /// view withdrawal, and the lifetime of the predecessor's allocations.

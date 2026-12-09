@@ -9097,6 +9097,12 @@ impl Pool {
         self.finish_canonical_root_dependencies(batch)
     }
 
+    /// Maximum number of objects in one serial replacement staging batch.
+    pub const MAX_REPLACEMENT_STAGING_OBJECTS: usize = 32;
+
+    /// Maximum total unframed payload of one serial replacement staging batch.
+    pub const MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
     /// Seal a bounded serial replacement batch without selecting a root or
     /// spending ordinary Data credit held by foreground writers. Returns the
     /// exact receipt of each input in order, or `None` for a stale root.
@@ -9106,12 +9112,10 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         protected_data: u64,
     ) -> Result<Option<Vec<PlacementReceipt>>> {
-        const MAX_OBJECTS: usize = 32;
-        const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
         if entries.is_empty()
-            || entries.len() > MAX_OBJECTS
+            || entries.len() > Self::MAX_REPLACEMENT_STAGING_OBJECTS
             || entries.iter().any(|(key, _)| *key == Self::canonical_root_key())
-            || entries.iter().fold(0usize, |n, (_, bytes)| n.saturating_add(bytes.len())) > MAX_PAYLOAD_BYTES
+            || entries.iter().fold(0usize, |n, (_, bytes)| n.saturating_add(bytes.len())) > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
         {
             return Err(StoreError::InvalidOptions {
                 reason: "invalid bounded replacement staging batch",

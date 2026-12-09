@@ -2038,8 +2038,8 @@ mod prior_manifest_tests {
         let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
         let tx =
             next_mounted_commit_transaction_id(candidate.generation, &old_root.summary()).unwrap();
-        let next = prepare_state_with_pool_at_transaction_inner(
-            runtime.pool_mut(),
+        let (prepared, pending) = stage_state_with_pool_at_transaction(
+            runtime.pool(),
             &candidate,
             TransactionIdentity::VacantRingSuccessor(tx),
             auth,
@@ -2047,17 +2047,39 @@ mod prior_manifest_tests {
             None,
             false,
         )
-        .unwrap()
-        .signed;
+        .unwrap();
+        let next = prepared.signed;
         let bytes = encode_root_commit(&next);
-        let staged = PoolRuntime::dataset_root_reference(
-            id, DatasetRootKind::Filesystem, next.generation, &bytes,
-        );
-        let staged_receipt = runtime
-            .stage_filesystem_replacement_dependencies(&before, &[(staged.object_key, &bytes)])
+        let metadata: Vec<_> = pending.iter().map(|(key, value)| (*key, value.as_slice())).collect();
+        assert!(!metadata.is_empty());
+        let frontier = runtime.pool().raw_member_next_records();
+        let mut writer = runtime.payload_claim();
+        let credit = runtime.physical_capacity().unwrap().available_bytes;
+        writer.replace(runtime, credit, credit).unwrap();
+        assert!(matches!(
+            runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata),
+            Err(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(writer.reserved_bytes(), credit);
+        assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        for (key, _) in &metadata {
+            assert!(get_pool_transaction_metadata(runtime.pool(), *key).unwrap().is_none());
+        }
+        drop(writer);
+        let excess_count = vec![metadata[0]; Pool::MAX_REPLACEMENT_STAGING_OBJECTS];
+        let excess_bytes = vec![0; Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES];
+        for oversized in [excess_count.as_slice(), &[(metadata[0].0, &excess_bytes)]] {
+            assert!(matches!(
+                runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, oversized),
+                Err(tidefs_pool_runtime::PoolRuntimeError::InvalidFilesystem(
+                    "replacement transaction metadata does not fit one batch"
+                ))
+            ));
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        }
+        let (staged, staged_receipt) = runtime
+            .stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata)
             .unwrap()
-            .unwrap()
-            .pop()
             .unwrap();
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         assert_eq!(fs.stat("/data").unwrap(), old_inode);
