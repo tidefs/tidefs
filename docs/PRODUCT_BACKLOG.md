@@ -2912,11 +2912,24 @@ consumed, and that a reopened owner cannot seal the former owner's token.
 The same-mount, child-mount, disabled-path control and owner-cut rows passed
 again on that build.
 
+The private `abbdee995` run held the locator and receipt pair at the
+host worker's member write, not the file body. While the sole append
+frontier was held, B wrote its tagged body to a separate range and a guard
+read returned exact predecessor bytes. Neither writer was acknowledged.
+After release, both writes and syncs completed and reopened exactly. In
+an owner-kill run at the same cut, takeover refused while the provider
+held custody; after release, cold reopen recovered both predecessor
+files and the guard. The original body-hold, child-mount and body-cut rows
+also passed. The first receipt-hold candidate let idle reclaim mistake a
+busy frontier for a failure; the passing version leaves that debt queued.
+
 Keep the runtime off `master`. It stages one aligned 64 KiB `O_DIRECT`
 write into an empty file on a plain singleton with a fixed, non-reused
-arena. Admission and locator readback still contain synchronous owner work.
-Ordinary buffered and overlapping writes, retained-root reuse and matched
-performance remain unqualified.
+arena. The worker installs and verifies the ordinary locator and receipt;
+that is not canonical root selection, which still does synchronous I/O.
+Legacy mutations can refuse a busy frontier instead of parking. Receiptless
+read handling after a torn append, buffered and overlapping writes,
+retained-root reuse, and matched performance remain unqualified.
 
 Keep the shared V2 integrity prefix experiment unmerged. It forks the
 BLAKE3 state after the common fields and still hashes the entire payload

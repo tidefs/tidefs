@@ -655,6 +655,21 @@ reserved range and admission credit until the original owner consumes or
 discards it; its on-disk birth alone does not grant another owner the right
 to publish it.
 
+The receipt append can use the existing raw replay order without holding
+the owner through device I/O. Reserve two consecutive record births and
+the final stop header in the selected append window. Do not repair or
+switch windows as part of this reservation. The host worker installs the
+complete range, crosses the member barrier, and verifies its exact bytes.
+The owner then checks the original ticket, member epoch, offset and next
+record before moving the index and frontier. While this runs, allow reads
+and disjoint body reservations from already durable credit; park another
+receipt on the original ticket's completion. Do not let an ordinary
+append, barrier or checkpoint step onto the reserved frontier. Idle
+reclaim keeps its debt. A live busy frontier is different from a lost
+completion, which requires reopen. This handoff does not select a new
+filesystem root. [DetachedReceiptFrontier.v](../../proofs/local-root/DetachedReceiptFrontier.v)
+models the retirement check, not the kernel, raw replay, or caller coverage.
+
 [DetachedBodyReference.v](../../proofs/local-root/DetachedBodyReference.v)
 checks the exact-reference predicate under an already selected authority.
 It does not prove that the filesystem selects the right ready set, that
