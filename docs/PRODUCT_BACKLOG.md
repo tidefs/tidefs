@@ -9169,6 +9169,18 @@ left the record in place on the same fixture. All 25 focused checkpoint
 tests passed. Rocq checked the staging bounds, not record I/O. This fixes
 one missed fit; it does not establish sustained full-member reuse.
 
+The subsequent `8b5438d33` Linux run of the unchanged six-copy FUSE gate
+on 256 MiB loop members still wrote 257,687,552 bytes and 61 full files
+on pass one, then zero bytes on pass two in both modes. The `blob-055`
+metadata assertion stopped both runs before recovery. This rules out the
+staging ceiling change as a mounted refill fix for this workload.
+
+**Taken — session three, live checkpoint replay read cost:** reuse the
+existing paired PUT framing read when installing a raw checkpoint. Verify
+that the checkpoint still refuses a torn predecessor frame before selection,
+then measure exact replay and mounted overwrite under checkpoint pressure.
+This does not change import authority, allocation geometry, or FUSE admission.
+
 `837685ddf` charges the full rewritten raw store accounting manifest when new
 dataset IDs join, and no manifest write when membership is unchanged.
 The Pool's quote and the flush use the same listing builder. On a 64 MiB
