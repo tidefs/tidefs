@@ -629,6 +629,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached aligned FUSE append encoding (snajpagent):**
+prepare a bounded append from a chunk-aligned predecessor EOF outside the
+Pool owner. Appends sharing the old final chunk stay guarded. Keep current
+EOF selection, placement and durable publication.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
