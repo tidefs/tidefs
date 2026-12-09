@@ -634,13 +634,19 @@ def measure_witness(lab, votes, source, commands):
         line.startswith('WITNESS-VOTER ') for s in votes for line in lab.lines[s][starts[s]:]) >= 32, 10)
     direct = rows((6,), 'WITNESS-DIRECT ', r'WITNESS-DIRECT (\d+) (\d+)')
     sink = rows((6,), 'WITNESS-SINK ', r'WITNESS-SINK (\d+) (\d+) (\d+) 0 true')
+    rpc = rows((6,), 'WITNESS-RPC ', r'WITNESS-RPC (\d+) (\d+) (\d+) (\d+)')
     voter = rows(votes, 'WITNESS-VOTER ', r'WITNESS-VOTER (\d+) (\d+) (\d+) true')
     block = direct[0][0]
     require(all(b == block for b, _ in direct) and all(b == block for b, _, _ in sink) and
-            all(at == block * 4096 for at, _, _ in voter), 'warm timing crossed block identities')
+            all(b == block for b, _, _, _ in rpc) and all(at == block * 4096 for at, _, _ in voter),
+            'warm timing crossed block identities')
+    require(all(tcp + tls + reply <= total for (_, tcp, tls, reply), (_, total, _) in zip(rpc, sink)),
+            'warm witness phases exceed their enclosing call')
     require(lab.roce == before and any(lab.traffic[s, 6] > traffic[s, 6] for s in votes),
             'expected live voter traffic and no RXE payload')
     for tag, samples in [('direct', [x[1] for x in direct]), ('witness', [x[1] for x in sink]),
+                         ('tcp', [x[1] for x in rpc]), ('tls', [x[2] for x in rpc]),
+                         ('request-reply', [x[3] for x in rpc]),
                          ('cache', [x[2] for x in sink]), ('barrier', [x[1] for x in voter]),
                          ('pool', [x[2] for x in voter])]:
         print(f'WITNESS {tag}: median={statistics.median(samples)/1e6:.3f}ms '

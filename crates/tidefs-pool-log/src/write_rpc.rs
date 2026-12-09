@@ -249,14 +249,27 @@ impl Client {
         connector: &TlsConnector,
         alpn: &[u8],
     ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        Self::connect_measured(p, connector, alpn, None).await
+    }
+    async fn connect_measured(
+        p: &Peer,
+        connector: &TlsConnector,
+        alpn: &[u8],
+        timing: Option<&mut (Duration, Duration)>,
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let started = timing.is_some().then(std::time::Instant::now);
         let tcp = TcpStream::connect(p.addr).await?;
         tcp.set_nodelay(true)?;
+        let connected = started.map(|start| (start.elapsed(), std::time::Instant::now()));
         let s = connector.connect(p.name.clone(), tcp).await?;
         let conn = s.get_ref().1;
         if conn.alpn_protocol() != Some(alpn)
             || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
         {
             return Err(denied());
+        }
+        if let (Some(timing), Some((tcp, tls))) = (timing, connected) {
+            *timing = (tcp, tls.elapsed());
         }
         Ok(s)
     }

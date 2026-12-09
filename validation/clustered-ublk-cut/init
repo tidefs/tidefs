@@ -402,14 +402,14 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
         if [ "$action" = TIME-WITNESS ]; then
-            rows=$(grep -c '^WITNESS-SINK ' /holder.log)
+            rows=$(grep -Ec '^WITNESS-(SINK|RPC) ' /holder.log)
             consumer warm-witness /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact warm witness batch'; }
-            grep '^WITNESS-SINK ' /holder.log | busybox tail -n "+$((rows+1))"
+            grep -E '^WITNESS-(SINK|RPC) ' /holder.log | busybox tail -n "+$((rows+1))"
             echo 'CUT-WITNESS-DONE'
             IFS= read -r action </dev/ttyS0 && [ "$action" = STOP-WITNESS ] || fail 'missing warm witness stop'
             kill -TERM "$pid" || fail 'signal warm witness reader'
             wait "$pid" || { cat /holder.log; fail 'warm witness reader did not drain'; }
-            cat /holder.log | grep -v '^WITNESS-SINK '
+            grep -Ev '^WITNESS-(SINK|RPC) ' /holder.log
             check_reader_return
             [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'warm witness reader left device or socket'
             echo 'CUT-WITNESS-RETURNED'
