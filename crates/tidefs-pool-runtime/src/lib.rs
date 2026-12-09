@@ -7083,6 +7083,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn full_raw_volume_resize_refuses_before_map_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 5);
+        let mut volume = owner.open_volume("vol").unwrap();
+        let tail = VOLUME_CHUNK_SIZE as u64 / 4096;
+        let retained = [0x17; 4096];
+        let removed = [0x31; 4096];
+        volume.write_blocks(&owner, tail, &retained).unwrap();
+        volume.write_blocks(&owner, tail + 1, &removed).unwrap();
+        volume.write_blocks(&owner, 2 * tail, &removed).unwrap();
+        volume.flush(&mut owner).unwrap();
+        use_up_raw_payload_credit(&mut owner);
+        let mut owner = reopen(owner);
+        let selected = *owner.dataset_root(id).unwrap();
+        let capacity = owner.open_volume("vol").unwrap().geometry();
+        let births = owner.pool().raw_member_next_records();
+        let next = VOLUME_CHUNK_SIZE as u64 + 4096;
+        assert!(matches!(
+            owner.resize_volume("vol", next),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(owner.pool().raw_member_next_records(), births);
+        assert_eq!(*owner.dataset_root(id).unwrap(), selected);
+        assert!(!owner.publication_requires_reopen());
+        owner.pool_mut().sync_all().unwrap();
+
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.geometry(), capacity);
+        assert_eq!(volume.read_blocks(&owner, tail, 1).unwrap(), retained);
+        assert_eq!(volume.read_blocks(&owner, tail + 1, 1).unwrap(), removed);
+        assert_eq!(volume.read_blocks(&owner, 2 * tail, 1).unwrap(), removed);
+    }
+
     fn use_up_raw_payload_credit(owner: &mut PoolRuntime) {
         owner.pool_mut().set_low_watermark_bytes(0);
         let filler = vec![0x5a; 1 << 20];
