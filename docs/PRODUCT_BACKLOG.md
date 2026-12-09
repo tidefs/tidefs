@@ -4210,6 +4210,21 @@ and mirrored root receipt rather than legacy VFS write dispatch. Keep
 existing read-only mount admission and corruption checks. A flat bounded
 overwrite fixture will not qualify the rest of the native POSIX profile.
 
+Installed control `eb010a3c1a06fb6566a790b405dc6a146ca3666a` on the pinned Linux 7.0.0
+kernel completed the FUSE-to-native readback with hard links and indexed
+volume neighbor, but `open(O_WRONLY)` on the native alias returned
+`EROFS`. The kernel module and CLI were built from the same source. The
+probe also retained the stale-root and corruption refusals. This is
+positive read-only behavior, but a negative control for the writable
+reference profile in `mounted-profiles.md`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Packaged CLI | `491c5a01c5ef7ae59c869ffaebe77e815af28908a1bedc7f9977801ad6b9a255` |
+| Native VFS module | `7a465644913ce36039361c35294f817aa9ded14265312ab3f8325876eb772112` |
+| Guest kernel | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| Control log | `15e691aad5778acdf4a2f93eacaec0f06dd6b0500cb7360e0cabcfccbe5900ac` |
+
 ### M3: FUSE-to-native VFS on the same canonical member
 
 **Taken — release integration agent:** deliver the bounded canonical
