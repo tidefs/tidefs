@@ -2265,9 +2265,14 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — snajpagent, serial rebake selection on the raw carrier:** verify
-one receipt-backed replacement, stale predecessor refusal, and selection
-after reopen. Fixture only; no raw installation, relocation worker, or reuse.
+The [serial rebake fixture](../crates/tidefs-local-object-store/tests/serial_rebake_selection.rs)
+used a file-backed Linux raw singleton with unchanged placement policy.
+The fixture refused a stale attempt after an unrelated root update. A
+separate Pool refusal left a durable replacement unselected on reopen.
+After the fixture published through the canonical root, read-only reopen
+resolved the exact replacement and retained source receipts, plus the
+unrelated update. This tests Pool selection with fixture root bytes, not
+mounted rebake, a power cut, retirement, or physical reuse.
 
 The [rebake selection design](design/foreground-storage-redesign.md#select-a-rebake-replacement-through-the-current-pool-root)
 qualifies one bounded, receipt-backed move without changing protection.
