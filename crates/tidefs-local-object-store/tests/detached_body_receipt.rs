@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rand::{RngCore, SeedableRng};
 use tidefs_local_object_store::{
     host_foreground_io::Client, DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass,
-    DeviceKind, ObjectKey, PendingRawBody, Pool, PoolConfig, PoolProperties, SealedRawBody,
+    DeviceKind, ObjectKey, PendingRawBody, Pool, PoolConfig, PoolProperties, RawBodyProgress, SealedRawBody,
     StoreOptions, StoreError,
 };
 
@@ -27,8 +27,10 @@ impl Drop for Host {
 fn stable(mut body: PendingRawBody) -> SealedRawBody {
     let end = Instant::now() + Duration::from_secs(8);
     loop {
-        if let Some(result) = body.poll().unwrap() {
-            return result;
+        match body.poll().unwrap() {
+            RawBodyProgress::Stable(result) => return result,
+            RawBodyProgress::Postable => body.try_post().unwrap(),
+            RawBodyProgress::Waiting => {}
         }
         assert!(Instant::now() < end, "detached body did not complete");
         std::thread::sleep(Duration::from_millis(1));
@@ -138,13 +140,15 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     first[..tag.len()].copy_from_slice(tag.as_bytes());
     let reserve_a = pool.reserve_plain_raw_body(a, first.len() as u64).unwrap().unwrap();
     File::create(arm).unwrap();
-    let mut pending = reserve_a.submit(&first).unwrap();
+    let mut pending = reserve_a.prepare(&first).unwrap();
+    assert!(matches!(pending.poll().unwrap(), RawBodyProgress::Postable));
+    pending.try_post().unwrap();
     wait_held(&ready);
 
     let key = ObjectKey::from_name(b"receipted stable body");
     let mut bytes = vec![0; 256 * 1024];
     rand::rngs::StdRng::seed_from_u64(91).fill_bytes(&mut bytes);
-    let body = stable(pool.reserve_plain_raw_body(key, bytes.len() as u64).unwrap().unwrap().submit(&bytes).unwrap());
+    let body = stable(pool.reserve_plain_raw_body(key, bytes.len() as u64).unwrap().unwrap().prepare(&bytes).unwrap());
     assert!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
     let overflow = ObjectKey::from_name(b"would bypass the two body slots");
     assert!(pool.reserve_plain_raw_body(overflow, 4096).unwrap().is_none());
@@ -156,7 +160,7 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     selected[..32].copy_from_slice(key.as_bytes());
     selected[32..].copy_from_slice(blake3::hash(&bytes).as_bytes());
     pool.put(IoClass::Data, root, &selected).unwrap();
-    assert!(pending.poll().unwrap().is_none());
+    assert!(matches!(pending.poll().unwrap(), RawBodyProgress::Waiting));
     let before_release = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
     assert_eq!(before_release.get(IoClass::Data, root).unwrap().as_deref(), Some(selected.as_slice()));
     assert_eq!(before_release.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, bytes);
@@ -204,7 +208,7 @@ fn held_receipt_does_not_stop_disjoint_bodies_or_predecessor_reads() {
     let bytes_a = vec![0x6a; 64 << 10];
     let bytes_b = vec![0x91; 64 << 10];
     let body_a = stable(pool.reserve_plain_raw_body(key_a, bytes_a.len() as u64)
-        .unwrap().unwrap().submit(&bytes_a).unwrap());
+        .unwrap().unwrap().prepare(&bytes_a).unwrap());
     let ticket = pool.prepare_plain_body_receipt(body_a).unwrap();
     assert!(pool.detached_receipt_append_in_flight());
     File::create(arm).unwrap();
@@ -220,7 +224,7 @@ fn held_receipt_does_not_stop_disjoint_bodies_or_predecessor_reads() {
     })));
     assert!(pool.sync_all().is_err());
     let body_b = stable(pool.reserve_plain_raw_body(key_b, bytes_b.len() as u64)
-        .unwrap().unwrap().submit(&bytes_b).unwrap());
+        .unwrap().unwrap().prepare(&bytes_b).unwrap());
     assert!(pool.get_with_current_receipt(IoClass::Data, key_b).unwrap().is_none());
     assert!(posting.poll().unwrap().is_none());
     let mut observed = vec![0; length];
@@ -262,7 +266,7 @@ fn durable_locator_without_receipt_does_not_authorize_pool_reads() {
     let key = ObjectKey::from_name(b"torn receipt subject");
     let bytes = vec![0xc6; 64 << 10];
     let body = stable(pool.reserve_plain_raw_body(key, bytes.len() as u64)
-        .unwrap().unwrap().submit(&bytes).unwrap());
+        .unwrap().unwrap().prepare(&bytes).unwrap());
     let ticket = pool.prepare_plain_body_receipt(body).unwrap();
     File::create(arm).unwrap();
     let mut pending = ticket.submit().unwrap();
