@@ -2871,9 +2871,15 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, signed rebake inherited content:** verify whether
-semantic reload re-reads unchanged file content that is outside the staged
-metadata batch. Raw singleton fixture only; no recovery or publication change.
+In two Linux raw-singleton runs (`tidefs/tidefs@471cd97d0`), the signed
+rebake successor inherited a chunk from an unrelated, unchanged file.
+The 131,116-byte stored body was outside the staging batch. Changing one
+byte made semantic reload refuse without an append or root change; the
+staged root and the chunk's receipt still matched. Restoring the byte let
+the fixture select and reopen the signed successor. Budget content reads
+as well as metadata for a complete reload. No runtime change or total I/O
+measurement. Log SHA-256:
+`dc3537a50d209cb6745521c86662dbba5b379e32fb77cd7c44c33ba2abc52f6c`.
 
 A Linux file-backed singleton diagnostic (`tidefs/tidefs@1dbd6f939`)
 staged five root and metadata objects totaling 2,802 bytes. Its signed

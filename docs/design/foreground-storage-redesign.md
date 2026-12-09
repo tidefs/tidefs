@@ -661,19 +661,28 @@ reload in this fixture did not reconstruct them. Refuse an optional move
 that depends on missing reuse evidence rather than rewriting the entire
 namespace or inferring the indexes from an unverified lookup.
 
-For the first serial trial, admit a *complete* semantic reload only if the
-candidate fits an independent metadata budget. Start with ceilings of 32
-metadata object reads and 2 MiB of metadata payload across the **whole**
-validation, not per substep. Count typed roots, superblocks, manifest roots
-and pages, and inherited bodies. Bound scratch bytes and decoded entries
-before allocating or walking from a declared length. Charge each required
-body before reading it; a missing, unknown, or over-budget dependency
-refuses the attempt. Include any repeated typed-root read in the budget.
-Track receipt and frame I/O separately: payload ceilings alone do not bound
-transport wait. Do not retry while holding the owner or make a foreground
-sync wait for a maintenance budget. On refusal, keep the predecessor
-selected and account for staged allocations until normal retirement. The
-signed check and selection still run under the same owner decision.
+The current semantic loader also reads unchanged file data. In two Linux
+raw-singleton runs, changing one byte in an inherited chunk of an unrelated
+file made the loader refuse the staged successor, even though its typed
+root and the chunk's placement receipt were unchanged. The chunk's stored
+body was 131,116 bytes, outside the staging batch. Restoring it made the
+same loader pass. This isolates a required body, not the total cost of
+validation or an argument for skipping its check.
+
+For the first serial trial, admit a *complete* semantic reload only if
+the whole operation fits its validation grant. Keep 32 object reads and
+2 MiB of payload as starting ceilings for metadata: typed roots, including
+the publisher's reread, superblocks, manifest pages, and inherited bodies.
+Reserve separate read and byte ceilings for content layouts, chunks, and
+any canonical body that a redirect would read. Refuse paths the trial
+cannot admit before issue. Do not let either class spend the other's
+credit. Bound scratch and decoded entries before allocating or walking
+from a declared length. Track receipt and frame I/O separately: payload
+ceilings alone do not bound transport wait. On refusal, keep the
+predecessor selected and account for staged allocations until retirement.
+Do not retry under the owner or make foreground sync wait for a
+maintenance grant. Keep signed validation and selection in the same
+owner decision.
 
 Put the payload admission check inside the strict Pool read, after its
 first current-receipt observation and before body allocation or I/O. The
@@ -697,10 +706,11 @@ strict reader can attempt recovery in those cases; the optional bounded
 path must not fall through to it. Do not expose a bare length as a permit
 or add a second receipt lookup just to find it.
 
-Keep one remaining read count and byte budget for the whole attempt. Debit
-one read and its admitted logical length immediately before submitting each
-body, including repeated reads and zero-length bodies. Verify the exact
-payload and re-observe the current receipt before returning bytes. Charge
+Keep the remaining counts and bytes in a single attempt budget shared by
+the metadata reader, content reader, and publisher. Debit one read and its
+admitted logical length immediately before submitting each body, including
+repeated reads and zero-length bodies. Verify the exact payload and
+re-observe the current receipt before returning bytes. Charge
 receipt and header I/O separately, including that final observation. A
 refusal before body submission does not spend body credit. A short read,
 stale receipt, failed check, cancellation, or discarded result does not
@@ -712,7 +722,7 @@ An issued-work debit is not a buffer lease. The provider holds its slot,
 buffer and exact member reference until terminal release and result
 collection, as in the [host executor custody rules](local-fuse-concurrency.md#host-executor-completion-custody).
 Returning those resources does not return the attempt's read allowance.
-The serial trial needs two remaining counters in the owner, not a per-read
+The serial trial needs remaining counters in the owner, not a per-read
 history or a new worker. If a wider candidate uses parallel preparation,
 divide the allowance into bounded non-overlapping shares at admission. Do
 not let workers each spend a copy of the remaining budget.
