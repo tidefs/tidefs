@@ -54,7 +54,7 @@ def stage(opts, dst):
             if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_hold_pressure in ('catalog', 'create', 'snapshot', 'volume', 'clone'):
+            if opts.mixed_hold_pressure in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
@@ -391,7 +391,7 @@ def main():
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
                        help='count exact backing payload reads of a fragmented named-volume range')
-    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'create', 'snapshot', 'volume', 'clone'),
+    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'create', 'snapshot', 'volume', 'clone', 'filesystem-snapshot'),
                        help='sync an already accepted write after pressure from the sibling carrier')
     modes.add_argument('--mixed-resize-pressure', action='store_true',
                        help='verify low-space shrink refuses without writing and reopens exact')
@@ -544,14 +544,14 @@ def main():
         resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
         markers = ('M2:mixed-resize-refused-without-writes',) if resize else ()
         if held:
-            carrier = 'ublk' if held == 'ublk' else 'fuse'
+            carrier = 'ublk' if held in ('ublk', 'filesystem-snapshot') else 'fuse'
             markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')
             if held == 'catalog':
                 markers += ('M2:mixed-catalog-refused-without-writes ',)
             elif held == 'create':
                 markers += ('M2:mixed-create-refused-without-writes ',)
-            elif held == 'snapshot':
-                markers += ('M2:mixed-snapshot-refused-without-writes ',)
+            elif held in ('snapshot', 'filesystem-snapshot'):
+                markers += (f'M2:mixed-{held}-refused-without-writes ',)
             elif held in ('volume', 'clone'):
                 markers += (f'M2:mixed-provision-refused-without-writes {held} ',)
         with disk.open('xb') as image:
@@ -570,6 +570,9 @@ def main():
                       and (v == 544 if held == 'ublk' else f == 68)
                       and ((warm < sibling < limit and synced[4:] == ['write-refused'])
                            or (sibling == limit and synced[4:] == ['limit'])))
+            if held == 'filesystem-snapshot':
+                enough = (synced[2:4] == [volumes, files]
+                          and v == 1648 and f == 68 and synced[4:] == ['snapshot-refused'])
             boundary = synced
         else:
             boundary = [line.split()[1:] for line in seen if line.startswith('M2:mixed-pressure-refused ')]
@@ -602,6 +605,13 @@ def main():
                 raise RuntimeError(f'invalid snapshot pressure boundary: {count}, {synced}')
             cmdline += f' tidefs_catalog=snap-{count}'
             markers += (f'M2:mixed-catalog-cold-exact snap-{count}',)
+        elif held == 'filesystem-snapshot':
+            prefix = 'M2:mixed-filesystem-snapshot-refused-without-writes '
+            count = int(next(line.split()[1] for line in seen if line.startswith(prefix)))
+            if not (0 <= count < 256):
+                raise RuntimeError(f'invalid mounted snapshot pressure boundary: {count}')
+            cmdline += f' tidefs_catalog=fs-snap-{count}'
+            markers += (f'M2:mixed-catalog-cold-exact fs-snap-{count}',)
         elif held in ('volume', 'clone'):
             prefix = f'M2:mixed-provision-refused-without-writes {held} '
             count = int(next(line.split()[2] for line in seen if line.startswith(prefix)))

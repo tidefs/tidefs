@@ -55,6 +55,11 @@ verify_provisioned() {
 }
 verify_snapshots() {
     stopped=$1
+    case "${2:-volume}" in
+        volume) label='volume snapshot '; kept=spare@kept; prefix=spare@new;;
+        filesystem) label='snapshot '; kept=kept; prefix=new;;
+        *) return 2;;
+    esac
     attempts=0
     until tidefsctl snapshot list "$pool" >/snapshot-list.log 2>&1; do
         $bb grep -Fq 'live Pool owner busy' /snapshot-list.log || {
@@ -64,11 +69,11 @@ verify_snapshots() {
         [ "$attempts" -lt 40 ] || { $bb cat /snapshot-list.log; return 1; }
         $bb sleep 0.05
     done
-    $bb awk -F"'" -v stop="$stopped" '
-        $1 == "volume snapshot " && $2 == "spare@kept" { kept++; next }
-        $1 == "volume snapshot " && index($2, "spare@new") == 1 {
-            n = substr($2, 10)
-            if (n !~ /^(0|[1-9][0-9]*)$/ || n >= stop || seen[n]++) exit 1
+    $bb awk -F"'" -v stop="$stopped" -v label="$label" -v original="$kept" -v prefix="$prefix" '
+        $1 == label && $2 == original { kept++; next }
+        $1 == label && index($2, prefix) == 1 {
+            n = substr($2, length(prefix)+1)
+            if (n !~ /^(0|[1-9][0-9]*)$/ || n+0 >= stop+0 || seen[n]++) exit 1
             count++
         }
         END { if (kept != 1 || count != stop) exit 1 }
@@ -102,13 +107,18 @@ volume|clone)
     done
     echo "M2:mixed-provision-no-refusal $action"; exit 1
     ;;
-snapshot)
+snapshot|filesystem-snapshot)
+    action=$1
+    case "$action" in
+        snapshot) source="$pool/spare"; kind=volume;;
+        filesystem-snapshot) source="$pool"; kind=filesystem;;
+    esac
     i=0
     while [ "$i" -lt 256 ]; do
         $bb sync /dev/vda
         before=$($bb awk '{print $7}' /sys/block/vda/stat)
         rc=0
-        tidefsctl snapshot create "$pool/spare@new$i" > /snapshot.log 2>&1 || rc=$?
+        tidefsctl snapshot create "$source@new$i" > /snapshot.log 2>&1 || rc=$?
         if [ "$rc" = 0 ]; then
             i=$((i + 1))
             continue
@@ -117,13 +127,13 @@ snapshot)
         $bb cat /snapshot.log
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /snapshot.log
         if $bb grep -Fiq 'uncertain' /snapshot.log || [ "$before" != "$after" ]; then
-            echo "M2:mixed-snapshot-refused-with-writes $i $before $after"; exit 1
+            echo "M2:mixed-$action-refused-with-writes $i $before $after"; exit 1
         fi
-        verify_snapshots "$i"
-        echo "M2:mixed-snapshot-refused-without-writes $i"
+        verify_snapshots "$i" "$kind"
+        echo "M2:mixed-$action-refused-without-writes $i"
         exit 0
     done
-    echo 'M2:mixed-snapshot-no-refusal'; exit 1
+    echo "M2:mixed-$action-no-refusal"; exit 1
     ;;
 create)
     i=0
@@ -177,6 +187,11 @@ rename)
 verify)
     case "$2" in
     snap-*) verify_snapshots "${2#snap-}";;
+    fs-snap-*)
+        verify_snapshots "${2#fs-snap-}" filesystem
+        tidefsctl snapshot extract "$pool@kept" retained -o /retained
+        printf 'retained bytes\n' | $bb cmp - /retained
+        ;;
     provision-*) verify_provisioned "${2#provision-}";;
     fs-*)
         count=${2#fs-}

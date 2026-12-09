@@ -322,6 +322,14 @@ write must still sync on its original descriptor. Both carriers and the
 snapshot inventory must match after clean export and fresh import; the
 refused snapshot must not exist.
 
+Run `--mixed-hold-pressure filesystem-snapshot` with the same packaged CLI
+and Linux ublk module. After synced overwrites on both carriers, hold an
+accepted write on the named ublk descriptor. Take snapshots of the mounted
+filesystem until the first `ENOSPC`. The refusal must write no member
+sectors. Sync the held write on the original descriptor, verify both
+carriers, export, and boot a fresh guest. Recheck the exact selected names,
+the retained file bytes, the absence of the refused name, and both carriers.
+
 Run `--mixed-hold-pressure volume` and `--mixed-hold-pressure clone` to
 exercise sparse volume creation and writable clone creation in the same gate.
 The first refusal must write no member sectors. Reopen must show the exact

@@ -136,6 +136,9 @@ static const char *pressure_op(int fd, unsigned done) {
 /* Keep one accepted write out of the selected root while its sibling syncs. */
 static void hold_during_sibling_pressure(int f, int v, int hold_volume,
                                         unsigned *volumes, unsigned *files, int catalog) {
+    const char *action = catalog ? getenv("M2_CATALOG_ACTION") : NULL;
+    if (catalog && !action) fail("missing catalog pressure action");
+    const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
     while (*volumes < 544) {
         if (pressure_op(v, *volumes)) fail("pressure before held write");
         if (++*volumes % 8 == 0) {
@@ -143,13 +146,24 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
             ++*files;
         }
     }
+    // Approach the boundary with volume commits before holding a write on
+    // this same descriptor. Snapshot attempts, not thousands of FUSE fsyncs,
+    // then drive the mixed owner to its first administrative refusal.
+    if (fs_snapshot) {
+        while (*volumes < 1648) {
+            if (pressure_op(v, *volumes)) fail("pressure before held volume write");
+            ++*volumes;
+        }
+        printf("M2:mixed-snapshot-prefill %u %u\n", *volumes, *files);
+        fflush(stdout);
+    }
     int held = hold_volume ? v : f, sibling = hold_volume ? f : v;
     unsigned *count = hold_volume ? files : volumes;
     const unsigned limit = hold_volume ? 512 : 4096;
     put(held, hold_volume ? 300 : 5, 37251);
     puts("M2:mixed-held-write-accepted"); fflush(stdout);
     const char *stopped = NULL;
-    while (*count < limit) {
+    while (!fs_snapshot && *count < limit) {
         stopped = pressure_op(sibling, *count);
         if (stopped) break;
         ++*count;
@@ -158,21 +172,20 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     // original held write on the same descriptor, before close or export.
     if (stopped && strcmp(stopped, "write")) fail("sibling refused an accepted write");
     if (catalog) {
-        const char *action = getenv("M2_CATALOG_ACTION");
-        if (!action) fail("missing catalog pressure action");
         const char *command;
         if (!strcmp(action, "create")) command = "/catalog-pressure create";
         else if (!strcmp(action, "rename")) command = "/catalog-pressure rename";
         else if (!strcmp(action, "volume")) command = "/catalog-pressure volume";
         else if (!strcmp(action, "clone")) command = "/catalog-pressure clone";
         else if (!strcmp(action, "snapshot")) command = "/catalog-pressure snapshot";
+        else if (fs_snapshot) command = "/catalog-pressure filesystem-snapshot";
         else fail("invalid catalog pressure action");
         if (system(command) != 0) fail("catalog pressure");
     }
     barrier(held);
     printf("M2:mixed-held-write-synced %s %u %u %s\n",
            hold_volume ? "ublk" : "fuse", *volumes, *files,
-           stopped ? "write-refused" : "limit");
+           fs_snapshot ? "snapshot-refused" : stopped ? "write-refused" : "limit");
 }
 
 static int mixed_pressure(int writing, const char *prefix, int held, int catalog) {
@@ -225,6 +238,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "pressure-hold-fuse")) return mixed_pressure(1, NULL, 0, 0);
     if (!strcmp(argv[1], "pressure-hold-ublk")) return mixed_pressure(1, NULL, 1, 0);
     if (!strcmp(argv[1], "pressure-hold-catalog")) return mixed_pressure(1, NULL, 0, 1);
+    if (!strcmp(argv[1], "pressure-hold-filesystem-snapshot")) return mixed_pressure(1, NULL, 1, 1);
     if (!strcmp(argv[1], "pressure-reopen-fuse")) return mixed_pressure(0, argv[2], 0, 0);
     if (!strcmp(argv[1], "pressure-reopen-ublk")) return mixed_pressure(0, argv[2], 1, 0);
     const int span_seed = !strcmp(argv[1], "span-seed");
