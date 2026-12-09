@@ -12955,6 +12955,37 @@ enum RawBodyPhase {
     Done,
 }
 
+#[cfg(target_os = "linux")]
+fn check_computed_body(raw: &RawBodyWrite, frame: &crate::host_foreground_io::ComputedFrame) -> Result<()> {
+    let file = frame.file();
+    let offset = raw.reservation.range.start;
+    let read = |bytes: &mut [u8], at| file.read_exact_at(bytes, at)
+        .map_err(|source| io_error("read sealed compute framing", &raw.reservation.path, source));
+    let mut header = [0; RECORD_HEADER_LEN];
+    read(&mut header, 0)?;
+    let record = decode_header(&header, 0, offset)?;
+    let expected_checksum = IntegrityDigest64(u64::from_le_bytes(frame.witness[..8].try_into().unwrap()));
+    let mismatch = || StoreError::InvalidOptions { reason: "computed raw frame does not match the admitted body" };
+    if record.format_version != RECORD_FORMAT_VERSION || record.kind != RecordKind::Put
+        || record.key != raw.key || record.sequence != raw.birth || record.payload_len != raw.reservation.payload_len
+        || record.compression_algorithm != 0 || record.raw_window_epoch != 0
+        || record.raw_receipt_parent.is_some() || record.payload_checksum != expected_checksum
+    {
+        return Err(mismatch());
+    }
+    let footer_at = RECORD_HEADER_LEN_U64 + record.payload_len;
+    let mut footer = [0; RECORD_FOOTER_LEN];
+    read(&mut footer, footer_at)?;
+    decode_footer(&footer, record, 0, offset + footer_at)?;
+    let mut trailer = [0; INTEGRITY_TRAILER_V2_LEN];
+    read(&mut trailer, footer_at + RECORD_FOOTER_LEN_U64)?;
+    let trailer = decode_integrity_trailer_v2(&trailer)?;
+    if trailer.format_version != RECORD_FORMAT_VERSION || trailer.record_digest.as_bytes32() != frame.witness[8..40] {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 /// One reserved body spanning compute and the independent media write.
 /// Dropping compute alone neither writes media nor grants publication.
 #[cfg(target_os = "linux")]
@@ -12979,6 +13010,7 @@ impl PendingRawBody {
         let witness = match &mut self.phase {
             RawBodyPhase::Preparing(pending) => {
                 let Some(frame) = pending.poll().map_err(error)? else { return Ok(None); };
+                check_computed_body(&self.job, &frame)?;
                 let witness = frame.witness;
                 let write = raw.host.as_ref().expect("admitted frame provider")
                     .begin_computed_write(&raw.file, raw.range.start, frame).map_err(error)?;

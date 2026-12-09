@@ -330,6 +330,10 @@ pub(crate) struct ComputedFrame {
     pub(crate) witness: [u8; WITNESS_BYTES],
 }
 
+impl ComputedFrame {
+    pub(crate) fn file(&self) -> &File { &self.output }
+}
+
 enum FrameHandoff {
     Parked { input: File, request: RequestFrame, retry: RetryClock },
     Posted(UnixStream),
