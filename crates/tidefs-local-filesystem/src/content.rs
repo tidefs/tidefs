@@ -928,7 +928,11 @@ impl<'a> MountedContentReadAuthority<'a> {
     }
 
     /// Stored frame at the generation named by a non-hole destination reference.
-    pub(crate) fn read_stored_chunk(&self, inode_id: InodeId, chunk_ref: &ContentChunkRef) -> Result<Vec<u8>> {
+    pub(crate) fn read_stored_chunk(
+        &self,
+        inode_id: InodeId,
+        chunk_ref: &ContentChunkRef,
+    ) -> Result<Vec<u8>> {
         let key = content_chunk_object_key_for_version(
             inode_id,
             chunk_ref.data_version,

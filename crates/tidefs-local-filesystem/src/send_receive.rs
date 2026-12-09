@@ -1221,25 +1221,13 @@ pub(crate) fn validate_loaded_state_changed_records(
     is_incremental: bool,
 ) -> Result<()> {
     validate_namespace_invariants(inodes, directories)?;
-    for inode in inodes.values() {
-        if inode.is_file_like() {
-            // Incremental streams omit content records for
-            // unchanged objects; skip validation when the
-            // content key is absent from the stream.
-            let content_key = content_object_key_for_version(inode.inode_id, inode.data_version);
-            if is_incremental {
-                // The manifest comparison checks each carried frame. A partial
-                // graph cannot be read in full until the target proves its base.
-                let Some(record) = records.get(&content_key) else { continue };
-                if let ContentLayout::Chunked(layout) = decode_content_layout(&record.payload)? {
-                    if layout.chunks.iter().any(|r| !r.is_hole() && !records.contains_key(
-                        &content_chunk_object_key_for_version(inode.inode_id, r.data_version, r.chunk_index)
-                    )) { continue; }
-                }
-            }
-            let _ = read_content_from_changed_records(records, inode.inode_id, inode)?;
+    if !is_incremental {
+        for inode in inodes.values().filter(|inode| inode.is_file_like()) {
+            read_content_from_changed_records(records, inode.inode_id, inode)?;
         }
     }
+    // The following transaction-manifest comparison validates each incremental
+    // layout and carried child. Only the destination can resolve omitted children.
     Ok(())
 }
 
@@ -1400,9 +1388,6 @@ pub(crate) fn transaction_manifest_entries_for_content_changed_records(
             }
             // Even when omitted, require the exact key and checksum in the
             // incoming transaction manifest before consulting a retained base.
-            // read_content_chunk_from_changed_records already performs
-            // dedup-aware metadata validation (inode_id, data_version,
-            // chunk_index checks are skipped for dedup-resolved chunks).
             entries.push(TransactionManifestEntry {
                 role: TransactionManifestObjectRole::VersionedContentChunk,
                 object_key,
@@ -1591,33 +1576,59 @@ fn complete_incremental_file_chunks(
         for inode in root.state.inodes.values().filter(|i| i.is_file_like()) {
             let id = inode.inode_id;
             let key = content_object_key_for_version(id, inode.data_version);
-            let Some(record) = root.records.get(&key) else { continue };
-            let ContentLayout::Chunked(layout) = decode_content_layout(&record.payload)? else { continue };
-            let mut retained = None;
-            for row in layout.chunks.iter().filter(|r| !r.is_hole()) {
-                let key = content_chunk_object_key_for_version(id, row.data_version, row.chunk_index);
-                if root.records.contains_key(&key) { continue; }
-                if retained.is_none() {
-                    let old_inode = base.inodes.get(&id).ok_or_else(not_in_base)?;
-                    let ContentLayout::Chunked(old) = authority.read_layout(id, old_inode)? else {
-                        return Err(not_in_base());
-                    };
-                    retained = Some(old);
-                }
-                let rows = &retained.as_ref().unwrap().chunks;
-                let index = rows.binary_search_by_key(&row.chunk_index, |r| r.chunk_index)
+            let Some(record) = root.records.get(&key) else {
+                continue;
+            };
+            let ContentLayout::Chunked(layout) = decode_content_layout(&record.payload)? else {
+                continue;
+            };
+            let mut missing = layout
+                .chunks
+                .iter()
+                .filter_map(|row| {
+                    let key =
+                        content_chunk_object_key_for_version(id, row.data_version, row.chunk_index);
+                    (!row.is_hole() && !root.records.contains_key(&key)).then_some((row, key))
+                })
+                .peekable();
+            if missing.peek().is_none() {
+                continue;
+            }
+            let old_inode = base.inodes.get(&id).ok_or_else(not_in_base)?;
+            let ContentLayout::Chunked(old_layout) = authority.read_layout(id, old_inode)? else {
+                return Err(not_in_base());
+            };
+            if old_layout.chunk_size != layout.chunk_size {
+                return Err(not_in_base());
+            }
+            let rows = &old_layout.chunks;
+            let mut resolved = Vec::new();
+            for (row, key) in missing {
+                let index = rows
+                    .binary_search_by_key(&row.chunk_index, |r| r.chunk_index)
                     .map_err(|_| not_in_base())?;
                 let old = &rows[index];
-                if old.data_version != row.data_version || old.len != row.len || old.checksum != row.checksum {
+                if old.data_version != row.data_version
+                    || old.len != row.len
+                    || old.checksum != row.checksum
+                {
                     return Err(not_in_base());
                 }
                 let payload = authority.read_stored_chunk(id, old)?;
-                if checksum64(&payload) != row.checksum { return Err(not_in_base()); }
-                root.records.insert(key, ChangedObjectRecord {
-                    role: ChangedRecordObjectRole::VersionedContentChunk,
-                    object_key: key, checksum: row.checksum, payload,
-                });
+                if checksum64(&payload) != row.checksum {
+                    return Err(not_in_base());
+                }
+                resolved.push((
+                    key,
+                    ChangedObjectRecord {
+                        role: ChangedRecordObjectRole::VersionedContentChunk,
+                        object_key: key,
+                        checksum: row.checksum,
+                        payload,
+                    },
+                ));
             }
+            root.records.extend(resolved);
         }
     }
     Ok(())
