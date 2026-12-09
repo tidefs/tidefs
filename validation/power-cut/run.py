@@ -54,7 +54,7 @@ def stage(opts, dst):
             if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_hold_pressure == 'catalog':
+            if opts.mixed_hold_pressure in ('catalog', 'create'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
@@ -391,7 +391,7 @@ def main():
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
                        help='count exact backing payload reads of a fragmented named-volume range')
-    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog'),
+    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'create'),
                        help='sync an already accepted write after pressure from the sibling carrier')
     modes.add_argument('--mixed-resize-pressure', action='store_true',
                        help='verify low-space shrink refuses without writing and reopens exact')
@@ -537,6 +537,8 @@ def main():
             markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')
             if held == 'catalog':
                 markers += ('M2:mixed-catalog-refused-without-writes ',)
+            elif held == 'create':
+                markers += ('M2:mixed-create-refused-without-writes ',)
         with disk.open('xb') as image:
             image.truncate(16 << 20)
         mode = f'pressure-hold-{held}' if held else 'pressure-resize' if resize else 'pressure-fill'
@@ -573,6 +575,12 @@ def main():
                 raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')
             cmdline += f' tidefs_catalog={name}'
             markers += (f'M2:mixed-catalog-cold-exact {name}',)
+        elif held == 'create':
+            count = int(next(line.split()[1] for line in seen if line.startswith('M2:mixed-create-refused-without-writes ')))
+            if not (0 <= count < 256) or synced[4:] != ['write-refused']:
+                raise RuntimeError(f'invalid create pressure boundary: {count}, {synced}')
+            cmdline += f' tidefs_catalog=fs-{count}'
+            markers += (f'M2:mixed-catalog-cold-exact fs-{count}',)
         reopened = boot(opts, f'mixed-{reopen}:volume-first', disk, expect=markers,
                         extra_cmdline=cmdline)
         if exact not in reopened:
