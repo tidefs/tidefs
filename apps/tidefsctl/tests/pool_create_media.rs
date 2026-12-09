@@ -39,6 +39,46 @@ fn create(name: &str, members: &[&Path], zero: bool) -> Output {
     command.arg("--devices").args(members).output().unwrap()
 }
 
+#[cfg(target_os = "linux")]
+fn digest(path: &Path) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut File::open(path).unwrap(), &mut hasher).unwrap();
+    hasher.finalize()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn create_reports_external_lock_without_mutating_other_members() {
+    use rustix::fs::{flock, FlockOperation};
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.img");
+    let second = dir.path().join("second.img");
+    let first_file = member(&first);
+    let held = member(&second);
+    flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let before = (digest(&first), digest(&second));
+
+    for zero in [false, true] {
+        let refused = create("contended", &[&first, &second], zero);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        let message = String::from_utf8_lossy(&refused.stderr);
+        let expected = format!("device {} is locked by another holder", second.display());
+        assert!(message.contains(&expected), "{refused:?}");
+        assert!(!message.contains("pool operation"), "{refused:?}");
+        assert_eq!((digest(&first), digest(&second)), before);
+        // The rejected command dropped its earlier member lock.
+        flock(&first_file, FlockOperation::NonBlockingLockExclusive).unwrap();
+        flock(&first_file, FlockOperation::Unlock).unwrap();
+    }
+
+    drop(held);
+    let retry = create("contended", &[&first, &second], false);
+    assert!(retry.status.success(), "{retry:?}");
+    assert_ne!((digest(&first), digest(&second)), before);
+}
+
 fn assert_unused(file: &File, expected: &[u8; OLD_DATA.len()]) {
     for offset in UNUSED_OFFSETS {
         let mut actual = [0; OLD_DATA.len()];
