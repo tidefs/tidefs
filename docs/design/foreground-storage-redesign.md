@@ -585,10 +585,9 @@ Retained roots may still reference the source and prevent its retirement.
 2. Recheck owner epoch, policy, roster, source mapping, and outstanding
    dirty data under the publisher. Require the exact attempt and destination
    evidence, not just an equal payload. For a signed filesystem replacement,
-   reload and authenticate the typed root, superblock, manifest pages, and
-   every required transaction-metadata entry from current Pool receipts. Keep
-   that bounded semantic check and Pool selection in one owner-serialized
-   publication step. For the first serial trial, refuse any intervening root.
+   authenticate the candidate under current Pool receipts and check the
+   [validation budget](#bound-signed-rebake-validation-separately) before
+   selection. For the first serial trial, refuse any intervening root.
    Do not publish staged in-memory bytes, a copied allocator image, or
    retirement decisions made by the worker.
 3. Select the new mapping through the existing Pool root and receipt.
@@ -620,13 +619,8 @@ publication.
 A second raw-singleton diagnostic kept that typed root intact and damaged
 its required signed transaction manifest. The format-neutral Pool publisher
 selected the root, and Pool reopen found it, but signed filesystem recovery
-refused the damaged manifest. The Pool API cannot replace filesystem semantic
-validation. In the first trial, reload the full signed metadata set because
-staging is bounded to 32 objects and 2 MiB. This is not a plan to hold one
-publisher over unbounded checkpoint metadata. A wider design must prepare and
-authenticate partitions in parallel, then consume exact attempt evidence in
-a short owner step without weakening the typed-root reread or accepting a
-changed receipt.
+refused the damaged manifest. The Pool interface cannot replace filesystem
+semantic validation.
 
 On small hosts, keep one bounded move and do not add a worker to qualify
 it. Reserve the peak while both representations exist. For streaming or
@@ -637,6 +631,54 @@ maintenance work. Compare at the same protection and free-space outcome:
 count both copies, refused attempts, publication, and retirement through
 actual reuse, as well as foreground tail latency. A move whose source is
 still pinned has not reclaimed space.
+
+#### Bound signed rebake validation separately
+
+The protected batch caps **newly staged writes** at 32 objects and 2 MiB.
+It does not charge old inode, directory, and extent-map bodies that the
+signed successor still references against those limits. The current encoder
+writes the new manifest, including inherited rows, but those rows name
+bodies that need not be written again. A small staged batch is therefore
+not permission to reload the entire successor under the Pool owner.
+
+For the first serial trial, admit a *complete* semantic reload only if the
+candidate fits an independent metadata budget. Start with ceilings of 32
+metadata object reads and 2 MiB of metadata payload across the **whole**
+validation, not per substep. Count typed roots, superblocks, manifest roots
+and pages, and inherited bodies. Bound scratch bytes and decoded entries
+before allocating or walking from a declared length. Charge each required
+body before reading it; a missing, unknown, or over-budget dependency
+refuses the attempt. Include any repeated typed-root read in the budget.
+Track receipt and frame I/O separately: payload ceilings alone do not bound
+transport wait. Do not retry while holding the owner or make a foreground
+sync wait for a maintenance budget. On refusal, keep the predecessor
+selected and account for staged allocations until normal retirement. The
+signed check and selection still run under the same owner decision.
+
+Do not adopt a filesystem-wide reload for larger Pools. The ordinary
+filesystem publisher already matches a reused manifest entry by exact
+role, key, and checksum under an authenticated predecessor. For a future
+larger rebake, prepare a bounded dependency delta from that selected
+predecessor outside the owner. Reverify changed metadata and destination
+placements; inherit only unchanged edges whose exact receipt and birth
+still belong to that predecessor. A manifest row match alone is not a
+fresh payload read or evidence of current placement. Without bounded,
+current evidence for the entire delta, defer the optional move; do not
+fall back to an owner-held full scan. Scrub and recovery still check
+retained state. Do not add a shared cross-Pool validation lock.
+
+[PreparedMetadata.v](../../proofs/local-root/PreparedMetadata.v) separates
+staging coverage from validation admission. It checks that an inherited
+body can exceed a staging budget and that a missed validation ceiling
+refuses admission. It assumes correct cost accounting and does not model
+I/O latency, semantic decoding, or selective validation on the carrier.
+On the real carrier, test a candidate whose new writes fit but whose
+inherited bodies put validation over budget. Require refusal before reading
+past the budget or issuing a root append, and recover the exact predecessor.
+An in-budget control must select and reopen the signed successor. Measure
+owner hold, foreground sync p95, validated bytes and refusals. Charge this
+work through selection at equal durability and protection before comparing
+with OpenZFS or Ceph.
 
 #### Count reuse only after a fresh allocation
 

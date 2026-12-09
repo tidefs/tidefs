@@ -2737,10 +2737,6 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, signed rebake metadata admission:** separate the
-newly staged write budget from the metadata validation budget. Verify the
-inherited-entry case and scope the first serial trial. Design only.
-
 The Pool selector does not validate a signed filesystem transaction. On a
 Linux file-backed raw singleton (`tidefs/tidefs@bf6d09aa9`), a diagnostic
 changed and synced one byte in the receipt-backed transaction manifest after
@@ -2755,9 +2751,12 @@ This is the intended abstraction boundary, not a safe rebake sequence:
 `PoolRuntime` is format-neutral and checks the exact typed root and receipt.
 The filesystem caller owns the signed transaction. Keep its bounded semantic
 reload and Pool selection in one owner-serialized publication step; do not
-publish directly from staged in-memory bytes or root receipt equality. The
-first serial batch is already limited to 32 objects and 2 MiB. No runtime,
-allocator, native recovery, or mounted behavior changed. Diagnostic log
+publish directly from staged in-memory bytes or root receipt equality.
+The 32-object, 2 MiB staging cap covers new writes, not inherited metadata
+bodies. The first serial trial must admit the complete reload against an
+independent budget. The design model checks that staging can fit while
+validation cannot. No runtime, allocator, native recovery, or mounted
+behavior changed. Diagnostic log
 SHA-256: `f29213016a320066bb615f3dc8e73967de65f8b5c6ab8a900420e14f603685e0`.
 
 The Linux raw-singleton regression damages the staged typed root after a

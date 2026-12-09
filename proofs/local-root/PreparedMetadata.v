@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool List Lia.
+Import ListNotations.
 
 (* Entries denote exact key + bytes, including deterministic manifest pages.
    The same exclusive writer owns the staging set, Pool barrier and root
@@ -64,3 +65,40 @@ Proof.
       * now apply IH.
 Qed.
 End PriorIndex.
+
+(* Charge every scheduled metadata read, including inherited bodies. Manifest
+   traversal, decoded memory and device wait are different costs; this model
+   does not establish that the caller has bounded those costs. *)
+Definition metadata_bytes (reads : list nat) := fold_right Nat.add 0 reads.
+
+Definition metadata_fits objects bytes reads :=
+  (length reads <=? objects) && (metadata_bytes reads <=? bytes).
+
+Definition admit_serial_metadata stage_objects stage_bytes read_objects read_bytes staged validation :=
+  metadata_fits stage_objects stage_bytes staged && metadata_fits read_objects read_bytes validation.
+
+Theorem admitted_validation_fits_both_limits so sb ro rb staged validation :
+  admit_serial_metadata so sb ro rb staged validation = true ->
+  length validation <= ro /\ metadata_bytes validation <= rb.
+Proof.
+  unfold admit_serial_metadata, metadata_fits.
+  now rewrite !andb_true_iff, !Nat.leb_le; intros [_ H].
+Qed.
+
+(* A fixed-size reference in a newly staged object can name an old body
+   larger than the entire validation budget. Staging does not read that body. *)
+Theorem staging_fits_with_an_oversized_inherited_body budget :
+  metadata_fits 2 (S budget) [1] = true /\
+  admit_serial_metadata 2 (S budget) 2 (S budget) [1] [1; S (S budget)] = false.
+Proof.
+  assert (Fits : metadata_fits 2 (S budget) [1] = true).
+  { unfold metadata_fits. apply andb_true_iff. split; apply Nat.leb_le;
+      cbn; lia. }
+  split; [exact Fits|].
+  unfold admit_serial_metadata. rewrite Fits.
+  apply andb_false_iff. right. unfold metadata_fits.
+  apply andb_false_iff. right. apply Nat.leb_gt. cbn. lia.
+Qed.
+
+Print Assumptions admitted_validation_fits_both_limits.
+Print Assumptions staging_fits_with_an_oversized_inherited_body.
