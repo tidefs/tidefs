@@ -50,7 +50,8 @@ def archive(src, dst):
         require(gz.wait() == 0, 'archive compression failed')
 
 
-def certificates(out, readers):
+def certificates(out, readers=0):
+    # Filesystem and guest-node fixtures use voters and writers only.
     def run(*cmd):
         quiet('openssl', *cmd, cwd=out, stderr=sp.DEVNULL)
     run('req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',

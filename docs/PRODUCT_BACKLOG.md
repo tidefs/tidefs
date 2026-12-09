@@ -4901,11 +4901,36 @@ release package.
 
 ### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
 
-**Taken — release integration agent:** use the unchanged installed
-`b9788312d` M2 candidate for native VFS and block recovery, guest queue
-reset and handback, and clustered FUSE overwrite with a lost reply. The
-cluster check uses separate Linux VMs, not physical voter fencing; the
-clustered ublk transport diagnostic stays with its current owner.
+The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` M2 candidate passed native VFS
+cuts before each root copy, same-member writable takeover, and exact cold
+FUSE readback. The packaged native block module passed flat and indexed
+ublk handoff, cold recovery after a synced write and VM cut on each layout,
+and refusal of a corrupted indexed root. Host FUSE and ublk preserved
+acknowledged bytes after owner loss. In-flight guest resets passed on both
+carriers: vhost-user-blk wrote and flushed again on the replacement queue
+before ublk handback; virtiofs reopened read-only and handed the member back
+to host FUSE.
+
+The raw clustered FUSE overwrite fixture initially failed before boot
+because its shared certificate generator required a reader count even for
+fixtures that use only voters and writers. The generator now defaults to
+zero readers; the ublk fixture still passes its explicit count. After
+that fixture fix, the same installed CLI passed `--raw-members --overwrite
+--reply-cut`. The original FUSE descriptor saw the lost reply, synced and
+read exact bytes through the surviving pair, and still read them after all
+three voters rebooted. Each cold member/journal pair recorded exactly one
+edit. After committed grant return, a replacement holder verified the bytes
+and returned its own grant.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Local carrier inputs | `3b47383986699f0633a31b622735a77270ed6c3cf1b3361bd953ca9da749fb51` |
+| Local carrier run | `0956d29248037e370c6b76a8614560599d63542aed747354e9edac790cadb903` |
+| Cluster gate inputs | `c40dd65ec172c4b04e9f3326ecb349b6624c945766f6aa0ab86e9edd3bf13548` |
+| Cluster gate run | `800e1dfe7f342638af343ab8c0c3cd75bbb64413eb142f176a415484ec99bc1d` |
+
+The separate Linux VMs share one physical host. These checks do not qualify
+physical fencing, clustered ublk or guest carriers on clustered backing.
 
 ### M3–M4: extend the installed M2 candidate through host and guest handoff
 
