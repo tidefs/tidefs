@@ -46,7 +46,13 @@ def main():
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
+    p.add_argument('--reclaim-follower', action='store_true',
+                   help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
+    if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
+                                  or args.rename_preflight or args.reply_cut or args.observe_stream
+                                  or args.measure_overwrite):
+        p.error('--reclaim-follower needs its own --mounted scenario')
     if args.exhaust_reply_cut and not args.exhaust_overwrite:
         p.error('--exhaust-reply-cut requires --exhaust-overwrite')
     if args.exhaust_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
@@ -83,6 +89,11 @@ def main():
         if args.exhaust_overwrite:
             _, common = lab.member(i)
             lab.run('pool', 'create', POOL, *common, '--file-devices', '--member-bytes', str((2 << 20) + (64 << 12)))
+            lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
+        elif args.reclaim_follower and i == 2:
+            _, common = lab.member(i)
+            lab.run('pool', 'create', POOL, *common, '--file-devices', '--reclaimable',
+                    '--member-bytes', str((2 << 20) + (64 << 12)))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
         else:
             lab.init(i)
@@ -249,17 +260,77 @@ def main():
         if args.reply_cut or args.exhaust_reply_cut or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
-        for i in SLOTS:
-            start('mounted', i)
+        if args.reclaim_follower:
+            for i in (1, 3):
+                start('mounted', i)
+            wait_for(lambda: ready(0, (1, 3)), 'large pair failed to elect leader')
+            start('mounted', 2)
+        else:
+            for i in SLOTS:
+                start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
         mount, client, log = start_mount(1)
         mounted.append((mount, client, log))
-        if args.exhaust_overwrite:
-            def mirrored_generation(slot):
-                slots = root_slots(seeded[slot][1][0])
-                return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
-                            if s == copy), default=0)
+        def mirrored_generation(slot):
+            slots = root_slots(seeded[slot][1][0])
+            return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
+                        if s == copy), default=0)
 
+        if args.reclaim_follower:
+            base = mirrored_generation(2)
+            leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
+            large_peer = 4 - leader
+            def kill(slot):
+                proc, _ = running.pop(slot)
+                proc.kill()
+                proc.wait(timeout=5)
+
+            def mirrored_small(minimum):
+                reported(2, 'holder service on')
+                return mirrored_generation(2) >= minimum
+
+            with (mount / 'source').open('r+b', buffering=0) as opened:
+                held = os.fstat(opened.fileno()).st_ino
+                expected = DATA
+                for i in range(1, 97):
+                    if i == 11:
+                        # Give the voter a committed suffix larger than its
+                        # entire append arena before starting cold catch-up.
+                        wait_for(lambda: mirrored_small(base + i), 'small member did not finish its first reuse')
+                        kill(2)
+                    if i == 81:
+                        start('reclaim-catchup', 2)
+                        wait_for(lambda: ready(0) and mirrored_small(base + i + 1),
+                                 'small voter did not replay the committed suffix', seconds=22)
+                        term = boundary(large_peer)['committed']['leader_id']
+                        kill(leader)
+                        wait_for(lambda: ready(term, (2, large_peer)),
+                                 'returned small follower did not form a new majority', seconds=22)
+                        require(os.pread(opened.fileno(), len(expected)+1, 0) == expected,
+                                'majority lost fsynced bytes after leader cut')
+                        print('remaining large and small voters recovered the fsynced bytes after the leader cut', flush=True)
+                    patch = i.to_bytes(4, 'little') + b'QA'
+                    require(os.pwrite(opened.fileno(), patch, 7) == len(patch), 'short sustained overwrite')
+                    os.fsync(opened.fileno())
+                    expected = DATA[:7] + patch + DATA[13:]
+                require(os.pread(opened.fileno(), len(expected)+1, 0) == expected, 'wrong final overwrite data')
+                require(os.fstat(opened.fileno()).st_ino == held, 'reclaimed overwrite changed the inode')
+                wait_for(lambda: mirrored_small(base + 98), 'small voter did not mirror the final edit')
+            sp.run(['umount', mount], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'writer did not return after degraded writes: {log.read_text()}')
+            stop()
+            for i in SLOTS:
+                start('reclaim-final-cold', i)
+            wait_for(lambda: ready(0), 'no fresh majority after reclaim and failover')
+            replacement, owner, log = start_mount(2)
+            mounted.append((replacement, owner, log))
+            require((replacement / 'source').read_bytes() == expected, 'cold replacement lost reclaimed bytes')
+            sp.run(['umount', replacement], timeout=10, check=True)
+            require(owner.wait(timeout=15) == 0, f'cold replacement did not return: {log.read_text()}')
+            print('96 fsynced overwrites; smaller voter reused its slots, caught up and served through failover', flush=True)
+            return
+
+        if args.exhaust_overwrite:
             base = {slot: mirrored_generation(slot) for slot in SLOTS}
             require(all(base.values()), 'seed must have mirrored roots')
             with (mount / 'source').open('r+b', buffering=0) as opened:

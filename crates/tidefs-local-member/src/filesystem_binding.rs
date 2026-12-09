@@ -186,7 +186,7 @@ pub(super) fn verify_root(
     selected: Enrollment,
 ) -> Result<(), Error> {
     let binding = selected.binding;
-    if member.format() != crate::MemberFormat::AppendOnly
+    if !member.format().supports_filesystem_voter()
         || !retired.is_empty()
         || catalog.len() != 1
         || !matches!(
@@ -342,6 +342,28 @@ enum FilesystemOwner {
     Active(Box<LocalPool>),
 }
 
+fn reclaimable_edit_space(
+    member: &MemberReader,
+    roots: &crate::root::RetainedRoots,
+    frontier: u64,
+    takeover_holes: u64,
+    frames: u64,
+) -> Result<(), Error> {
+    let mut retained = Retained::default();
+    let (view, _) = member.walk_marked(roots, CatalogUse::VerifyFilesystemBinding, &mut retained)?;
+    if view.first_free != frontier {
+        return Err(Error::InvalidAllocation);
+    }
+    let used = retained.places.range(..frontier).count() as u64;
+    let prefix = frontier.checked_sub(LABEL_AREA_BYTES).ok_or(Error::InvalidAllocation)? / BLOCK;
+    // Takeover may add one live allocator to the mark. Do not promise
+    // anything from an abandoned window or count a retired witness twice.
+    if prefix.saturating_sub(used) < frames + takeover_holes {
+        return Err(Error::NoSpace);
+    }
+    Ok(())
+}
+
 impl PendingTakeover {
     fn repair_filesystem_replay(&mut self, selected: Enrollment) -> Result<(), Error> {
         let member = &self.member;
@@ -446,7 +468,15 @@ impl FilesystemVoterMember {
 
     fn take_owner(&mut self) -> Result<Box<LocalPool>, Error> {
         match self.owner.take().ok_or(Error::FilesystemBindingMismatch)? {
-            FilesystemOwner::Pending(pending) => {
+            FilesystemOwner::Pending(mut pending) => {
+                // The cold member has already been matched to this exact
+                // committed prefix. A reclaiming takeover needs both mirrors
+                // before it can choose its allocator slot within the prefix.
+                if pending.member.format() == crate::MemberFormat::Reclaimable
+                    && pending.scanned.missing_copies() != Some(0)
+                {
+                    pending.repair_filesystem_replay(self.selected)?;
+                }
                 let (owner, ()) =
                     pending.finish(0, || Ok(()), JoinedMember::new, JoinedMember::publish_root)?;
                 Ok(Box::new(owner))
@@ -573,7 +603,14 @@ impl FilesystemVoterMember {
     /// A pending member also needs the allocator frame for abandoned credit.
     pub fn check_edit_space(&self, frames: u64) -> Result<(), Error> {
         match self.owner.as_ref().ok_or(Error::FilesystemBindingMismatch)? {
-            FilesystemOwner::Active(owner) => owner.reserve(frames),
+            FilesystemOwner::Active(owner) => match owner.reserve(frames) {
+                Err(Error::NoSpace) if owner.format() == crate::MemberFormat::Reclaimable => {
+                    let reader = owner.member.reader();
+                    let roots = reader.retained_roots(0)?;
+                    reclaimable_edit_space(reader, &roots, owner.member.next, 0, frames)
+                }
+                result => result,
+            },
             FilesystemOwner::Pending(pending) => {
                 let window = pending.filesystem_window.as_ref().ok_or(Error::InvalidAllocation)?;
                 let space = takeover_budget(
@@ -583,10 +620,15 @@ impl FilesystemVoterMember {
                 )
                 .ok_or(Error::InvalidAllocation)?;
                 if append_fits(space.post_takeover_append_bytes, frames) {
-                    Ok(())
-                } else {
-                    Err(Error::NoSpace)
+                    return Ok(());
                 }
+                if pending.member.format() == crate::MemberFormat::Reclaimable {
+                    return reclaimable_edit_space(
+                        &pending.member, &pending.scanned, pending.first_free,
+                        u64::from(space.post_takeover_append_bytes.is_none()), frames,
+                    );
+                }
+                Err(Error::NoSpace)
             }
         }
     }

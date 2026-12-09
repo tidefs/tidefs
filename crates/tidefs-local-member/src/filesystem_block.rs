@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Linux block admission for the dedicated clustered filesystem member.
 use super::{
-    DatasetId, Error, Layout, MemberFormat, MemberIdentity, MemberReader, BLOCK, FRAME_BYTES,
+    DatasetId, Error, Layout, MemberIdentity, MemberReader, BLOCK, FRAME_BYTES,
 };
 use std::{
     fs::{self, File, Metadata, OpenOptions},
@@ -21,7 +21,7 @@ pub(super) fn open(
     }
     let (file, layout) = claim(path, &candidate, writer)?;
     let reader = MemberReader::from_open_description(file, layout, expected, writer, None)?;
-    if reader.format() != MemberFormat::AppendOnly {
+    if !reader.format().supports_filesystem_voter() {
         return Err(Error::UnsupportedBacking);
     }
     Ok(reader)
@@ -52,7 +52,7 @@ fn claim(path: &Path, candidate: &Metadata, writer: bool) -> Result<(File, Layou
 }
 
 impl MemberReader {
-    /// Install the exact offline append-only seed image, preserving this
+    /// Install the exact offline canonical seed image, preserving this
     /// member ID. Never overwrite nonblank media or create a voter journal.
     /// An interrupted install can leave an unusable, nonblank destination.
     pub fn install_filesystem_seed(

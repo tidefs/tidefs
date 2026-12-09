@@ -81,7 +81,7 @@ impl SlotScan {
     // A foreground request cannot retry after staging. Walk the ordered retained
     // addresses once, taking unpinned slots from the gaps until its full demand
     // is met or the verified prefix ends. The background walker stays budgeted.
-    fn fill_from_gaps(&mut self) {
+    pub(super) fn fill_from_gaps(&mut self) {
         let occupied = self
             .retained
             .places

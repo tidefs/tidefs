@@ -856,7 +856,7 @@ impl PendingTakeover {
                 return Err(Error::NoSpace);
             }
             let mut retained = Retained::default();
-            member.walk_marked(&scanned, CatalogUse::Ordinary, &mut retained)?;
+            member.walk_marked(&scanned, usage, &mut retained)?;
             Some(
                 (LABEL_AREA_BYTES..first_free)
                     .step_by(BLOCK as usize)

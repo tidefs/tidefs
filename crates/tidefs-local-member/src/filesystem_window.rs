@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Mirrored write credit for an enrolled append-only filesystem voter.
+//! Mirrored write credit for an enrolled filesystem voter.
 use super::{Error, FilesystemBinding, MemberReader, BLOCK, FRAME_BYTES};
 use std::os::unix::fs::FileExt;
 use tidefs_canonical_frame::member_label::LABEL_AREA_BYTES;
 
-// First sector after the two root slots. Used only on append-only members
-// with a windowed lifecycle leaf; replayable members use it for redo.
+// First sector after the two root slots. Bound to the enrolled lifecycle leaf.
+// Replayable local members use this position for redo instead.
 const OFFSET: u64 = 3 * BLOCK;
 const _: () = assert!(OFFSET + BLOCK <= LABEL_AREA_BYTES);
 const CREDIT: u64 = 32 * BLOCK;

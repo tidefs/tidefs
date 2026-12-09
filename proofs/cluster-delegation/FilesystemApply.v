@@ -205,3 +205,22 @@ Proof.
   unfold apply_space_decision. destruct (committed && exact) eqn:E; [|discriminate].
   apply andb_true_iff in E. destruct choice; [discriminate|]. intros [= <-]. tauto.
 Qed.
+
+(* A whole batch can reuse holes in the committed prefix. Frames named by
+   either retained graph are out of scope, even when the new graph drops
+   those references. An abandoned suffix is not itself a free-slot mark. *)
+Definition edit_slot prior tip frontier pos :=
+  (pos <? frontier) && negb (existsb (Nat.eqb pos) (prior ++ tip)).
+
+Theorem edit_slot_excludes_both_retained_graphs prior tip frontier pos :
+  edit_slot prior tip frontier pos = true ->
+  pos < frontier /\ ~ In pos prior /\ ~ In pos tip.
+Proof.
+  unfold edit_slot. intros H. apply andb_true_iff in H as [F S].
+  apply Nat.ltb_lt in F. apply negb_true_iff in S. split; [exact F|].
+  assert (X : ~ In pos (prior ++ tip)).
+  { intro I. assert (existsb (Nat.eqb pos) (prior ++ tip) = true) as Y.
+    { apply existsb_exists. exists pos. split; [exact I|apply Nat.eqb_refl]. }
+    congruence. }
+  rewrite in_app_iff in X. tauto.
+Qed.

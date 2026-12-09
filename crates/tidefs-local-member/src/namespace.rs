@@ -479,14 +479,14 @@ impl PoolView<'_> {
     /// Identify an offline canonical filesystem without binding a voter or
     /// translating a local placement receipt into quorum authority.
     pub fn verified_filesystem_seed(&self, id: DatasetId) -> Result<[u8; 32], Error> {
-        if self.reader.format() != crate::MemberFormat::AppendOnly
+        if !self.reader.format().supports_filesystem_voter()
             || self.missing_root_copies() != Some(0)
             || self.catalog.len() != 1
             || !self.snapshots.is_empty()
         {
             return Err(Error::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "filesystem seed requires a complete append-only Pool with one dataset and no snapshots",
+                "filesystem seed requires a complete append-only or reclaimable Pool with one dataset and no snapshots",
             )));
         }
         self.filesystem_logical_root(id)
@@ -873,6 +873,21 @@ impl LocalPool {
         frames: usize,
         stage: impl FnOnce(&mut Filesystem, &mut crate::receipt::SoftwareBatch<'_>) -> Result<(), Error>,
     ) -> Result<RootStamp, Error> {
+        if matches!(self.reserve(frames as u64), Err(Error::NoSpace))
+            && self.member.reader().format() == crate::MemberFormat::Reclaimable
+        {
+            let reader = self.member.reader();
+            let mut retained = Retained::default();
+            let roots = reader.retained_roots(0)?;
+            let (view, _) = reader.walk_marked(&roots, CatalogUse::VerifyFilesystemBinding, &mut retained)?;
+            let (stamp, set) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+            if view.root != (RecoveredRoot { stamp, roots: set }) || view.first_free != self.member.next {
+                return Err(Error::FilesystemBindingMismatch);
+            }
+            let mut scan = super::slot_pressure::SlotScan::capture(self, Arc::new(retained), frames)?;
+            scan.fill_from_gaps();
+            scan.install(self)?;
+        }
         self.reserve(frames as u64)?;
         if !self.member.can_batch(frames) {
             return Err(Error::ReceiptSlotsFull);

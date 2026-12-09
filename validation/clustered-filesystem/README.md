@@ -19,7 +19,7 @@ an offline member.
 
 `cluster filesystem-seed POOL_ID/FILESYSTEM_ID --canonical-member MEMBER_ID
 --devices PATH` reports a logical identity, not a local descriptor digest.
-The inspected member must be append-only, have intact retained roots, and
+The inspected member must be append-only or reclaimable, have intact retained roots, and
 contain exactly one dataset and no snapshots. The command does not enroll a
 voter, write a member, or permit a clustered mount.
 
@@ -102,7 +102,7 @@ the exact result after recovery. This is not a matched OpenZFS gate.
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`
 can open a dedicated Linux block device containing an existing canonical
-append-only member. Pass the device node itself, not a symlink. Both labels
+canonical member. Pass the device node itself, not a symlink. Both labels
 must match the device capacity, and the logical sector size must divide
 4 KiB. Seed and offline verification also take an exclusive local block
 claim. This claim excludes other kernel claimants on that host; it is not a
@@ -208,3 +208,10 @@ return must still work. Add `--exhaust-reply-cut` to drop the protected
 reply for the first refused write and resolve the exact result through
 `fsync`. The admission check uses the leader's verified append budget;
 it does not yet verify follower capacity before an edit is committed.
+
+`voter.py --mounted --reclaim-follower` uses a smaller reclaimable member
+for voter 2. A fixed-size overwrite workload fills that voter's append
+area, advances while it is stopped, and then checks catch-up with the same
+member and journal. The test stops the large leader and checks that the
+remaining pair can read the last fsynced bytes and continue writing. This
+case does not migrate an append-only member or admit an oversized live set.

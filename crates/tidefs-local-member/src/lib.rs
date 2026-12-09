@@ -346,6 +346,9 @@ impl MemberFormat {
             Self::PackBank => "canonical-member-pack-bank",
         }
     }
+    fn supports_filesystem_voter(self) -> bool {
+        matches!(self, Self::AppendOnly | Self::Reclaimable)
+    }
     pub fn supports_reuse(self) -> bool {
         matches!(
             self,
@@ -823,13 +826,14 @@ impl FreshMember {
             return Err(Error::NoSpace);
         }
         let frame = encode_into(key, payload, bytes)?;
-        if let Some(window) = &mut self.filesystem_window {
-            if !self.recycled.is_empty() {
-                return Err(Error::InvalidAllocation);
-            }
-            if let Err(e) = window.admit(&self.member, offset) {
-                self.fenced = true;
-                return Err(e);
+        // A reclaimed position was marked under this exclusive owner and
+        // is below the verified frontier. Only suffix spending needs a seal.
+        if self.recycled.is_empty() {
+            if let Some(window) = &mut self.filesystem_window {
+                if let Err(e) = window.admit(&self.member, offset) {
+                    self.fenced = true;
+                    return Err(e);
+                }
             }
         }
         Ok(FramePlacement {
