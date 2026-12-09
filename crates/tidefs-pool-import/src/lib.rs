@@ -5416,6 +5416,36 @@ mod tests {
     }
 
     #[test]
+    fn new_carrier_keeps_labels_unchanged_until_explicit_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let lock_dir = dir.path().join("locks");
+        let uuid = [0xAA; 16];
+        write_test_label_for_device(
+            &mut File::create(&member).unwrap(), uuid, [1; 16],
+            "block_probe", 0, 1, PoolState::Exported,
+        );
+        let devices = std::slice::from_ref(&member);
+        let lock = lock_dir.join(hex_uuid(&uuid));
+        let before = fs::read(&member).unwrap();
+        let owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        assert!(lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), before);
+        owner.export().unwrap();
+        assert!(!lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), before);
+
+        let mut owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        owner.activate_admitted_labels().unwrap();
+        let active = fs::read(&member).unwrap();
+        assert_eq!(tidefs_types_pool_label_core::decode_label(&active).unwrap().pool_state, PoolState::Active);
+        owner.export().unwrap();
+        assert!(!lock.exists());
+        let exported = fs::read(&member).unwrap();
+        assert_eq!(tidefs_types_pool_label_core::decode_label(&exported).unwrap().pool_state, PoolState::Exported);
+    }
+
+    #[test]
     fn dead_carrier_retains_import_and_offline_custody_until_exact_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member");

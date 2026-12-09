@@ -38,3 +38,22 @@ Print Assumptions failed_probe_and_unwind_cannot_touch_labels.
 Print Assumptions resolved_readonly_cannot_touch_labels.
 Print Assumptions replaced_claim_cannot_activate.
 Print Assumptions admitted_writable_exports_active_labels.
+
+(* The standalone Pool's claim starts Pending, even if a predecessor's
+   carrier is being recovered. A fresh refusal releases only the claim.
+   A takeover refusal keeps custody of the existing carrier; neither
+   path activates or exports labels for a refused startup. *)
+Inductive CarrierClaim := Fresh | Takeover.
+
+Definition refused_carrier_unwind kind :=
+  match kind with
+  | Fresh => (writes_on_export (after_probe Pending Refused true), false)
+  | Takeover => (false, true)
+  end.
+
+Theorem standalone_refusal_does_not_write_or_drop_takeover kind :
+  refused_carrier_unwind kind =
+    (false, match kind with Fresh => false | Takeover => true end).
+Proof. now destruct kind. Qed.
+
+Print Assumptions standalone_refusal_does_not_write_or_drop_takeover.

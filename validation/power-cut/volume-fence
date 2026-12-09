@@ -29,6 +29,44 @@ close_disk() {
     [ ! -e /dev/ublkb0 ]
 }
 case "$phase" in
+witness-write)
+    [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
+    [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 G
+    close_disk
+    tidefsctl snapshot create "$volume@before" --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 M
+    m2-consumer volume-sibling-check /dev/ublkb0 M
+    echo M2:ublk-receipt-witness-acked
+    while :; do $bb sleep 60; done
+    ;;
+witness-cold-*)
+    attach
+    m2-consumer volume-sibling-check /dev/ublkb0 M
+    echo M2:ublk-receipt-witness-live-exact
+    close_disk
+    tidefsctl snapshot rollback "$volume@before" --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-check /dev/ublkb0 G
+    echo M2:ublk-receipt-witness-snapshot-exact
+    close_disk
+    exit 0
+    ;;
+witness-refuse)
+    for attempt in 1 2; do
+        if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >"/owner.log" 2>&1; then
+            exit 1
+        fi
+        $bb grep -F 'no authenticated raw receipt selector' /owner.log
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    done
+    echo M2:ublk-no-receipt-witness-refused
+    exit 0
+    ;;
 reuse-churn)
     [ "$("$bb" cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda

@@ -410,6 +410,20 @@ sequence, verify the synced page and guard, close, and reopen cleanly. The
 unrelated process stays alive through recovery. No host PID allocator or
 physical disk is changed.
 
+## Standalone named ublk: lose receipt selectors after acknowledgement
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-receipt-witness
+```
+
+Kill the whole guest with the standalone owner still running after a direct
+volume write and sync. Check live and snapshot bytes in fresh boots from the
+intact image and two copies with either receipt selector erased. Erase both
+selectors on a separate copy. Two standalone attach attempts must report that
+no selector authenticates, publish no disk, and leave the member byte-for-byte
+unchanged. This test does not erase the raw span selectors or remove physical
+power.
+
 ## Interrupted standalone ublk startup
 
 ```sh
