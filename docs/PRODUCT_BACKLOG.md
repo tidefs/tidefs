@@ -6417,10 +6417,33 @@ The reset QEMU cannot restart virtiofs on its stopped connection; the
 runner uses a fresh QEMU and worker. It does not inject a late completion,
 check clustered backing, or substitute for the single-package result above.
 
-**Taken — release integration (b851), local guest block reset on the host-handoff package.**
-Use the installed `598684abd` CLI and its archived fixture for normal and
-held-write Linux guest reset and ublk handback. Recheck the associated queue
-proofs and source correspondence from the same archive.
+### M4: guest block reset on the installed host-handoff package
+
+Installed `598684abd0773b4a650c16e15181009df7646042` passed normal and
+held-write guest block reset on pinned Linux 7.0.0 and QEMU 8.2.2. The
+first guest flushed a direct write before reset. In the held-write run,
+the old queue did not acknowledge stop or register a new ring while the
+second write was paused. After drain, the new guest queue read the first
+page, wrote a different page and flushed it. The old guest reported no
+result for the interrupted write, which committed exactly once. A fresh
+read-only guest and ublk read the exact entire volume, including holes;
+ublk refused the stale root digest.
+
+On the archived source, Rocq 9.3.0 checked all 29 queue audit theorems
+without axioms. The source checks matched completion, block transport,
+read-only admission and stable write rules. Verus
+`0.2026.11.29.f823b28` verified all five ticket and register items and
+rejected all nine negative controls. The live fixture tests drain before
+rebind; it does not inject a post-stop callback or test physical DMA.
+
+| Artifact (`guest-block-packaged.r5wpVH`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `2e2da143f8042a4f769956e56ecdba926670cffbdaf5ee33c89fc6c47e172c33` |
+| Two reset and ublk handback runs | `aa90766f893b33848b45ea569be61bbdfb88afe688033740c06c9202c31d2aad` |
+| Gate input list | `bb0df357f7495ae3610914e1be6c4e6fcc6af11d24972fc5d9396a6b986f3069` |
+| Console and member manifest index | `7ce12aa1f268908c707dbe9f148a80c34dd552eb4ed34ce396b9bf8153c7b3e2` |
+| Rocq and Verus log | `00bfc5d21c50c65b3bbe8139be7142046fabe05e689191fcd89c207e1c642da8` |
+| Proof input list | `add43f451b45aff3cb2900385bd63fb748ad15b39617e8796ad739400cecd1a6` |
 
 ### M4: verify a successor write after local guest block reset
 
