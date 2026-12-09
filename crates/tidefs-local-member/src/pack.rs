@@ -45,6 +45,11 @@ pub struct PackedFrame {
     pub(crate) frame: FrameRef,
 }
 impl PackedFrame {
+    pub(super) fn adjacent_at(&self, next: &Self, distance: u32) -> bool {
+        self.id == next.id
+            && Arc::ptr_eq(&self.pin, &next.pin)
+            && self.slot.checked_add(distance) == Some(next.slot)
+    }
     pub fn pack(&self) -> PackId {
         self.id
     }
@@ -78,7 +83,11 @@ fn prepare_error(error: io::Error) -> Error {
 pub(super) struct PackRead<'a> {
     dir: &'a PackDirectory,
     opened: Option<CheckedPack<'a>>,
+    span: Vec<u8>,
+    span_start: u32,
+    span_failed: bool,
 }
+pub(super) const PACK_READ_SPAN: u32 = 8;
 struct CheckedPack<'a> {
     pin: &'a PackPin,
     id: PackId,
@@ -87,12 +96,21 @@ struct CheckedPack<'a> {
 }
 impl<'a> PackRead<'a> {
     pub(super) fn read(&mut self, p: &'a PackedFrame) -> Result<Vec<u8>, Error> {
+        self.read_ahead(p, || 1)
+    }
+
+    pub(super) fn read_ahead(
+        &mut self,
+        p: &'a PackedFrame,
+        width: impl FnOnce() -> u32,
+    ) -> Result<Vec<u8>, Error> {
         if self
             .opened
             .as_ref()
             .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
         {
             self.opened = None;
+            self.span.clear();
             if p.slot == 0 {
                 let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
                 let mut first = [0; 2 * FRAME_BYTES];
@@ -118,6 +136,32 @@ impl<'a> PackRead<'a> {
             });
         }
         let opened = self.opened.as_ref().unwrap();
+        if p.slot >= opened.count {
+            return Err(Error::InvalidPack);
+        }
+        if let Some(at) = p.slot.checked_sub(self.span_start) {
+            let at = at as usize * FRAME_BYTES;
+            if let Some(bytes) = self.span.get(at..at + FRAME_BYTES) {
+                verify(&p.frame, bytes)?;
+                return Ok(payload(&p.frame, bytes));
+            }
+        }
+        let width = if self.span_failed { 1 } else { width().min(PACK_READ_SPAN) };
+        if width > 1 && width <= opened.count - p.slot {
+            let size = width as usize * FRAME_BYTES;
+            self.span.resize(size, 0);
+            let at = (u64::from(p.slot) + 1) * BLOCK;
+            if matches!(opened.file.read_at(&mut self.span, at), Ok(n) if n == size) {
+                self.span_start = p.slot;
+                let bytes = &self.span[..FRAME_BYTES];
+                verify(&p.frame, bytes)?;
+                return Ok(payload(&p.frame, bytes));
+            }
+            // Treat a short or failed span only as an optimization miss.
+            // Retry each requested sector independently; do not keep partial bytes.
+            self.span.clear();
+            self.span_failed = true;
+        }
         let bytes = PackDirectory::raw(&opened.file, opened.count, p)?;
         Ok(payload(&p.frame, &bytes))
     }
@@ -336,6 +380,9 @@ impl PackDirectory {
         PackRead {
             dir: self,
             opened: None,
+            span: Vec::new(),
+            span_start: 0,
+            span_failed: false,
         }
     }
     pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {

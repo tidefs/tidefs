@@ -2202,7 +2202,7 @@ impl AttachedVolume {
                     return Ok(None);
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
-                    if let Some(result) = copy.read_matching(pack_reader, q, &p.frame) {
+                    if let Some(result) = copy.read_matching(pack_reader, q, &p.frame, &v.chunks, end) {
                         if let Ok(bytes) = result {
                             self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
                             return Ok(Some(bytes));
