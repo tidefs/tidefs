@@ -6785,6 +6785,31 @@ rotation before replacement ingress accepted 256,245,760 second-pass bytes
 but left five files short; preferring wider successors left 12 short.
 Neither run passed the cold-reopen gate.
 
+The bound in `e7bb51479` prevents a declined plain-object handoff on a
+mounted raw singleton from falling into serial cleanup that can run out
+of append space after root selection and fence the mount. The queue entry
+stays selected for a later exact batch or checkpoint. Mirrors retain their
+previous fallback; dedup redirects retain their ordered handoff. The
+[cleanup model](../proofs/local-root/DeferredInlineQueueCleanup.v) checks
+no-write refusal and uncertain outcomes, not Rust or block I/O.
+
+On Linux `7.0.0-44-generic`, both FUSE profiles on single 256 MiB loop
+members went from 54 `ENOSPC` and 18 `EIO` errors each on copy two at
+`fba480172` to 72 `ENOSPC` and no `EIO` each with the fix. The integrated
+release CLI (SHA-256
+`294b0a697a9a70fd417cb093f91fb970f669ed2a92f8c6ce702a24c7486682b3`)
+wrote 257,687,552 bytes and 61 full files on copy one; copy two still
+wrote zero. Each profile recovered exact bytes and metadata for all 64
+successfully fsynced files after owner SIGKILL, kept the independent guard
+and exported the cold read-only mount. The other files contained their
+pre-copy bytes or the truncated state; close without fsync was not a
+recovery guarantee in this run. Log SHA-256:
+`2b63a6fb88706b64b9f626c0255fabf4cc9095ee89dbbc1a7c939228f2520d7f`
+(strict), `12924fa1e79fe11941b5fddc82f8781eaa3f7342d263af746650ac1a52bdc4f8`
+(writeback). This passes the explicit-sync refusal check, not the
+unmodified full-copy acceptance test. Session three continues to own the
+shared raw free-space and checkpoint geometry for repeated refill.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
