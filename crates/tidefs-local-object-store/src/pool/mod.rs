@@ -22688,6 +22688,51 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_clone_vacancy_preserves_both_member_reserves_and_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            two_regular_file_pool_config(dir.path()),
+            PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            },
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let leaf = ObjectKey::from_name(b"capacity clone leaf");
+        let parent = ObjectKey::from_name(b"capacity clone manifest");
+        let keys = [leaf, parent];
+        pool.reserve_placement_receipt_generations(keys.len()).unwrap();
+        assert!(pool.can_stage_fresh_raw_mirror_data(|| (keys.len(), 4096), keys));
+
+        pool.set_low_watermark_bytes(1);
+        assert!(!pool.can_stage_fresh_raw_mirror_data(|| panic!("watermark keeps the serial policy"), keys));
+        pool.set_low_watermark_bytes(0);
+        let unreserved = (pool.reserved_placement_receipt_generation_through
+            - pool.next_placement_receipt_generation + 2) as usize;
+        assert!(!pool.can_stage_fresh_raw_mirror_data(|| (unreserved, 0), keys));
+
+        let store = pool.devices[1].store();
+        let (capacity, free) = store.pool_member_append_capacity().unwrap();
+        let overhead = store.payload_append_cost(0) + pool.placement_receipt_record_bytes().unwrap();
+        let available = data_append_credit(capacity, free);
+        let pad = (available - 2048 - store.payload_append_cost(0)) as usize;
+        pool.devices[1].put_pool_internal(ObjectKey::from_name(b"pad one member"), &vec![0x31; pad]).unwrap();
+        let (capacity, free) = pool.devices[1].store().pool_member_append_capacity().unwrap();
+        assert_eq!(data_append_credit(capacity, free), 2048);
+        let (capacity, free) = pool.devices[0].store().pool_member_append_capacity().unwrap();
+        assert!(data_append_credit(capacity, free) > 4096 + 2 * overhead);
+
+        let frontier = pool.raw_member_next_records();
+        let remaining_payload = 2048 - 2 * overhead;
+        assert!(pool.can_stage_fresh_raw_mirror_data(|| (2, remaining_payload), keys));
+        assert!(!pool.can_stage_fresh_raw_mirror_data(|| (2, remaining_payload + 1), keys));
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(pool.get_with_current_receipt(IoClass::Data, leaf).unwrap().is_none());
+        assert!(pool.get_with_current_receipt(IoClass::Data, parent).unwrap().is_none());
+    }
+
+    #[test]
     fn mirrored_raw_reclaim_witness_requires_both_current_payload_and_receipt_slots() {
         let dir = tempfile::tempdir().unwrap();
         let options = StoreOptions::default();
