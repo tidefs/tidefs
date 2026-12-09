@@ -511,9 +511,13 @@ distinguishes held and poisoned locks; those statements do not prove
 Linux scheduling latency. Status gate log SHA-256:
 `c5d14d01e4230cca78dd4c130abb3c43dabdb585c3345776c589d348d3c9ed2c`.
 
-**Taken — local operator delivery:** remove the debug-build index scans that
-starve mounted `pool status` during ongoing ordinary FUSE writes. Keep exact
-live-object accounting and the existing refusal for a truly held owner.
+**Mounted status during ordinary debug-build writes:** capacity reads no
+longer rescan the object index under the owner on every write. Investigation
+of a Linux FUSE extraction found the mounted writer spending time in these
+debug scans while `pool status` returned `owner_busy`. The read now uses the
+existing exact index totals; the regression checks replayed values on the
+primary and replica with both indexes held. A truly held owner still refuses
+with `owner_busy`; no cached topology or client retry was added.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live

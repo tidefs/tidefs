@@ -1258,14 +1258,6 @@ fn stats_counted_index_len(index: &BTreeMap<ObjectKey, ObjectLocation>) -> usize
         .count()
 }
 
-fn stats_counted_index_bytes(index: &BTreeMap<ObjectKey, ObjectLocation>) -> u64 {
-    index
-        .iter()
-        .filter(|(key, _)| !is_stats_internal_key(**key))
-        .map(|(_, loc)| loc.payload_len)
-        .sum()
-}
-
 fn stats_counted_index_totals(index: &BTreeMap<ObjectKey, ObjectLocation>) -> (usize, u64) {
     index
         .iter()
@@ -3920,21 +3912,9 @@ impl LocalObjectStore {
 
     #[must_use]
     pub fn stats(&self) -> StoreStats {
-        debug_assert_eq!(
-            self.stats_live_objects,
-            stats_counted_index_len(&self.index.read().unwrap()),
-            "cached live object count must match the live index"
-        );
-        debug_assert_eq!(
-            self.stats_live_bytes,
-            stats_counted_index_bytes(&self.index.read().unwrap()),
-            "cached live byte count must match the live index"
-        );
-        debug_assert!(self.replicas.iter().all(|replica| {
-            replica.stats_live_objects == stats_counted_index_len(&replica.index.read().unwrap())
-                && replica.stats_live_bytes == stats_counted_index_bytes(&replica.index.read().unwrap())
-        }));
-
+        // A mounted write can query capacity with the Pool owner held.
+        // Observe the exact totals maintained at index mutation and replay;
+        // even debug builds must not walk or lock the index on this path.
         let mirror_live_objects = self
             .replicas
             .first()
@@ -13919,6 +13899,51 @@ pub(crate) fn load_checksums(segments_dir: &Path) -> BTreeMap<ObjectKey, ObjectD
     }
 
     checksums
+}
+
+#[cfg(test)]
+mod capacity_observation_tests {
+    use super::*;
+
+    #[test]
+    fn live_stats_do_not_take_the_counted_index_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let options = StoreOptions {
+            replica_paths: vec![root.path().join("replica")],
+            ..StoreOptions::test_fast()
+        };
+        let key = ObjectKey::from_name(b"capacity-observation");
+        let deleted = ObjectKey::from_name(b"removed-from-capacity-observation");
+        let open = || LocalObjectStore::open_with_options(root.path().join("primary"), options.clone()).unwrap();
+        let mut store = open();
+        store.put(key, b"old").unwrap();
+        store.put(key, b"new value").unwrap();
+        store.put(deleted, b"discard").unwrap();
+        assert!(store.delete(deleted).unwrap());
+        store.sync_all().unwrap();
+        drop(store);
+        let store = open();
+
+        for index in std::iter::once(&store.index).chain(store.replicas.iter().map(|replica| &replica.index)) {
+            assert_eq!(stats_counted_index_totals(&index.read().unwrap()), (1, 9));
+        }
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let primary = Arc::clone(&store.index);
+        let replica = Arc::clone(&store.replicas[0].index);
+        let holder = std::thread::spawn(move || {
+            let _primary = primary.write().unwrap();
+            let _replica = replica.write().unwrap();
+            held_tx.send(()).unwrap();
+            done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok()
+        });
+        held_rx.recv().unwrap();
+        let stats = store.stats();
+        let _ = done_tx.send(());
+        assert!(holder.join().unwrap(), "live stats waited for an object index");
+        assert_eq!((stats.live_objects, stats.live_bytes), (1, 9));
+        assert_eq!((stats.mirror_live_objects, stats.mirror_live_bytes), (1, 9));
+    }
 }
 
 #[cfg(test)]

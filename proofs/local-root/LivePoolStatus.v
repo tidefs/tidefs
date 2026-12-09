@@ -106,3 +106,23 @@ Print Assumptions held_owner_returns_busy.
 Print Assumptions successful_retry_uses_only_current_measurements.
 Print Assumptions held_runtime_is_retryable.
 Print Assumptions poisoned_runtime_is_not_retryable.
+
+(* The store accounts for each counted key when its index entry changes.
+   Internal entries contribute zero objects and zero bytes. Observing these
+   exact totals does not require iterating the index again. *)
+From Stdlib Require Import Arith Lia.
+
+Section CountedIndex.
+  Definition replace_total (rest old new : nat) := (rest + old) - old + new.
+
+  Theorem replacing_counted_entry_preserves_total rest old new :
+    replace_total rest old new = rest + new.
+  Proof. unfold replace_total; lia. Qed.
+
+  Theorem counted_totals_match_recount
+      rest_objects rest_bytes previous_objects previous_bytes next_objects next_bytes :
+    (replace_total rest_objects previous_objects next_objects,
+     replace_total rest_bytes previous_bytes next_bytes) =
+    (rest_objects + next_objects, rest_bytes + next_bytes).
+  Proof. now rewrite !replacing_counted_entry_preserves_total. Qed.
+End CountedIndex.
