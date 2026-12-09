@@ -4155,12 +4155,19 @@ check. The shutdown fix passed a separate RBD run. With incomplete pairs,
 variable latency, and different backing-disk sizes, these data do not
 establish parity. Leave the cap unmerged. No runtime path changed.
 
-**Taken — Pool cache delivery, sustained clustered block reads:** replay
-the exact direct ublk warm and eviction-miss workload on current master,
-after detached and bounded witness I/O. Include a zero-retention control,
-record completion, traffic and latency, and still require minority
-refusal. This does not change the voter transport or port the ordered
-cluster allowance ahead of its performance gate.
+The sustained direct ublk retest after detached and bounded witness I/O
+used the `c724cb7df` runtime and the runner on
+`experiment/current-peer-ram-timing` (`149573a7f`). With two frames, 192
+timed 4 KiB QD1 reads returned exact bytes. Warm batches had p95s of
+53–96 ms and no RXE payload; eviction misses had p95s of 492–535 ms.
+A zero-retention run completed two 32-read batches and failed in the
+third. The console summary did not retain the reason. A repeat with
+console capture completed all 96 reads at 581–661 ms batch p95. Both
+completed arms contacted voters for every batch and refused the final
+minority read without sending RXE payload. The current carrier still has
+a large miss penalty and a failure even without retention. This is not a
+matched Ceph comparison or evidence that the ordered allowance can land.
+No product or transport code changed.
 
 The canonical voter Pool-read diagnostic (`7ce8b9a46`, runner `72104ca3a`)
 completed three batches of 32 exact 4 KiB direct ublk reads, each with a
