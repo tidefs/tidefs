@@ -83,7 +83,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(195);
     const char *tag = getenv("TIDEFS_TEST_STALL_WRITE_TAG");
-    if (count >= 4096 && (!tag || memmem(buf, count, tag, strlen(tag))))
+    if (tag ? memmem(buf, count, tag, strlen(tag)) != NULL : count >= 4096)
         stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");

@@ -4,6 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileExt, FileTypeExt, PermissionsExt};
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use rand::{RngCore, SeedableRng};
 use tidefs_local_object_store::{
     host_foreground_io::Client, DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass,
     DeviceKind, ObjectKey, PendingRawBody, Pool, PoolConfig, PoolProperties, SealedRawBody,
-    StoreOptions,
+    StoreOptions, StoreError,
 };
 
 struct Host(Child);
@@ -34,9 +35,19 @@ fn stable(mut body: PendingRawBody) -> SealedRawBody {
     }
 }
 
-#[test]
-#[ignore = "requires root for the real host I/O peer check; run on disposable Linux"]
-fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
+struct Fixture {
+    _dir: tempfile::TempDir,
+    _host: Host,
+    image: PathBuf,
+    arm: PathBuf,
+    ready: PathBuf,
+    release: File,
+    disk: File,
+    config: PoolConfig,
+    options: StoreOptions,
+}
+
+fn fixture(tag: &str) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let socket_dir = dir.path().join("host");
     fs::create_dir(&socket_dir).unwrap();
@@ -51,8 +62,7 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     let ready = dir.path().join("held");
     let gate = dir.path().join("release");
     assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
-    let mut release = OpenOptions::new().read(true).write(true).open(&gate).unwrap();
-    let tag = "qa-hold-first-detached-body";
+    let release = OpenOptions::new().read(true).write(true).open(&gate).unwrap();
     let mut host = Host(Command::new(env!("CARGO_BIN_EXE_tidefs-host-io"))
         .arg(&socket_dir).args(["2", "2"])
         .env("LD_PRELOAD", &shim)
@@ -91,6 +101,27 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
         host_foreground_io: Client::discover(&socket_dir, || File::open(&fence)).unwrap(),
         ..StoreOptions::durable()
     };
+    Fixture { _dir: dir, _host: host, image, arm, ready, release, disk, config, options }
+}
+
+fn wait_held(ready: &std::path::Path) -> (u64, usize) {
+    let end = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Ok(marker) = fs::read_to_string(ready) {
+            if let Some((offset, len)) = marker.trim().split_once(' ') {
+                return (offset.parse().unwrap(), len.parse().unwrap());
+            }
+        }
+        assert!(Instant::now() < end, "provider did not reach the tagged write");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "requires root for the real host I/O peer check; run on disposable Linux"]
+fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
+    let tag = "qa-hold-first-detached-body";
+    let Fixture { _dir, _host, image, arm, ready, mut release, disk, config, options } = fixture(tag);
     let props = PoolProperties::default();
     let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
     let root = Pool::canonical_root_key();
@@ -104,11 +135,7 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     let reserve_a = pool.reserve_plain_raw_body(a, first.len() as u64).unwrap().unwrap();
     File::create(arm).unwrap();
     let mut pending = reserve_a.submit(&first).unwrap();
-    let end = Instant::now() + Duration::from_secs(8);
-    while fs::metadata(&ready).map_or(true, |m| m.len() == 0) {
-        assert!(Instant::now() < end, "first provider did not reach the member write");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_held(&ready);
 
     let key = ObjectKey::from_name(b"receipted stable body");
     let mut bytes = vec![0; 256 * 1024];
@@ -155,4 +182,64 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     let pool = Pool::open_read_only_existing(config, props, &options).unwrap();
     assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
     assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(selected.as_slice()));
+}
+
+#[test]
+#[ignore = "requires root for the real host I/O peer check; run on disposable Linux"]
+fn held_receipt_does_not_stop_disjoint_bodies_or_predecessor_reads() {
+    let Fixture { _dir, _host, config, options, arm, ready, mut release, disk, .. } = fixture("TFSPRC3");
+    let props = PoolProperties::default();
+    let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+    let root = Pool::canonical_root_key();
+    let predecessor = b"old Pool selection remains readable";
+    pool.put(IoClass::Data, root, predecessor).unwrap();
+    pool.sync_all().unwrap();
+    assert!(pool.establish_plain_raw_body_arena(4 << 20).unwrap());
+    let key_a = ObjectKey::from_name(b"pending receipt");
+    let key_b = ObjectKey::from_name(b"independent body");
+    let bytes_a = vec![0x6a; 64 << 10];
+    let bytes_b = vec![0x91; 64 << 10];
+    let body_a = stable(pool.reserve_plain_raw_body(key_a, bytes_a.len() as u64)
+        .unwrap().unwrap().submit(&bytes_a).unwrap());
+    let ticket = pool.prepare_plain_body_receipt(body_a).unwrap();
+    assert!(pool.detached_receipt_append_in_flight());
+    File::create(arm).unwrap();
+    let mut posting = ticket.submit().unwrap();
+    let (offset, length) = wait_held(&ready);
+    let mut unchanged = vec![0; length];
+    disk.read_exact_at(&mut unchanged, offset).unwrap();
+
+    assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(predecessor.as_slice()));
+    assert!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap().is_none());
+    assert!(matches!(pool.put(IoClass::Data, root, b"not allowed"), Err(StoreError::InvalidOptions {
+        reason: "detached receipt append owns the raw frontier",
+    })));
+    assert!(pool.sync_all().is_err());
+    let body_b = stable(pool.reserve_plain_raw_body(key_b, bytes_b.len() as u64)
+        .unwrap().unwrap().submit(&bytes_b).unwrap());
+    assert!(pool.get_with_current_receipt(IoClass::Data, key_b).unwrap().is_none());
+    assert!(posting.poll().unwrap().is_none());
+    let mut observed = vec![0; length];
+    disk.read_exact_at(&mut observed, offset).unwrap();
+    assert_eq!(observed, unchanged, "the held frontier was overwritten");
+
+    release.write_all(b"g").unwrap();
+    let end = Instant::now() + Duration::from_secs(8);
+    let completed = loop {
+        if let Some(completed) = posting.poll().unwrap() { break completed; }
+        assert!(Instant::now() < end, "detached receipt did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap().is_none());
+    let receipt_a = pool.complete_plain_body_receipt(completed).unwrap();
+    assert_eq!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap(), Some((bytes_a.clone(), receipt_a)));
+    let unposted = pool.prepare_plain_body_receipt(body_b).unwrap();
+    drop(unposted);
+    assert!(pool.mutation_requires_reopen());
+    assert!(pool.put(IoClass::Data, root, b"no retry after losing the ticket").is_err());
+    drop(pool);
+    let pool = Pool::open_read_only_existing(config, props, &options).unwrap();
+    assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(predecessor.as_slice()));
+    assert_eq!(pool.get_with_current_receipt(IoClass::Data, key_a).unwrap().unwrap().0, bytes_a);
+    assert!(pool.get_with_current_receipt(IoClass::Data, key_b).unwrap().is_none());
 }
