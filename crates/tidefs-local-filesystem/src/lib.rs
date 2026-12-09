@@ -11118,27 +11118,34 @@ impl PoolDatasetOwner {
     }
 
     fn detached_file_image_size(&self, inode: InodeId) -> Option<u64> {
+        const PREPARATION_LIMIT: u64 = 512 * 1024;
         if !self.allows_detached_file_encoding() {
             return None;
         }
         let base = self.filesystem.buffered_write_base_records.get(&inode)?;
         let record = self.filesystem.state.inodes.get(&inode)?;
-        // Keep the existing bound on otherwise-inline encoding.
+        let grain = content_chunk_size();
         if !matches!(record.kind(), NodeKind::File)
             || record.data_version == base.data_version
-            || record.size <= u64::from(content_chunk_size()) || record.size >= 512 * 1024
+            || record.size <= u64::from(grain)
         {
             return None;
         }
         let buffer = self.filesystem.write_buffers.get(&inode)?;
-        let eligible = if base.size == 0 {
-            buffer.can_pin_write_extents(record.size)
+        // Sparse new files can need zero fill. An aligned replacement
+        // prepares only the captured range, regardless of predecessor size.
+        let bytes = if base.size == 0 && buffer.can_pin_write_extents(record.size) {
+            record.size
+        } else if base.size == record.size {
+            let (start, bytes) = buffer.single_extent()?;
+            if !is_detached_overwrite_extent(grain, record.size, start, bytes.len()) {
+                return None;
+            }
+            bytes.len() as u64
         } else {
-            base.size == record.size && buffer.single_extent().is_some_and(|(start, bytes)| {
-                is_detached_overwrite_extent(content_chunk_size(), record.size, start, bytes.len())
-            })
+            return None;
         };
-        eligible.then_some(record.size)
+        (bytes < PREPARATION_LIMIT).then_some(bytes)
     }
 
     fn pin_detached_file(&mut self, inode: InodeId) -> Option<DetachedFileImage> {

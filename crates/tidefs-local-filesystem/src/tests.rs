@@ -117,16 +117,16 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
 
 #[test]
 fn detached_complete_overwrite_is_rejected_after_an_overlapping_write() {
-    check_detached_overwrite_is_rejected_after_an_overlapping_write(0, 384 << 10);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(384 << 10, 0, 384 << 10);
 }
 
 #[test]
 fn detached_chunk_overwrite_is_rejected_after_an_overlapping_write() {
     let chunk = content_chunk_size() as usize;
-    check_detached_overwrite_is_rejected_after_an_overlapping_write(chunk, chunk);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(768 << 10, 512 << 10, chunk);
 }
 
-fn check_detached_overwrite_is_rejected_after_an_overlapping_write(start: usize, len: usize) {
+fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, start: usize, len: usize) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
     fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
@@ -138,11 +138,12 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(start: usize,
     )
     .unwrap();
     let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
-    let mut bytes = vec![0x31; 384 << 10];
+    let mut bytes = vec![0x31; size];
     fs.write_file_by_inode(inode, 0, &bytes).unwrap();
     fs.sync_inode(inode).unwrap();
     bytes[start..start + len].fill(0x24);
     fs.write_file_by_inode(inode, start as u64, &bytes[start..start + len]).unwrap();
+    assert_eq!(fs.detached_file_image_size(inode), Some(len as u64));
     let image = fs.pin_detached_file(inode).unwrap();
     assert_eq!(image.base_size, bytes.len() as u64);
     assert!(image.encode().unwrap().is_some());

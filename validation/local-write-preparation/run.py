@@ -28,7 +28,11 @@ EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").diges
 LATER = hashlib.shake_256(b"an attached close arriving after an older waiter").digest(len(CHILD))
 PEER = hashlib.shake_256(b"another attached preparation credit").digest(len(CHILD))
 PREVIOUS = hashlib.shake_256(b"existing file before a bounded overwrite").digest(len(CHILD))
-OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk", "overwrite-chunk-zero")
+LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
+LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
+LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full")
+OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
+              "overwrite-chunk-zero", *LARGE_OVERWRITES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
              "peer-new": PEER}
 
@@ -38,6 +42,10 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape == "overwrite-large-chunk":
+        return 512 << 10, LARGE_OVERWRITE[512 << 10:640 << 10]
+    if shape == "overwrite-large-full":
+        return 0, LARGE_OVERWRITE
     if shape == "overwrite-partial":
         return SPARSE_START, CHILD[SPARSE_START:]
     if shape == "overwrite-zero":
@@ -120,7 +128,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             with (row / f"{phase}.log").open("xb") as log:
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
-                              "overwrite-chunk": "1", "overwrite-chunk-zero": "1"}.get(shape)
+                              "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
+                              "overwrite-large-chunk": "4"}.get(shape)
                 if instrument and gate_chunk:
                     mounted_env["TIDEFS_QA_PREP_CHUNK"] = gate_chunk
                 process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
@@ -180,7 +189,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             assert os.path.ismount(mnt / "child")
             child_path, root_path = mnt / "child" / "new", mnt / "root"
             if shape in OVERWRITES:
-                child_path.write_bytes(PREVIOUS)
+                previous = LARGE_PREVIOUS if shape in LARGE_OVERWRITES else PREVIOUS
+                child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
             if not dual:
                 root_path.write_bytes(b"." * len(ROOT))
@@ -319,7 +329,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             if shape in OVERWRITES:
                 start, data = overwrite(shape)
                 with child_path.open("rb", buffering=0) as f:
-                    assert f.read() == PREVIOUS[:start] + data + PREVIOUS[start + len(data):]
+                    assert f.read() == previous[:start] + data + previous[start + len(data):]
                     if shape in ("overwrite-zero", "overwrite-chunk-zero"):
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
             elif shape:

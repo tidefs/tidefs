@@ -50,6 +50,11 @@ that the previously allocated zero chunk still reports data. Use
 `--extents overwrite-chunk` to test an aligned interior chunk instead of
 the whole file. Reopen checks the untouched prefix and suffix too. Use
 `serial --extents overwrite-chunk-zero` for an aligned zero-chunk control.
+Use `serial --extents overwrite-large-chunk` on the baseline and `overlap
+--extents overwrite-large-chunk` on the candidate to replace one aligned
+128 KiB chunk at 512 KiB in a 768 KiB file. `serial --extents
+overwrite-large-full` checks that replacing the whole 768 KiB still uses
+the guarded path.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

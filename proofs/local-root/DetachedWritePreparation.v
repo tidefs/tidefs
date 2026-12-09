@@ -262,3 +262,16 @@ Proof.
   unfold merge_chunk. split; [now rewrite Nat.eqb_refl|].
   intro H. apply Nat.eqb_neq in H. now rewrite H.
 Qed.
+
+(* Charge the whole logical image for a sparse new file. A replacement
+   already has a predecessor; only the captured dirty extent is prepared. *)
+Definition file_preparation_charge (empty_base : bool) (size dirty : nat) :=
+  if empty_base then size else dirty.
+
+Theorem aligned_overwrite_credit_ignores_predecessor_length size dirty limit :
+  dirty < limit -> file_preparation_charge false size dirty < limit.
+Proof. exact (fun H => H). Qed.
+
+Theorem whole_large_file_exceeds_preparation_credit empty size limit :
+  limit <= size -> limit <= file_preparation_charge empty size size.
+Proof. destruct empty; exact (fun H => H). Qed.
