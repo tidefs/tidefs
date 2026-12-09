@@ -182,9 +182,17 @@ fn read_copy_header(
 ) -> Result<Option<(Record, Sector)>, Error> {
     let mut header = [0; FRAME_BYTES];
     reader.file.read_exact_at(&mut header, off)?;
+    Ok(decode_copy_header(reader, rel, &header)?.map(|record| (record, header)))
+}
+
+fn decode_copy_header(
+    reader: &MemberReader,
+    rel: u64,
+    header: &Sector,
+) -> Result<Option<Record>, Error> {
     let mut body = [0; FRAME_BYTES];
     let decoded = redo_wire::decode(
-        &header,
+        header,
         &mut body,
         reader.identity,
         reader.layout.backup(),
@@ -194,10 +202,7 @@ fn read_copy_header(
     .map_err(|_| Error::InvalidRoot)?;
     decoded
         .map(|(descriptor, digest)| {
-            Ok((
-                record_from_descriptor(reader.identity, reader.layout, descriptor, digest)?,
-                header,
-            ))
+            record_from_descriptor(reader.identity, reader.layout, descriptor, digest)
         })
         .transpose()
 }
@@ -246,23 +251,28 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
     for slot in 0..SLOTS {
         let rel = slot_start(slot);
         let offsets = [rel, backup + rel];
-        let primary = read_copy_header(reader, rel, offsets[0])?;
-        let secondary = read_copy_header(reader, rel, offsets[1])?;
-        let same = match (&primary, &secondary) {
-            (Some((a, x)), Some((b, y))) if a.root.stamp.generation == b.root.stamp.generation => {
-                if x != y {
-                    return Err(Error::AmbiguousRoots);
-                }
-                true
+        let mut first = [0; FRAME_BYTES];
+        let mut second = [0; FRAME_BYTES];
+        reader.file.read_exact_at(&mut first, offsets[0])?;
+        let primary = decode_copy_header(reader, rel, &first)?;
+        reader.file.read_exact_at(&mut second, offsets[1])?;
+        // Both reads are required. Only identical observations at this
+        // relative slot share a decode, never a payload check.
+        let (secondary, same) = if first == second {
+            (primary, primary.is_some())
+        } else {
+            let secondary = decode_copy_header(reader, rel, &second)?;
+            if matches!((primary, secondary), (Some(a), Some(b)) if a.generation() == b.generation()) {
+                return Err(Error::AmbiguousRoots);
             }
-            _ => false,
+            (secondary, false)
         };
         let backup = secondary
-            .map(|(record, image)| {
-                if !reader.replay_frames || payload(&reader.file, &image, offsets[1])?.is_some() {
+            .map(|record| {
+                if !reader.replay_frames || payload(&reader.file, &second, offsets[1])?.is_some() {
                     Ok::<_, Error>(Some(Copy {
                         record,
-                        image,
+                        image: second,
                         offsets,
                         present: [same, true],
                     }))
@@ -272,11 +282,11 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
             })
             .transpose()?
             .flatten();
-        if let Some((record, image)) = primary.filter(|_| !(same && backup.is_some())) {
-            if !reader.replay_frames || arena(&reader.file, &image)?.is_some() {
+        if let Some(record) = primary.filter(|_| !(same && backup.is_some())) {
+            if !reader.replay_frames || arena(&reader.file, &first)?.is_some() {
                 copies.push(Copy {
                     record,
-                    image,
+                    image: first,
                     offsets,
                     present: [true, false],
                 });
@@ -339,6 +349,34 @@ mod tests {
     use super::*;
     use crate::{LocalPool, LABEL_AREA_BYTES};
     use std::fs::{self, OpenOptions};
+
+    #[test]
+    fn scan_refuses_different_valid_headers_at_the_same_generation() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity { pool: [5; 16], member: [6; 16] };
+        let vol = DatasetId([7; 16]);
+        let mut pool = LocalPool::create_replayable(&path, id, 4 << 20).unwrap();
+        pool.create_volume(vol, 4 * BLOCK).unwrap();
+        let tip = pool.write_volume(vol, 0, &[0x31; FRAME_BYTES]).unwrap();
+        drop(pool);
+
+        let reader = MemberReader::open(&path, id).unwrap();
+        let rel = relative(tip.generation);
+        let (_, mut image) = read_copy_header(&reader, rel, rel).unwrap().unwrap();
+        assert!(scan(&reader, tip.generation.get()).unwrap().mirrored(
+            &reader.recover_root(tip.generation.get()).unwrap()
+        ));
+        // Change just the redo envelope, not the normalized root. Both
+        // headers still decode, but their different rows cannot be merged.
+        let (offset, digest) = rows(&image).next().unwrap();
+        let mut digest: [u8; 32] = digest.try_into().unwrap();
+        digest[0] ^= 1;
+        redo_wire::bind(&mut image, [(offset, digest)].into_iter(), descriptor_hash);
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all_at(&image, reader.layout.backup() + rel).unwrap();
+        assert!(matches!(scan(&reader, tip.generation.get()), Err(Error::AmbiguousRoots)));
+    }
 
     #[test]
     fn maximum_block_write_is_bound_to_one_complete_redo() {

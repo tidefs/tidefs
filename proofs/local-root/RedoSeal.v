@@ -26,6 +26,20 @@ Qed.
    and valid payload on the other. The exact payload is checked before the
    canonical graph walker can select that generation. *)
 Definition complete := andb.
+
+(* Both sectors were freshly read at the same relative slot. The decoder
+   has no side-dependent input. Copy equality does not check either
+   sector's associated frame payload. *)
+Definition decode_pair {A : Type} (decode : list nat -> A) primary backup :=
+  let first := decode primary in
+  (first, if list_eq_dec Nat.eq_dec primary backup then first else decode backup).
+
+Theorem shared_header_decode_preserves_both_observations {A : Type}
+    (decode : list nat -> A) primary backup :
+  decode_pair decode primary backup = (decode primary, decode backup).
+Proof.
+  unfold decode_pair. destruct (list_eq_dec Nat.eq_dec primary backup) as [-> | _]; reflexivity.
+Qed.
 Definition select g hp dp hb db :=
   if orb (complete hp dp) (complete hb db) then S g else g.
 Theorem exact_successor g hp dp hb db : select g hp dp hb db = S g <->
