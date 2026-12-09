@@ -8598,6 +8598,14 @@ guest and booting cold. The mounted owner then refused snapshot rollback with
 `ENOSPC` after releasing the export. This run establishes neither snapshot
 byte recovery under exhaustion nor physical reuse by the original attachment.
 
+**Taken — session six, ordinary named volume snapshot creation at the append
+limit.** Check whether a mounted Pool can append part of a snapshot when
+its dependency and catalog records will not fit alongside already accepted
+writes. Price the complete publication under the existing Pool owner;
+verify clean refusal, continued sync and byte-exact cold reopen on FUSE
+and named ublk. This does not claim snapshot receive, deletion, retirement,
+raw allocation geometry, or the per-dataset intent path.
+
 `9055ba90` fixes that rollback refusal on an ordinary single-copy raw Pool.
 Rollback uses the existing checkpoint reservation for its fixed-size semantic
 root, which points to the map the snapshot already retains. Data writes still
