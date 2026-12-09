@@ -382,7 +382,14 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
     int record = strcmp(argv[1], "write") == 0;
-    if (strncmp(argv[1], "fuse-pressure-", 14) == 0 && argc == 3)
+    if (strcmp(argv[1], "syncdir") == 0 && argc == 3) {
+        int dir = open(argv[2], O_RDONLY | O_DIRECTORY);
+        CHECK(dir >= 0);
+        CHECK(fsync(dir) == 0);
+        CHECK(close(dir) == 0);
+    } else if (strcmp(argv[1], "expect-erofs") == 0 && argc == 3) {
+        CHECK(open(argv[2], O_WRONLY | O_CREAT | O_EXCL, 0600) == -1 && errno == EROFS);
+    } else if (strncmp(argv[1], "fuse-pressure-", 14) == 0 && argc == 3)
         pressure(argv[1], argv[2]);
     else if (strcmp(argv[1], "owner-loss-fuse") == 0 && argc == 3)
         owner_loss(argv[2], 0, 0);

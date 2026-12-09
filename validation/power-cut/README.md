@@ -69,6 +69,38 @@ persisted torn descriptor, not power removal from the Proxmox host or a
 physical drive. The recovery test alone does not check proof/circuit correspondence, install
 the supplied executable, or qualify a complete release.
 
+## Missing mirror member: cut during rebuild
+
+Run this test inside a disposable Linux host with KVM, a static BusyBox,
+`jq`, and a kernel with FUSE and virtio-blk. Use the installed `tidefsctl`.
+Pass an unused output path for each row; the runner creates all disks from
+scratch and never accepts existing member paths.
+
+```sh
+for point in blank prefix; do
+  python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" \
+    "$SCRATCH/rebuild-$point" --jq "$(command -v jq)" --mirror-rebuild "$point" || exit
+done
+```
+
+Each row boots four times. It seeds a two-member raw mirror with an fsynced
+file and a retained snapshot, then removes one member. The second boot
+holds the mounted recovery-only owner before the first candidate write
+(`blank`) or after its 16th successful candidate `fsync` (`prefix`). The
+host kills QEMU while the rebuild command is waiting for its reply.
+
+The next boot checks exact live bytes and degraded read-only status before
+retry. A different target must be refused without changing any disk bytes.
+The original target must complete with the persisted GUID and verify every
+receipt. A writable mount then syncs a new file, scrubs and exports. The
+final read-only boot must report the same completed replacement, retain
+read-only enforcement and recover the original snapshot and both live files.
+Shutting down the owner alone would not reset the kernel's block cache.
+This test does not simulate loss of power to the host or drives.
+
+Retain the four consoles, the interrupted survivor and candidate images,
+and `media.sha256` for each row.
+
 ## Ordinary FUSE: cut before the Pool-root receipt
 
 ```sh

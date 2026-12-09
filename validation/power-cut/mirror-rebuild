@@ -1,0 +1,117 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+[ "$$" = 1 ] || exit 2
+bb=/bin/busybox
+trap 'rc=$?; echo "M2:exit=$rc"; $bb poweroff -f' EXIT
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
+pool=rebuildcutpool
+mounted() { $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; }
+mount_pool() {
+    tidefsctl pool mount "$pool" /mnt "$@" & owner=$!
+    i=0
+    until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+        kill -0 "$owner"
+        i=$((i+1)); [ "$i" -lt 240 ]; $bb sleep 0.05
+    done
+}
+export_pool() {
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    ! mounted
+}
+write_file() {
+    $bb dd if="/$1" of="/mnt/$2" bs=128k conv=fsync
+    m2-consumer syncdir /mnt
+}
+status() { tidefsctl device status "$pool" --json > /status; }
+missing_guid() { jq -er '.members[] | select(.present == false) | .device_guid' /status; }
+verify_rebuilt() {
+    status
+    $bb cat /status
+    jq -e --arg access "$1" '.access == $access and .health == "Online" and
+      .members_present == 2 and .members_missing == 0 and
+      .replacement.complete and (.replacement.new_device_guid as $guid |
+        any(.members[]; .device_guid == $guid and .runtime_locator == "/dev/vdb"))' /status
+    $bb cmp /mnt/live /new
+    tidefsctl snapshot extract "$pool@retained" live -o /retained
+    $bb cmp /retained /old
+}
+rebuild_only() {
+    mount_pool --read-only --rebuild-only --devices /dev/vda
+    $bb cmp /mnt/live /new
+    m2-consumer expect-erofs /mnt/forbidden
+    status
+    jq -e '.access == "ReadOnly" and .health == "Degraded" and
+          .members_present == 1 and .members_missing == 1' /status
+    missing=$(missing_guid)
+    [ -n "$missing" ]
+}
+case "$1" in
+rebuild-seed)
+    [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+    tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
+    mount_pool --devices /dev/vda /dev/vdb
+    write_file old live
+    tidefsctl snapshot create "$pool@retained"
+    write_file new live
+    export_pool
+    echo M2:rebuild-seed-exported;;
+rebuild-cut)
+    [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+    export LD_PRELOAD=/rebuild-cut.so TIDEFS_TEST_CUT_CANDIDATE=/dev/vdb \
+        TIDEFS_TEST_CUT_MODE="$($bb cat /rebuild-cut-mode)" TIDEFS_TEST_CUT_READY=/cut-ready
+    rebuild_only
+    unset LD_PRELOAD
+    jq -e '.replacement == null' /status
+    tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json > /rebuild-result 2>&1 & request=$!
+    i=0
+    until [ -f /cut-ready ] && $bb grep -Eq '^State:[[:space:]]+T' "/proc/$owner/status"; do
+        if ! kill -0 "$request"; then $bb cat /rebuild-result; exit 4; fi
+        kill -0 "$owner"
+        i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+    done
+    kill -0 "$request"
+    [ ! -s /rebuild-result ]
+    echo M2:rebuild-cut-pending
+    while :; do $bb sleep 5; done;;
+rebuild-resume)
+    [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+    [ "$($bb cat /sys/block/vdc/serial)" = tidefs-ec-c ]
+    rebuild_only
+    guid=$(jq -er '.replacement | select(.complete == false and .new_device_path == "/dev/vdb") |
+                  .new_device_guid' /status)
+    echo "M2:rebuild-prior-bytes-pending $guid"
+    $bb sha256sum /dev/vda /dev/vdb /dev/vdc > /before
+    if tidefsctl device rebuild "$pool" "$missing" /dev/vdc --json > /refusal; then exit 5; fi
+    jq -e '.status == "refused" and .topology_committed == false' /refusal
+    $bb sha256sum -c /before
+    status
+    jq -e --arg guid "$guid" '.replacement.new_device_guid == $guid and .replacement.complete == false' /status
+    echo M2:rebuild-wrong-target-unchanged
+    tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json > /result
+    $bb cat /result
+    jq -e --arg guid "$guid" '.status == "completed" and .topology_committed and .namespace_read_only and
+        .new_device_guid == $guid and .objects_failed == 0 and .objects_total > 0 and
+        .objects_rebuilt == .objects_total and .verified_receipt_count == .objects_total' /result
+    $bb cmp /mnt/live /new
+    export_pool
+    mount_pool --devices /dev/vda /dev/vdb
+    verify_rebuilt ReadWrite
+    write_file later after-rebuild
+    tidefsctl pool scrub "$pool" --json > /scrub
+    jq -e '.pass and .blocks_scanned > 0' /scrub
+    export_pool
+    echo "M2:rebuild-same-target-exported $guid";;
+rebuild-reopen)
+    mount_pool --read-only --devices /dev/vda /dev/vdb
+    verify_rebuilt ReadOnly
+    m2-consumer expect-erofs /mnt/forbidden
+    $bb cmp /mnt/after-rebuild /later
+    tidefsctl snapshot scrub "$pool@retained" --json > /scrub
+    jq -e '.pass' /scrub
+    export_pool
+    guid=$(jq -er '.replacement.new_device_guid' /status)
+    echo "M2:rebuild-fresh-live-and-snapshot-exact $guid";;
+*) exit 7;;
+esac

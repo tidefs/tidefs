@@ -70,6 +70,15 @@ def stage(opts, dst):
             injector = 'checkpoint-cut'
         else:
             injector = None if opts.owner_loss else 'torn'
+        if opts.mirror_rebuild:
+            files.extend(((here / 'mirror-rebuild', 'mirror-rebuild'), (opts.jq, 'bin/jq')))
+            (out / 'rebuild-cut-mode').write_text(opts.mirror_rebuild)
+            (out / 'test-key').write_text(os.urandom(32).hex())
+            for name in ('old', 'new', 'later'):
+                (out / name).write_bytes(hashlib.shake_256(name.encode()).digest(128 * 1024 + 313))
+            injector = None
+            run('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                here.parent / 'missing-mirror-rebuild/cut.c', '-o', out / 'rebuild-cut.so', '-ldl')
         if not opts.ordinary_fuse and isinstance(opts.ublk, Path):
             files.append((opts.ublk, 'ublk.ko'))
         for candidate, name in files:
@@ -85,7 +94,10 @@ def stage(opts, dst):
         if opts.ordinary_ublk_status:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
-        for source in elf_runtime_paths(opts.cli):
+        runtime = set(elf_runtime_paths(opts.cli))
+        if opts.mirror_rebuild:
+            runtime.update(elf_runtime_paths(opts.jq))
+        for source in sorted(runtime):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, lib)
@@ -166,6 +178,48 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
     if cut_when:
         print(f'{mode}: cut the whole VM', flush=True)
     return seen
+
+
+def mirror_rebuild(opts):
+    dst = opts.artifacts
+    survivor, missing, candidate, wrong = [dst / f'{name}.raw' for name in
+                                           ('survivor', 'missing', 'candidate', 'wrong')]
+    for path in (survivor, missing, candidate, wrong):
+        with path.open('xb') as f:
+            f.truncate(128 << 20)
+
+    def digest(path):
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    blank = digest(candidate)
+    boot(opts, 'rebuild-seed', survivor, members=(missing,), expect=('M2:rebuild-seed-exported',))
+    absent = digest(missing)
+    boot(opts, 'rebuild-cut', survivor, members=(candidate,), cut_when=('M2:rebuild-cut-pending',))
+    after_cut = digest(candidate)
+    if (after_cut == blank) != (opts.mirror_rebuild == 'blank'):
+        raise RuntimeError('replacement media do not match the observed cut phase')
+    # Retain exact interrupted bytes before allowing the retry to modify them.
+    for path in (survivor, candidate):
+        sp.run(['cp', '--sparse=always', path, dst / f'cut-{path.name}'], check=True)
+    history = boot(opts, 'rebuild-resume', survivor, members=(candidate, wrong), expect=(
+        'M2:rebuild-prior-bytes-pending ', 'M2:rebuild-wrong-target-unchanged',
+        'M2:rebuild-same-target-exported ',
+    ))
+    pending = next(line.split()[-1] for line in history
+                   if line.startswith('M2:rebuild-prior-bytes-pending '))
+    committed = next(line.split()[-1] for line in history
+                     if line.startswith('M2:rebuild-same-target-exported '))
+    if pending != committed or digest(missing) != absent or digest(wrong) != blank:
+        raise RuntimeError('retry did not preserve the pending replacement identity or touched uninvolved media')
+    before_read_only = (digest(survivor), digest(candidate))
+    boot(opts, 'rebuild-reopen', survivor, members=(candidate,),
+         expect=(f'M2:rebuild-fresh-live-and-snapshot-exact {committed}',))
+    if (digest(survivor), digest(candidate)) != before_read_only:
+        raise RuntimeError('read-only report or reopen changed member bytes')
+    with (dst / 'media.sha256').open('x') as out:
+        for path in sorted(dst.glob('*.raw')):
+            print(digest(path), path.name, file=out)
 
 
 def ordinary_fuse(opts):
@@ -378,6 +432,10 @@ def main():
     p.add_argument('--mixed-pressure-mirror', action='store_true',
                    help='run snapshot or named volume administration pressure against a two-member raw mirror')
     modes = p.add_mutually_exclusive_group()
+    p.add_argument('--jq', type=lambda s: Path(s).resolve(),
+                   help='jq executable for the mirror rebuild guest')
+    modes.add_argument('--mirror-rebuild', choices=('blank', 'prefix'),
+                       help='cut a Linux guest during a missing-member rebuild')
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
     modes.add_argument('--mixed-mirror', action='store_true',
@@ -450,7 +508,9 @@ def main():
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
                            opts.ordinary_fuse_snapshots or bool(opts.ordinary_fuse_pressure))
-    if not opts.ordinary_fuse and opts.ublk is None:
+    if opts.mirror_rebuild and opts.jq is None:
+        p.error('--mirror-rebuild requires --jq')
+    if not opts.ordinary_fuse and not opts.mirror_rebuild and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
     if ',' in str(dst):
@@ -458,6 +518,9 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.mirror_rebuild:
+        mirror_rebuild(opts)
+        return
     if opts.ordinary_fuse_snapshots:
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
