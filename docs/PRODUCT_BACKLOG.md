@@ -2088,9 +2088,11 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
-**Taken — adaptive storage, joint EC restoration capacity:** model
-per-destination charges across all stripes of one named loss, including
-unsettled prior work. Design only; no repair or allocator changes.
+The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
+adds all repair charges in one loss history, including unsettled work.
+Only mutually exclusive histories may share reserve by taking their maximum.
+Two stripes that fit alone can exceed the same spare together. The model
+checks accounting, not destination assignment, runtime repair, or a deadline.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate

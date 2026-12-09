@@ -562,6 +562,51 @@ with OpenZFS or Ceph at the same failure envelope, including degraded
 serving and restoration cost. File-backed fault fixtures can test the
 receipt and fail-closed paths, not independence of actual racks or feeds.
 
+#### Fund the whole repair before promising restoration
+
+Surviving a loss does not mean the remaining topology can restore the same
+protection. After a rack loss, `4+2` spread across three racks can still
+read from four shards. It cannot put all six shards on two remaining racks
+with at most two on either rack. Use an eligible spare rack, remain degraded,
+or qualify a different layout against the same loss policy. Do not count a
+replacement on an ineligible member as restored protection.
+
+For each promised loss, build one assignment for **all** affected stripes.
+Count physical charges per eligible destination, including frame overhead,
+padding, and allocation granularity. Even a serial repair needs that joint
+space: each selected replacement remains occupied. Two stripes each needing
+3 GiB do not fit on the same 4 GiB spare. Select concrete destinations, and
+do not count expected frees before the allocator can actually reuse them.
+Keep scratch, provider slots, and publication credit separate from these
+payload charges. A space budget cannot establish a repair deadline.
+
+Sum the assignments for each loss history per destination, then take the
+maximum across alternatives and add the outstanding charges once. Use
+capacity before those charges, but after unrelated commitments. Share the
+reserve only when the alternative histories cannot run concurrently. If policy
+covers a second loss before the first repair settles, count the combined
+history, including the first repair's outstanding allocations. Once an
+assignment starts, convert its reserve to exact allocation charges in the
+same owner decision; do not charge the same rows again as pending work or
+release them on an uncertain outcome. A worker cannot take a different spare
+unless the publisher revalidates the remaining assignment as a whole.
+
+[EcRestorationCapacity.v](../../proofs/local-root/EcRestorationCapacity.v)
+checks the per-destination accounting and rejects charges to an unlisted
+cell. It assumes complete assignments, legal destinations, disjoint reserved
+ranges, and genuinely exclusive alternative histories. The allocator must
+establish these premises against the current topology and policy revision.
+This check is not a solver, a scheduler, or proof of recovery.
+
+On small hosts, use bounded repair groups and fixed shares or checked common
+reserves. Keep healthy reads out of the planner and do not require a separate
+worker for every stripe. At checkpoint scale, preserve guaranteed repair and
+foreground progress while rebuilding from bounded verified input windows.
+Before claiming an advantage over OpenZFS or Ceph, compare the same loss and
+restored protection. Count time to full repair and foreground p95, and check
+that encode, device and network I/O, and commit capacity are all sustained
+through the drain. If only survival is funded, report that distinction.
+
 ### Host execution and ownership
 
 Use distinct host-wide foreground read and write pools across all mounted
