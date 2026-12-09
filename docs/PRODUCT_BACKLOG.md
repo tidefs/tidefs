@@ -888,6 +888,16 @@ lock.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — session three, wide directory and multi-GiB mounted scale:** use
+ordinary Linux FUSE on a fresh raw loop member. Measure 200,000 entries in
+one directory plus at least 2 GiB of exact file data against same-host
+OpenZFS with explicit sync. Exercise parallel unrelated lookups/listings
+and recover acknowledged names and data after owner loss. Own the local
+filesystem's directory representation, listing cursor and its lock scope;
+leave archive extraction, mounted mutation admission, body allocation and
+Pool-root publication with their current owners. Beating OpenZFS on the
+same guarantees is the target, not a result.
+
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
 and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.
 It passed after FUSE owner `SIGKILL` and a second time after clean export and
