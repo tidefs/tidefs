@@ -11590,6 +11590,13 @@ leader check and exact-root verification on **each** operation.
 - Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
 - Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
+**Taken — release integration agent, clustered filesystem overwrite cost.**
+Use the installed `b9788312d` package for the existing FUSE durable
+overwrite fixture. Compare normal runs with a separate diagnostic of
+holder RPC and voter persistence activity; identify the next cost to
+remove without relaxing authority or barriers. This is not the clustered
+ublk performance slice or a parity claim.
+
 Clustered file overwrite and truncate now stage all six immutable frames
 under one reserved batch before the mirrored root publication. Rename uses
 the same publication routine. The journal and media format did not change.
