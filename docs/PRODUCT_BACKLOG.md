@@ -8666,6 +8666,30 @@ failure is joint placement, not insufficient scalar free space. A new
 attempt needs to fund control in independently staged extents, or remove
 the dependence on the full-member inventory at foreground publication.
 
+A private continuation reserved two non-overlapping control extents. A
+64 MiB Linux loop test wrote through the link and reopened the same
+bytes, then showed that a missing link, wrong birth, or wrong target did
+not reveal records in the second extent. A separate Pool fixture on
+64 MiB loop media moved one complete chunk/manifest receipt batch to the
+second extent before its original strict readback; cold read-only import
+recovered both and the predecessor root. These were seeded geometries.
+The checked model covers position, next birth, epoch and target only;
+Linux barriers, Rust implementation, and allocation are outside it.
+
+The unchanged 256 MiB mounted gate still failed. The first version
+selected one strict and seven writeback continuation layouts but never
+advanced into the second extent in those runs. One admitted body lacked
+space for the following body; strict later exhausted its first control
+extent and returned EIO after ENOSPC. Requiring two body slots and letting
+the queue-delta preflight use the continuation selected none in either
+profile. Strict left eight files short on copy three; writeback left
+12 short on copy four. Keep the tests and format private at VM ref
+`session3/refill-dec9-control-pool-carrier` (`1b034178e`). Splitting the
+control stream did not make the remaining body frames reusable with both
+full inventory banks still withheld. The next design test should spend
+reservation space on bounded changed allocation/mapping pages rather
+than adjust the two-bank geometry again.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
