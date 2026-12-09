@@ -1775,12 +1775,36 @@ both scans and the separate read-only access probe. Revisit reuse if a
 representative recovery workload shows material cost and the existing
 Pool exclusion covers an unchanged raw projection. No runtime change.
 
-**Taken — release integration (b851), mounted recovery startup cost.**
-On the installed recovery candidate, measure writable and read-only FUSE
-readiness on the same steady, exported raw mirror and attribute independent
-member reads before readiness. Keep the access-policy check before label
-activation. This scope does not claim source-tree extraction, foreground
-write placement, raw inventory changes, or a new import authority.
+**Installed FUSE readiness on an exported mirror.** On the installed
+`4a4910e65` build, the same pair of 128 MiB regular-file raw members held
+512 synced 4 KiB files, a hard link, and a symlink. With warmed backing
+and Linux `7.0.0-44-generic`, readiness at the mount table took
+293.409 / 293.372 / 293.655 ms read-only and 638.075 / 638.100 / 639.802 ms
+writable. Each fresh mount verified every name, byte and link, then
+exported cleanly. The modes do different work; the comparison is neither
+an OpenZFS result nor a measurement of a proposed change.
+
+Separate syscall traces counted reads before the successful FUSE mount
+call. Read-only issued 96,027 positioned member reads; writable issued
+259,050. We observed one pass over the pair of raw selector locations
+on each member for read-only and three for writable. The first writable
+pass over both selectors preceded the label writes. The counts measure
+userspace calls, not physical I/O or time attributable to one check.
+
+The writable path still opens a non-mutating Pool for `access.readonly`,
+then checks receipt authority in both Store preflight and activation.
+Do not drop validation to save reads or turn a phase's observations into
+writable authority. A candidate that carries a verified projection forward
+must bind it to the retained member handles, exact roster/selector and
+current import claim, reject a changed projection before mutation, and
+preserve the no-write unwind on denial. Recheck owner-loss readiness,
+and damaged or replaced members, before comparing the change on the
+larger slice. No runtime change landed.
+
+Run log SHA-256:
+`34c45cce9bb9c70003bf585e365e762203bb19f05ed15326d394f9b0325fdb75`.
+Trace counts and medians SHA-256:
+`453e210cfc48f813752677cb8aa386824b46a65ad4fbf62b88edfa79702772a3`.
 
 **Regular-file Store preflight retains the writable member handles.**
 Ordinary writable Store open checks receipts through duplicates of the
