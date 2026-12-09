@@ -7313,6 +7313,32 @@ credit, a single placed frame, and a funded complete grant. Session three
 owns exact successor geometry; session five owns initiating the handoff
 with a bounded publication plan before the predecessor loses that option.
 
+The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
+`session3/refill-dec9-adjacent`) completed all six copies and recovered exact
+bytes and metadata after owner kill once in each FUSE profile. The same
+binary then failed all six independent repeats with short files on copies
+2â4. Transplanting the experiment onto `4d21303c3` also left short files on
+copy three in both profiles. Keep it off `master`.
+
+An earlier instrumented refusal on the same split-layout line exposed one
+131,340-byte body slot, 454,656 control bytes and 2,944 inventory rows. The
+receipt cost 493 bytes, the Store publication-sync bound was 33,692 bytes,
+no generation marker was due and no other payload claim was held. Mounted
+admission still rejected 133,842 charged bytes against 130,847 scalar bytes:
+the scalar subtracted the receipt from the body allowance. This is one
+observed refusal, not an explanation for all repeats or a full publication
+quote. Price the request's actual ordered body and control placements and
+protect existing claims; do not lower the scalar reserve to admit it.
+
+Separately, `e8f7ff84a` makes an online raw checkpoint retryable if a detached
+reader pins the predecessor after planning and installation declines before
+I/O. A deterministic Linux regression failed before the fix. On a 64 MiB
+loop member the fixed path left all bytes unchanged while pinned, then
+selected the checkpoint at the same next birth after release. Reopen kept the
+exact retained bytes and omitted the retired record. Rocq checked the
+[retry model](../proofs/local-root/RawCheckpointRetry.v); it does not verify
+the Rust atomics or disk I/O. This fix does not establish full-copy reuse.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
