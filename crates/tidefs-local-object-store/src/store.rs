@@ -97,6 +97,16 @@ pub(crate) struct RawPoolCheckpointProjection {
     pub(crate) generation: u64,
 }
 
+// A reclaim cursor may offer a different batch without any intervening
+// append. Bound those extra plans, without evicting misses at this frontier.
+const RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER: usize = 8;
+
+#[derive(Debug)]
+struct RawCheckpointAttempts {
+    frontier: (u64, u64),
+    retirements: Vec<[u8; 32]>,
+}
+
 /// A tentative inventory under the caller's exclusive Pool ownership.
 /// Geometry alone never authorizes omission. The Pool checks the exact
 /// pairs listed here before installing; offline callers nominate none.
@@ -962,7 +972,7 @@ pub struct LocalObjectStore {
     raw_span: Option<raw_span::Active>,
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     raw_span_transition_uncertain: bool,
-    raw_checkpoint_attempt: Option<(u64, u64)>,
+    raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
     raw_read_generation: Arc<AtomicU64>,
 }
 pub trait ObjectStore {
@@ -9352,9 +9362,26 @@ impl LocalObjectStore {
         Some((self.lease_raw_read().ok()??, record))
     }
 
+    fn raw_checkpoint_attempts(&self) -> Option<&RawCheckpointAttempts> {
+        let active = self.raw_span?;
+        self.raw_checkpoint_attempt.as_ref().filter(|attempt| {
+            attempt.frontier == (self.next_sequence, active.epoch())
+        })
+    }
+
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
+        self.raw_checkpoint_attempts().is_none() && self.raw_online_checkpoint_has_pressure()
+    }
+
+    pub(crate) fn raw_retirement_checkpoint_due(&self) -> bool {
+        self.raw_checkpoint_attempts().is_none_or(|attempt| {
+            attempt.retirements.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
+        }) && self.raw_online_checkpoint_has_pressure()
+    }
+
+    fn raw_online_checkpoint_has_pressure(&self) -> bool {
         let Some(active) = self.raw_span else {
             return false;
         };
@@ -9362,7 +9389,6 @@ impl LocalObjectStore {
             && !self.raw_span_transition_uncertain
             && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK == 0
             && self.supports_raw_retirement()
-            && self.raw_checkpoint_attempt != Some((self.next_sequence, active.epoch()))
             && self
                 .pool_member_append_capacity()
                 .is_some_and(|(capacity, left)| {
@@ -9374,19 +9400,33 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
-        if !self.begin_raw_online_checkpoint() {
+        if !self.begin_raw_online_checkpoint(None) {
             return Ok(0);
         }
         self.checkpoint_raw_inventory(&[], true).map(|report| report.0)
     }
 
-    pub(crate) fn begin_raw_online_checkpoint(&mut self) -> bool {
-        if !self.raw_online_checkpoint_due() {
+    pub(crate) fn begin_raw_online_checkpoint(&mut self, retirement: Option<[u8; 32]>) -> bool {
+        if let Some(request) = retirement {
+            if !self.raw_retirement_checkpoint_due()
+                || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.retirements.contains(&request))
+            {
+                return false;
+            }
+        } else if !self.raw_online_checkpoint_due() {
             return false;
         }
-        self.raw_checkpoint_attempt = self
-            .raw_span
-            .map(|active| (self.next_sequence, active.epoch()));
+        let Some(active) = self.raw_span else { return false; };
+        let frontier = (self.next_sequence, active.epoch());
+        let attempt = self.raw_checkpoint_attempt.get_or_insert_with(|| RawCheckpointAttempts {
+            frontier,
+            retirements: Vec::new(),
+        });
+        if attempt.frontier != frontier {
+            attempt.frontier = frontier;
+            attempt.retirements.clear();
+        }
+        attempt.retirements.extend(retirement);
         true
     }
 
@@ -9633,7 +9673,7 @@ impl LocalObjectStore {
             // Use the state returned by the atomic operation: a second load
             // could miss a pin that the reader has already released.
             if state & RawReadLease::PIN_MASK != 0
-                && self.raw_checkpoint_attempt == Some((plan.frontier.1, plan.epoch))
+                && self.raw_checkpoint_attempts().is_some()
             {
                 self.raw_checkpoint_attempt = None;
             }
@@ -15058,7 +15098,7 @@ mod block_device_open_tests {
 
         let frontier = (store.current_offset, store.next_sequence);
         let epoch = store.raw_span.unwrap().epoch();
-        assert!(store.begin_raw_online_checkpoint());
+        assert!(store.begin_raw_online_checkpoint(None));
         let plan = store.plan_raw_checkpoint(&[], true, &[], &[]).unwrap().unwrap();
         // Force the ordering where a detached read pins after the initial
         // eligibility check. It still owns the original record addresses.

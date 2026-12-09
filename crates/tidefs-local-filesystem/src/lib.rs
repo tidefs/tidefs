@@ -2451,8 +2451,10 @@ impl SharedPoolOwnerGuard<'_> {
     /// A mounted writer can consume the whole tail without ever leaving
     /// the idle worker a turn on an unchanged root.
     fn serve_raw_file_checkpoint(&mut self) {
-        if !self.owner.store.pool().has_raw_online_checkpoint_work()
-            || !self.owner.store.pool().has_single_raw_checkpoint_inventory()
+        let pool = self.owner.store.pool();
+        if !pool.has_single_raw_checkpoint_inventory()
+            || !(pool.has_raw_online_checkpoint_work()
+                || (self.owner.reclaim_queue_depth() != 0 && pool.has_raw_checkpoint_work_for_files()))
         {
             return;
         }
@@ -7295,10 +7297,12 @@ impl PoolDatasetOwner {
             self.filesystem.idle_reclaim_evidence.clear();
             return Ok(IdleReclaimSlice::default());
         }
-        let checkpoint_due = self.store.pool().has_raw_online_checkpoint_work();
-        let singleton = self.store.pool().has_single_raw_checkpoint_inventory();
+        let pool = self.store.pool();
+        let singleton = pool.has_single_raw_checkpoint_inventory();
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
+        let checkpoint_due = pool.has_raw_online_checkpoint_work()
+            || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
         let authority = self
             .filesystem
             .idle_reclaim_protection

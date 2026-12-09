@@ -17,13 +17,22 @@ pub(super) fn checkpoint(
         return Ok((0, Vec::new()));
     }
     runtime.ensure_publishable()?;
-    if runtime.pending_metadata.is_some() || !runtime.pool.has_raw_online_checkpoint_work() {
+    if runtime.pending_metadata.is_some() {
+        return Ok((0, Vec::new()));
+    }
+    let ordinary_due = runtime.pool.has_raw_online_checkpoint_work();
+    if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
     }
     if !runtime.pool.has_single_raw_checkpoint_inventory() {
         return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);
     }
     let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+    // Named history gets one semantic scan at a frontier; later bounded
+    // file batches can advance without consuming the named nominations.
+    if !ordinary_due {
+        return runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into);
+    }
     let mut permits_file_payload = permits_file_payload;
     match select(runtime, expected, latest, files, &mut permits_file_payload) {
         Ok(Some(report)) => Ok(report),

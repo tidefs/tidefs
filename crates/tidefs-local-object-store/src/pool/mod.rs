@@ -14436,13 +14436,27 @@ impl Pool {
     /// Raw checkpoints do not change Pool roots or placement receipts.
     /// Keep a full local writer roster and process one member per idle slice.
     pub fn has_raw_online_checkpoint_work(&self) -> bool {
+        self.raw_checkpoint_roster_ready() && self.devices.iter().any(Device::raw_online_checkpoint_due)
+    }
+
+    /// Whether a nonempty bounded file batch can try checkpoint retirement.
+    /// A different batch can fit at the same frontier. Its exact request is
+    /// checked by the selector, not by this pressure probe.
+    pub fn has_raw_checkpoint_work_for_files(&self) -> bool {
+        if self.has_single_raw_checkpoint_inventory() {
+            self.raw_checkpoint_roster_ready() && self.devices[0].store().raw_retirement_checkpoint_due()
+        } else {
+            self.has_raw_online_checkpoint_work()
+        }
+    }
+
+    fn raw_checkpoint_roster_ready(&self) -> bool {
         !self.read_only
             && self.allocation_fenced_device_guid.is_none()
             && self
                 .devices
                 .iter()
                 .all(|device| device.status().state == DeviceState::Online)
-            && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
     /// Whether this Pool may combine exact object retirement with a raw checkpoint.
@@ -14547,7 +14561,12 @@ impl Pool {
         unreachable_immutable: &[ObjectKey],
         permits_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        if !self.has_raw_online_checkpoint_work() {
+        let due = if unreachable_immutable.is_empty() {
+            self.has_raw_online_checkpoint_work()
+        } else {
+            self.has_raw_checkpoint_work_for_files()
+        };
+        if !due {
             return Ok((0, Vec::new()));
         }
         if self.has_single_raw_checkpoint_inventory() {
@@ -14658,13 +14677,31 @@ impl Pool {
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        if !self.devices[0].store_mut().begin_raw_online_checkpoint() {
-            return Ok((0, Vec::new()));
-        }
         let root = Self::canonical_root_key();
-        let mut auxiliary = Vec::new();
-        if let Some(key) = latest.filter(|&key| key != root) {
-            auxiliary.extend(self.plan_raw_pool_checkpoint_projection(key)?);
+        let retirement = if files.is_empty() {
+            None
+        } else {
+            // File payload policy can differ from canonical nomination even
+            // when the same key is present. Hash each role separately; this
+            // cache never authorizes or relaxes a payload/receipt check.
+            let mut request = blake3::Hasher::new_derive_key("TideFS raw checkpoint request v1");
+            request.update(&[u8::from(canonical.is_some()), u8::from(latest.is_some())]);
+            if let Some(key) = latest {
+                request.update(key.as_bytes());
+            }
+            request.update(&(named.len() as u64).to_le_bytes());
+            for key in named {
+                request.update(key.as_bytes());
+            }
+            let files: BTreeSet<_> = files.iter().copied().collect();
+            request.update(&(files.len() as u64).to_le_bytes());
+            for key in files {
+                request.update(key.as_bytes());
+            }
+            Some(*request.finalize().as_bytes())
+        };
+        if !self.devices[0].store_mut().begin_raw_online_checkpoint(retirement) {
+            return Ok((0, Vec::new()));
         }
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
             .filter(|&key| key != root && Some(key) != latest
@@ -14673,6 +14710,10 @@ impl Pool {
                 && !self.pending_deletions.values().any(|d| d.receipt.object_key == key))
             .collect::<BTreeSet<_>>()
             .into_iter().map(|key| (key, placement_receipt_object_key(key))).collect();
+        let mut auxiliary = Vec::new();
+        if let Some(key) = latest.filter(|&key| key != root) {
+            auxiliary.extend(self.plan_raw_pool_checkpoint_projection(key)?);
+        }
         let auxiliary_len = auxiliary.len();
         let mut authorities = auxiliary;
         authorities.extend(canonical);
