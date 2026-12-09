@@ -3536,6 +3536,17 @@ only those frames fixed, even if everything else could move, the largest
 contiguous gap was 5,411,518 or 5,372,480 bytes respectively. Aggregate free
 space does not establish that the allocator can keep its promise.
 
+A replay from the same synced 16 MiB grant on `6ad64bc1` stopped after
+4,145,152 bytes. The earlier `a6731bff` release stopped at exactly the
+same page. On private builds of that earlier release, disabling all
+checkpoint copies cut the synced prefix to 462,848 bytes; allowing copies
+but holding the 512 sibling data frames fixed raised it to 7,774,208.
+Each run verified both files and the outstanding grant after killing the
+mount owner and reopening read-only. Fixing the sibling alone was not
+enough: 59 of the converting file's 60 selected chunks had moved after
+their last rewrite. Test placement of the converted data as well as space
+for the next durable publication. Neither fixed-layout policy shipped.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
