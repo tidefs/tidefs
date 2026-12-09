@@ -681,10 +681,12 @@ the root synced while the tail encoder was paused; on `ea436b519` it waited.
 Partial-tail growth and unaligned append still waited. Exact contents and
 the intervening hole survived reopen. Publication is unchanged.
 
-**Taken — detached unaligned sparse FUSE suffix (snajpagent):**
-prepare a bounded suffix starting inside a wholly new chunk beyond the old
-EOF. Count its zero-filled prefix against preparation credit; partial
-predecessor chunks and incomplete interior ends stay guarded.
+**Detached unaligned sparse FUSE suffix:** a bounded write starting inside
+a wholly new chunk can encode outside the Pool owner. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the encoder for the 64 KiB suffix was paused; on
+`159edb6b8` it waited. The zero-filled prefix counts toward the limit, and
+the over-limit and partial-predecessor controls still waited. Exact contents
+and the sparse gap survived reopen. Publication is unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
