@@ -9455,6 +9455,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, mounted checkpoint phase attribution:** measure FUSE
+callback, Pool owner hold, and member I/O on the same serial and eight-file
+sync workload. Private tracing only; no executor, parity, or barrier changes.
+
 The mounted checkpoint refresh on `tidefs/tidefs@22b25c5de` again found
 that staging eight files before concurrent `fsync` shortened TideFS's
 checkpoint, but raised file-sync p95. The EC-enabled release CLI and
