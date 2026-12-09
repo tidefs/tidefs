@@ -972,9 +972,12 @@ zero, adjacent holes and new data all read back exactly before block `fsync`
 and after reopen. Mapping checks and capacity admission still hold the Pool
 lock.
 
-**Taken — mounted ublk zero detection for larger writes (snajpagent):**
-move the request-only zero scan before Pool entry up to 256 KiB without
-changing the 64 KiB private-map planning limit or guarded admission.
+**Mounted ublk zero detection up to 256 KiB:** the request-only scan runs
+before Pool entry. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held scan of one 256 KiB write; on `5acb21f1e` and
+with a 260 KiB write it waited. The write did not reply early, and direct
+readback and reopen verified the exact data and holes. The 64 KiB limit
+for private-map planning and guarded capacity admission are unchanged.
 
 ### Local filesystem: repeat the source-tree gate
 
