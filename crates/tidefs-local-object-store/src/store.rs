@@ -9889,22 +9889,16 @@ impl LocalObjectStore {
         }
         record.format_version = RECORD_FORMAT_VERSION;
         record.raw_window_epoch = 0;
-        let mut header = [0; RECORD_HEADER_LEN];
-        encode_header(&mut header, record);
-        let footer = encode_footer(record);
-        let integrity = build_integrity_trailer_v2(record, &header, payload, &footer);
-        let trailer = encode_integrity_trailer_v2(&integrity);
-        let mut bytes =
-            Vec::with_capacity(RECORD_HEADER_LEN + payload.len() + footer.len() + trailer.len());
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(payload);
-        bytes.extend_from_slice(&footer);
-        bytes.extend_from_slice(&trailer);
+        let frame = encode_record_frame(record, payload);
+        let mut bytes = Vec::with_capacity(
+            RECORD_HEADER_LEN + payload.len() + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN,
+        );
+        frame.append_to(&mut bytes);
         file.write_all_at(&bytes, destination.record_offset)
             .map_err(|source| io_error("stage inventory-only record", path, source))?;
         Ok(InventoryInstall {
             destination,
-            digest: integrity.record_digest,
+            digest: frame.digest,
         })
     }
 
@@ -10307,12 +10301,8 @@ impl LocalObjectStore {
         let record_offset = self.current_offset;
         let record_range = checked_record_range(record, self.current_segment_id, record_offset)?;
         let payload_offset = record_range.payload_offset;
-        let mut header = [0_u8; RECORD_HEADER_LEN];
-        encode_header(&mut header, record);
-        let footer = encode_footer(record);
-        let trailer_v2 = build_integrity_trailer_v2(record, &header, payload, &footer);
-        self.segment_record_digests.push(trailer_v2.record_digest);
-        let trailer = encode_integrity_trailer_v2(&trailer_v2);
+        let frame = encode_record_frame(record, payload);
+        self.segment_record_digests.push(frame.digest);
 
         let path = segment_path(&self.segments_dir, self.current_segment_id);
         let prepublication_batch_active = self.prepublication_tail_verification_deferred;
@@ -10367,10 +10357,7 @@ impl LocalObjectStore {
                 }
             }
             self.prepublication_append_bytes.reserve(encoded_len);
-            self.prepublication_append_bytes.extend_from_slice(&header);
-            self.prepublication_append_bytes.extend_from_slice(payload);
-            self.prepublication_append_bytes.extend_from_slice(&footer);
-            self.prepublication_append_bytes.extend_from_slice(&trailer);
+            frame.append_to(&mut self.prepublication_append_bytes);
             let tail_end = self
                 .prepublication_append_bytes
                 .len()
@@ -10384,16 +10371,16 @@ impl LocalObjectStore {
                 .seek(SeekFrom::Start(record_offset))
                 .map_err(|source| io_error("seek", &path, source))?;
             self.current_file
-                .write_all(&header)
+                .write_all(&frame.header)
                 .map_err(|source| io_error("write header", &path, source))?;
             self.current_file
-                .write_all(payload)
+                .write_all(frame.payload)
                 .map_err(|source| io_error("write payload", &path, source))?;
             self.current_file
-                .write_all(&footer)
+                .write_all(&frame.footer)
                 .map_err(|source| io_error("write footer", &path, source))?;
             self.current_file
-                .write_all(&trailer)
+                .write_all(&frame.trailer)
                 .map_err(|source| io_error("write production integrity trailer", &path, source))?;
         }
         if self.block_device_mode {
@@ -12082,6 +12069,39 @@ pub(crate) fn read_up_to(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
         total += read;
     }
     Ok(total)
+}
+
+struct EncodedRecordFrame<'a> {
+    header: [u8; RECORD_HEADER_LEN],
+    payload: &'a [u8],
+    footer: [u8; RECORD_FOOTER_LEN],
+    trailer: [u8; INTEGRITY_TRAILER_V2_LEN],
+    digest: ProductionIntegrityDigest,
+}
+
+impl EncodedRecordFrame<'_> {
+    fn append_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.header);
+        out.extend_from_slice(self.payload);
+        out.extend_from_slice(&self.footer);
+        out.extend_from_slice(&self.trailer);
+    }
+}
+
+// Frame only. The caller still owns space checks, offsets, and the zero tail.
+fn encode_record_frame(record: RecordHeader, payload: &[u8]) -> EncodedRecordFrame<'_> {
+    let mut header = [0; RECORD_HEADER_LEN];
+    encode_header(&mut header, record);
+    let footer = encode_footer(record);
+    let integrity = build_integrity_trailer_v2(record, &header, payload, &footer);
+    let trailer = encode_integrity_trailer_v2(&integrity);
+    EncodedRecordFrame {
+        header,
+        payload,
+        footer,
+        trailer,
+        digest: integrity.record_digest,
+    }
 }
 
 pub(crate) fn encode_header(dst: &mut [u8; RECORD_HEADER_LEN], record: RecordHeader) {
