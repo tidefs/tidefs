@@ -4210,6 +4210,13 @@ a large miss penalty and a failure even without retention. This is not a
 matched Ceph comparison or evidence that the ordered allowance can land.
 No product or transport code changed.
 
+**Taken — Pool cache delivery, canonical block read fallback:** make one
+committed read use the same verified volume map spans for detached
+admission and its immediate locked fallback. Verify holes and allocated
+blocks through clustered ublk; preserve fresh authority, exact receipt
+checks, and the fresh selection after a detached plan declines. No change
+to frame source control, transport, write publication or retention policy.
+
 The canonical voter Pool-read diagnostic (`7ce8b9a46`, runner `72104ca3a`)
 completed three batches of 32 exact 4 KiB direct ublk reads, each with a
 conditioning read. In every batch the holder used RAM for the payload,
