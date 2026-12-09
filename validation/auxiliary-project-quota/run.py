@@ -242,7 +242,9 @@ with left.attached('recovery-guard', readonly=True) as (a, _), right.attached('q
     write(b, 0x9a)
     new = installed(right, b, 0x9a, old)
     until(lambda: right.packs() == {new}, log.read_text)
-    assert right.diskseq == seq and quota(22) == 4 * BLOCK
+    # Unlink precedes the directory sync and close of the retire descriptor.
+    until(lambda: quota(22) == 4 * BLOCK, log.read_text)
+    assert right.diskseq == seq
     exact(a, 0x78)
     exact(b, 0x9a)
 assert ' quota_bypasses=1 error=None' in log.read_text(), log.read_text()
