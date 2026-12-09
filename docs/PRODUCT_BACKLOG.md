@@ -7586,6 +7586,22 @@ publication; don't spend it on payload or retry writes. Session two owns
 shared FUSE/ublk payload admission. This does not claim named volume map
 staging, idle reclaim scheduling, or physical extent reuse.
 
+The exact installed `c1804b3ff` package passed both
+`--ordinary-fuse-pressure` arms on Linux `7.0.0-44-generic`. The 64+64 MiB
+pair synced 115 MiB and the 64+96 MiB pair synced 143 MiB. Both refused the
+next write before acceptance, passed live integrity, exported cleanly and
+reopened byte-exact in fresh guests. This retest does not cover snapshot
+publication, sustained refill after unlink, or a full-member crash.
+
+**Taken — session six, mounted filesystem snapshot at the append limit.**
+Use the existing mixed-carrier gate to check whether taking a snapshot of
+an ordinary mounted filesystem can spend credit already granted to the
+open sibling named ublk volume on a raw singleton. A known refusal must not
+select the name or consume member append space; the original ublk descriptor
+must still sync, and cold reopen must recover both carriers and retained
+snapshots. This is snapshot admission, not ordinary shared prepare (session
+eight), raw reclaim geometry, mounted stream restore, or per-dataset intent.
+
 `40ac65b5` checks the next raw reclaim-queue delta before staging it. A
 refused delta leaves the prior queue syncable; all 25 raw-member tests passed
 on `e10153a9`. On that same build, three ordinary FUSE runs on two 64 MiB
