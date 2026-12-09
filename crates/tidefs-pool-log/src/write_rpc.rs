@@ -436,7 +436,7 @@ impl Server {
             return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
         }
         if protocol == READ_ALPN {
-            return block_witness::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
+            return block_witness::serve(&mut s, &self.domain, self.id, self.inc, leaf, v).await;
         }
         if protocol != ALPN {
             return Err(denied());
