@@ -3371,6 +3371,36 @@ recheck the installed two-member slice with that work integrated.
 CLI SHA-256: `b7fb43a2924005b6731073796f4a2182bc23b53a819efb98cb69679b847c5a00`.
 Comparison log SHA-256: `24341f1dc41363ff147f792b38fe6c91362552e43045f496f892a78317041bc0`.
 
+**The same installed package still misses the ext4 copy-chain limit.**
+On Linux `7.4.0-070400rc6-generic`, `tidefs/tidefs@6ad64bc1` and
+ext4 RAID1 each ran the pinned `generic/001` on fresh, fully allocated
+2 × 1 GiB loop members. All three alternating pairs passed the row, the
+independent copy witness, filesystem drain and clean close.
+
+| Row plus filesystem drain | Seconds in run order | Median seconds |
+| --- | ---: | ---: |
+| TideFS FUSE writeback | 181.178 / 95.644 / 79.238 | 95.644 |
+| ext4 RAID1 | 11.626 / 7.278 / 7.022 | 7.278 |
+
+TideFS took **13.14×** as long by the medians, above the **1.25×** limit.
+The final drain took 0.154–0.179 s on TideFS. In a separate probe, the same
+package completed both a kernel-forwarded FUSE `syncfs` and a file `fsync`.
+Fresh read-only import verified both files after the owner was killed.
+This was an owner stop, not a physical power cut.
+
+A separate loss-free trace joined all 200 successful rename requests and
+1,807 successful copy requests. The renames totaled 28.88 s, of which
+13.26 s was in root publication and 9.75 s in foreground reclaim. Copy
+requests totaled 36.36 s. Of 35.39 s in content cloning, 2,362 receipt
+writes took 20.72 s, while source leaf reads took 1.80 s and leaf encoding
+took 0.027 s. These are elapsed request and phase totals, not CPU time;
+they do not establish a causal speedup across revisions. Copy publication
+remains with session four; shared reclaim remains with session three.
+
+Paired log SHA-256: `340cb97d188aa173d295ad2853c02b5dcce9580f87158a973cf7f40f66c63115`.
+Barrier probe SHA-256: `386860f5386ec4a34ebb8031aeb2da06ee672723d37077f99d19473f9a940d4c`.
+Trace summary SHA-256: `4c2c221dce1486462e0fab02cbba2df799830c88583ca3f9e791dda67802ca12`.
+
 **Avoid republishing unchanged mirrored tables.** `a06e1f0e8` retains
 quota and feature-root tables only when the current receipt verifies both
 indexed mirror copies and the bytes match. Changed tables still take the
