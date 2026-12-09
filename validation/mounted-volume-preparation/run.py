@@ -40,6 +40,7 @@ READ_EDITS = {
     'read-interior-volume': ((4, DIRTY_BLOCK),),
     'read-trailing-zero-volume': ((6, bytes(BLOCK)),),
     'read-two-edits-volume': ((4, DIRTY_BLOCK), (6, bytes(BLOCK))),
+    'read-three-edits-volume': ((4, DIRTY_BLOCK), (5, b'Y' * BLOCK), (6, bytes(BLOCK))),
 }
 
 
@@ -172,7 +173,6 @@ def scenario(cli, work, mode):
     zero_read = mode.startswith('block-read-zero')
     interior_read = mode.startswith('block-read-interior')
     trailing_zero = mode.startswith('block-read-trailing-zero')
-    two_edits = mode == 'block-read-two-edits'
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
     leaf_read = mode.startswith('block-read-leaves-')
@@ -189,7 +189,9 @@ def scenario(cli, work, mode):
     large_scan = mode == 'scan-guarded'
     read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
-                 else 'read-trailing-zero-volume' if trailing_zero else 'read-two-edits-volume' if two_edits
+                 else 'read-trailing-zero-volume' if trailing_zero
+                 else 'read-two-edits-volume' if mode.startswith('block-read-two-edits')
+                 else 'read-three-edits-volume' if mode == 'block-read-three-edits'
                  else 'read-volume')
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
@@ -517,7 +519,8 @@ if __name__ == '__main__':
                                              'block-read-interior', 'block-read-dirty-plain',
                                              'block-read-interior-overlap', 'block-read-interior-plain',
                                              'block-read-trailing-zero', 'block-read-trailing-zero-overlap',
-                                             'block-read-two-edits',
+                                             'block-read-two-edits', 'block-read-two-edits-overlap',
+                                             'block-read-two-edits-plain', 'block-read-three-edits',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',

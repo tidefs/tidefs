@@ -172,3 +172,38 @@ Proof.
   intro H. injection H as <-. exists base. repeat split; auto.
   rewrite !length_app, length_firstn, length_skipn, Len. lia.
 Qed.
+
+(* The export's ordered map supplies two distinct block offsets. Both edits
+   stay inside the same verified slice; neither can replace bytes of the other. *)
+Definition read_with_two_staged_blocks block first second a b
+    (committed : option (list nat)) :=
+  match committed with
+  | Some bytes =>
+      let x := staged_read_bytes block a in
+      let y := staged_read_bytes block b in
+      if (first + block <=? second) && (second + block <=? length bytes) &&
+         (length x =? block) && (length y =? block)
+      then Some (firstn first bytes ++ x ++
+                 firstn (second - (first + block)) (skipn (first + block) bytes) ++
+                 y ++ skipn (second + block) bytes)
+      else None
+  | None => None
+  end.
+
+Theorem two_staged_blocks_keep_exact_unedited_bytes block first second a b committed bytes :
+  read_with_two_staged_blocks block first second a b committed = Some bytes ->
+  exists base, committed = Some base /\ first + block <= second /\
+    length bytes = length base /\
+    bytes = firstn first base ++ staged_read_bytes block a ++
+            firstn (second - (first + block)) (skipn (first + block) base) ++
+            staged_read_bytes block b ++ skipn (second + block) base.
+Proof.
+  unfold read_with_two_staged_blocks. destruct committed as [base|]; [|discriminate].
+  destruct (_ && _) eqn:Bound; [|discriminate].
+  apply andb_true_iff in Bound as [Check Y].
+  apply andb_true_iff in Check as [Inside X].
+  apply andb_true_iff in Inside as [Order End].
+  apply Nat.leb_le in Order, End. apply Nat.eqb_eq in X, Y.
+  intro H. injection H as <-. exists base. repeat split; auto.
+  rewrite !length_app, !length_firstn, !length_skipn, X, Y. lia.
+Qed.
