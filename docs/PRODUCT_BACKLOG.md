@@ -11325,6 +11325,23 @@ on the installed Linux carrier. Use a diagnostic build without any authority,
 deadline, or retry changes. Does not cover witness member execution or the
 separate writer-election wait.
 
+The phase-only Linux build at `29706262a` passed both clean handoffs,
+the live writer leader cut, and the 1,024-block restart case. Its
+TLS-handshake timeouts occurred during restart; there was no failed healthy
+read to correlate. Carrier log SHA-256
+`939094c3c92cd043bbf10e48d115c45bcb4042f127fc0f16aa87146b7dff0481`.
+
+Unmodified `8cf2bba87` passed ten of eleven installed rows, including lost
+write and grant replies, lost RDMA READY, failed drain, minority read and
+write, and peer partition. It wrote all 1,024 blocks in the full row, then
+the writer's direct read failed at sector 21136 (byte 10821632) before
+the restart. The leader (slot 1, holder round 3665) reported only itself
+in its fresh check; both followers still reported slot 1 as leader. This
+failure does not establish a transport phase or an election gap. Carrier
+log SHA-256 `183cfaa66806bfa1a2d35f0bfb3108f92bf2fddec0faf7308a04acb412a467cd`;
+correlated guest log SHA-256
+`db0c621b887990ee78e8809cf283fb9636096cd82e3cace8c9836ed618ffe5c7`.
+
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's
 half-close to the sole live voter, and the CLI must refuse without serving
@@ -11352,6 +11369,14 @@ read then reached both survivors before either knew a leader and no bytes
 were returned. Limit the change to writer-read authority and its tests.
 Keep the exact grant/root and local pin, demand a fresh majority before
 reading, and preserve the caller deadline, receipt and RDMA paths.
+
+The first installed election-wait build passed three of six rows. The
+lost-write row read back both exact writes and returned the grant, then
+hit the unrelated lone-voter check described above. The live-writer row
+lost a fresh check after the successor was ready. The lost-grant row
+never reached its injected successor check because the source grant timed
+out. No timing or election-wait code was landed on this evidence. Guest
+log SHA-256 `bc85cde6d599c2d4de52bc54fc7745f9af0bde5cc893a68b3cb66d9c40ac20a9`.
 
 The clustered ublk handoff and lost-issuance rows now verify the old
 range, write and flush only the new block, then verify the entire range
