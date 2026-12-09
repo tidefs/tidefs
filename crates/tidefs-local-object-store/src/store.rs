@@ -9786,17 +9786,11 @@ impl LocalObjectStore {
         for (from, to) in copies.iter().copied() {
             installed.push(self.copy_raw_checkpoint_put(from, to)?);
         }
-        if !installed.is_empty() {
-            self.current_file.sync_data().map_err(|source| {
-                io_error("sync relocated checkpoint records", &self.root, source)
-            })?;
-            for write in installed {
-                write.verify_readback(&self.current_file, &self.root, self.capacity_bytes())?;
-            }
-        }
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
-        self.sync_with_raw_transition(&path, true, "sync raw member inventory", Some(transition))?;
+        self.sync_with_raw_transition(
+            &path, true, "sync raw member inventory", Some(transition), installed,
+        )?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
         if !copies.is_empty() || !completed.is_empty() || !omitted_keys.is_empty() {
@@ -9959,7 +9953,7 @@ impl LocalObjectStore {
             .map(|active| active.prepare_seal(self.current_offset))
             .transpose()?
             .flatten();
-        self.sync_with_raw_transition(path, data_only, operation, transition)
+        self.sync_with_raw_transition(path, data_only, operation, transition, Vec::new())
     }
 
     fn sync_with_raw_transition(
@@ -9968,6 +9962,7 @@ impl LocalObjectStore {
         data_only: bool,
         operation: &'static str,
         transition: Option<raw_span::Transition>,
+        installed: Vec<InventoryInstall>,
     ) -> Result<()> {
         if let Some(ref transition) = transition {
             self.raw_span_transition_uncertain = true;
@@ -9980,8 +9975,12 @@ impl LocalObjectStore {
         }
         .map_err(|source| io_error(operation, path, source))?;
         if let Some(transition) = transition {
-            // Publish only after the descriptor, predecessor records and empty
-            // successor have crossed the ordinary member barrier.
+            // Copies and transition metadata crossed the same barrier. The
+            // copies, like the descriptor, must verify before either selector
+            // can name the successor. Each selector still has its own barrier.
+            for write in installed {
+                write.verify_readback(&self.current_file, path, self.capacity_bytes())?;
+            }
             let next = transition.publish(&self.current_file, path)?;
             self.current_offset = next.start;
             self.raw_span = Some(next);
