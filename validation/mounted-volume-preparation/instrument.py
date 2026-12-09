@@ -7,9 +7,13 @@ import sys
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
-assert mode in ([], ['copy'], ['scan']), 'expected SOURCE [copy|scan]'
+assert mode in ([], ['copy'], ['scan'], ['plan']), 'expected SOURCE [copy|scan|plan]'
 if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
+elif mode == ['plan']:
+    # This scan is under the owner on the baseline and in the shared leaf
+    # planner on the candidate. Arm only after staging the first write.
+    cut = text.index('let previous_edits = source.edits.len();')
 elif not mode:
     cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
 assert 'TIDEFS_QA_VOLUME_PREPARE' not in text

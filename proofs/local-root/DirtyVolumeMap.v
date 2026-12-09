@@ -141,3 +141,33 @@ Proof.
   simpl. destruct (edit block); [discriminate|].
   intro H. now rewrite (IH H).
 Qed.
+
+(* Planning from an already authenticated private map has no effect on
+   either the staged bytes or the grant. The exclusive export fixes that
+   map through live fence and capacity admission. *)
+Section PreparedWrite.
+Context {Image Request Plan : Type}.
+Variable plan : Image -> Request -> Plan.
+Variable apply_plan : Image -> Plan -> Image.
+Variable quote : Plan -> nat.
+Variable reserve : nat -> nat -> option nat.
+
+Definition admit_private_write (live : bool) image prior p :=
+  if live then
+    match reserve prior (quote p) with
+    | Some next => (apply_plan image p, next, true)
+    | None => (image, prior, false)
+    end
+  else (image, prior, false).
+
+Theorem planning_before_owner_preserves_admission live image prior request :
+  let prepared := plan image request in
+  admit_private_write live image prior prepared =
+  admit_private_write live image prior (plan image request).
+Proof. reflexivity. Qed.
+
+Theorem private_write_refusal_preserves_image_and_grant live image prior p :
+  live = false \/ reserve prior (quote p) = None ->
+  admit_private_write live image prior p = (image, prior, false).
+Proof. unfold admit_private_write. intros [-> | H]; [reflexivity | now destruct live; rewrite ?H]. Qed.
+End PreparedWrite.

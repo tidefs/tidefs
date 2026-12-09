@@ -122,18 +122,24 @@ def actor(kind, path):
         return
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
-        if kind in ('four-leaves', 'five-leaves'):
+        if kind == 'plan-dirty':
+            block_io(fd, 2 * BLOCK, SPAN, write=True)
+        elif kind in ('four-leaves', 'five-leaves'):
             for offset, data in leaf_writes(4 if kind == 'four-leaves' else 5):
                 block_io(fd, offset, data, write=True)
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
-        elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error'):
+        elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error', 'plan-fresh'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         if kind == 'file':
             assert os.write(fd, FILE) == len(FILE)
+        elif kind in ('plan-dirty', 'plan-fresh'):
+            block_io(fd, 2 * BLOCK, SCAN_PAYLOAD, write=True)
+            print('written', flush=True)
+            block_io(fd, BLOCK, bytes(BLOCK) + SCAN_PAYLOAD + bytes(BLOCK))
         elif kind in ('copy', 'scan', 'scan-large'):
             data = PAYLOAD if kind == 'copy' else SCAN_PAYLOAD
             if kind == 'scan-large':
@@ -186,6 +192,7 @@ def scenario(cli, work, mode):
     gated = not mode.endswith('plain')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
+    plan = mode.startswith('plan-')
     large_scan = mode == 'scan-guarded'
     read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
@@ -378,6 +385,8 @@ def scenario(cli, work, mode):
                 block = start('four-leaves' if leaves == 4 else 'five-leaves', disks['volume'])
             elif copy:
                 block = start('copy', disks['volume'])
+            elif plan:
+                block = start('plan-fresh' if mode == 'plan-fresh' else 'plan-dirty', disks['volume'])
             elif scan:
                 maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
                 assert int(maximum.read_text()) * 1024 >= len(SCAN_PAYLOAD) + BLOCK
@@ -432,12 +441,12 @@ def scenario(cli, work, mode):
                     assert os.write(gates['.sync'], b'g') == 1
                     done(writer)
                 assert os.write(gates[''], b'e' if clean_error else b'g') == 1
-                if copy or scan:
-                    assert select([block.stdout], [], [], 10)[0]
-                    assert block.stdout.readline() == b'written\n'
             else:
                 go(block)
                 go(fuse)
+            if copy or scan or plan:
+                assert select([block.stdout], [], [], 10)[0]
+                assert block.stdout.readline() == b'written\n'
             done(block)
             if not dual:
                 done(fuse)
@@ -453,6 +462,8 @@ def scenario(cli, work, mode):
                     for edit_offset, data in READ_EDITS.get(read_kind, ()):
                         at = (edit_offset - 2) * BLOCK
                         payload[at:at + BLOCK] = data
+                elif plan:
+                    payload = SCAN_PAYLOAD
                 elif scan:
                     payload = SCAN_PAYLOAD + DIRTY_BLOCK if large_scan else SCAN_PAYLOAD
                 else:
@@ -534,6 +545,7 @@ if __name__ == '__main__':
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'leaves-serial', 'leaves-overlap', 'leaves-guarded', 'leaves-plain',
                                              'copy-serial', 'copy-overlap',
+                                             'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'scan-serial', 'scan-overlap', 'scan-guarded'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

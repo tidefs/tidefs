@@ -1,5 +1,12 @@
 # Mounted volume preparation
 
+For `plan-serial`, `plan-overlap`, and `plan-fresh`, run `instrument.py
+SOURCE plan` before building. The gate holds the private leaf scan during
+a positioned overwrite of an already staged range. FUSE sync waits on the
+baseline and completes on the candidate. A fresh-leaf write still waits.
+`plan-plain` repeats the overwrite without instrumentation. The fixture
+checks the overwrite and zeroes before block flush and after reopen.
+
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.
 Run the fixture as root in a private mount namespace:
