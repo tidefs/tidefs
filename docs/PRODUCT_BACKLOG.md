@@ -9427,9 +9427,27 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
-**Taken — snajpagent, current mounted checkpoint fan-in comparison:** rerun
-serial and eight-file sync against same-guest OpenZFS RAIDZ1, with exact
-read-only reopen on both. No executor, write-path, or parity changes.
+The mounted checkpoint refresh on `tidefs/tidefs@22b25c5de` again found
+that staging eight files before concurrent `fsync` shortened TideFS's
+checkpoint, but raised file-sync p95. The EC-enabled release CLI and
+OpenZFS RAIDZ1 ran on the same six-vCPU Linux guest with fresh 512 MiB
+file members on ext4. Each run wrote 8 MiB, issued 32 file syncs and one
+final directory sync, and reopened read-only to verify every byte. OpenZFS
+used standard sync, BLAKE3 checksums and cache flushes, with compression,
+deduplication and atime disabled. All 12 alternating runs verified exactly.
+
+| Workload | TideFS median elapsed / MiB/s / fsync p95 | OpenZFS median elapsed / MiB/s / fsync p95 |
+| --- | ---: | ---: |
+| Serial | 32.65 s / 0.245 / 1,467 ms | 1.45 s / 5.505 / 172 ms |
+| Eight-file fan-in | 6.36 s / 1.258 / 2,150 ms | 0.31 s / 25.948 / 103 ms |
+
+Guest CPU steal was 29.5–42.3%, and every configuration exceeded the 5%
+throughput and p95 noise allowance. This is diagnostic evidence, not a
+performance-gate pass or a precise speed ratio. Keep the existing ready-write
+drain; separate owner-held time and member I/O in the next comparison on
+less contended QA. This does not establish parity, degraded availability,
+or crash recovery. No runtime change. Result log SHA-256:
+`c115c08940f199effb4a17e9097d7ea4ca8f5a4a2f5a9301d508d5ee36b94335`.
 
 On `tidefs/tidefs@c9563fc79`, eight independent files with writes staged
 before concurrent `fsync` shortened TideFS's median 8 MiB checkpoint from
