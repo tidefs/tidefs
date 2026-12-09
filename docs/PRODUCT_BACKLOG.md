@@ -12,6 +12,12 @@ The [README product contract](../README.md#product-contract) defines the product
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session six, local filesystem destroy admission:** a destroy of a
+detached leaf filesystem must either select exactly its removal or refuse
+before consuming a mounted sibling's admitted write credit. Check both raw
+rosters, the ordinary live CLI, and exact cold reopen. Volume reclaim,
+recursive destruction, and mounted write admission are separate work.
+
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
