@@ -933,6 +933,18 @@ owner cannot account for all retained views, withhold exact clearance and
 keep the pending work charged rather than treating an empty pin lookup as
 a complete answer.
 
+The existing named-history retirement path does not supply that evidence
+for erasure repair. It verifies the current root and visits only
+receipt-selected predecessors on a single raw member. The returned
+exclusive Pool borrow keeps that evidence in scope through selection. In
+the Linux pressure diagnostic, the single-member control found its prior
+selected root, but the raw `2+1` Pool returned no witness and visited no
+history. Treat this as unsupported scope, not an empty retained view.
+Ordinary member checkpoint pressure does not grant Pool-level retirement
+authority. Do not select a partial-repair variant that depends on this
+witness or count space it would have returned; keep the existing repair
+path where it meets the requested guarantees.
+
 Bound the work by querying the owner's protection index for only the old
 stripe's exact births. Do not scan all retained roots per stripe or add a
 Pool-wide scan to foreground I/O. If the index cannot answer exactly within

@@ -3030,9 +3030,15 @@ stale decision even if the receipt is unchanged. The model assumes exact
 identities and complete protection evidence for the old stripe. No
 runtime repair, compaction, or reuse behavior changed.
 
-**Taken — snajpagent, raw EC named retirement scope:** check whether a
-pressured raw `2+1` Pool can obtain the singleton named-history retirement
-witness. Disposable Pool diagnostic; no checkpoint or geometry changes.
+Two Linux runs (`tidefs/tidefs@32ddd3f30`) compared named-history
+retirement on a single raw member and a raw `2+1` Pool. Both had active
+checkpoint pressure and verified the current root. The single member
+returned a witness and visited its one selected predecessor. The `2+1`
+Pool returned no witness without visiting history. Neither check moved
+the append frontiers, and read-only reopen verified the selected root and
+receipt in both cases. This tests witness acquisition, not checkpoint
+installation or reuse. Log SHA-256:
+`07258b76a0f0405d5b272241dda7c840c8b2ce7896d3a799528c20dc4d29c80c`.
 
 In two Linux raw `2+1` runs (`tidefs/tidefs@28eb6f21c`), one member's
 logical shard pin blocked both superseded records for that shard. An
