@@ -867,15 +867,19 @@ and sibling grants.
 **Mounted ublk write planning across two dirty leaves:** a write of up to
 64 KiB can plan both leaf edits before taking the Pool lock when both
 private maps already exist. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced during the held scan; on `9d5eeb948` and with a fresh second
-leaf it waited. The write did not reply early. Exact bytes were verified
+FUSE synced during the held scan; on `9d5eeb948` it waited.
+The write did not reply early. Exact bytes were verified
 before flush and after reopen. One live admission covers both leaves;
 capacity refusal preserves the old edits and sibling reservations.
 
-**Taken — mounted ublk write planning across a dirty and a fresh leaf (snajpagent):**
-plan the dirty half of a bounded write before Pool entry. Authenticate the
-fresh leaf under the lock and reserve both halves before applying either.
-Keep discard and write-zeroes admission unchanged.
+**Mounted ublk write planning across a dirty and a fresh leaf:** a write of
+up to 64 KiB can plan its dirty portion before taking the Pool lock. In the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held dirty-leaf scan; on `78b3dc20e` and with both
+leaves fresh it waited. The fresh map still verifies and both leaves reserve
+capacity together before staging. Refusal preserves the earlier edit and
+sibling reservations. Exact bytes were verified before flush and after
+reopen. Discard and write-zeroes eligibility is unchanged.
 
 **Mounted ublk discard and write-zeroes planning:** requests of up to
 64 KiB scan the export's private map before taking the Pool lock when all
