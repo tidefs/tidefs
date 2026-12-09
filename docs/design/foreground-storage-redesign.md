@@ -644,8 +644,16 @@ Use the existing inode, extent, intent and commit-group accounting at
 acceptance. This does not make the selector asynchronous or excuse an
 owner wait during credit reservation, receipt seal, or later publication.
 [MountedWriteBeforeAdmission.v](../../proofs/local-root/MountedWriteBeforeAdmission.v)
-checks the abstract acceptance rule. The mounted fixture exercises distinct
-files and owner loss, not same-inode conflict handling.
+checks the abstract acceptance rule. Measure same-inode ordering at both
+boundaries. On the tested Linux FUSE path, a separate `open` and a read of
+the predecessor completed, while `close`/flush, truncate and chmod did not
+finish until the direct write returned. A filesystem-level test bypassed
+that kernel ordering and confirmed that a stale stable body cannot enter
+the filesystem. Keep such a test for other carriers and owner-controlled
+changes that need not inherit FUSE's ordering. A stable token retains its
+reserved range and admission credit until the original owner consumes or
+discards it; its on-disk birth alone does not grant another owner the right
+to publish it.
 
 [DetachedBodyReference.v](../../proofs/local-root/DetachedBodyReference.v)
 checks the exact-reference predicate under an already selected authority.

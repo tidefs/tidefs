@@ -2821,14 +2821,26 @@ killing the owner after B's sync refused takeover specifically for
 in-flight member I/O. After release, read-only reimport found exact B,
 empty A, and the unchanged guard. Fixture `906bde3c5`.
 
-This path stages one aligned 64 KiB `O_DIRECT` write into an empty file
-before changing live inode state. It uses a fixed, non-reused arena on a
-plain singleton. An earlier diagnostic reached B's sync but returned
-`EIO` on a concurrent read-open of A. The passing fixture verifies A's
-size while held and its contents after reopen, not that live open. Keep
-the runtime off `master`: admission and locator readback still contain
-synchronous owner work; buffered and overlapping writes, retained-root
-reuse, and matched performance remain unqualified.
+The private follow-up `44d59414e` separated `open`, read and `close` on
+A. A preopened direct handle returned EOF, and both buffered and direct
+read opens succeeded while A remained held. Close waited in `fuse_flush`;
+truncate and chmod waited in `do_truncate` and `chmod_common`. Once A
+completed, these operations succeeded and their effects survived reopen.
+This did not reproduce the earlier `EIO` and does not explain that error.
+The mounted races could not supersede A inside the owner. A separate
+filesystem integration test changed A's predecessor before collecting
+the real host completion; the owner withdrew the stale result and reopen
+found exactly the competing sparse truncate. The Pool test also verified
+that a completed body still holds one of the two range slots until
+consumed, and that a reopened owner cannot seal the former owner's token.
+The same-mount, child-mount, disabled-path control and owner-cut rows passed
+again on that build.
+
+Keep the runtime off `master`. It stages one aligned 64 KiB `O_DIRECT`
+write into an empty file on a plain singleton with a fixed, non-reused
+arena. Admission and locator readback still contain synchronous owner work.
+Ordinary buffered and overlapping writes, retained-root reuse and matched
+performance remain unqualified.
 
 Keep the shared V2 integrity prefix experiment unmerged. It forks the
 BLAKE3 state after the common fields and still hashes the entire payload
