@@ -39,6 +39,20 @@ verify_filesystems() {
         END { if (count != stop || control != 1) exit 1 }
     ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
 }
+verify_provisioned() {
+    stopped=$1
+    list_catalog volume
+    $bb awk -v prefix="$pool/newvol" -v kept="$pool/spare" -v stop="$stopped" '
+        index($1,prefix) == 1 {
+            name=substr($1,length(prefix)+1)
+            if (name !~ /^(0|[1-9][0-9]*)$/ || name >= stop || seen[name]++) exit 1
+            count++
+        }
+        $1 == kept { source++ }
+        END { if (count != stop || source != 1) exit 1 }
+    ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
+    verify_snapshots 0
+}
 verify_snapshots() {
     stopped=$1
     attempts=0
@@ -61,6 +75,33 @@ verify_snapshots() {
     ' /snapshot-list.log || { $bb cat /snapshot-list.log; return 1; }
 }
 case "$1" in
+volume|clone)
+    action=$1
+    i=0
+    while [ "$i" -lt 256 ]; do
+        $bb sync /dev/vda
+        before=$($bb awk '{print $7}' /sys/block/vda/stat)
+        rc=0
+        case "$action" in
+        volume) tidefsctl volume create "$pool/newvol$i" --size 8388608 >/provision.log 2>&1 || rc=$?;;
+        clone) tidefsctl snapshot clone create "$pool/newvol$i" "$pool/spare@kept" >/provision.log 2>&1 || rc=$?;;
+        esac
+        if [ "$rc" = 0 ]; then
+            i=$((i + 1))
+            continue
+        fi
+        after=$($bb awk '{print $7}' /sys/block/vda/stat)
+        $bb cat /provision.log
+        if [ "$rc" != 1 ] || ! $bb grep -Fiq 'no space left on device' /provision.log ||
+            $bb grep -Fiq 'uncertain' /provision.log || [ "$before" != "$after" ]; then
+            echo "M2:mixed-provision-unexpected-refusal $action $i $before $after"; exit 1
+        fi
+        verify_provisioned "$i"
+        echo "M2:mixed-provision-refused-without-writes $action $i"
+        exit 0
+    done
+    echo "M2:mixed-provision-no-refusal $action"; exit 1
+    ;;
 snapshot)
     i=0
     while [ "$i" -lt 256 ]; do
@@ -136,6 +177,7 @@ rename)
 verify)
     case "$2" in
     snap-*) verify_snapshots "${2#snap-}";;
+    provision-*) verify_provisioned "${2#provision-}";;
     fs-*)
         count=${2#fs-}
         verify_filesystems "$count"
