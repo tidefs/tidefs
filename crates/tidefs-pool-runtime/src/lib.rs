@@ -520,7 +520,6 @@ struct VolumeReclaimCursor {
 #[derive(Clone, Debug)]
 struct PoolMetadataCandidate {
     catalog: DatasetCatalog,
-    pool_properties: PropertySet,
 }
 
 // A volume can advance its root many times without changing a single file
@@ -788,26 +787,27 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn pool_properties(&self) -> &PropertySet {
-        self.pending_metadata
-            .as_ref()
-            .map(|candidate| &candidate.pool_properties)
-            .unwrap_or(&self.root.pool_properties)
+        &self.root.pool_properties
     }
 
-    /// Stage pool-property changes without changing live reopen authority.
-    pub fn pool_properties_mut(&mut self) -> Result<&mut PropertySet> {
+    /// Select a complete Pool property set without staging it in another
+    /// writer's catalog transaction.
+    pub fn replace_pool_properties(&mut self, properties: PropertySet) -> Result<()> {
         self.ensure_publishable()?;
-        self.ensure_metadata_candidate();
-        Ok(&mut self
-            .pending_metadata
-            .as_mut()
-            .ok_or(PoolRuntimeError::CorruptRoot(
-                "metadata candidate disappeared",
-            ))?
-            .pool_properties)
+        if self.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "pending metadata must publish before changing Pool properties",
+            ));
+        }
+        let mut next = self.root.clone();
+        next.pool_properties = properties;
+        next.generation = next_generation(next.generation)?;
+        self.publish_administrative_root(next)?;
+        self.apply_parity_worker_policy();
+        Ok(())
     }
 
-    /// Abandon the caller's staged catalog/property transaction without
+    /// Abandon the caller's staged catalog transaction without
     /// changing the live canonical Pool composition.
     pub fn discard_metadata_candidate(&mut self) {
         self.pending_metadata = None;
@@ -1348,14 +1348,14 @@ impl PoolRuntime {
         }
     }
 
-    /// Publish caller-staged catalog and property changes only after the
+    /// Publish caller-staged catalog changes only after the
     /// complete candidate composition validates. Failed publication leaves
     /// the live in-memory composition unchanged.
     pub fn publish_metadata(&mut self) -> Result<()> {
         self.publish_metadata_with_roots(&[])
     }
 
-    /// Publish staged catalog/properties and the supplied semantic roots as
+    /// Publish the staged catalog and the supplied semantic roots as
     /// one canonical composition. All immutable roots are durable before the
     /// single Pool root makes any of them reachable.
     pub fn publish_metadata_with_roots(&mut self, updates: &[DatasetRootUpdate<'_>]) -> Result<()> {
@@ -1369,17 +1369,11 @@ impl PoolRuntime {
         protected_transaction: Option<&[(ObjectKey, Vec<u8>)]>,
     ) -> Result<()> {
         self.ensure_publishable()?;
-        let candidate = self
-            .pending_metadata
-            .clone()
-            .unwrap_or_else(|| PoolMetadataCandidate {
-                catalog: self.root.catalog.clone(),
-                pool_properties: self.root.pool_properties.clone(),
-            });
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
-        next.catalog = candidate.catalog;
-        next.pool_properties = candidate.pool_properties;
+        if let Some(candidate) = &self.pending_metadata {
+            next.catalog = candidate.catalog.clone();
+        }
         next.dataset_roots
             .retain(|id, _| next.catalog.get_by_id(id).is_some());
         let mut encoded_updates = Vec::with_capacity(updates.len());
@@ -1436,7 +1430,6 @@ impl PoolRuntime {
             )?;
         }
         self.pending_metadata = None;
-        self.apply_parity_worker_policy();
         Ok(())
     }
 
@@ -1631,12 +1624,7 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.catalog.rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
-        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
-            self.validate_root_publication(&next)?;
-            self.publish_root_with_required_dependencies(next, &[], Some(protected))?;
-        } else {
-            self.publish_root(next)?;
-        }
+        self.publish_administrative_root(next)?;
         Ok(dataset_id)
     }
 
@@ -2712,6 +2700,16 @@ impl PoolRuntime {
         Ok(Some(self.held_administrative_payload_bytes()?))
     }
 
+    /// Publish a catalog or property edit with no new immutable dependencies.
+    fn publish_administrative_root(&mut self, next: CanonicalPoolRoot) -> Result<()> {
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
+            self.validate_root_publication(&next)?;
+            self.publish_root_with_required_dependencies(next, &[], Some(protected))
+        } else {
+            self.publish_root(next)
+        }
+    }
+
     fn protected_coupled_raw_root_bytes(&self) -> Result<Option<u64>> {
         if !self.can_protect_coupled_raw_root() {
             return Ok(None);
@@ -2839,7 +2837,6 @@ impl PoolRuntime {
         self.pending_metadata
             .get_or_insert_with(|| PoolMetadataCandidate {
                 catalog: self.root.catalog.clone(),
-                pool_properties: self.root.pool_properties.clone(),
             });
     }
 

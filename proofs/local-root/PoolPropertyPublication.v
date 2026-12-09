@@ -1,0 +1,62 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Init.Logic.
+
+(* One Pool owner changes a complete property set. A known refusal has not
+   started publication; an uncertain result may select either root on reopen.
+   The model assumes those publisher classifications and does not model disk
+   encoding, I/O, or the append planner's accounting. *)
+Section Publication.
+Context {Properties : Type}.
+
+Inductive owner :=
+| Writable (selected : Properties)
+| ReopenRequired (last_confirmed proposed : Properties).
+
+Inductive publication := Refused | Published | Uncertain.
+
+Definition set_properties state candidate result :=
+  match state with
+  | Writable previous =>
+      match result with
+      | Refused => Writable previous
+      | Published => Writable candidate
+      | Uncertain => ReopenRequired previous candidate
+      end
+  | ReopenRequired _ _ => state
+  end.
+
+Definition live_properties state :=
+  match state with Writable p | ReopenRequired p _ => p end.
+
+(* An unrelated writer consumes only the selected property set. *)
+Definition carry_properties state :=
+  match state with Writable p => Some p | ReopenRequired _ _ => None end.
+
+Definition can_recover state recovered :=
+  match state with
+  | Writable p => recovered = p
+  | ReopenRequired previous candidate => recovered = previous \/ recovered = candidate
+  end.
+
+Theorem refusal_does_not_expose_or_carry_candidate previous candidate :
+  let after := set_properties (Writable previous) candidate Refused in
+  live_properties after = previous /\ carry_properties after = Some previous /\
+  (forall recovered, can_recover after recovered -> recovered = previous).
+Proof. simpl. auto. Qed.
+
+Theorem success_installs_the_properties_for_later_writers previous candidate :
+  let after := set_properties (Writable previous) candidate Published in
+  live_properties after = candidate /\ carry_properties after = Some candidate.
+Proof. simpl. auto. Qed.
+
+Theorem uncertain_is_fenced_until_recovery previous candidate other result :
+  let after := set_properties (Writable previous) candidate Uncertain in
+  live_properties after = previous /\ carry_properties after = None /\
+  set_properties after other result = after /\
+  (forall recovered, can_recover after recovered <-> recovered = previous \/ recovered = candidate).
+Proof. simpl. repeat split; auto. Qed.
+End Publication.
+
+Print Assumptions refusal_does_not_expose_or_carry_candidate.
+Print Assumptions success_installs_the_properties_for_later_writers.
+Print Assumptions uncertain_is_fenced_until_recovery.

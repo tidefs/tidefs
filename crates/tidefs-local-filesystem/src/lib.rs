@@ -4564,12 +4564,6 @@ impl PoolDatasetOwner {
         self.store.pool().topology_status()
     }
 
-    /// Get an exclusive reference to the durable pool properties for mutation.
-    pub fn pool_properties_mut(&mut self) -> Result<&mut PropertySet> {
-        self.ensure_mutation_allowed("mutate pool properties")?;
-        Ok(self.store.pool_properties_mut()?)
-    }
-
     /// Configure only this node's mounted write workers; never changes media.
     pub fn configure_write_workers(&mut self, node_limit: Option<u8>) {
         self.write_chunk_workers.set_node_limit(node_limit);
@@ -4595,17 +4589,17 @@ impl PoolDatasetOwner {
         self.write_chunk_workers.set_pool_limit(limit);
     }
 
-    /// Persist the pool properties to the pool store after mutation.
-    pub fn persist_pool_properties(&mut self) -> Result<()> {
-        self.ensure_mutation_allowed("persist pool properties")?;
+    /// Validate build support and publish the complete Pool property set.
+    pub fn replace_pool_properties(&mut self, properties: PropertySet) -> Result<()> {
+        self.ensure_mutation_allowed("set Pool properties")?;
         #[cfg(not(feature = "data-policy"))]
-        if properties_select_compression(self.pool_properties()) {
+        if properties_select_compression(&properties) {
             return Err(FileSystemError::Unsupported {
                 operation: "persist mounted compression policy",
                 reason: "compression properties require the data-policy feature",
             });
         }
-        self.store.publish_metadata()?;
+        self.store.replace_pool_properties(properties)?;
         self.apply_write_worker_policy();
         Ok(())
     }

@@ -3595,18 +3595,8 @@ impl SharedPoolDatasetOwner {
         } else {
             props.set_local(key.clone(), value.clone());
         }
-        let pool_properties = match fs.pool_properties_mut() {
-            Ok(properties) => properties,
-            Err(err) => {
-                return live_admin_error(1, format!("pool set: mutation requires reopen: {err}"))
-            }
-        };
-        pool_properties.clone_from(&props);
-        if let Err(err) = fs.persist_pool_properties() {
-            return live_admin_error(
-                1,
-                format!("pool set: property set but persist failed: {err}"),
-            );
+        if let Err(err) = fs.replace_pool_properties(props) {
+            return live_admin_error(1, format!("pool set: {err}"));
         }
         if is_clear {
             live_admin_ok_text(format!(
