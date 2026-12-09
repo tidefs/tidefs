@@ -161,13 +161,19 @@ impl DatasetRetirementGraph {
                     let Some(bytes) = self.metadata(pool, r.object_key, r.digest, historical)? else {
                         continue;
                     };
-                    let source = decode_snapshot_root(&bytes)?.source_reference;
+                    let snapshot = decode_snapshot_root(&bytes)?;
+                    if snapshot.snapshot_generation != r.semantic_generation {
+                        return Err(PoolRuntimeError::InvalidSnapshot(
+                            "snapshot generation differs from its typed reference",
+                        ).into());
+                    }
+                    let source = snapshot.source_reference;
                     match source.kind {
                         DatasetRootKind::Volume => self.add_volume(pool, source, historical)?,
                         DatasetRootKind::Filesystem => {
-                            if historical {
-                                self.keys.remove(&r.object_key);
-                            } else {
+                            // The descriptor is a Pool-owned object. Its source
+                            // and descendants still retire through the filesystem.
+                            if !historical {
                                 self.nominate(source.object_key)?;
                             }
                         }
