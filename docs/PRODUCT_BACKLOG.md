@@ -10706,17 +10706,29 @@ source activation before the READY cut, and two reads after leader loss.
 Do not treat passing rows as healthy acceptance. Installed log SHA-256
 `c7400b06602f1928609c300da8c25039e7353b56ff6e7f3f44444ea179b6e1ff`.
 
-**Taken — session nine (within #2719/#2735):** test the Raft heartbeat and
-election intervals on the installed clustered block carrier, without
-changing the voter wire, read retry count, holder deadlines, write recovery,
-or grant and drain rules. The two uncut write failures showed new votes in
-terms 12 and 4. In one, the failed write was in only the old leader's
-published log prefix, past its committed boundary; in the other, it was not
-in any published prefix. The failed direct read after a leader cut showed
-another quorum timeout after a leader was elected. Read-only inspection of
-recovered ext4 copies (no new durability claim), log SHA-256
-`525372ef1cb66c149c2a27aa586c0d1dfeadc3799ecd2e5b1698f8beba27461b`.
-Keep applied state and canonical witness concurrency out of this slice.
+**Not landed — session nine (within #2719/#2735):** a trial with longer
+Raft heartbeat and election intervals still failed healthy I/O. The installed
+candidate acknowledged all 1,024 writes on the 64 MiB volume, then failed at
+sector 20048 during readback: the leader had only its own reply in both fresh
+checks, and the other voters redirected to it. One clean RXE run failed its
+first cold read at sector 0; a second handed back both readers and wrote
+exact bytes. After a lost write reply and leader loss, receipt recovery and
+flush succeeded; readback reached both survivors before either knew a leader.
+The minority writer refused both I/Os and retired, but a kernel line split
+its serial read marker, so the harness did not count that row or check the
+restart. Live writer failover, the lost issuance, lost READY, minority reader,
+retained opener, and peer partition rows passed. No claim of full recovery on
+this build. Carrier log SHA-256
+`25bc73ec9a180ae315ef64c7a29928767d879de6e27ca9359b8a08134569e337`;
+failure details SHA-256
+`f4fbb45007e52d71bcb623ef0be63963dc074b245eb6da746e94d8d1f1930bf4`.
+
+**Taken — session nine:** fix the split minority-writer read marker in
+`validation/clustered-ublk-cut`. Keep the actual direct-read refusal, unchanged
+buffer, and correlated voter and holder logs as required evidence. Print the
+success marker only after the refusal and the writer's subsequent retirement;
+repeat the installed fault and unchanged-data restart. This is a harness fix,
+not a change to the RPC path, authority, or timings.
 
 **Taken — session nine (within #2719):** keep an admitted block-writer
 read alive through a short election after recovery of a lost write reply.
