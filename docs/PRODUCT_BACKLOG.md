@@ -8695,13 +8695,25 @@ guest and booting cold. The mounted owner then refused snapshot rollback with
 `ENOSPC` after releasing the export. This run establishes neither snapshot
 byte recovery under exhaustion nor physical reuse by the original attachment.
 
-**Taken — session six, ordinary named volume snapshot creation at the append
-limit.** Check whether a mounted Pool can append part of a snapshot when
-its dependency and catalog records will not fit alongside already accepted
-writes. Price the complete publication under the existing Pool owner;
-verify clean refusal, continued sync and byte-exact cold reopen on FUSE
-and named ublk. This does not claim snapshot receive, deletion, retirement,
-raw allocation geometry, or the per-dataset intent path.
+**Ordinary named volume snapshot creation at the append limit.** On the
+installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
+next attempt wrote 56 member sectors and reported uncertain publication.
+`8f6095c41` puts the snapshot root, updated source root, receipts and
+selecting checkpoint in one exact admission plan on a local raw singleton.
+It preserves pending write credit and durable file reservations. Ten focused
+PoolRuntime tests passed; the [checked model](../proofs/local-root/VolumeResizePublication.v)
+covers known admission refusal and preservation of granted credit, not media behavior.
+
+The exact default Nix install from `142e4dd27` (CLI SHA-256
+`8623ca3517a6a8e0d9f168ca82f4ff201a029624092242582cfdbbc22a7ea1c3`)
+passed the mixed gate on Linux `7.0.0-44-generic`. After 1,777 acknowledged
+ublk writes, the snapshot request returned `ENOSPC` without writing any
+member sectors. The previously accepted FUSE write synced on its original
+descriptor. Clean export and fresh import preserved both carriers' exact
+bytes and the existing snapshot entry; the refused name did not appear.
+The ordinary named ublk pre-selection guest cut and busy-export checks also
+passed on the same package. This does not qualify other layouts, physical
+power loss, or OpenZFS-class performance.
 
 `9055ba90` fixes that rollback refusal on an ordinary single-copy raw Pool.
 Rollback uses the existing checkpoint reservation for its fixed-size semantic
