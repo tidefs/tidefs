@@ -3021,9 +3021,15 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake serial commit quote:** audit the
-existing publisher for a bounded, clean singleton lane. Source and carrier
-trace evidence only; leave selector, sync, and inventory lanes unchanged.
+Source audit (`tidefs/tidefs@a4228e881`) found that the ordinary signed
+rebake publisher cannot enforce a full device-work quote. Its two full
+Pool seals can perform pending Store work, its strict predecessor read
+can traverse retained payloads, and exact I/O helpers can reissue partial
+or interrupted transfers. The clean Store predicate excludes several
+seal branches but does not quote the Pool checks or locate the predecessor.
+Keep the ordinary publisher for its existing callers; the optional lane
+needs exact physical bindings and a bounded executor that preserves the
+same durability order. No runtime change or new carrier run.
 
 Two Linux singleton traces (`tidefs/tidefs@33384b0fa` plus a scratch patch)
 put a test gate ahead of the signed rebake publisher. A one-byte tail-write

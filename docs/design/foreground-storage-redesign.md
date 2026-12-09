@@ -983,8 +983,47 @@ without changing the selected receipt. The predecessor reopened after the
 refusals; the current quote with 96 tail-write bytes and one seal slot
 passed the gate, selected the successor, and reopened it. The gate priced
 only those two requirements, not the full commit. It did not reserve
-credit or hand off work outside the owner. Derive and verify the full
-quote before enabling admission in production.
+credit or hand off work outside the owner.
+
+**Do not use the ordinary serial publisher as the bounded executor.**
+Its append-capacity plan prices space, not device operations. Both full
+Pool seals read receipt-generation authority and can flush deferred tails,
+reclaim and pin state, or an ordinary Store commit group and its accounting.
+An in-memory converged receipt ceiling does not replace the live authority
+check. The clean Store predicate (`full_sync_only_barriers_raw_member`)
+is useful for exclusion, but it does not price the Pool checks. It also
+probes for sidecars by path, so it is not itself an in-memory admission test.
+The Pool's singleton inventory check filters the pending-deletion map by
+subject. Absence of a canonical deletion does not bound that scan.
+The strict predecessor read can walk retained payload versions after a
+mismatch. The ordinary `read_exact_at` and `write_all_at` calls can submit
+more I/O after interruption or partial progress. The happy-path trace
+does not bound any of these branches.
+
+For the first bounded executor, keep the same durability order and reuse
+the raw checkpoint prepare and selector semantics. Restrict admission to
+a direct, sidecar-free singleton with current persisted labels, no
+rollover, no pending seal or repair work, and an exact prepared range that
+fits without rollover to another raw span. Use the clean Store predicate's
+conditions as exclusions, not as permission to skip a barrier. Record
+the bound member's sidecar mode at open; don't poll paths under the owner
+to decide whether the commit fits. Use a bounded check for pending work;
+the first lane can defer on any pending deletion rather than enumerate it.
+Recheck the relevant state at handoff.
+The existing shared-dependency publisher is not this executor: it refuses
+an empty dependency batch and can still take a broad final sync.
+
+Bind the predecessor's selected receipt and payload to exact physical
+locations and lengths. If the bounded path cannot establish this binding,
+defer; do not read payload history to discover it. From those locations and
+the encoded successor size, quote the authority reads, tail and record
+ranges, both selector copies and their readbacks, and every required
+barrier. Count submissions as well as requested bytes. A short transfer or
+interruption may continue only against reserved credit. Once writes can
+have reached the member, stop on exhaustion and keep the existing outcome
+fence; do not retry as a fresh optional attempt. Test on a clean control,
+then against a dirty seal, a newer unselected payload, and partial I/O at
+the selector. Keep ordinary recovery free to walk history when needed.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
