@@ -201,6 +201,21 @@ static int source_returned(const char *disk) {
     puts("CUT-SOURCE-RETURN-EXACT");
     return 0;
 }
+static int warm_witness(const char *disk, unsigned long count) {
+    const uint64_t block = FIRST + count - 1;
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", block);
+    pattern(block);
+    for (unsigned i = 0; i < 32; ++i) {
+        struct timespec begin, end;
+        if (clock_gettime(CLOCK_MONOTONIC, &begin)) return 2;
+        direct_block(fd, block, 0, expected);
+        if (clock_gettime(CLOCK_MONOTONIC, &end)) return 2;
+        long long ns = (end.tv_sec - begin.tv_sec) * 1000000000LL + end.tv_nsec - begin.tv_nsec;
+        printf("WITNESS-DIRECT %llu %lld\n", (unsigned long long)block, ns);
+    }
+    return close(fd) ? 1 : 0;
+}
 static int reader_leader_cut(const char *disk, unsigned long count) {
     const uint64_t cold = FIRST + count - 1;
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
@@ -358,18 +373,20 @@ int main(int argc, char **argv) {
     int sweep = !strcmp(argv[1], "read-sweep");
     int direct_one = !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
+    int witness = !strcmp(argv[1], "warm-witness");
     int successor_probe = !strcmp(argv[1], "successor-read-probe");
     int minority_write = !strcmp(argv[1], "minority-write");
     int minority_read = !strcmp(argv[1], "minority-reader");
     int reader_leader = !strcmp(argv[1], "reader-leader-cut");
     if (!fault_read && !read_one && !write_one && !sweep && !minority_write && !minority_read &&
-        !direct_one && !direct_sweep && !successor_probe && !reader_leader &&
+        !direct_one && !direct_sweep && !witness && !successor_probe && !reader_leader &&
         strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
+    if (witness) return warm_witness(path, count);
     if (successor_probe) return successor_read_probe(path, count);
     if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
     if (reader_leader) return count < 2 ? 2 : reader_leader_cut(path, count);

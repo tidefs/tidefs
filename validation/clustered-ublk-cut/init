@@ -66,6 +66,7 @@ for word in $(cat /proc/cmdline); do
     esac
 done
 . /role.env
+if [ "$trace_witness" = 1 ]; then export TIDEFS_TRACE_WARM_WITNESS=1; fi
 links=0
 for p in /sys/class/net/*; do
     [ "${p##*/}" = lo ] && continue
@@ -390,6 +391,9 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             fuse-first|fuse-second) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
+        if [ "$trace_witness" = 1 ]; then
+            read_sweep=direct-sweep; read_path=/dev/ublkb0
+        fi
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
             fuse-first) check_host_fuse reserved;;
@@ -397,7 +401,20 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
-        if [ "$action" = PROBE-CACHE ]; then
+        if [ "$action" = TIME-WITNESS ]; then
+            rows=$(grep -c '^WITNESS-SINK ' /holder.log)
+            consumer warm-witness /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact warm witness batch'; }
+            grep '^WITNESS-SINK ' /holder.log | busybox tail -n "+$((rows+1))"
+            echo 'CUT-WITNESS-DONE'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = STOP-WITNESS ] || fail 'missing warm witness stop'
+            kill -TERM "$pid" || fail 'signal warm witness reader'
+            wait "$pid" || { cat /holder.log; fail 'warm witness reader did not drain'; }
+            cat /holder.log | grep -v '^WITNESS-SINK '
+            check_reader_return
+            [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'warm witness reader left device or socket'
+            echo 'CUT-WITNESS-RETURNED'
+            poweroff -f
+        elif [ "$action" = PROBE-CACHE ]; then
             consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact last block probe'; }
             echo 'CUT-CACHE-LAST'
             IFS= read -r action </dev/ttyS0 && [ "$action" = READ-FIRST ] || fail 'missing evicted-block command'

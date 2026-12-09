@@ -378,8 +378,19 @@ impl Voter {
         at: u64,
         leaf: &[u8],
     ) -> io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+        let started = std::env::var_os("TIDEFS_TRACE_WARM_WITNESS")
+            .is_some()
+            .then(Instant::now);
         self.data_barrier().await?;
-        self.applied.canonical_block_for(offer, at, leaf)
+        let checked = started.map(|start| (start.elapsed(), Instant::now()));
+        let data = self.applied.canonical_block_for(offer, at, leaf);
+        if let Some((barrier, read)) = checked {
+            eprintln!(
+                "WITNESS-VOTER {at} {} {} {}",
+                barrier.as_nanos(), read.elapsed().as_nanos(), data.is_ok(),
+            );
+        }
+        data
     }
     /// A local projection, not an authority check. The RDMA source first
     /// obtains the exact live pair and block witness from a current majority.
