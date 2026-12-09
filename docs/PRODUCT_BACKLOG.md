@@ -6049,10 +6049,32 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
-**Taken — release integration (b851), mirror replacement on the host-handoff package.**
-Use installed `598684abd` and its archived fixture. Cut the whole rebuild
-VM before the replacement's first write and after a synced prefix. Check
-pending status, same-device resume and fresh read-only live/snapshot bytes.
+### M2: mirror replacement after VM loss on the installed guest-carrier package
+
+The installed `598684abd0773b4a650c16e15181009df7646042` CLI passed both
+`validation/power-cut/run.py --mirror-rebuild` phases with its archived
+fixtures, QEMU 8.2.2 and the pinned Linux 7.0.0 kernel. The fixture killed
+the entire rebuild VM while the command was pending, once before the
+replacement's first write and once after its sixteenth successful sync.
+The retained interrupted images confirmed that the first replacement was
+still blank and the second had changed.
+
+Each cold boot reported the same pending replacement GUID and verified the
+mounted live bytes. A different target was refused without changing any
+member image. Resuming the original target kept its GUID and verified all
+49 rebuild receipts before completing. A writable reopen scrubbed the pool
+and added a synced file. A fresh read-only FUSE mount reported the completed
+replacement and checked the live file, the retained snapshot and the new
+file byte for byte. It rejected writes and left both members unchanged.
+These are same-host VM cuts on file-backed members, not physical power-loss
+or near-full rebuild performance evidence.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Run log | `cbeac509e64fc532d28cca7a2c2f6bb6e4c6e98e876ca8f85945f635ead0e5a2` |
+| CLI, kernel and fixture input hashes | `d4c2f33bb5b4b4f08570bc1ad271fd463c021bdf981a5523c0b1d37627e2c086` |
+| Interrupted and final member image hashes | `49454136a2d8b9f6e785a16a0d2bb9e750141c796d25f2a1f4ee7ae1d979de65` |
+| Guest consoles and per-phase member hash lists | `f6b00143484b4d7d0e005b654edc2a6f8b9342855f434137431e13fd723359b0` |
 
 ### M3: host-carrier handoff on the installed guest-carrier package
 
