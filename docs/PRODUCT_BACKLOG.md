@@ -5819,6 +5819,11 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+**Taken — release integration (b851), M2 exact-package reboot regression.**
+Run the two-cut file replacement and volume flush plus fail-closed readback
+using the installed `598684abd` package and its archived power-cut fixture.
+Repeat ordinary FUSE and named ublk receipt-boundary checks on that package.
+
 ### M2: recovery and frame correspondence on the installed mirror-rebuild candidate
 
 The installed CLI from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
