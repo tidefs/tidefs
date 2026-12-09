@@ -2,7 +2,7 @@
 From Coq Require Import Bool Arith.
 
 (* The live owner serializes the request with deletion/publication. Scope and
-   retention checks resolve the exact source's catalog and pinned root before
+   retention checks resolve the exact source's catalog and retained root before
    the filesystem runs the authenticated transaction and payload verifier. *)
 Inductive Report := Failed | Verified (transaction : nat).
 
@@ -91,3 +91,52 @@ End VolumeWalk.
 Print Assumptions verified_volume_snapshot_requires_all_captured_objects.
 Print Assumptions damaged_retained_object_cannot_report_success.
 Print Assumptions volume_scrub_pin_excludes_reclaim.
+
+(* The selected filesystem snapshot table is the authority for retention.
+   Bookmarks are omitted; each retained name supplies its authenticated root.
+   Two names can retain the same root. Under the exclusive writer, deletion
+   selects a new table before nominating objects. A failed or unselected
+   publication does not nominate anything. The walker must enumerate the
+   exact reachable objects of each retained root or return an error. *)
+Section FilesystemRetention.
+  Definition snapshot_table := list (nat * nat).
+  Variable reachable : nat -> nat -> bool.
+
+  Definition unname (name : nat) (table : snapshot_table) : snapshot_table :=
+    filter (fun entry => negb (fst entry =? name)) table.
+
+  Definition retained_objects (current : nat) (table : snapshot_table) object :=
+    reachable current object || existsb (fun entry => reachable (snd entry) object) table.
+
+  Definition nominate (selected : bool) (current released name : nat)
+      (table : snapshot_table) object :=
+    selected && reachable released object &&
+      negb (retained_objects current (unname name table) object).
+
+  Theorem unselected_snapshot_deletion_nominates_nothing current released name table object :
+    nominate false current released name table object = false.
+  Proof. reflexivity. Qed.
+
+  Theorem retained_alias_or_root_protects_object selected current released removed table name root object :
+    In (name, root) table -> name <> removed -> reachable root object = true ->
+    nominate selected current released removed table object = false.
+  Proof.
+    intros Present Different Reachable. unfold nominate, retained_objects.
+    assert (Exists : existsb (fun entry => reachable (snd entry) object) (unname removed table) = true).
+    { apply existsb_exists. exists (name, root). split; [|exact Reachable].
+      unfold unname. apply filter_In. split; [exact Present|].
+      simpl. apply negb_true_iff, Nat.eqb_neq. exact Different. }
+    rewrite Exists, orb_true_r. now destruct (selected && reachable released object).
+  Qed.
+
+  Theorem current_root_protects_object selected current released name table object :
+    reachable current object = true -> nominate selected current released name table object = false.
+  Proof.
+    intro Reachable. unfold nominate, retained_objects. rewrite Reachable.
+    now destruct (selected && reachable released object).
+  Qed.
+End FilesystemRetention.
+
+Print Assumptions unselected_snapshot_deletion_nominates_nothing.
+Print Assumptions retained_alias_or_root_protects_object.
+Print Assumptions current_root_protects_object.
