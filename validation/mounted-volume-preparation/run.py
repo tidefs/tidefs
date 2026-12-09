@@ -33,10 +33,13 @@ CROSS_START = BOUNDARY - 8 * BLOCK
 MIXED_ZERO_START = BOUNDARY - BLOCK
 CROSS_PAYLOAD = PAYLOAD + b'R' * len(PAYLOAD)
 PLAN_CROSS_PAYLOAD = bytes(BLOCK) + b'L' * (7 * BLOCK) + b'R' * (7 * BLOCK) + bytes(BLOCK)
+DIRTY_BLOCK = b'Z' * BLOCK
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
+SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
+SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
+               'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
 PAIR_PREFIX = hashlib.shake_256(b'first volume allocation').digest(4 * BLOCK)
-DIRTY_BLOCK = b'Z' * BLOCK
 FILE = b'F' * BLOCK
 COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
 COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
@@ -146,7 +149,7 @@ def actor(kind, path):
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
-        elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error',
+        elif kind not in ('file', 'copy', *SCAN_WRITES, 'clean', 'clean-error',
                           'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
@@ -171,10 +174,8 @@ def actor(kind, path):
                 block_io(fd, start - BLOCK, PAIR_PREFIX[:BLOCK] + bytes(size) + PAIR_PREFIX[-BLOCK:])
             else:
                 block_io(fd, BLOCK, bytes(5 * BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
-        elif kind in ('copy', 'scan', 'scan-large'):
-            data = PAYLOAD if kind == 'copy' else SCAN_PAYLOAD
-            if kind == 'scan-large':
-                data += DIRTY_BLOCK
+        elif kind == 'copy' or kind in SCAN_WRITES:
+            data = PAYLOAD if kind == 'copy' else SCAN_WRITES[kind]
             block_io(fd, 2 * BLOCK, data, write=True)
             # Observe WRITE completion before readback or submitting FLUSH.
             print('written', flush=True)
@@ -227,7 +228,8 @@ def scenario(cli, work, mode):
     plan_cross = mode.startswith('plan-cross-')
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     plan_zero_mixed = plan_zero and '-mixed-' in mode
-    large_scan = mode == 'scan-guarded'
+    scan_kind = ('scan-oversized' if mode == 'scan-oversized' else
+                 'scan-wide' if mode.startswith('scan-wide-') else 'scan')
     read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
                  else 'read-trailing-zero-volume' if trailing_zero
@@ -443,8 +445,8 @@ def scenario(cli, work, mode):
                 block = start(kind, disks['volume'])
             elif scan:
                 maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
-                assert int(maximum.read_text()) * 1024 >= len(SCAN_PAYLOAD) + BLOCK
-                block = start('scan-large' if large_scan else 'scan', disks['volume'])
+                assert int(maximum.read_text()) * 1024 >= len(SCAN_WRITES[scan_kind])
+                block = start(scan_kind, disks['volume'])
             elif clean_flush:
                 block = start('clean-error' if clean_error else 'clean', disks['volume'])
             else:
@@ -456,6 +458,8 @@ def scenario(cli, work, mode):
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
+                if scan and scan_kind != 'scan':
+                    assert (row / 'write-range').read_text() == f'2 {len(SCAN_WRITES[scan_kind])}'
                 if plan_zero:
                     marker = row / 'zero-callback'
                     if plan_zero_mixed:
@@ -529,7 +533,7 @@ def scenario(cli, work, mode):
                 elif plan:
                     payload = SCAN_PAYLOAD
                 elif scan:
-                    payload = SCAN_PAYLOAD + DIRTY_BLOCK if large_scan else SCAN_PAYLOAD
+                    payload = SCAN_WRITES[scan_kind]
                 else:
                     payload = LARGE_PAYLOAD if fallback else BLOCK_PAYLOADS[volume]
                 fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
@@ -628,6 +632,8 @@ if __name__ == '__main__':
                                              'plan-discard-mixed-serial', 'plan-discard-mixed-overlap',
                                              'plan-discard-mixed-plain',
                                              'plan-zeroout-mixed-serial', 'plan-zeroout-mixed-overlap',
-                                             'scan-serial', 'scan-overlap', 'scan-guarded'))
+                                             'scan-serial', 'scan-overlap',
+                                             'scan-wide-serial', 'scan-wide-overlap',
+                                             'scan-oversized', 'scan-wide-plain'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

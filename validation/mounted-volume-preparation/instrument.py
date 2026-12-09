@@ -7,7 +7,7 @@ import sys
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
-assert mode in ([], ['copy'], ['scan'], ['plan'], ['plan-zero']), 'expected SOURCE [copy|scan|plan|plan-zero]'
+assert mode in ([], ['copy'], ['scan'], ['scan-wide'], ['plan'], ['plan-zero']), 'unknown gate mode'
 if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
 elif mode in (['plan'], ['plan-zero']):
@@ -39,7 +39,7 @@ if mode:
     start = hook.index('    let suffix = match')
     end = hook.index('    let named', start)
     hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
-if mode == ['scan']:
+if mode in (['scan'], ['scan-wide']):
     signature = 'fn volume_block_has_data(bytes: &[u8]) -> bool {\n'
     scan = 'bytes.iter().any(|&v| v != 0)'
     if signature not in text:
@@ -62,6 +62,19 @@ if mode == ['plan-zero']:
                     .expect("QA zero/discard marker");
             }
         }
+'''
+    backend.write_text(text[:body] + hook + text[body:])
+if mode == ['scan-wide']:
+    backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    body = text.index('                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);')
+    hook = '''                if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
+                    let dir = std::path::PathBuf::from(dir);
+                    if dir.join("arm").exists() {
+                        std::fs::write(dir.join("write-range"), format!("{start_block} {}", payload.len()))
+                            .expect("QA write range marker");
+                    }
+                }
 '''
     backend.write_text(text[:body] + hook + text[body:])
 if mode:

@@ -3243,16 +3243,16 @@ impl PlannedMountedVolumeWrite<'_, '_> {
 /// This grants no authority and reserves no capacity.
 pub struct ClassifiedVolumeWrite<'a> {
     payload: &'a [u8],
-    nonzero: Option<u16>,
+    nonzero: Option<u64>,
 }
 
 impl<'a> ClassifiedVolumeWrite<'a> {
     pub fn classify(payload: &'a [u8]) -> Self {
         use volume_ranges::BLOCK;
-        let nonzero = (payload.len() <= u16::BITS as usize * BLOCK && payload.len() % BLOCK == 0)
+        let nonzero = (payload.len() <= u64::BITS as usize * BLOCK && payload.len() % BLOCK == 0)
             .then(|| {
-                payload.chunks_exact(BLOCK).enumerate().fold(0u16, |mask, (index, bytes)| {
-                    mask | (u16::from(volume_block_has_data(bytes)) << index)
+                payload.chunks_exact(BLOCK).enumerate().fold(0u64, |mask, (index, bytes)| {
+                    mask | (u64::from(volume_block_has_data(bytes)) << index)
                 })
             });
         Self { payload, nonzero }
@@ -3262,7 +3262,7 @@ impl<'a> ClassifiedVolumeWrite<'a> {
         use volume_ranges::BLOCK;
         let bytes = &self.payload[at..at + BLOCK];
         let has_data = match self.nonzero {
-            Some(mask) => mask & (1u16 << (at / BLOCK)) != 0,
+            Some(mask) => mask & (1u64 << (at / BLOCK)) != 0,
             None => volume_block_has_data(bytes),
         };
         has_data.then_some(bytes)
@@ -8489,14 +8489,18 @@ mod tests {
     #[test]
     fn classified_volume_write_agrees_with_guarded_scan() {
         use volume_ranges::BLOCK;
-        let mut bytes = vec![0; 17 * BLOCK];
+        let mut bytes = vec![0; 65 * BLOCK];
         bytes[BLOCK - 1] = 1;
         bytes[15 * BLOCK] = 2;
-        for blocks in [16, 17] {
+        bytes[16 * BLOCK + 1] = 3;
+        bytes[64 * BLOCK - 1] = 4;
+        bytes[65 * BLOCK - 1] = 5;
+        for (blocks, mask) in [(16, Some(0x8001)), (17, Some(0x18001)),
+                               (64, Some(0x8000_0000_0001_8001)), (65, None)] {
             let payload = &bytes[..blocks * BLOCK];
             let staged = ClassifiedVolumeWrite::classify(payload);
             let inline = ClassifiedVolumeWrite { payload, nonzero: None };
-            assert_eq!(staged.nonzero, (blocks == 16).then_some(0x8001));
+            assert_eq!(staged.nonzero, mask);
             for block in 0..blocks {
                 assert_eq!(staged.block(block * BLOCK), inline.block(block * BLOCK));
             }
