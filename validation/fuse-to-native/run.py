@@ -91,11 +91,15 @@ def main():
                    help='cut the VM after an acknowledged native overwrite and reopen via FUSE')
     p.add_argument('--descriptor-cut', choices=('backup', 'primary'),
                    help='hold a descriptor write below the guest, kill QEMU and reopen read-only')
+    p.add_argument('--native-takeover', action='store_true',
+                   help='resume through native VFS after --descriptor-cut without writable FUSE')
     p.add_argument('--handback', action='store_true',
                    help='repair/take over after --descriptor-cut and cut a second acknowledged write')
     opts = p.parse_args()
-    if opts.handback and not opts.descriptor_cut:
-        p.error('--handback requires --descriptor-cut')
+    if (opts.handback or opts.native_takeover) and not opts.descriptor_cut:
+        p.error('--handback and --native-takeover require --descriptor-cut')
+    if opts.handback and opts.native_takeover:
+        p.error('select one recovery path')
     if sum(map(bool, (opts.native_extend, opts.native_links, opts.native_create, opts.native_append, opts.native_rename,
                      opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
         p.error('select one native write cut profile')
@@ -231,11 +235,12 @@ def main():
             if (dst / 'reopened.member').read_bytes() != (dst / 'after.member').read_bytes():
                 raise SystemExit('cold read-only reopen changed the canonical member')
             inputs.extend(dst / name for name in ('before.member', 'after.member', 'reopened.member'))
-        if opts.handback:
+        if opts.handback or opts.native_takeover:
             from cut_disk import check_handback
 
             kernel_args = argv[command_line]
-            argv[command_line] = kernel_args.replace('=recover', '=handback')
+            mode = 'takeover' if opts.native_takeover else 'handback'
+            argv[command_line] = kernel_args.replace('=recover', f'={mode}')
             handback = dst / 'handback-cut.console'
             cut_at_ack = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))['cut_at_ack']
             cut_at_ack(argv, handback, b'M3:native-handback-fsynced',
@@ -245,12 +250,19 @@ def main():
                       'M3:descriptor-repair-refused-interrupted-rotation')
             expected = ('M3:incomplete-writer-admission-refused', repair,
                         'M3:fuse-takeover-preserved-selected-bytes', 'M3:native-handback-fsynced')
+            if opts.native_takeover:
+                expected = ('M3:incomplete-writer-admission-refused', 'M3:wrong-recovery-digest-refused',
+                            'M3:native-takeover-preserved-selected-bytes', 'M3:native-handback-fsynced')
+            if any(bad in line for line in handback_lines
+                   for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=')):
+                raise SystemExit('kernel failure or clean exit instead of an abrupt recovery cut')
             if any(handback_lines.count(marker) != 1 for marker in expected):
                 raise SystemExit(f'handback did not follow required path: {expected}')
             for marker in expected:
                 print(marker)
             post = dump_member(disk, dst / 'handback.member')
-            root_digest = check_handback((dst / 'after.member').read_bytes(), post, writes[0][1], target)
+            root_digest = check_handback((dst / 'after.member').read_bytes(), post, writes[0][1], target,
+                                        native=opts.native_takeover)
             argv[command_line] = kernel_args.replace('=recover', '=handback-verify').replace(digest, root_digest)
             verify = dst / 'handback-verify.console'
             with verify.open('xb') as log:

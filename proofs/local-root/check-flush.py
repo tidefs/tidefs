@@ -160,6 +160,11 @@ with tempfile.TemporaryDirectory() as work:
     code = here.parents[1] / 'crates/tidefs-canonical-frame/src/fs_graph/native_positioned_end.inc'
     if not expression or code.read_text() != header + expression[1] + '\n':
         raise SystemExit('native positioned write end differs from checked rules')
+    for rule in ('native-recover', 'native-suffix-step'):
+        expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, rule + '.out').read_text())
+        code = here.parents[1] / 'crates/tidefs-canonical-frame/src/fs_graph' / (rule.replace('-', '_') + '.inc')
+        if not expression or code.read_text() != header + expression[1] + '\n':
+            raise SystemExit(rule + ' differs from checked rules')
     expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'fs-birth.out').read_text())
     code = here.parents[1] / 'crates/tidefs-canonical-frame/src/fs_birth.inc'
     if not expression or code.read_text() != header + expression[1] + '\n':

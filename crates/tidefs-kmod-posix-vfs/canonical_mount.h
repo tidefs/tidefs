@@ -32,7 +32,7 @@ int tidefs_canon_bind(void *ctx, u64 ino, u64 offset, u64 version, u32 size, con
 extern int tidefs_canon_import(void *ctx, u64 capacity, const u8 *arg, size_t len, u8 *dataset);
 extern int tidefs_canon_verify(const u8 *sector, const u8 *dataset, u64 ino, u64 version, u32 size, const u8 *digest);
 struct tc_updated { u64 offset, version; u8 digest[32]; };
-extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, void **out);
+extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, int recover, void **out);
 extern void tc_writer_drop(void *state);
 extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, size_t offset, size_t expected_size, struct tc_updated *out);
 extern int tc_writer_create(void *state, const u8 *name, size_t len, u64 max_ino,
@@ -79,6 +79,7 @@ struct tc_job {
 	struct work_struct work;
 	struct tc_mount *m;
 	const char *argument;
+	bool recover;
 	const struct qstr *birth;
 	const struct tc_names_edit *names;
 	struct tc_file *file;
@@ -99,7 +100,7 @@ static void tc_work(struct work_struct *work)
 	const struct cred *old = override_creds(m->member->f_cred);
 
 	if (job->argument)
-		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), &m->writer);
+		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), job->recover, &m->writer);
 	else if (job->birth)
 		job->err = tc_writer_create(m->writer, job->birth->name, job->birth->len,
 					     ULONG_MAX, &job->updated);
@@ -703,7 +704,7 @@ static int tidefs_canon_fill(struct super_block *sb, struct fs_context *fc)
 	if (err)
 		return err;
 	if (m->writable) {
-		struct tc_job job = { .m = m, .argument = args->canonical };
+		struct tc_job job = { .m = m, .argument = args->canonical, .recover = args->canonical_recover };
 
 		err = tc_run(&job);
 		if (err)

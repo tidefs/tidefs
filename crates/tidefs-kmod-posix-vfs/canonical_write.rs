@@ -98,17 +98,21 @@ unsafe extern "C" fn tc_writer_open(
     capacity: u64,
     arg: *const u8,
     len: usize,
+    recover: c_int,
     out: *mut *mut c_void,
 ) -> c_int {
     let run = || -> Result<_> {
         let req = fs_graph::request(unsafe { core::slice::from_raw_parts(arg, len) })
             .ok_or(code::EINVAL)?;
         let mut mem = Memory::new()?;
+        let (candidate, work) = mem.work();
         let owner = NamespaceWriter::acquire(
             Port(NonNull::new(ctx).ok_or(code::EINVAL)?),
             capacity,
             req,
-            mem.work().1,
+            work,
+            candidate,
+            recover != 0,
             hash,
         )
         .map_err(map)?;

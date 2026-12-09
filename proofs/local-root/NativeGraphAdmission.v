@@ -363,3 +363,55 @@ Definition fs_birth_code := birth_with
   (fun a b => a ++ " && " ++ b) (fun a b => b ++ " > " ++ a)
   "vacant" "room" "old" "candidate".
 Redirect "fs-birth" Eval vm_compute in fs_birth_code.
+
+(* Opt-in append-only filesystem recovery. Equal pairs permit suffix
+   reservation; an interrupted rotation may additionally complete the exact
+   backed-up tip while retaining the immediately preceding pair. The graph
+   walker and the synchronous port supply these witnesses, not the digest. *)
+Definition recover_with {B} (both either : B -> B -> B)
+    enabled paired backup_tip predecessor primary_safe room :=
+  both (both enabled room) (either paired (both (both backup_tip predecessor) primary_safe)).
+Definition recover := @recover_with bool andb orb.
+Theorem native_recovery_exact enabled paired backup_tip predecessor primary_safe room :
+  recover enabled paired backup_tip predecessor primary_safe room = true <->
+    enabled = true /\ room = true /\
+    (paired = true \/ (backup_tip = true /\ predecessor = true /\ primary_safe = true)).
+Proof. unfold recover, recover_with. rewrite !andb_true_iff, orb_true_iff, !andb_true_iff. tauto. Qed.
+
+(* Scanning a suffix never interprets bytes as an acknowledged operation.
+   Carry the maximum exclusive end of every nonzero frame. *)
+Definition extend_suffix_with {B N} (choose : B -> N -> N -> N)
+    (maximum : N -> N -> N) current past nonzero := choose nonzero (maximum current past) current.
+Definition extend_suffix := @extend_suffix_with bool nat (fun b x y => if b then x else y) Nat.max.
+Fixpoint suffix_end current (observed : list (nat * bool)) :=
+  match observed with
+  | [] => current
+  | (past, nonzero)::rest => suffix_end (extend_suffix current past nonzero) rest
+  end.
+Theorem suffix_never_retreats current observed : current <= suffix_end current observed.
+Proof.
+  revert current; induction observed as [|[p b] rest IH]; intro c; simpl; [lia|].
+  specialize (IH (extend_suffix c p b)); eapply Nat.le_trans; [|exact IH].
+  destruct b; unfold extend_suffix, extend_suffix_with; simpl; lia.
+Qed.
+Theorem nonzero_frame_never_reused current observed p :
+  In (p,true) observed -> p <= suffix_end current observed.
+Proof.
+  revert current; induction observed as [|[q b] rest IH]; intros c H; [contradiction|].
+  simpl in *. destruct H as [E | H].
+  - inversion E; subst. eapply Nat.le_trans; [|apply suffix_never_retreats].
+    unfold extend_suffix, extend_suffix_with; simpl; lia.
+  - now apply IH.
+Qed.
+Theorem recovery_allocator_follows_nonzero current observed p block :
+  In (p,true) observed -> 0 < block -> p < suffix_end current observed + block.
+Proof. intros H B; apply nonzero_frame_never_reused with (current:=current) in H; lia. Qed.
+
+Definition native_recover_code := recover_with
+ (fun x y => "(" ++ x ++ " && " ++ y ++ ")") (fun x y => "(" ++ x ++ " || " ++ y ++ ")")
+ "enabled" "paired" "backup_tip" "predecessor" "primary_safe" "room".
+Redirect "native-recover" Eval vm_compute in native_recover_code.
+Definition native_suffix_step_code := extend_suffix_with
+ (fun b x y => "if " ++ b ++ " { " ++ x ++ " } else { " ++ y ++ " }")
+ (fun x y => x ++ ".max(" ++ y ++ ")") "next" "past" "nonzero".
+Redirect "native-suffix-step" Eval vm_compute in native_suffix_step_code.

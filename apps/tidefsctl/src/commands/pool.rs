@@ -238,6 +238,9 @@ pub enum PoolCommand {
         /// Request bounded durable file edits and private regular-file creation on a private ext4 member.
         #[arg(long)]
         overwrite_existing: bool,
+        /// Resume an interrupted append-only publication on the same locked native member.
+        #[arg(long, requires = "overwrite_existing")]
+        recover_interrupted: bool,
     },
 
     /// Run the development FUSE mount harness for an imported pool
@@ -667,6 +670,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             filesystem,
             expected_root_digest,
             overwrite_existing,
+            recover_interrupted,
         } => {
             if let Err(e) = mount_native(
                 &member_file,
@@ -676,6 +680,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                 filesystem,
                 expected_root_digest,
                 overwrite_existing,
+                recover_interrupted,
             ) {
                 eprintln!("tidefsctl: native canonical mount: {e}");
                 process::exit(1);
@@ -905,6 +910,7 @@ fn mount_native(
     dataset: [u8; 16],
     root: blake3::Hash,
     overwrite_existing: bool,
+    recover_interrupted: bool,
 ) -> std::io::Result<()> {
     use rustix::mount::{mount, MountFlags};
     use std::ffi::CString;
@@ -922,7 +928,7 @@ fn mount_native(
     // the kernel's final-component symlink refusal. Never attach a loop device.
     let options = CString::new(format!(
         "{}={}/{}/{}/{}",
-        if overwrite_existing { "canonical_overwrite" } else { "canonical_ro" },
+        if recover_interrupted { "canonical_recover" } else if overwrite_existing { "canonical_overwrite" } else { "canonical_ro" },
         hex16(pool),
         hex16(member),
         hex16(dataset),

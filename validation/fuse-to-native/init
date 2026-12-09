@@ -67,6 +67,36 @@ if $bb grep -qw tidefs_native=handback-verify /proc/cmdline; then
     $bb umount /work
     exit 0
 fi
+if $bb grep -qw tidefs_native=takeover /proc/cmdline; then
+    selected_cut
+    [ "${#expected}" -eq 64 ]
+    [ "$(root_status)" = "$expected" ]
+    [ "$mode" = backup ] || [ "$mode" = primary ]
+    $bb insmod /vfs.ko
+    native_write() {
+        digest=$1
+        shift
+        tidefsctl pool mount-native "$p" /native --member-file "$f" --canonical-member "$m" \
+            --filesystem "$ds" --expected-root-digest "$digest" --overwrite-existing "$@"
+    }
+    if native_write "$expected" >/mount-output 2>&1; then exit 31; fi
+    $bb grep -Fq '(os error 117)' /mount-output
+    echo M3:incomplete-writer-admission-refused
+    wrong=$(printf '%064d' 0)
+    if native_write "$wrong" --recover-interrupted >/mount-output 2>&1; then exit 32; fi
+    $bb grep -Fq '(os error 116)' /mount-output
+    [ "$(root_status)" = "$expected" ]
+    echo M3:wrong-recovery-digest-refused
+    native_write "$expected" --recover-interrupted
+    selected_bytes /native
+    if tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$ds" \
+            --canonical-edit --devices /work/alias.member >/mount-output 2>&1; then exit 33; fi
+    $bb grep -Fq 'MemberBusy' /mount-output
+    echo M3:native-takeover-preserved-selected-bytes
+    /bin/overwrite 'AGAIN!'
+    echo M3:native-handback-fsynced
+    while :; do $bb sleep 1; done
+fi
 if $bb grep -qw tidefs_native=handback /proc/cmdline; then
     selected_cut
     [ "${#expected}" -eq 64 ]

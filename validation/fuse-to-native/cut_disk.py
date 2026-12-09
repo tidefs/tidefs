@@ -205,7 +205,7 @@ def inspect(dst, disk, before, writes, target):
     return selected[-32:].hex()
 
 
-def check_handback(before, after, cut_descriptor, target):
+def check_handback(before, after, cut_descriptor, target, *, native=False):
     """The native write may append, never overwrite a staged or retained frame."""
     end = len(before) - LABEL_AREA
     old_then_staged = int.from_bytes(cut_descriptor[200:208], 'little') + BLOCK
@@ -217,10 +217,23 @@ def check_handback(before, after, cut_descriptor, target):
     if copies[0] != copies[1] or not all(root.startswith(ROOT_MAGIC) for root in copies[0]):
         raise ValueError('handback did not leave two exact root pairs')
     cut_generation = int.from_bytes(cut_descriptor[56:64], 'little')
-    generation = cut_generation + (1 if target == 1 else 2)
+    generation = cut_generation + (1 if native or target == 1 else 2)
     root = copies[0][generation % 2]
     if int.from_bytes(root[56:64], 'little') != generation:
         raise ValueError('handback did not leave the expected generation')
+    prior = copies[0][(generation - 1) % 2]
+    if int.from_bytes(prior[56:64], 'little') != generation - 1 or root[72:104] != prior[-32:]:
+        raise ValueError('recovery did not leave an exact predecessor and successor')
+    if native and target == 2 and prior != cut_descriptor:
+        raise ValueError('native recovery did not mirror the exact backed-up descriptor')
+    if native and target == 1:
+        base_generation = cut_generation - 1
+        at = (1 + base_generation % 2) * BLOCK
+        selected = before[at:at + BLOCK]
+        if (prior[72:104] != selected[-32:] or prior[136:200] != selected[136:200] or
+                prior[264:328] != selected[264:328] or
+                int.from_bytes(prior[200:208], 'little') != old_then_staged):
+            raise ValueError('native suffix reservation changed more than the allocator')
     appended = 6 if target == 1 else 5
     frontier = int.from_bytes(root[200:208], 'little') + BLOCK
     if frontier != old_then_staged + appended * BLOCK:

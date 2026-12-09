@@ -194,6 +194,8 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         bytes: u64,
         request: Request,
         mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        recover: bool,
         hash: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<Self, OpenError> {
         let held = port.held();
@@ -205,35 +207,204 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         }
         port.sync()?;
         let before = inspect_namespace(bytes, request, &mut work, |o, b| port.read(o, b), &hash)?;
-        if !matches!(before.view, View::Filesystem(_)) {
+        let View::Filesystem(fs) = before.view else {
             return Err(GraphError::MissingFilesystem.into());
-        }
+        };
         let end = bytes - LABEL_AREA_BYTES;
-        let mirrored = before.mirrored;
         let room = end - before.frontier >= EDIT_FRAMES * BLOCK;
         if !room {
             return Err(OpenError::NoSpace);
         }
-        let mut zero_suffix = true;
+        let mut next = before.frontier;
         for at in (before.frontier..end).step_by(BLOCK as usize) {
             let buf = &mut work.graph.sectors[0];
             port.read(at, buf)?;
-            if buf.iter().any(|b| *b != 0) {
-                zero_suffix = false;
+            let nonzero = buf.iter().any(|b| *b != 0);
+            let past = at + BLOCK;
+            next = include!("native_suffix_step.inc");
+            if nonzero && !recover {
                 break;
             }
         }
-        if !include!("native_clean_takeover.inc") {
-            return Err(OpenError::NotClean);
-        }
-        Ok(Self {
+        let mirrored = before.mirrored;
+        let zero_suffix = next == before.frontier;
+        let mut owner = Self {
             port,
             request,
             bytes,
             tip: before.tip,
             frontier: before.frontier,
             fenced: false,
-        })
+        };
+        if include!("native_clean_takeover.inc") {
+            return Ok(owner);
+        }
+        if !recover {
+            return Err(OpenError::NotClean);
+        }
+        owner.recover_suffix(&before, fs, next, work, candidate, &hash)?;
+        Ok(owner)
+    }
+
+    #[inline(never)]
+    fn recover_suffix(
+        &mut self,
+        before: &Inspection,
+        fs: Namespace,
+        next: u64,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        let end = self.bytes - LABEL_AREA_BYTES;
+        let dirty = next != before.frontier;
+        let room = end - next >= (EDIT_FRAMES + u64::from(dirty)) * BLOCK;
+        let enabled = self.port.held();
+        let paired = before.mirrored;
+        let (backup_tip, predecessor, primary_safe) = if paired {
+            (false, false, false)
+        } else {
+            self.rotation_witnesses(before, candidate, hash)?
+        };
+        if !include!("native_recover.inc") {
+            return Err(if room {
+                OpenError::NotClean
+            } else {
+                OpenError::NoSpace
+            });
+        }
+        let g = if dirty {
+            Some(
+                before
+                    .tip
+                    .descriptor
+                    .generation
+                    .checked_add(1)
+                    .ok_or(OpenError::Clock)?,
+            )
+        } else {
+            None
+        };
+        self.fenced = true;
+        if !paired {
+            self.complete_rotation(before, &mut work, candidate, hash)?;
+        }
+        if let Some(g) = g {
+            let [image, readback, scratch] = &mut *work.graph.sectors;
+            let frontier = next + BLOCK;
+            let free = leaf_wire::append_suffix(
+                frontier,
+                end,
+                (&mut scratch[..leaf_wire::APPEND_SUFFIX_BYTES])
+                    .try_into()
+                    .unwrap(),
+            )
+            .ok_or(GraphError::InvalidGraph)?;
+            let mut batch = Batch {
+                port: &mut self.port,
+                next,
+                end,
+                image,
+                readback,
+                redo: None,
+            };
+            let id = self.request.identity;
+            let alloc = batch.stage(
+                super::super::PoolTree::Allocator.key(id.pool, g),
+                free,
+                hash,
+            )?;
+            batch.port.sync()?;
+            let catalog = super::super::root_edge(id, &before.tip, 0, super::super::ROLES[0]);
+            self.commit_namespace(
+                work, candidate, before.tip, g, fs, catalog, alloc, frontier, hash,
+            )?;
+        } else {
+            self.fenced = false;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn rotation_witnesses(
+        &mut self,
+        before: &Inspection,
+        scratch: &mut Sector,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(bool, bool, bool), OpenError> {
+        use super::super::{descriptor, Slot};
+        let id = self.request.identity;
+        let end = self.bytes - LABEL_AREA_BYTES;
+        let tip = before.tip;
+        let g = tip.descriptor.generation.get();
+        let primary = root_wire::slot_offset(g);
+        self.port.read(end + primary, scratch)?;
+        let backup_tip =
+            matches!(descriptor(scratch, id, g % 2, end, hash)?, Slot::Valid(r) if r == tip);
+        self.port.read(primary, scratch)?;
+        let primary_safe = match descriptor(scratch, id, g % 2, end, hash)? {
+            Slot::Blank | Slot::Damaged => true,
+            Slot::Valid(r) => r.descriptor.generation.get().checked_add(2) == Some(g),
+        };
+        let mut predecessor = false;
+        if let Some(prior) = before.preceding {
+            let prev = root_wire::slot_offset(g - 1);
+            self.port.read(prev, scratch)?;
+            if matches!(descriptor(scratch, id, (g - 1) % 2, end, hash)?, Slot::Valid(r) if r == prior)
+            {
+                self.port.read(end + prev, scratch)?;
+                predecessor = matches!(descriptor(scratch, id, (g - 1) % 2, end, hash)?, Slot::Valid(r) if r == prior);
+            }
+        }
+        Ok((backup_tip, predecessor, primary_safe))
+    }
+
+    #[inline(never)]
+    fn complete_rotation(
+        &mut self,
+        before: &Inspection,
+        work: &mut Scratch<'_>,
+        candidate: &mut Sector,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        let primary = root_wire::slot_offset(before.tip.descriptor.generation.get());
+        let end = self.bytes - LABEL_AREA_BYTES;
+        self.port.read(end + primary, candidate)?;
+        let r = super::super::descriptor(
+            candidate,
+            self.request.identity,
+            before.tip.descriptor.generation.get() % 2,
+            end,
+            hash,
+        )?;
+        if !matches!(r, super::super::Slot::Valid(r) if r == before.tip) {
+            return Err(OpenError::Unverified);
+        }
+        self.port.put(primary, candidate)?;
+        self.port.sync()?;
+        let b = &mut work.graph.sectors[0];
+        self.port.read(primary, b)?;
+        if *candidate != *b {
+            return Err(OpenError::Unconfirmed {
+                offset: primary,
+                backup: false,
+            });
+        }
+        let after = inspect_namespace(
+            self.bytes,
+            self.request,
+            work,
+            |o, b| self.port.read(o, b),
+            hash,
+        )?;
+        if !after.mirrored
+            || after.tip != before.tip
+            || after.preceding != before.preceding
+            || after.frontier != before.frontier
+        {
+            return Err(OpenError::Unverified);
+        }
+        Ok(())
     }
 
     /// Admission synced the prior graph. Each edit stays fenced until its
@@ -819,7 +990,10 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             generation: g,
             parent: before.digest,
             refs: [
-                reference(catalog, g),
+                reference(
+                    catalog,
+                    NonZeroU64::new(catalog.frame.key.version).ok_or(OpenError::Unverified)?,
+                ),
                 reference(alloc, g),
                 self.tip.descriptor.refs[2],
             ],

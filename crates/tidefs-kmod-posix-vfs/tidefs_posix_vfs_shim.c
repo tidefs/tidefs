@@ -792,6 +792,7 @@ struct tidefs_posix_vfs_mount {
 enum {
 	Opt_canonical_ro,
 	Opt_canonical_overwrite,
+	Opt_canonical_recover,
 	Opt_bootstrap,
 	Opt_engine_backed,
 	Opt_device,
@@ -809,6 +810,7 @@ enum {
 struct tidefs_posix_vfs_fs_context {
 	char *canonical;
 	bool canonical_overwrite;
+	bool canonical_recover;
 	bool legacy_option;
 	bool bootstrap;
 	char *device_path;
@@ -825,6 +827,7 @@ struct tidefs_posix_vfs_fs_context {
 static const struct fs_parameter_spec tidefs_posix_vfs_fs_parameters[] = {
 	fsparam_string("canonical_ro", Opt_canonical_ro),
 	fsparam_string("canonical_overwrite", Opt_canonical_overwrite),
+	fsparam_string("canonical_recover", Opt_canonical_recover),
 	fsparam_flag("bootstrap", Opt_bootstrap),
 	fsparam_flag("engine-backed", Opt_engine_backed),
 	fsparam_string("device", Opt_device),
@@ -7600,14 +7603,17 @@ static int tidefs_posix_vfs_parse_param(struct fs_context *fc,
 	if (opt < 0)
 		return opt;
 
-	if (opt != Opt_canonical_ro && opt != Opt_canonical_overwrite && opt != Opt_ro)
+	if (opt != Opt_canonical_ro && opt != Opt_canonical_overwrite &&
+	    opt != Opt_canonical_recover && opt != Opt_ro)
 		ctx->legacy_option = true;
 	switch (opt) {
 	case Opt_canonical_ro:
 	case Opt_canonical_overwrite:
+	case Opt_canonical_recover:
 		if (ctx->canonical || !param->string || strlen(param->string) != param->size)
 			return -EINVAL;
-		ctx->canonical_overwrite = opt == Opt_canonical_overwrite;
+		ctx->canonical_overwrite = opt != Opt_canonical_ro;
+		ctx->canonical_recover = opt == Opt_canonical_recover;
 		ctx->canonical = kstrdup(param->string, GFP_KERNEL);
 		return ctx->canonical ? 0 : -ENOMEM;
 	case Opt_bootstrap:
