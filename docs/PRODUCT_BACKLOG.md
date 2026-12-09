@@ -9333,14 +9333,19 @@ retirement still stopped at copy two on the 256 MiB Linux loop gate:
 257,687,552 first-copy bytes and zero replacement bytes in both profiles.
 Neither run reached cold copy recovery.
 
-**Taken — session three, successor inventory staging by physical range.**
-The private copy-on-write inventory below buckets random object keys, so
-retiring a contiguous old file can dirty pages across the member. Compare
-pages grouped by record address and select the first baseline with space
-still available. The member must verify the union of unchanged and new
-pages, and preserve the predecessor until selection. Run the unchanged
-six-pass strict and writeback loop tests; do not make mounted admission,
-canonical Pool maps, or detached write execution part of this experiment.
+**Not shipped — inventory pages grouped by record address.** The private
+`4a7a4cd2` trial selected 23 paged checkpoints in strict mode and 28 in
+writeback on the unchanged 256 MiB Linux loop gate. The first paged
+transition wrote all 64 pages; later transitions could reuse all but six
+pages in strict and all but five in writeback. Strict still left nine
+files short on copy three; writeback left 15 short on copy four. In both
+profiles the earlier switch selected a successor with only one full body
+slot and failed before the initial copy finished. None reached cold
+recovery. Rocq checked that changing one address bucket cannot change
+another bucket's rows, not allocator progress or disk I/O. Keep the trial
+off `master`. Reusing unchanged pages is not enough: a successor needs to
+fund the request and its selecting writes without spending the workspace
+needed for another transition.
 
 A copy-on-write raw inventory comparison (`b0e35239a`) selected an
 exact page directory with the existing raw span selector. A 64 MiB Linux
