@@ -5822,6 +5822,12 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
+**Taken — release integration (b851), separate-VM clustered FUSE minority.**
+Use the exact packaged CLI on three raw voters and a separate FUSE client.
+Keep the write handle after a successful edit; kill two voters and check
+read, write and sync refusal, then cold-restart the original media and
+check exact readback, grant return and no unauthorized edit.
+
 ### M5: clustered FUSE on the installed mirror-rebuild candidate
 
 The installed package from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
