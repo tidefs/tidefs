@@ -5389,11 +5389,35 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
-**Taken — release integration (b851), M2 correspondence and recovery on the
-same installed host/guest candidate.** Run the ordinary installed file and
-volume recovery checks, then compare the frame/receipt implementation with
-the checked producer and circuit on that exact source. Preserve raw images
-and do not substitute a simulator for the physical FPGA gate.
+### M2: recovery and frame correspondence on the installed mirror-rebuild candidate
+
+The installed CLI from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
+four runs on pinned Linux 7.0.0 guests. The double cut preserved both the
+acknowledged FUSE rename and ublk flush after a second cut during recovery,
+and a corrupted frame returned `EIO`. The normal filesystem reopened the
+exact predecessor after a cut before its selecting receipt. Normal ublk
+recovered after a cut at the durable dependency prefix, advanced through
+the same named device path, and verified the exact successor on a fresh
+boot. The receipt test recovered the predecessor after an unacknowledged
+cut and refused a damaged receipt after acknowledgement, rather than
+rolling back to an older root.
+
+On the exact packaged source, Coq 8.20.1 checked the rotation model and
+producer theorems; pinned Verus checked the production rotation guard and
+rejected both negative controls. The Kôika/Rust replay checked the file
+producer and receipt code against the model, including live file-backed
+receipt histories. RTL simulation passed 186 frame cases and 24 complete
+clocked hashes. The `m2.H03rSP` artifacts retain the scripts, media, console
+logs, vectors and tool hashes. This is VM-cut and correspondence evidence,
+not physical power loss or on-board FPGA acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Recovery input list | `5658c6f96b92e116455ca46277936db68945b8092ed461ac0aa2004d5ada76d9` |
+| Recovery run log | `9b58528721b3a9dd669a10a227e8d994384c010f2ff76e219bc437a96b3e0724` |
+| Recovery media and console hash list | `07e3b2c058dde07fe3f7b2a05321e4e89baa47c84bd19c7ff3e52439a6b3bc65` |
+| Verifier input list | `58fe5d1a2062ec471dc7a0b4cc2efed365f841c7cfec0c57136a4893b574fb37` |
+| Verifier run log | `9f46f8475419557d84420b78f1238fd7e8576862fa58a7721e9b18d635b8069c` |
 
 ### M2: rerun the recovery prerequisite after receipt reclamation
 
