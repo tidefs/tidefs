@@ -13528,6 +13528,12 @@ comparison proves two failed checks. Console and TCP archive SHA-256
 This verifies software RXE, not physical RNICs, and does not explain every
 earlier uncut EIO.
 
+**Taken — session nine (within #2735):** verify writer-to-writer recall on
+the installed Linux device. A queued successor must not serve while an
+opener pins the recalled writer, and must verify and extend its committed
+data after device retirement and grant return. Scope: `clustered-ublk-cut`
+runner and operator reproduction; no unrelated carrier changes.
+
 The canonical Linux ublk and clustered guest writers now share the bounded
 saved-write path. The old Linux writer returned EIO after all three initial
 write handshakes were withheld. The candidate kept the same attachment,
