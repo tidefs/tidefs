@@ -9507,14 +9507,22 @@ receipt selectors, not the separate raw span selectors or physical power
 loss. Output manifest SHA-256:
 `610c0d87ff3136808de847e899dad88236b3e7a10198f079559307e1b8b5b420`.
 
-**Taken — session 926a, mounted import label activation.** The refused
-read-only attempts left the member hash unchanged. The refused writable
-attempts released the import claim but rewrote 33 bytes in the leading
-label during activation and unwind, before opening the Store. Hold the
-exact import claim across the existing read-only probe, and defer label
-activation until that probe admits a writable owner. A refusal at the
-probe must not change any member bytes. This does not change standalone
-carrier custody, active-owner export, or the on-media layout.
+`6db4b2747` defers mounted Pool label activation until the existing
+read-only access probe admits a writer. While probing, the owner holds
+the exact import claim and opened members. If the probe fails, it releases
+the claim without writing labels. The previous build released the claim
+but changed 33 leading-label bytes during activation and unwind. On the
+exact landed Linux release build, two writable and two read-only refusals
+left the entire member unchanged and reported the original selector error
+each time, not a stale claim. The intact, either-copy-loss, and failed
+second-sync controls again passed exact named ublk and snapshot recovery.
+All 131 Pool-import unit tests passed.
+[`MountLabelActivation.v`](../proofs/mount-admission/MountLabelActivation.v)
+checks the pending-owner transition and its non-writing unwind; correctness
+of the probe, admitted handles and block barriers is tested separately.
+No on-media layout, standalone carrier custody or durable-write barrier
+changed. Output manifest SHA-256:
+`5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
 The ordinary mounted Linux ublk trace at `3c5d08e11` recorded 36 backing
 flushes in 12 direct 4 KiB write-and-sync operations: one shared prepare
