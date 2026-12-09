@@ -4775,6 +4775,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+### M3/M7: current native VFS durable overwrite performance
+
+**Taken — release integration agent:** rerun the matched installed native
+VFS/OpenZFS overwrite workload after the canonical write and recovery
+changes. Diagnose the remaining native latency under equivalent durability;
+keep the exact cold-read checks and exclude native block and FUSE hot paths.
+
 ### M3/M7: measure durable overwrites on the native filesystem
 
 The [installed comparison](../validation/native-file-overwrite/README.md)
