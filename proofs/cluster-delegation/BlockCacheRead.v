@@ -7,6 +7,17 @@ Import ListNotations.
 Definition complete_block h g selected staged (need:option (list nat)) (present:nat->bool) :=
  match need with None=>None | Some refs=>
  if forallb present refs && publishable h g selected staged then Some refs else None end.
+
+(* Successful immutable payload verification is required for delivery even
+   when no copy will be built for admission. Retention can only add a private
+   candidate; it cannot change the delivery gate. *)
+Definition stage_fill (retain hit verified : bool) := retain && negb hit && verified.
+Theorem bypass_stages_no_fill hit verified : stage_fill false hit verified = false.
+Proof. reflexivity. Qed.
+Theorem staged_fill_is_verified_miss retain hit verified :
+  stage_fill retain hit verified = true -> retain = true /\ hit = false /\ verified = true.
+Proof. destruct retain, hit, verified; cbn; intuition discriminate. Qed.
+
 Theorem complete_block_exact h g root view need present refs :
  complete_block h g root view need present=Some refs <->
  need=Some refs /\ Forall (fun n=>present n=true) refs /\ publishable h g root view=true.
