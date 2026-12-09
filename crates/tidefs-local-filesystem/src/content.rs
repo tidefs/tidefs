@@ -3220,14 +3220,14 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
-// Whole-file replacement (including a short tail), or full aligned
-// chunks within an unchanged file. Neither needs predecessor payload bytes.
+// Every touched chunk must be supplied in full, including a short last
+// chunk when the patch ends exactly at the unchanged EOF.
 pub(crate) fn is_detached_overwrite_extent(grain: u32, size: u64, start: u64, len: usize) -> bool {
     let grain = u64::from(grain);
     let len = len as u64;
-    (start == 0 && len == size)
-        || (start % grain == 0 && len != 0 && len % grain == 0
-            && start.checked_add(len).is_some_and(|end| end <= size))
+    start % grain == 0 && len != 0 && start.checked_add(len).is_some_and(|end| {
+        end <= size && (end == size || end % grain == 0)
+    })
 }
 
 pub(crate) fn write_mounted_content_with_patch_batch(

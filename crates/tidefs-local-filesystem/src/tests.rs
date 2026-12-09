@@ -134,6 +134,13 @@ fn detached_disjoint_overwrite_is_rejected_after_an_overlapping_write() {
     );
 }
 
+#[test]
+fn detached_tail_overwrite_is_rejected_after_an_overlapping_write() {
+    let chunk = content_chunk_size() as usize;
+    let tail = chunk / 2;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(2 * chunk + tail, &[(2 * chunk, tail)]);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");

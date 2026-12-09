@@ -60,7 +60,11 @@ the guarded path. Use `--extents overwrite-disjoint` with `serial` on the
 baseline and `overlap` on the candidate to replace two separated 128 KiB
 chunks. `serial --extents overwrite-disjoint-unaligned` checks that a
 partial chunk in the batch keeps it guarded. Both cases check that an
-untouched chunk remains a hole after reopen.
+untouched chunk remains a hole after reopen. Use `--extents overwrite-tail`
+with `serial` on the baseline and `overlap` on the candidate to replace a
+complete 64 KiB EOF chunk. `serial --extents overwrite-tail-partial` leaves
+part of that chunk untouched and must still wait. Both check exact bytes
+and file size after reopen.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

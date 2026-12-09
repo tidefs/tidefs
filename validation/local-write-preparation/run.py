@@ -30,11 +30,13 @@ PEER = hashlib.shake_256(b"another attached preparation credit").digest(len(CHIL
 PREVIOUS = hashlib.shake_256(b"existing file before a bounded overwrite").digest(len(CHILD))
 LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
+TAIL_SIZE = 320 << 10
+TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
 OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
-              "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES)
+              "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES, *TAIL_OVERWRITES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
              "peer-new": PEER}
 
@@ -44,6 +46,10 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape in TAIL_OVERWRITES:
+        start = 256 << 10
+        end = TAIL_SIZE if shape == "overwrite-tail" else 288 << 10
+        return [(start, CHILD[start:end])]
     if shape in DISJOINT_OVERWRITES:
         start = (128 if shape == "overwrite-disjoint" else 160) << 10
         return [(start, LARGE_OVERWRITE[start:256 << 10]),
@@ -137,7 +143,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
-                              "overwrite-hole-zero": "2",
+                              "overwrite-hole-zero": "2", "overwrite-tail": "2",
+                              "overwrite-tail-partial": "2",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -200,6 +207,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             child_path, root_path = mnt / "child" / "new", mnt / "root"
             if shape in OVERWRITES:
                 previous = LARGE_PREVIOUS if shape in LARGE_OVERWRITES else PREVIOUS
+                if shape in TAIL_OVERWRITES:
+                    previous = previous[:TAIL_SIZE]
                 if shape in DISJOINT_OVERWRITES or shape == "overwrite-hole-zero":
                     hole_start = (128 if shape == "overwrite-hole-zero" else 256) << 10
                     hole_end = hole_start + (128 << 10)

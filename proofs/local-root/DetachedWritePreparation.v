@@ -291,3 +291,18 @@ Proof.
     replaced ref (merge_aligned_chunks rest prior) index) different).
   apply IH. tauto.
 Qed.
+
+(* The final chunk can be shorter than its grain. Starting the patch at
+   the aligned boundary and ending it at EOF supplies every visible byte. *)
+Definition overwrite_range_byte (start stop : nat) (prior patch : nat -> nat) index :=
+  if (start <=? index) && (index <? stop) then patch (index - start) else prior index.
+
+Theorem short_tail_uses_only_captured_bytes start eof offset prior patch :
+  offset < eof - start ->
+  overwrite_range_byte start eof prior patch (start + offset) = patch offset.
+Proof.
+  intro H. unfold overwrite_range_byte.
+  assert (A : (start <=? start + offset) = true) by (apply Nat.leb_le; lia).
+  assert (B : (start + offset <? eof) = true) by (apply Nat.ltb_lt; lia).
+  rewrite A, B. cbn. f_equal. lia.
+Qed.
