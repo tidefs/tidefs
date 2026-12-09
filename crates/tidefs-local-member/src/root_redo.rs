@@ -363,16 +363,15 @@ mod tests {
 
         let reader = MemberReader::open(&path, id).unwrap();
         let rel = relative(tip.generation);
-        let (_, mut image) = read_copy_header(&reader, rel, rel).unwrap().unwrap();
-        assert!(scan(&reader, tip.generation.get()).unwrap().mirrored(
-            &reader.recover_root(tip.generation.get()).unwrap()
-        ));
+        let (record, original) = read_copy_header(&reader, rel, rel).unwrap().unwrap();
+        assert!(scan(&reader, tip.generation.get()).unwrap().mirrored(&record.root));
         // Change just the redo envelope, not the normalized root. Both
         // headers still decode, but their different rows cannot be merged.
-        let (offset, digest) = rows(&image).next().unwrap();
-        let mut digest: [u8; 32] = digest.try_into().unwrap();
-        digest[0] ^= 1;
-        redo_wire::bind(&mut image, [(offset, digest)].into_iter(), descriptor_hash);
+        let mut image = original;
+        let row = (record.root.roots.catalog.offset, [0xa5; 32]);
+        redo_wire::bind(&mut image, [row].into_iter(), descriptor_hash);
+        assert!(image != original);
+        assert!(decode_copy_header(&reader, rel, &image).unwrap() == Some(record));
         let file = OpenOptions::new().write(true).open(&path).unwrap();
         file.write_all_at(&image, reader.layout.backup() + rel).unwrap();
         assert!(matches!(scan(&reader, tip.generation.get()), Err(Error::AmbiguousRoots)));
