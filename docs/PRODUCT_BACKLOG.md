@@ -9228,13 +9228,30 @@ guest and booting cold. The mounted owner then refused snapshot rollback with
 `ENOSPC` after releasing the export. This run establishes neither snapshot
 byte recovery under exhaustion nor physical reuse by the original attachment.
 
-**Taken — session six, ordinary named volume provisioning:** check whether
-creating a sparse volume or a writable clone can spend previously granted
-write credit on a local raw singleton. Known capacity refusal must leave
-member writes and names unchanged, and the original FUSE descriptor and
-named ublk volume must still reopen with exact bytes. This uses the existing
-mixed-carrier gate and excludes resize, snapshot creation and retirement,
-raw reclaim geometry, and the per-dataset intent path.
+**Sparse volume and writable clone creation leave accepted writes funded.**
+`cc18cb577` plans the typed volume root and selecting checkpoint before
+appending either on an ordinary raw singleton. The plan protects pending
+write credit and existing reservations. The checked
+[`VolumeResizePublication` model](../proofs/local-root/VolumeResizePublication.v)
+covers protected bytes and refusal before append; the carrier tests check
+the actual Pool path and do not claim physical power-loss safety.
+
+On installed control `142e4dd27`, 60 clones succeeded under pressure; the
+next attempt wrote 24 member sectors and reported uncertain publication.
+Sparse volume creation passed that carrier control but violated the same
+credit rule in the exact-capacity runtime test. Both variants pass the
+runtime test with the fix. On the exact installed `c1804b3ff` package
+(CLI SHA-256 `1993069324c5401ba06efdd576ecbac80cca938a9c1582c142a9d36c49a8d24e`),
+Linux `7.0.0-44-generic` in KVM refused the first provisioning request in
+each run after 1,777 synced named ublk writes. Both refusals returned
+`ENOSPC` without writing any member sectors. The previously accepted FUSE
+write synced on its original descriptor. Both carriers matched byte for
+byte live and after a fresh boot; the existing snapshot remained available,
+and neither refused name appeared. An intermediate clone run had timed
+out after refusal, before observing the FUSE sync; it was not counted.
+The exact landed package also passed the ordinary ublk prefix gate with two
+VM cuts and the busy-export gate with both carriers live. These results do
+not cover other layouts or establish durable-write performance parity.
 
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
