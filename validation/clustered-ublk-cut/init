@@ -206,6 +206,11 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             mkdir -p /run/tidefs/cache-ram
             printf '1\n' > /run/tidefs/cache-ram/limit
             : > /run/tidefs/cache-ram/slot-0
+            if [ "$host_ram" = bind-slot ]; then
+                : > /run/tidefs/other-slot
+                busybox mount --bind /run/tidefs/other-slot /run/tidefs/cache-ram/slot-0 ||
+                    fail 'install disposable bind-mounted slot'
+            fi
             if [ "$host_ram" = full ]; then
                 exec 4<>/run/tidefs/cache-ram/slot-0
                 consumer hold-cache-slot || fail 'could not occupy host cache slot'
@@ -379,7 +384,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         if [ "$host_ram" != none ]; then
             outcome=reserved
-            case "$host_ram" in full|fuse-first) outcome=bypassed;; esac
+            case "$host_ram" in full|fuse-first|bind-slot) outcome=bypassed;; esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
                 cat /holder.log
                 fail 'wrong cache host admission'
@@ -387,7 +392,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             echo "CUT-HOST-RAM $outcome"
         fi
         case "$host_ram" in
-            fuse-first|fuse-second) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+            fuse-first|fuse-second|bind-slot) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }

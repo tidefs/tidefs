@@ -856,7 +856,7 @@ def run(opts, tmp):
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
             if opts.reader_host_ram != 'none':
-                outcome = 'bypassed' if opts.reader_host_ram in ('full', 'fuse-first') else 'reserved'
+                outcome = 'bypassed' if opts.reader_host_ram in ('full', 'fuse-first', 'bind-slot') else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
                 if opts.reader_host_ram.startswith('fuse-'):
                     fuse = 'reserved' if opts.reader_host_ram == 'fuse-first' else 'bypassed'
@@ -874,7 +874,7 @@ def run(opts, tmp):
             else:
                 for command, marker, hit in (
                     (b'PROBE-CACHE\n', 'CUT-CACHE-LAST',
-                     opts.reader_cache_frames == 2 and opts.reader_host_ram not in ('full', 'fuse-first')),
+                     opts.reader_cache_frames == 2 and opts.reader_host_ram not in ('full', 'fuse-first', 'bind-slot')),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
                     (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
                 ):
@@ -1280,7 +1280,7 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 2],
                         help='probe exact retained and evicted blocks with a zero-frame or one-block cache')
-    parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full', 'fuse-first', 'fuse-second'], default='none',
+    parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'bind-slot'], default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
