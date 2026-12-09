@@ -1801,6 +1801,10 @@ held. A rewritten inode took the existing guarded fallback and returned
 only the replacement bytes. This bounds decoded preparation memory, not
 manifest I/O or latency. No disk format or read authority changed.
 
+**Taken — adaptive storage, guarded manifest reuse:** remove a duplicate
+manifest fetch when attached direct-read preparation declines under an
+unchanged owner guard. No retained cache, detached-read, or format changes.
+
 **Whole-file manifest work grows even for a fixed read window.** The
 instrumented `tidefs/tidefs@80926ecb1` build repeated the same 8 MiB read
 from byte offset 4 MiB in dense 16, 64, and 256 MiB files. It used singleton
