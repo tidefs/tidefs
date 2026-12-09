@@ -2983,6 +2983,10 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
+**Taken — snajpagent, EC survivor drain guard:** verify that the raw
+receipt-bound queue cannot acknowledge still-current shard births in a
+one-shard refill diagnostic. No production repair or reclaim change.
+
 A Linux file-backed `2+1` diagnostic (`tidefs/tidefs@848642cf0`)
 removed one shard body without changing the receipt. The strict reader
 refused the missing body and then a same-length refill with one changed
