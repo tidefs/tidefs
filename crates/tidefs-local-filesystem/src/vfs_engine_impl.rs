@@ -8439,7 +8439,10 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     fn begin_deferred_write(&self, handle: &EngineFileHandle, bytes: &[u8])
         -> std::result::Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno>
     {
-        self.ensure_writable()?;
+        if self.read_only {
+            return Ok(None);
+        }
+        self.ensure_mounted_mutation_allowed("stage detached write through VFS")?;
         let live = self.validate_file_handle(handle)?;
         if !open_flags_allow_write(live.open_flags) || live.open_flags & O_APPEND != 0 {
             return Ok(None);

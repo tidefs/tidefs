@@ -1043,7 +1043,7 @@ pub struct LocalObjectStore {
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
     raw_body_holds: Vec<Weak<Range<u64>>>,
     #[cfg(target_os = "linux")]
-    detached_append: Option<Weak<()>>,
+    detached_append: Option<Weak<DetachedAppendTicket>>,
     raw_body_arena: Option<Range<u64>>,
     raw_body_next: Option<u64>,
     #[cfg(test)]
@@ -9694,6 +9694,13 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn detached_append_completion(&self) -> Result<Option<std::os::unix::net::UnixStream>> {
+        self.detached_append.as_ref().and_then(Weak::upgrade).map(|ticket| {
+            ticket.wait.try_clone().map_err(|source| io_error("retain receipt completion", &self.root, source))
+        }).transpose()
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn abandoned_detached_append(&self) -> bool {
         self.detached_append.as_ref().is_some_and(|ticket| ticket.strong_count() == 0)
     }
@@ -9762,7 +9769,9 @@ impl LocalObjectStore {
         let file = self.current_file.try_clone().map_err(|source| io_error("retain receipt member", &self.root, source))?;
         bytes.extend_from_slice(&encoded_receipt);
         bytes.extend_from_slice(&[0; RECORD_HEADER_LEN]);
-        let ticket = Arc::new(());
+        let (wait, release) = std::os::unix::net::UnixStream::pair()
+            .map_err(|source| io_error("reserve receipt completion", &self.root, source))?;
+        let ticket = Arc::new(DetachedAppendTicket { wait, _release: release });
         self.detached_append = Some(Arc::downgrade(&ticket));
         Ok(DetachedReceiptAppend {
             end, next, epoch, ticket, file, path: self.root.clone(), host, bytes,
@@ -12900,11 +12909,19 @@ impl RawBodyRef {
     }
 }
 
+/// A waiter holds only the reader. Dropping the owner ticket signals HUP
+/// without a blocking write, including refusal or terminal transport loss.
+#[cfg(target_os = "linux")]
+struct DetachedAppendTicket {
+    wait: std::os::unix::net::UnixStream,
+    _release: std::os::unix::net::UnixStream,
+}
+
 /// The only in-flight owner of this raw append frontier. Losing a ticket
 /// never permits a new writer to guess which bytes reached media.
 #[cfg(target_os = "linux")]
 pub(crate) struct DetachedReceiptAppend {
-    ticket: Arc<()>,
+    ticket: Arc<DetachedAppendTicket>,
     file: File,
     path: PathBuf,
     host: crate::host_foreground_io::Client,

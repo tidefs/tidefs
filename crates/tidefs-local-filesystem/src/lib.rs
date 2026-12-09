@@ -2494,55 +2494,109 @@ impl DetachedFileImage {
 }
 
 #[cfg(target_os = "linux")]
+enum DetachedFileWritePhase {
+    Body(tidefs_local_object_store::PendingRawBody),
+    ReceiptSlot(tidefs_local_object_store::SealedRawBody, std::os::unix::net::UnixStream),
+    Receipt(tidefs_local_object_store::pool::PendingBodyReceipt),
+    Done,
+}
+
+#[cfg(target_os = "linux")]
 struct DetachedNewFileWrite {
     owner: SharedPoolDatasetOwner,
     inode: InodeId,
     predecessor: InodeRecord,
     version: u64,
     prepared: Option<PreparedFileChunks>,
-    pending: tidefs_local_object_store::PendingRawBody,
+    phase: DetachedFileWritePhase,
     bytes: Vec<u8>,
     timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
 }
 
 #[cfg(target_os = "linux")]
+impl DetachedNewFileWrite {
+    fn current(&self, owner: &PoolDatasetOwner) -> Result<bool> {
+        let current = owner.inode(self.inode)? == self.predecessor
+            && !owner.has_buffered_file_state(self.inode)
+            && owner.allows_detached_file_encoding()
+            && owner.filesystem.content_compression_policy.algorithm == ContentCompressionAlgorithm::None;
+        if !current && std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
+            eprintln!("tidefs-diagnostic: withdraw staged write ino={} version={}", self.inode.get(), self.version);
+        }
+        Ok(current)
+    }
+
+    fn advance(&mut self) -> Result<std::task::Poll<Option<u32>>> {
+        use std::task::Poll::{Pending, Ready};
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        use DetachedFileWritePhase::{Body, Done, Receipt, ReceiptSlot};
+        let body = match std::mem::replace(&mut self.phase, Done) {
+            Body(mut pending) => match pending.poll()? {
+                Some(body) => body,
+                None => { self.phase = Body(pending); return Ok(Pending); }
+            },
+            ReceiptSlot(body, _) => body,
+            Receipt(mut pending) => {
+                let Some(ticket) = pending.poll()? else {
+                    self.phase = Receipt(pending);
+                    return Ok(Pending);
+                };
+                let prepared = self.prepared.take();
+                return self.owner.scoped_file_change(false, |owner| {
+                    owner.ensure_mutation_allowed("complete stable detached receipt")?;
+                    owner.store.pool_mut().complete_plain_body_receipt(ticket)?;
+                    if !self.current(owner)? {
+                        return Ok(Ready(None));
+                    }
+                    let ancestors = owner.quota_ancestors_for_inode(self.inode);
+                    let prepared = prepared.expect("stable body enters acceptance once");
+                    owner.write_file_by_inode_with_ancestors(self.inode, &ancestors, "deferred file handle", 0,
+                        &self.bytes, Some((self.version, prepared)))?;
+                    let _ = owner.apply_deferred_timestamp_update(self.inode, TimestampUpdate::Write, self.timestamp);
+                    Ok(Ready(Some(self.bytes.len() as u32)))
+                });
+            }
+            Done => return Ok(Ready(None)),
+        };
+        let prepared = {
+            let mut owner = self.owner.lock_selected();
+            if !self.current(&owner)? {
+                return Ok(Ready(None));
+            }
+            owner.ensure_mutation_allowed("prepare stable detached receipt")?;
+            if let Some(wait) = owner.store.pool().detached_receipt_completion()? {
+                self.phase = ReceiptSlot(body, wait);
+                return Ok(Pending);
+            }
+            match owner.store.pool_mut().prepare_plain_body_receipt(body) {
+                Err(StoreError::ImmutableKeyOccupied { .. }) => return Ok(Ready(None)),
+                result => result?,
+            }
+        };
+        self.phase = Receipt(prepared.submit()?);
+        Ok(Pending)
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
     fn readiness(&self, out: &mut Vec<i32>) {
-        self.pending.readiness(out);
+        use std::os::fd::AsRawFd;
+        match &self.phase {
+            DetachedFileWritePhase::Body(pending) => pending.readiness(out),
+            DetachedFileWritePhase::ReceiptSlot(_, wait) => out.push(wait.as_raw_fd()),
+            DetachedFileWritePhase::Receipt(pending) => pending.readiness(out),
+            DetachedFileWritePhase::Done => {}
+        }
     }
 
     fn poll(&mut self) -> std::task::Poll<std::result::Result<Option<u32>, tidefs_vfs_engine::Errno>> {
-        use crate::vfs_engine_impl::map_errno;
-        let body = match self.pending.poll() {
-            Ok(Some(body)) => body,
-            Ok(None) => return std::task::Poll::Pending,
-            Err(error) => return std::task::Poll::Ready(Err(map_errno(&error.into()))),
-        };
-        let prepared = self.prepared.take().expect("stable body is delivered once");
-        let result = self.owner.scoped_file_change(false, |owner| {
-            use tidefs_inode_attributes::timestamp::TimestampUpdate;
-            if owner.inode(self.inode)? != self.predecessor
-                || owner.has_buffered_file_state(self.inode)
-                || !owner.allows_detached_file_encoding()
-                || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
-            {
-                if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
-                    eprintln!("tidefs-diagnostic: withdraw staged write ino={} version={}", self.inode.get(), self.version);
-                }
-                return Ok(None);
-            }
-            owner.ensure_mutation_allowed("accept stable detached write")?;
-            match owner.store.pool_mut().seal_plain_raw_body(body) {
-                Err(StoreError::ImmutableKeyOccupied { .. }) => return Ok(None),
-                result => { result?; }
-            }
-            let ancestors = owner.quota_ancestors_for_inode(self.inode);
-            owner.write_file_by_inode_with_ancestors(self.inode, &ancestors, "deferred file handle", 0,
-                &self.bytes, Some((self.version, prepared)))?;
-            let _ = owner.apply_deferred_timestamp_update(self.inode, TimestampUpdate::Write, self.timestamp);
-            Ok(Some(self.bytes.len() as u32))
-        });
-        std::task::Poll::Ready(result.map_err(|error| map_errno(&error)))
+        use std::task::Poll::{Pending, Ready};
+        match self.advance() {
+            Ok(Pending) => Pending,
+            Ok(Ready(result)) => Ready(Ok(result)),
+            Err(error) => Ready(Err(crate::vfs_engine_impl::map_errno(&error))),
+        }
     }
 }
 
@@ -2850,14 +2904,14 @@ impl SharedPoolDatasetOwner {
             if owner.inode(inode)? != predecessor {
                 return Ok(None);
             }
-            owner.store.pool().check_write_admission(DeviceIoClass::Data, length)?;
+            owner.store.pool().check_detached_body_admission(length)?;
             owner.store.pool_mut().reserve_plain_raw_body(key, length)?
         };
         let Some(reservation) = reservation else { return Ok(None); };
         let pending = reservation.submit(prepared.first_encoded_chunk())?;
         Ok(Some(Box::new(DetachedNewFileWrite {
             owner: self.clone(), inode, predecessor, version: target.data_version,
-            prepared: Some(prepared), pending, bytes: bytes.to_vec(), timestamp,
+            prepared: Some(prepared), phase: DetachedFileWritePhase::Body(pending), bytes: bytes.to_vec(), timestamp,
         })))
     }
 

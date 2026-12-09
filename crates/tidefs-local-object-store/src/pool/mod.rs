@@ -5799,6 +5799,16 @@ impl Pool {
     /// reclaim, compaction, and allocator forward progress remain possible.
     pub fn check_write_admission(&self, class: IoClass, payload_len: u64) -> Result<()> {
         self.ensure_writable("pool write admission")?;
+        self.check_admitted_write_capacity(class, payload_len)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn check_detached_body_admission(&self, payload_len: u64) -> Result<()> {
+        self.ensure_writable_authority("detached body admission")?;
+        self.check_admitted_write_capacity(IoClass::Data, payload_len)
+    }
+
+    fn check_admitted_write_capacity(&self, class: IoClass, payload_len: u64) -> Result<()> {
         if class == IoClass::Data && !self.has_data_placement_width()? {
             return Err(StoreError::InvalidOptions {
                 reason: "not enough eligible pool devices for redundancy policy",
@@ -6059,6 +6069,14 @@ impl Pool {
     #[cfg(target_os = "linux")]
     pub fn detached_receipt_append_in_flight(&self) -> bool {
         self.devices.iter().any(|device| device.store().detached_append_in_flight())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn detached_receipt_completion(&self) -> Result<Option<std::os::unix::net::UnixStream>> {
+        match self.devices.as_slice() {
+            [member] => member.store().detached_append_completion(),
+            _ => Ok(None),
+        }
     }
 
     fn abandoned_detached_receipt_append(&self) -> bool {
