@@ -7655,6 +7655,15 @@ must still sync, and cold reopen must recover both carriers and retained
 snapshots. This is snapshot admission, not ordinary shared prepare (session
 eight), raw reclaim geometry, mounted stream restore, or per-dataset intent.
 
+The installed `c1804b3ff` control instead refused its seventh distinct
+filesystem snapshot on a healthy mount, reporting corruption because the
+in-memory traversal table has six slots. It wrote no sectors on that
+refusal. Remove the mounted snapshot dependency on that table: the selected
+snapshot records and their verified typed references must protect every
+retained root on creation, deletion and cold reopen. Keep the destroy-job
+traversal limit and independent capacity checks unchanged. The separate
+append-credit question remains open.
+
 `40ac65b5` checks the next raw reclaim-queue delta before staging it. A
 refused delta leaves the prior queue syncable; all 25 raw-member tests passed
 on `e10153a9`. On that same build, three ordinary FUSE runs on two 64 MiB
