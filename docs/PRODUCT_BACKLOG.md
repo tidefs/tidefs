@@ -9644,6 +9644,13 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
+**Taken — session three, exact reservations for disjoint raw control staging.**
+Try placing the next directory and complete page writes into separate aligned
+extents, preserving body placement and the control append budget. Require a
+real packing witness, not summed free space. Check rotation and reopen on the
+same 256 MiB mounted workload. This does not claim canonical body mapping,
+mounted admission policy, or the right to spend a previously held range.
+
 **Not shipped — separate workspace for the next inventory rewrite.** The
 private `b374550b` build reserved a range for the next directory and all
 currently sized pages, excluded it from append credit, and reconstructed
