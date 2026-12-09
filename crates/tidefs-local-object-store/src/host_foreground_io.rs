@@ -277,29 +277,36 @@ impl Client {
             completion: StatusRead::default() })
     }
 
-    pub(crate) fn begin_computed_write(&self, file: &File, offset: u64, frame: ComputedFrame) -> io::Result<PendingWrite> {
-        self.begin_positioned_input(file, offset, frame.output, frame.len as usize, true)
+    pub(crate) fn stage_computed_write(&self, file: &File, offset: u64, frame: ComputedFrame) -> io::Result<PendingWrite> {
+        self.stage_positioned_input(file, offset, frame.output, frame.len as usize, true)
+    }
+
+    pub(crate) fn stage_stable_write(&self, file: &File, offset: u64, bytes: &[u8]) -> io::Result<PendingWrite> {
+        self.stage_positioned_write(file, offset, bytes, true)
     }
 
     fn begin_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
+        let mut pending = self.stage_positioned_write(file, offset, bytes, stable)?;
+        pending.try_post()?;
+        Ok(pending)
+    }
+
+    fn stage_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
         self.write_allowed()?;
         range_batch_len(&[(offset, bytes.len())])?;
         let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
         input.write_all_at(bytes, 0)?;
-        self.begin_positioned_input(file, offset, input, bytes.len(), stable)
+        self.stage_positioned_input(file, offset, input, bytes.len(), stable)
     }
 
-    fn begin_positioned_input(&self, file: &File, offset: u64, input: File, len: usize, stable: bool) -> io::Result<PendingWrite> {
+    fn stage_positioned_input(&self, file: &File, offset: u64, input: File, len: usize, stable: bool) -> io::Result<PendingWrite> {
         let ranges = [(offset, len)];
         range_batch_len(&ranges)?;
         let mut frame = RequestFrame::new(&ranges);
         if stable {
             frame.bytes[4..8].copy_from_slice(&(1 | STABLE_WRITE).to_le_bytes());
         }
-        let handoff = match self.try_submit_write(file, &input, &frame)? {
-            Some(stream) => WriteHandoff::Posted(stream),
-            None => WriteHandoff::Parked { file: file.try_clone()?, input, frame, retry: RetryClock::new()? },
-        };
+        let handoff = WriteHandoff::Unposted { file: file.try_clone()?, input, frame, retry: None };
         Ok(PendingWrite { client: self.clone(), handoff, completion: StatusRead::default() })
     }
 
@@ -380,7 +387,7 @@ impl PendingFrame {
 }
 
 enum WriteHandoff {
-    Parked { file: File, input: File, frame: RequestFrame, retry: RetryClock },
+    Unposted { file: File, input: File, frame: RequestFrame, retry: Option<RetryClock> },
     Posted(UnixStream),
     Complete,
     Uncertain,
@@ -397,29 +404,42 @@ impl PendingWrite {
     pub(crate) fn readiness(&self, out: &mut Vec<i32>) {
         use std::os::fd::AsRawFd;
         match &self.handoff {
-            WriteHandoff::Parked { retry, .. } => out.push(retry.0.as_raw_fd()),
+            WriteHandoff::Unposted { retry, .. } => out.extend(retry.iter().map(|r| r.0.as_raw_fd())),
             WriteHandoff::Posted(stream) => out.push(stream.as_raw_fd()),
             WriteHandoff::Complete | WriteHandoff::Uncertain => {}
         }
     }
 
+    pub(crate) fn check_post_ready(&mut self) -> io::Result<bool> {
+        match &mut self.handoff {
+            WriteHandoff::Unposted { retry: Some(retry), .. } => retry.expired(),
+            WriteHandoff::Unposted { retry: None, .. } => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn try_post(&mut self) -> io::Result<()> {
+        let WriteHandoff::Unposted { file, input, frame, retry } = &mut self.handoff else { return Ok(()); };
+        match self.client.try_submit_write(file, input, frame)? {
+            Some(stream) => self.handoff = WriteHandoff::Posted(stream),
+            None => match retry {
+                Some(retry) => retry.arm()?,
+                None => *retry = Some(RetryClock::new()?),
+            },
+        }
+        Ok(())
+    }
+
     pub(crate) fn poll(&mut self) -> io::Result<bool> {
+        if self.check_post_ready()? {
+            self.try_post()?;
+        }
+        self.poll_posted()
+    }
+
+    pub(crate) fn poll_posted(&mut self) -> io::Result<bool> {
         let stream = match &mut self.handoff {
-            WriteHandoff::Parked { file, input, frame, retry } => {
-                if !retry.expired()? {
-                    return Ok(false);
-                }
-                match self.client.try_submit_write(file, input, frame)? {
-                    Some(stream) => {
-                        self.handoff = WriteHandoff::Posted(stream);
-                        return self.poll();
-                    }
-                    None => {
-                        retry.arm()?;
-                        return Ok(false);
-                    }
-                }
-            }
+            WriteHandoff::Unposted { .. } => return Ok(false),
             WriteHandoff::Posted(stream) => stream,
             WriteHandoff::Complete => return Ok(true),
             WriteHandoff::Uncertain => return Err(rustix::io::Errno::IO.into()),
@@ -444,7 +464,8 @@ impl PendingWrite {
         use rustix::event::{poll, PollFd, PollFlags};
         while !self.poll()? {
             let fd = match &self.handoff {
-                WriteHandoff::Parked { retry, .. } => retry.0.as_fd(),
+                WriteHandoff::Unposted { retry: Some(retry), .. } => retry.0.as_fd(),
+                WriteHandoff::Unposted { retry: None, .. } => unreachable!(),
                 WriteHandoff::Posted(stream) => stream.as_fd(),
                 WriteHandoff::Complete | WriteHandoff::Uncertain => unreachable!(),
             };

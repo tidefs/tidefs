@@ -12916,19 +12916,19 @@ impl RawBodyWrite {
     /// A frame compute completion is not media evidence. Only the mounted
     /// continuation can hand its exact reservation to the separate writer.
     #[cfg(target_os = "linux")]
-    pub fn submit(self, payload: &[u8]) -> Result<PendingRawBody> {
+    pub fn prepare(self, payload: &[u8]) -> Result<PendingRawBody> {
         if payload.len() as u64 != self.reservation.payload_len {
             return Err(StoreError::InvalidOptions { reason: "raw body input length changed after admission" });
         }
         let host = self.reservation.host.as_ref().ok_or(StoreError::InvalidOptions {
             reason: "detached body installation requires host write workers",
         })?;
-        let error = |source| io_error("submit reserved raw body", &self.reservation.path, source);
+        let error = |source| io_error("prepare reserved raw body", &self.reservation.path, source);
         let phase = if host.has_frame_compute() {
             RawBodyPhase::Preparing(host.begin_frame_compute(self.key, self.birth, payload).map_err(error)?)
         } else {
             let (bytes, witness) = compute_raw_body_frame(self.key, self.birth, payload)?;
-            let pending = host.begin_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
+            let pending = host.stage_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
                 .map_err(error)?;
             RawBodyPhase::Writing(pending, witness)
         };
@@ -12986,6 +12986,15 @@ fn check_computed_body(raw: &RawBodyWrite, frame: &crate::host_foreground_io::Co
     Ok(())
 }
 
+/// A continuation checks for readiness without posting. A postable result
+/// must be authorized again after any transport backpressure.
+#[cfg(target_os = "linux")]
+pub enum RawBodyProgress {
+    Waiting,
+    Postable,
+    Stable(SealedRawBody),
+}
+
 /// One reserved body spanning compute and the independent media write.
 /// Dropping compute alone neither writes media nor grants publication.
 #[cfg(target_os = "linux")]
@@ -13004,27 +13013,28 @@ impl PendingRawBody {
         }
     }
 
-    pub fn poll(&mut self) -> Result<Option<SealedRawBody>> {
+    pub fn poll(&mut self) -> Result<RawBodyProgress> {
         let raw = &self.job.reservation;
         let error = |source| io_error("poll reserved raw body", &raw.path, source);
         let witness = match &mut self.phase {
             RawBodyPhase::Preparing(pending) => {
-                let Some(frame) = pending.poll().map_err(error)? else { return Ok(None); };
+                let Some(frame) = pending.poll().map_err(error)? else { return Ok(RawBodyProgress::Waiting); };
                 check_computed_body(&self.job, &frame)?;
                 let witness = frame.witness;
                 let write = raw.host.as_ref().expect("admitted frame provider")
-                    .begin_computed_write(&raw.file, raw.range.start, frame).map_err(error)?;
+                    .stage_computed_write(&raw.file, raw.range.start, frame).map_err(error)?;
                 self.phase = RawBodyPhase::Writing(write, witness);
-                return Ok(None);
+                return Ok(RawBodyProgress::Postable);
             }
             RawBodyPhase::Writing(pending, witness) => {
-                if !pending.poll().map_err(error)? { return Ok(None); }
+                if pending.check_post_ready().map_err(error)? { return Ok(RawBodyProgress::Postable); }
+                if !pending.poll_posted().map_err(error)? { return Ok(RawBodyProgress::Waiting); }
                 *witness
             }
-            RawBodyPhase::Done => return Ok(None),
+            RawBodyPhase::Done => return Ok(RawBodyProgress::Waiting),
         };
         self.phase = RawBodyPhase::Done;
-        Ok(Some(SealedRawBody {
+        Ok(RawBodyProgress::Stable(SealedRawBody {
             reserved_range: Arc::clone(&raw.range),
             reference: RawBodyRef {
                 member: raw.member,
@@ -13039,6 +13049,16 @@ impl PendingRawBody {
             logical_digest: witness[72..104].try_into().unwrap(),
         }))
     }
+
+    /// Attempt exactly one nonblocking post. On backpressure the next
+    /// Postable event needs a fresh check; this never polls media completion.
+    pub fn try_post(&mut self) -> Result<()> {
+        let RawBodyPhase::Writing(write, _) = &mut self.phase else {
+            return Err(StoreError::InvalidOptions { reason: "raw body is not prepared for member post" });
+        };
+        write.try_post().map_err(|source| io_error("post reserved raw body", &self.job.reservation.path, source))
+    }
+
 }
 
 /// Exact immutable reference carried by the private Pool-root census.

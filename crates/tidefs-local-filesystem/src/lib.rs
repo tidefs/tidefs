@@ -2574,7 +2574,7 @@ impl DetachedNewFileWrite {
         };
         self.credit.take();
         let prepared = PreparedFileChunks::new_file_chunk(&target, &self.bytes, &policy)?;
-        self.phase = DetachedFileWritePhase::Body(body.submit(prepared.first_encoded_chunk())?);
+        self.phase = DetachedFileWritePhase::Body(body.prepare(prepared.first_encoded_chunk())?);
         self.prepared = Some(prepared);
         Ok(true)
     }
@@ -2607,8 +2607,28 @@ impl DetachedNewFileWrite {
                 return if self.admit_body()? { Ok(Pending) } else { Ok(Ready(None)) };
             }
             Body(mut pending) => match pending.poll()? {
-                Some(body) => body,
-                None => { self.phase = Body(pending); return Ok(Pending); }
+                tidefs_local_object_store::RawBodyProgress::Stable(body) => body,
+                tidefs_local_object_store::RawBodyProgress::Waiting => {
+                    self.phase = Body(pending);
+                    return Ok(Pending);
+                }
+                tidefs_local_object_store::RawBodyProgress::Postable => {
+                    let shared = self.owner.clone();
+                    let owner = shared.lock_selected();
+                    owner.ensure_mutation_allowed("post detached body")?;
+                    if !self.current(&owner)? {
+                        if let Some(wait) = owner.store.pool().detached_receipt_completion()? {
+                            self.park(tidefs_local_object_store::BodyAdmissionWait::Receipt(wait))?;
+                            return Ok(Pending);
+                        }
+                        return Ok(Ready(None));
+                    }
+                    // Same owner interval as the last predecessor check, but
+                    // no wait for a socket slot, member, or another executor.
+                    pending.try_post()?;
+                    self.phase = Body(pending);
+                    return Ok(Pending);
+                }
             },
             ReceiptSlot(body, _) => body,
             Receipt(mut pending) => {
