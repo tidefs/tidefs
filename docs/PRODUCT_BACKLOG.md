@@ -9718,6 +9718,12 @@ candidate changed none of those I/O counts. This traces successful 4 KiB
 `pread64` calls, not physical media I/O or time spent verifying metadata.
 No runtime, retention or recovery changes.
 
+**Taken — Pool cache delivery, canonical local read binding:** compare freshly
+authenticated catalog rows without allocating a temporary serialized catalog.
+Keep full-catalog equality, touched-map checks and error fencing; validate on
+the canonical ublk attachment with and without auxiliary packs. No new cache
+policy or clustered authority change.
+
 The auxiliary reader now fetches the header and first body frame together
 when opening a pack for slot zero. It still checks the pinned inode, header
 and exact canonical frame independently. On append-only Linux ublk this
