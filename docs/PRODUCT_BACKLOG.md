@@ -8279,11 +8279,11 @@ allowance. All four before/after rounds returned exact data, with 36,758
 pack frame hits and zero fallbacks per packed arm. Use a quieter QA
 environment for another wall-clock comparison. No runtime or policy change.
 
-**Taken — Pool cache delivery, bounded auxiliary-pack spans:** batch
-adjacent, currently authorized frames within one auxiliary pack and one
-canonical ublk read. Preserve per-frame verification and exact member
-fallback; test read counts and damage within a batch. No change to pack
-admission, retention, filesystem or clustered paths.
+**Bounded auxiliary-pack spans on canonical ublk:** [real carrier traces](../validation/auxiliary-pack-zvol/README.md#bounded-auxiliary-pack-spans)
+showed 8–9 pack calls instead of 33–35 for 128 KiB reads, with no change
+at 4 KiB. Damage inside a span fell back for one frame; an injected span
+I/O error retried the exact sectors through the same pack. Admission and
+retention are unchanged. This measures calls, not OpenZFS parity.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

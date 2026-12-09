@@ -109,6 +109,33 @@ The untraced candidate still missed the zvol gate. Each pack round had
 784 vs. 1,363 IOPS and 4.05 vs. 3.39 ms p95. These runs do not establish
 an end-to-end latency benefit from reducing the number of root calls.
 
+## Bounded auxiliary-pack spans
+
+Run the append-only trace with `--expect-root-pairs --expect-spans`. The
+reader acquires up to eight adjacent, currently authorized sectors at a
+time, in one checked pack and one read request. It verifies each frame
+against its own reference before returning bytes. `pack_span` counts
+successful multi-sector body calls; `span_frames` counts their sectors.
+
+On Linux `7.0.0-44-generic` in a disposable guest with bcache discovery
+disabled for ublk devices, optimized Cargo builds `9ea0f8ec3` (control)
+and `2bc01460a` (candidate) returned exact bytes at all sampled offsets.
+These are successful pack `pread64` calls, including header reads:
+
+| Request | Control at the three offsets | Candidate at the three offsets |
+| --- | --- | --- |
+| 4 KiB | 2 / 3 / 3 | 2 / 3 / 3 |
+| 128 KiB | 33 / 35 / 34 | 9 / 8 / 8 |
+
+The 128 KiB pack arm still issued two member root reads and four member
+arena reads. Damage inside a span added exactly one member arena read
+and still returned exact bytes. In a separate trace with the same binary,
+`--fail-pack-span /absolute/path/to/short-root.so` injected one `EIO` per
+wide request, including warm-up. All exact sector retries succeeded from
+the pack, with zero member fallbacks. The short backup-root read case also
+passed. This does not measure throughput, p95, or physical media reads,
+and does not qualify the OpenZFS performance gate.
+
 ## Interleaved root-read comparison
 
 Use `--control /absolute/path/to/old-tidefsctl OLD_SHA256` with the
