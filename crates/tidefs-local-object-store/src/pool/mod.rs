@@ -8511,6 +8511,32 @@ impl Pool {
         )
     }
 
+    /// Check exact ordinary Data slots without fetching old payloads. Only
+    /// a complete, settled direct mirror permits an index-only observation.
+    /// A caller must retain the exclusive Pool owner through staging; the
+    /// normal immutable batch still checks its inputs and strictly seals them.
+    pub fn raw_mirror_staging_keys_are_vacant(
+        &self,
+        keys: impl IntoIterator<Item = ObjectKey>,
+    ) -> bool {
+        !self.read_only
+            && self.raw_store_mutation_allowed.load(Ordering::Acquire)
+            && self.has_complete_raw_protection_mirror()
+            && keys.into_iter().all(|key| {
+                key != Self::canonical_root_key()
+                    && !crate::is_pool_placement_scan_internal_key(key)
+                    && !crate::store::is_pool_pending_deletion_key(key)
+                    && {
+                        let receipt = placement_receipt_object_key(key);
+                        self.devices.iter().all(|member| {
+                            // The complete raw mirror check excludes wrappers
+                            // and nested Store replicas.
+                            member.store().ordinary_raw_slots_are_vacant(key, receipt)
+                        })
+                    }
+            })
+    }
+
     /// Test whether an immutable staging batch can use entirely new keys.
     /// A receipt, indexed payload, or pending deletion occupies its key,
     /// even if the ordinary logical read would hide it. Call only while

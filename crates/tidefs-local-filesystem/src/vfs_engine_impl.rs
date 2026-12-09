@@ -41,7 +41,7 @@ use tidefs_vfs_engine::{
 #[cfg(test)]
 use tidefs_vfs_engine::{LivePoolAdminOutput, LivePoolAdminResponseBody};
 
-use crate::content::{reflink_chunked_content, FilesystemContentWriteStore};
+use crate::content::{reflink_chunked_content, try_seal_mirrored_clone, FilesystemContentWriteStore};
 use crate::encoding::{encode_content_manifest, encode_content_manifest_sparse};
 use crate::error::FileSystemError;
 use crate::fuse_getattr;
@@ -6785,18 +6785,31 @@ impl VfsLocalFileSystem {
             let dedup_enabled = fs.dedup_enabled;
             let compression_policy = fs.content_compression_policy.clone();
             let dataset_id = DatasetId::from_bytes(fs.mounted_dataset_id);
-            let pool_store = fs.store.pool_mut().pool_store_mut();
-            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-            let mut dedup = fs.filesystem.dedup_index.borrow_mut();
-            reflink_chunked_content(
-                dedup_enabled,
-                &mut content_store,
-                &source_record,
-                source_layout,
-                &dest_record,
-                &mut dedup,
-                &compression_policy,
-            )
+            (|| {
+                if !dedup_enabled
+                    && try_seal_mirrored_clone(
+                        fs.store.pool_mut(),
+                        dataset_id,
+                        &source_layout,
+                        &dest_record,
+                        &compression_policy,
+                    )?
+                {
+                    return Ok(());
+                }
+                let pool_store = fs.store.pool_mut().pool_store_mut();
+                let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+                let mut dedup = fs.filesystem.dedup_index.borrow_mut();
+                reflink_chunked_content(
+                    dedup_enabled,
+                    &mut content_store,
+                    &source_record,
+                    source_layout,
+                    &dest_record,
+                    &mut dedup,
+                    &compression_policy,
+                )
+            })()
         };
         if let Err(err) = result {
             fs.rollback_mutation_delta();

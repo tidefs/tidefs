@@ -3885,6 +3885,110 @@ pub(crate) fn content_chunk_start(grain: u32, chunk_index: u64) -> Result<u64> {
 
 // ── Reflink (cross-file zero-copy clone via content-addressed dedup) ──
 
+// Only prepare a bounded ordinary clone; large, transformed or occupied
+// writes keep the serial path and do not hold extra encoded leaves.
+const COPY_LEAF_LIMIT: usize = 8;
+const COPY_PAYLOAD_LIMIT: u64 = 1024 * 1024;
+
+pub(crate) fn try_seal_mirrored_clone(
+    pool: &mut Pool,
+    dataset_id: DatasetId,
+    source: &ContentLayout,
+    dest: &InodeRecord,
+    compression_policy: &ContentCompressionPolicy,
+) -> Result<bool> {
+    let ContentLayout::Chunked(source) = source else {
+        return Ok(false);
+    };
+    if compression_policy.algorithm != ContentCompressionAlgorithm::None
+        || source.chunks.is_empty()
+        || source.chunks.len() > COPY_LEAF_LIMIT
+        || source.file_size > COPY_PAYLOAD_LIMIT
+    {
+        return Ok(false);
+    }
+    let keyspace = FilesystemObjectKeyspace::new(dataset_id);
+    let mut parent = None;
+    let mut keys = [ObjectKey::from_bytes32([0; 32]); COPY_LEAF_LIMIT];
+    let mut count = 0;
+    let planned = std::iter::once_with(|| {
+        *parent.insert(keyspace.scope(content_object_key_for_version(
+            dest.inode_id,
+            dest.data_version,
+        )))
+    })
+    .chain(
+        source
+            .chunks
+            .iter()
+            .filter(|reference| !reference.is_hole())
+            .map(|reference| {
+                let key = keyspace.scope(content_chunk_object_key_for_version(
+                    dest.inode_id,
+                    dest.data_version,
+                    reference.chunk_index,
+                ));
+                keys[count] = key;
+                count += 1;
+                key
+            }),
+    );
+    if !pool.raw_mirror_staging_keys_are_vacant(planned) || count == 0 {
+        return Ok(false);
+    }
+    let parent = parent.expect("vacancy checked the dependent manifest");
+
+    let mut store = FilesystemContentWriteStore::new(pool.pool_store_mut(), dataset_id);
+    let mut leaves: [Vec<u8>; COPY_LEAF_LIMIT] = std::array::from_fn(|_| Vec::new());
+    let mut manifest = ContentManifestObject {
+        inode_id: dest.inode_id,
+        data_version: dest.data_version,
+        file_size: dest.size,
+        chunk_size: source.chunk_size,
+        chunks: Vec::with_capacity(source.chunks.len()),
+    };
+    let mut index = 0;
+    for reference in &source.chunks {
+        if reference.is_hole() {
+            manifest.chunks.push(reference.clone());
+            continue;
+        }
+        let chunk = read_content_chunk_from_write_store(&store, source.inode_id, reference)?;
+        let encoded = encode_content_chunk(
+            dest,
+            reference.chunk_index,
+            &chunk.bytes,
+            compression_policy,
+        )?;
+        manifest.chunks.push(ContentChunkRef {
+            chunk_index: reference.chunk_index,
+            data_version: dest.data_version,
+            len: reference.len,
+            checksum: checksum64(&encoded),
+            placement_receipt_generation: 0,
+        });
+        leaves[index] = encoded;
+        index += 1;
+    }
+    let inputs: [(ObjectKey, &[u8]); COPY_LEAF_LIMIT] =
+        std::array::from_fn(|i| (keys[i], leaves[i].as_slice()));
+    store
+        .inner
+        .put_prepublication_data_with_parent(&inputs[..count], parent, |generations| {
+            assert_eq!(generations.len(), count);
+            for (reference, generation) in manifest
+                .chunks
+                .iter_mut()
+                .filter(|reference| !reference.is_hole())
+                .zip(generations)
+            {
+                reference.placement_receipt_generation = *generation;
+            }
+            encode_content_manifest(&manifest)
+        })?;
+    Ok(true)
+}
+
 /// Clone all content chunks from `source_record` to `dest_record`.
 ///
 /// With dedup enabled, the destination stores redirects to the same canonical

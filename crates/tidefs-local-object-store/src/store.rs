@@ -8145,6 +8145,17 @@ impl LocalObjectStore {
             && self.raw_receipt_selection.is_some_and(raw_receipt_selection::Selection::is_virgin)
     }
 
+    /// Ordinary append staging can use a vacant index only in a settled
+    /// direct member. An indexed slot stays occupied even when unreadable.
+    pub(crate) fn ordinary_raw_slots_are_vacant(&self, key: ObjectKey, receipt: ObjectKey) -> bool {
+        self.raw_span.is_some()
+            && !self.raw_span_transition_uncertain
+            && !self.prepublication_tail_verification_deferred
+            && self.prepublication_append_start.is_none()
+            && self.location_of(key).is_none()
+            && self.location_of(receipt).is_none()
+    }
+
     pub(crate) fn raw_evidence_locations(
         &self,
         key: ObjectKey,
