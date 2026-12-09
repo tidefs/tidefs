@@ -4800,6 +4800,13 @@ establish full-member handback or physical loss.
 | Before-backup | `9c6fd7e62096e1f6123ba11d4fef0bc3b8a21c7b7d2c40e1dec24f90ea9b8165` |
 | Before-primary | `f2cb98410f04c133024ed4852f6b0160e8eff11ccd88df0fdd4b27458539cf4e` |
 
+### M3: bounded native VFS extending writes
+
+**Taken — release integration agent:** support ordinary and positioned native
+writes crossing EOF or beginning beyond it in the existing one-frame file
+profile. Verify zero-filled gaps, short writes at limits, and cold FUSE
+readback of exactly the acknowledged byte image. No FUSE fast-path changes.
+
 ### M3: bounded native VFS hard link and unlink
 
 The installed `3ac46832173ed9a9031b61ef4bee4e5464b80a07` candidate passed `--native-links` on
