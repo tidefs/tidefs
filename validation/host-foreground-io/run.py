@@ -159,8 +159,14 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-barriers-provider-loss',
                     'detached-file-receipt-saturation', 'detached-file-receipt-saturation-child',
                     'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control',
-                    'detached-file-receipt-saturation-provider-loss')
+                    'detached-file-receipt-saturation-provider-loss',
+                    'detached-file-frame', 'detached-file-frame-single',
+                    'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss')
 detached_file = scenario.startswith('detached-file')
+frame_compute = scenario.startswith('detached-file-frame')
+frame_cross_pool = scenario.endswith('-frame-cross-pool')
+frame_single = scenario.endswith('-frame-single')
+frame_provider_loss = scenario.endswith('-frame-provider-loss')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
@@ -383,18 +389,26 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                TIDEFS_TEST_OBSERVE_WRITE_TAG=observe_tag.decode(),
                                TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/member'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
+        if frame_compute:
+            service_env.update(TIDEFS_TEST_STALL_WORKER='tidefs-frame-',
+                               TIDEFS_TEST_STALL_FRAME='1',
+                               TIDEFS_TEST_STALL_MEMBER='/memfd:tidefs-frame-input (deleted)',
+                               TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / ('b' if frame_cross_pool else 'a') / 'member'))
         if receipt_media_cut:
             service_env['TIDEFS_TEST_RECEIPT_CUT'] = receipt_media_cut
         if mirror:
             service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
         worker = sp.Popen([service, directory, '1' if scenario == 'read-single-worker' else '2',
-                           '2' if mirror or detached_file else '1'], env=service_env)
+                           '2' if mirror or detached_file else '1',
+                           *(['1' if frame_single else '2'] if frame_compute else [])], env=service_env)
         pools = []
         writers = []
         try:
             until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
-            for path in ([row / 'a'] if mirror or detached_file else [row / 'a', row / 'b']):
+            if frame_compute:
+                until(lambda: (directory / 'frame').is_socket(), worker)
+            for path in ([row / 'a'] if mirror or (detached_file and not frame_cross_pool) else [row / 'a', row / 'b']):
                 pool = Pool(path, mirrored=mirror)
                 pools.append(pool)
                 pool.start()
@@ -402,7 +416,7 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
             if detached_file:
                 a = pools[0]
                 child = scenario.endswith('-child')
-                other_dir = a.mount / 'child' if child else a.mount
+                other_dir = (pools[1].mount if frame_cross_pool else a.mount / 'child' if child else a.mount)
                 if child:
                     result = sp.run([cli, 'dataset', 'create', 'filesystem', a.name + '/child'], env=env,
                                     capture_output=True, timeout=15)
@@ -511,6 +525,47 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     barrier_clients = [p for p in barrier_clients if p != interrupted] + [replacement]
                 second.stdin.write(b'g')
                 second.stdin.flush()
+                if frame_compute:
+                    assert tuple(map(int, ready.read_text().split())) == (0, len(held_payload) + 44)
+                    reader = sp.run([sys.executable, __file__, 'actor', a.mount / 'guard', 'direct'],
+                                    input=b'g', capture_output=True, timeout=4)
+                    assert reader.returncode == 0 and reader.stdout == b'open\n' + guard, (reader.returncode, reader.stderr)
+                    if frame_single:
+                        assert not select([held.stdout, second.stdout], [], [], .6)[0]
+                        assert not sibling.exists(), 'a single frame worker did not hold independent preparation'
+                    else:
+                        until(lambda: sibling.exists() and sibling.stat().st_size != 0, second)
+                        out, err = second.communicate(timeout=6)
+                        assert second.returncode == 0 and out == b'write\nsync\n', (out, err)
+                    assert first.stat().st_size == 0 and not select([held.stdout], [], [], .08)[0]
+                    with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                        assert media.find(held_payload[:64]) < 0, 'held frame reached media'
+                    if frame_provider_loss:
+                        worker.kill()
+                        assert worker.wait(timeout=10) == -signal.SIGKILL
+                        assert held.wait(timeout=6) != 0
+                        assert not held.stdout.read(), 'compute loss acknowledged an incomplete body'
+                        a.kill()
+                        for endpoint in ('read', 'write', 'frame'):
+                            (directory / endpoint).unlink()
+                        worker = sp.Popen([service, directory, '2', '2', '2'], env=env)
+                        until(lambda: all((directory / lane).is_socket() for lane in ('read', 'write', 'frame')), worker)
+                    else:
+                        release.write(b'g')
+                        for writer in ([held, second] if frame_single else [held]):
+                            out, err = writer.communicate(timeout=8)
+                            assert writer.returncode == 0 and out == b'write\nsync\n', (out, err)
+                        for pool in pools:
+                            pool.export()
+                    for pool in pools:
+                        pool.start('--read-only')
+                        pool.exact()
+                    assert first.read_bytes() == (b'' if frame_provider_loss else held_payload)
+                    assert other.read_bytes() == other_payload
+                    for pool in pools:
+                        pool.export()
+                    print(f'{scenario}: exact reopened bytes after held host frame preparation')
+                    raise SystemExit(0)
                 if receipt_hold:
                     until(lambda: sibling.exists() and sibling.stat().st_size != 0, second)
                     start, length = map(int, ready.read_text().split())

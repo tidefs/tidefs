@@ -61,6 +61,9 @@ static void stall_member(int fd, off64_t offset, size_t count) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(196);
+    if (getenv("TIDEFS_TEST_STALL_FRAME") && count >= 64 * 1024) {
+        stall_member(fd, offset, count);
+    }
     if (getenv("TIDEFS_TEST_STALL_READ")) {
         const char *selected = getenv("TIDEFS_TEST_STALL_RECEIPT");
         if (!selected) {
