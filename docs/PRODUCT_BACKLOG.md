@@ -4279,10 +4279,42 @@ hot-file diagnostic, not xfstests or a release performance pass.
 | Boot archive | `7c27c5198f82dbecbc7440bac346446383889c901512d468d863b0ac48ce8d7d` |
 | Comparison log | `af6fd7bd1860a1171c90698e1ed635e83696b3066a9c2926dff69382f5ea1773` |
 
-**Taken — release integration agent:** check whether a native file or
-directory `fsync` can consume the already confirmed write receipt instead
-of issuing another lower flush. Do not elide the actual publication
-barriers or acknowledge uncertain writes.
+The installed `40b093bf604f5130a8126054b0cf7407c2b2bf81` candidate made file and
+directory `fsync` observe the confirmed durable root under the mount lock.
+The lower-file writeback error check remains; admission and the publication
+barriers are unchanged. The pinned-kernel read-only and writable handoffs
+passed, including a neighboring indexed ublk volume, both corruption
+refusals, and native `fsync` followed by QEMU kill and FUSE recovery. In a
+separate Ubuntu-kernel run, device mapper returned lower write errors:
+`pwrite` failed with `EIO` and two rounds of file `fsync`, `fdatasync`, and
+directory `fsync` all refused with `EIO`. After a VM cut, FUSE read the exact
+prior bytes and lengths. Rocq checked `native_namespace_sync_exact` and the
+Rust predicate it emits; focused canonical-frame tests passed.
+
+The matched diagnostic rerun cut 96 of the 480 lower flushes in every run,
+with the same number of sectors and all six cold reopens passing. It did
+not establish latency or throughput improvement within noise, or pass
+OpenZFS parity: the best TideFS run missed both targets.
+
+| Arm | MiB/s by run | p95 ms by run | Median MiB/s | Median p95 ms |
+| --- | --- | --- | ---: | ---: |
+| TideFS native | 1.1847 / 1.2388 / 0.8052 | 3.405 / 3.228 / 5.847 | 1.1847 | 3.405 |
+| OpenZFS | 2.1002 / 2.2455 / 2.2041 | 1.878 / 1.791 / 1.872 | 2.2041 | 1.872 |
+
+Native writeback still completed four lower flushes per overwrite; trace
+actual dependency and descriptor publication separately before changing
+barrier ordering. Native length and namespace changes are not qualified
+by this run.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `ac10d5a01333a8c53d734d696b472e54f6c21d5ac764063597a068dca0932cfd` |
+| Pinned-kernel native VFS module | `568d7e0418127faf8da4b34fd47cd9def9ca06e6d64fc29a4fbb978745093ace` |
+| Ubuntu native VFS module | `010886066d3c1eb32f101156f687d42015404cf09aee458994d27cff478472f6` |
+| Pinned-kernel handoffs | `7236a851ae44cce2befcef70af566636343e11339e281fa483330bf9db347be4` |
+| Device mapper error cut | `8e76379af1d322d31e73f5047a07848ad126517d938eb63e703fbe0ccc6c16bc` |
+| Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
+| Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
 ### M3: durable mutations through the canonical native VFS
 
