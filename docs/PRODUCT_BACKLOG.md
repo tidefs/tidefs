@@ -5446,6 +5446,13 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
+**Taken — release integration (b851), clustered FUSE on the installed
+mirror-rebuild candidate.** Use the real three-voter raw-member fixture to
+check lost reply on a warm FUSE edit stream and cuts during follower replay
+on the reclaimable member. Reopen exact bytes through the retained FUSE
+handle and check committed edits after restart. Excludes the ublk/guest
+writer-recall work and physical failure domains.
+
 ### M5: voter-loss replay on the installed receipt-reclamation candidate
 
 The same `4a4910e65` package passed the raw clustered FUSE cut. The
