@@ -2910,15 +2910,14 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
-**Taken — snajpagent, EC repair assignment coverage:** check that one
-loss history's capacity plan includes every required shard exactly once.
-Design and model only; no planner or repair behavior change.
-
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
 Only mutually exclusive histories may share reserve by taking their maximum.
 Two stripes that fit alone can exceed the same spare together. The model
-checks accounting, not destination assignment, runtime repair, or a deadline.
+also checks that each required shard is assigned exactly once and derives
+charges only for eligible destinations. It assumes a complete inventory and
+exact costs; it does not find an assignment, qualify its joint topology,
+restore data, or establish a deadline. No planner or repair behavior changed.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate

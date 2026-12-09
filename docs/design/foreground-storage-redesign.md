@@ -841,6 +841,16 @@ or qualify a different layout against the same loss policy. Do not count a
 replacement on an ineligible member as restored protection.
 
 For each promised loss, build one assignment for **all** affected stripes.
+Derive the required work from the selected stripe inventory and the exact
+loss history, not from the assignment. In the first design, keep the same
+layout and give each required shard a unique work ID bound to its stripe
+incarnation and index. In canonical order, match each required ID to exactly
+one assignment. Reject an omission, duplicate, or extra row. Derive each
+charge from the work and eligible destination rather than trusting a byte
+count supplied by the worker. Check the completed stripe assignment against
+the required loss envelope; pairwise eligibility alone cannot establish
+that several individually eligible replacements work together.
+
 Count physical charges per eligible destination, including frame overhead,
 padding, and allocation granularity. Even a serial repair needs that joint
 space: each selected replacement remains occupied. Two stripes each needing
@@ -861,16 +871,21 @@ release them on an uncertain outcome. A worker cannot take a different spare
 unless the publisher revalidates the remaining assignment as a whole.
 
 [EcRestorationCapacity.v](../../proofs/local-root/EcRestorationCapacity.v)
-checks the per-destination accounting and rejects charges to an unlisted
-cell. It assumes complete assignments, legal destinations, disjoint reserved
-ranges, and genuinely exclusive alternative histories. The allocator must
-establish these premises against the current topology and policy revision.
-This check is not a solver, a scheduler, or proof of recovery.
+checks exact work coverage and per-destination capacity on the resulting
+charges. It assumes the inventory supplies the complete, unique work list
+for each promised history and that the supplied costs are exact. It does
+not establish topology, joint placement legality, physical reservation, or
+which histories can overlap. Bind all checks to the same selected inventory,
+topology, and policy revision; a truncated inventory scan is not an empty
+work list. This check is not a solver, a scheduler, or proof of recovery.
 
-On small hosts, use bounded repair groups and fixed shares or checked common
-reserves. Keep healthy reads out of the planner and do not require a separate
-worker for every stripe. At checkpoint scale, preserve guaranteed repair and
-foreground progress while rebuilding from bounded verified input windows.
+On small hosts, check a bounded repair group with one ordered pass and fixed
+shares or checked common reserves. At checkpoint scale, partition validation
+by stripe group and reduce charges per destination across the whole history
+before granting credit. Do not promise restoration one group at a time
+against the same spare capacity. Keep the planner off healthy reads. A
+bounded search that cannot find a valid assignment leaves the policy
+unqualified; it does not prove that no assignment exists.
 Before claiming an advantage over OpenZFS or Ceph, compare the same loss and
 restored protection. Count time to full repair and foreground p95, and check
 that encode, device and network I/O, and commit capacity are all sustained
