@@ -1341,13 +1341,14 @@ impl PoolRuntime {
     /// one canonical composition. All immutable roots are durable before the
     /// single Pool root makes any of them reachable.
     pub fn publish_metadata_with_roots(&mut self, updates: &[DatasetRootUpdate<'_>]) -> Result<()> {
-        self.publish_metadata_with_roots_and_reclaim(updates, None)
+        self.publish_metadata_with_roots_and_reclaim(updates, None, None)
     }
 
     pub fn publish_metadata_with_roots_and_reclaim(
         &mut self,
         updates: &[DatasetRootUpdate<'_>],
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        protected_transaction: Option<&[(ObjectKey, Vec<u8>)]>,
     ) -> Result<()> {
         self.ensure_publishable()?;
         let candidate = self
@@ -1400,11 +1401,23 @@ impl PoolRuntime {
         if let Some(update) = reclaim {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
         }
-        self.publish_with_dependencies(
-            next,
-            &encoded_updates,
-            has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
-        )?;
+        if let Some(transaction) = protected_transaction {
+            let protected = self.protected_ordinary_root_bytes()?.ok_or(
+                PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"),
+            )?;
+            // Both classes have the same receipt and placement authority on
+            // this singleton. Price the whole administrative transaction before
+            // immutable staging, leaving the other writers' claims untouched.
+            encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+            self.validate_root_publication(&next)?;
+            self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
+        } else {
+            self.publish_with_dependencies(
+                next,
+                &encoded_updates,
+                has_reclaim || updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem),
+            )?;
+        }
         self.pending_metadata = None;
         self.apply_parity_worker_policy();
         Ok(())
@@ -2647,10 +2660,15 @@ impl PoolRuntime {
         Ok(())
     }
 
+    /// Whether this owner can price one ordinary administrative checkpoint.
+    pub fn can_protect_ordinary_root(&self) -> bool {
+        self.external_mutation_deadline.is_none() && self.pool.has_single_raw_checkpoint_inventory()
+    }
+
     /// Optional singleton admission for ordinary administrative roots. Keep
     /// credit for pending writes, selected file promises and the raw reserve.
     fn protected_ordinary_root_bytes(&self) -> Result<Option<u64>> {
-        if self.external_mutation_deadline.is_some() || !self.pool.has_single_raw_checkpoint_inventory() {
+        if !self.can_protect_ordinary_root() {
             return Ok(None);
         }
         Ok(Some(self.pending_payload.total()

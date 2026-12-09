@@ -618,6 +618,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             None,
             None,
             false,
+            false,
         )?
         .root,
     )
@@ -640,17 +641,18 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
+    protect_snapshot_append: bool,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
     let (prior_manifest, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
-    let PreparedFilesystemTransaction {
+    let (PreparedFilesystemTransaction {
         signed,
         manifest,
         extent_map_write_ids,
         sealed_metadata,
-    } = prepare_state_with_pool_at_transaction_inner(
-        runtime.pool_mut(),
+    }, entries) = stage_state_with_pool_at_transaction(
+        runtime.pool(),
         state,
         identity,
         root_authentication_key,
@@ -658,6 +660,14 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         chunk_evidence,
         retain_reclaim_evidence,
     )?;
+    if protect_snapshot_append {
+        maybe_inject_sync_failure_after_boundary(
+            runtime.pool().raw_primary_store(),
+            FilesystemCommitBoundary::TransactionObjectsWritten,
+        )?;
+    } else {
+        persist_staged_transaction_metadata(runtime.pool_mut(), &entries)?;
+    }
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
@@ -748,7 +758,11 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         // The predecessor can still be selected if publication fails. Its
         // authenticated manifest protects these queued candidates until then.
-        crate::reclaim_persistence::pending(runtime, keyspace, &queue)?
+        if protect_snapshot_append {
+            crate::reclaim_persistence::pending_checkpoint(runtime, keyspace, &queue)?
+        } else {
+            crate::reclaim_persistence::pending(runtime, keyspace, &queue)?
+        }
     } else {
         None
     };
@@ -764,7 +778,9 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(&updates, reclaim)?;
+    runtime.publish_metadata_with_roots_and_reclaim(
+        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
+    )?;
     Ok(FilesystemStatePublication {
         root: signed,
         inode_write_ids,

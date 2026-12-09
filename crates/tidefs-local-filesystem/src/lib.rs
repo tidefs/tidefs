@@ -9390,7 +9390,16 @@ impl PoolDatasetOwner {
                 name: String::from_utf8_lossy(&name).into_owned(),
             });
         }
-        self.sync_all()?;
+        let protect_snapshot_append = self.store.can_protect_ordinary_root()
+            && checkpoint_retirement_enabled(self.store.pool());
+        // If the source needs committing, that is a separate durability
+        // obligation. Do not run its maintenance on a clean source before
+        // admitting a new snapshot.
+        if !protect_snapshot_append || self.mounted_mutation_quiescence_failure().is_some() {
+            self.sync_all()?;
+        }
+        let protect_snapshot_append = protect_snapshot_append
+            && self.mounted_mutation_quiescence_failure().is_none();
         let source_root = self.selected_current_root_summary()?;
         self.begin_mutation("create snapshot")?; // was: let previous_state = self.filesystem.state.clone()
         let created_at_generation = self.bump_generation();
@@ -9428,7 +9437,7 @@ impl PoolDatasetOwner {
         // until the filesystem root, catalog entry and typed snapshot root
         // are durably published together, even when mounted I/O
         // uses deferred commit batching.
-        self.force_commit(summary)
+        self.force_commit_with_snapshot_admission(summary, protect_snapshot_append)
     }
 
     pub(crate) fn delete_snapshot_without_deadlist(
@@ -15813,7 +15822,11 @@ impl PoolDatasetOwner {
     }
 
     fn commit_with_cleanup(&mut self) -> Result<()> {
-        self.do_commit()?;
+        self.commit_with_cleanup_inner(false)
+    }
+
+    fn commit_with_cleanup_inner(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        self.do_commit_with_snapshot_admission(protect_snapshot_append)?;
         self.discard_mutation_delta();
         // Run deferred cleanup only after a successful commit.
         #[cfg(feature = "data-policy")]
@@ -15825,8 +15838,14 @@ impl PoolDatasetOwner {
 
     /// Force a synchronous commit, resetting the deferred mutation counter.
     fn force_commit<T>(&mut self, value: T) -> Result<T> {
+        self.force_commit_with_snapshot_admission(value, false)
+    }
+
+    fn force_commit_with_snapshot_admission<T>(
+        &mut self, value: T, protect_snapshot_append: bool,
+    ) -> Result<T> {
         self.filesystem.uncommitted_mutation_count = 0;
-        match self.commit_with_cleanup() {
+        match self.commit_with_cleanup_inner(protect_snapshot_append) {
             Ok(()) => Ok(value),
             Err(err) => {
                 if !err.keeps_live_state_on_error() {
@@ -16989,8 +17008,12 @@ impl PoolDatasetOwner {
     }
 
     pub(crate) fn do_commit(&mut self) -> Result<()> {
+        self.do_commit_with_snapshot_admission(false)
+    }
+
+    fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
         let mut published = false;
-        let result = self.do_commit_inner(&mut published);
+        let result = self.do_commit_inner(&mut published, protect_snapshot_append);
         if published && result.is_err() && !self.filesystem.mutation_requires_reopen {
             // The Pool has selected a root. Neither a readback error nor
             // a later failure permits rollback or another live mutation.
@@ -16999,7 +17022,7 @@ impl PoolDatasetOwner {
         result
     }
 
-    fn do_commit_inner(&mut self, published: &mut bool) -> Result<()> {
+    fn do_commit_inner(&mut self, published: &mut bool, protect_snapshot_append: bool) -> Result<()> {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
         #[cfg(not(feature = "data-policy"))]
         if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
@@ -17081,7 +17104,7 @@ impl PoolDatasetOwner {
         //   5. FLUSH  metadata      — sync_all() at end
         //   6. UPDATE checkpoint    — persist_state_with_pool() below
         //   7. FLUSH  system area   — sync_all() at end
-        if must_persist {
+        if must_persist && !protect_snapshot_append {
             if self.filesystem.commit_group.phase == CommitGroupPhase::Open {
                 if let Some(trigger) = self.filesystem.commit_group.evaluate_triggers() {
                     check_crash_hook(CrashInjectionPoint::CommitGroupBeforeQuiesce);
@@ -17117,6 +17140,7 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&self.filesystem.reclaim_queue),
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
+                protect_snapshot_append,
             ) {
                 Ok(publication) => publication,
                 Err(error) => {
@@ -17160,6 +17184,13 @@ impl PoolDatasetOwner {
                 &publication.directory_write_ids,
                 &publication.extent_map_write_ids,
             )?;
+        }
+        // The snapshot changes neither accounting nor the derivative tables.
+        // Its source was quiescent; the selecting checkpoint covered all
+        // snapshot work. Maintenance must not spend a different writer's claim
+        // after that checkpoint or turn this result into a late space refusal.
+        if protect_snapshot_append {
+            return Ok(());
         }
         // Persist quota table alongside committed state
         let keyspace = self.object_keyspace();
