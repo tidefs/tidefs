@@ -9055,6 +9055,13 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+**Taken — session three, raw publication accounting manifest:** reserve the
+full rewritten store space-accounting manifest when new dataset IDs join
+an existing listing. Quote and writer must agree before root preflight can
+spend the same append tail. Scope: store space-accounting flush, its Pool
+publication quote and Linux raw-member regression; not mounted ingress,
+named-volume reachability or canonical body allocation.
+
 `b524af395` drops older receipt-generation markers from a singleton raw
 checkpoint only when the Pool verifies its converged current marker and
 no exact location, snapshot pin, or reclaim obligation holds the old
