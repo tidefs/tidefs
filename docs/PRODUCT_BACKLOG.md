@@ -483,6 +483,13 @@ waited, while the primary synced independently. All files matched after
 reopen. The two-image bound and existing Pool publisher are unchanged. A
 queued close still needs the head of its own lane to make progress.
 
+**Taken — bounded ready-close progress across attached FUSE mounts (snajpagent):**
+allow two attached new-file encoders to make progress while keeping the
+primary's reserved credit and FIFO admission when both slots are occupied.
+Verify a ready attached close can publish while another encoder is held;
+keep exact image checks, memory bounds, and the serialized Pool publisher.
+Does not take over host-wide read/write executors or member placement.
+
 **Bounded read views for two attached mounts:** the [Linux FUSE regression](../validation/local-read-progress/README.md)
 returned exact bytes from two attached datasets, sequentially, while the
 primary writer's member barrier was held. On `52e4b4c07` the second reader
