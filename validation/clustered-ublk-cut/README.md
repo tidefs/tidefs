@@ -131,6 +131,15 @@ the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer
 to withdraw while a Linux opener prevents clean teardown.
 
+With `--rxe-root` and `--blocks 2`, use `--idle-reader-return` to leave
+the source grant absent after restarting the voter quorum. The reader
+must reserve host RAM, receive a quorum refusal without exposing a device
+or sending RXE payload, and drain before committing its grant return. The
+same guest checks that the host slot is free. A distinct writer then
+verifies both existing blocks, writes and flushes one more, and verifies
+all three. This tests a missing source grant, not a TLS failure or a
+cluster-wide cache quota.
+
 With `--rxe-root`, add `--rxe-cut` to drop only peer RoCEv2 datagrams once
 the sink is live, just before an uncached read. The fixture still allows
 Raft and TLS control traffic. It requires a bounded refusal with no payload,

@@ -3283,11 +3283,13 @@ and handoff. In the other, after timing and the first reader's return,
 the newcomer received the slot but its pre-device source check failed
 with TLS EOF. Its idle grant was returned. The prototype stays unmerged.
 
-**Taken — Pool cache delivery, unused reader admission:** exercise the
-canonical Linux attach with a quorum but no frame source grant. Verify
-that the host RAM slot and exact idle reader grant are returned without
-serving a device, then run a distinct writer. Scope excludes TLS retry
-policy, source wiring and the experimental cluster-wide cap.
+The canonical Linux reader returned its idle grant when the restarted
+quorum had no paired source grant. Both the installed and Cargo builds
+reserved host RAM, refused attachment without RXE payload, and drained
+before the committed return. The same guest could take the host slot
+afterward. A distinct writer verified the two old blocks, flushed one new
+block, and verified all three. No runtime change; this does not reproduce
+the TLS EOF or qualify the experimental cluster-wide cap.
 
 The ordered peer RAM candidate (`experiment/ordered-peer-ram-cap`,
 `f0a13fd3c`) assigns fixed 128 KiB allowances when the canonical reader
