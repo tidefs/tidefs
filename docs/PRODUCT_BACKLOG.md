@@ -4832,6 +4832,14 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
+### M3: native VFS recovery of interrupted append-only publication
+
+**Taken — release integration agent:** use the native VFS writer's locked
+member to recover the exact selected append-only graph after either descriptor
+cut, without a writable FUSE handback. Preserve abandoned bytes, refuse an
+incorrect expected digest, and cold-check a second acknowledged write.
+No replayable-file intents, block changes or physical loss claims.
+
 ### M3: native VFS cuts during descriptor publication
 
 The installed `37ecd6f0b35e04a59202a8f6090ad21c2ce706d0` package and pinned Linux 7.0.0
