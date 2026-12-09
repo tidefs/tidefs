@@ -9663,6 +9663,13 @@ No on-media layout, standalone carrier custody or durable-write barrier
 changed. Output manifest SHA-256:
 `5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
+**Taken — session 926a, mounted selector-error fence across carriers.**
+After the first fixed receipt selector persists and the second sync fails,
+exercise the already-open FUSE directory and a second already-open named
+ublk volume under the same Pool owner. Check refusal of further mutation,
+exact sibling data, and a fresh-guest recovery. This is separate from
+cluster fencing, standalone recovery, and raw span selection.
+
 The ordinary mounted Linux ublk trace at `3c5d08e11` recorded 36 backing
 flushes in 12 direct 4 KiB write-and-sync operations: one shared prepare
 and two ordered selector writes per operation. An independent 160-operation
