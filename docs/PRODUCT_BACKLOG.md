@@ -887,10 +887,14 @@ capacity together before staging. Refusal preserves the earlier edit and
 sibling reservations. Exact bytes were verified before flush and after
 reopen. Discard and write-zeroes eligibility is unchanged.
 
-**Taken — mounted ublk private-map planning up to 256 KiB (snajpagent):**
-use the classified write's dirty maps before Pool entry without increasing
-the two-leaf bound. Keep fresh authentication, combined admission, and the
-discard and write-zeroes limits unchanged.
+**Mounted ublk private-map planning up to 256 KiB:** ordinary writes can
+plan dirty leaf edits before Pool entry, still touching at most two leaves.
+In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held dirty scan of a 256 KiB cross-leaf write. The
+`02dfb6a40` baseline, all-fresh control, and 260 KiB control waited. No
+write replied early. Direct reads and reopen verified the exact range.
+Fresh authentication and combined admission remain guarded; discard and
+write-zeroes still plan at most 64 KiB before Pool entry.
 
 **Mounted ublk discard and write-zeroes planning:** requests of up to
 64 KiB scan the export's private map before taking the Pool lock when all
@@ -981,8 +985,8 @@ lock.
 before Pool entry. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during the held scan of one 256 KiB write; on `5acb21f1e` and
 with a 260 KiB write it waited. The write did not reply early, and direct
-readback and reopen verified the exact data and holes. The 64 KiB limit
-for private-map planning and guarded capacity admission are unchanged.
+readback and reopen verified the exact data and holes. The zero scan does
+not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
