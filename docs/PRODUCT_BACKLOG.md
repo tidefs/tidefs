@@ -12675,11 +12675,28 @@ explains all prior healthy writer EIOs. Carrier log SHA-256
 failed row trace SHA-256
 `0b5a31b08683f6d8423af620cec05829b889f7c5582a8ae0b885b7d5f8145fab`.
 
-**Taken — session nine (within #2719):** distinguish a frame source's
-pre-SEND pair lookup from its canonical block witness refusal and correlate
-the failed call at the voter. Diagnose the healthy cold-read interruption
-without changing witness member execution, cache fallback, RDMA SEND,
-deadlines, or grant authority.
+The installed cold-path diagnostic build passed the lost-grant successor
+row, including the first missed majority check and exact successor I/O.
+Its full row wrote and read back 1,024 blocks on the writer. After all three
+voter kernels restarted, the cold reader failed on block 2937 with a TCP
+reset and no reported witness or pair failure. The original trace did not
+cover the RDMA frame control socket.
+
+A second full run with the same installed binary and frame-control tracing
+failed on cold block 2484. The source acknowledged the TCP ClientHello on
+port 19203, with no server TLS bytes before the reset. Before closing, the
+source looked up the pair at all three voters: voter 1 received the request
+but returned insufficient quorum (`{1}`); voters 2 and 3 redirected to
+voter 1. This refusal occurred before a peer receive or SEND. It was not a
+witness or member read refusal. These failures do not establish the cause
+of every earlier EIO. Trace and consoles SHA-256
+`f77fd35a9757febbaf56617a5aeba8092ae6af0aa53094a75d984b4b5233893b`.
+
+**Taken — session nine (within #2735):** trace the two failed fresh quorum
+rounds that can precede a peer frame handshake. Separate peer RPC deadline
+expiry from voter core and runtime delay; keep the applied read floor,
+transport admission, and all recall/return rules unchanged. This does not
+cover journal storage format or member I/O execution.
 
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's

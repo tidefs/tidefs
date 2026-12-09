@@ -498,7 +498,7 @@ class Lab:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
-                             (19201 in segment[:2] or tcp))
+                             any(port in segment[:2] for port in (19201, 19202, 19203)))
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
                             continue
@@ -1453,7 +1453,7 @@ def main():
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
-                        help='record TCP metadata on voter and holder ports after each uninjected switch send')
+                        help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
     opts = parser.parse_args()
     if opts.idle_reader_return:
         conflicting = {name for name, value in vars(opts).items()

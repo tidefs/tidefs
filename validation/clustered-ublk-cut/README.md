@@ -73,8 +73,8 @@ running or previously bound voter to start a new cluster.
 ## Read the recovered volume through RXE
 
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
-metadata on the voter and holder ports. The trace lists host monotonic
-nanoseconds, source and destination slot and port, TCP sequence and
+metadata on the voter, holder, and RDMA frame control ports. The trace lists
+host monotonic nanoseconds, source and destination slot and port, TCP sequence and
 acknowledgment numbers, flags (hex), payload length, and the switch send
 result (`forwarded` or an errno). It records no payload and omits deliberate
 fault cuts. `forwarded` means the switch socket accepted the frame, not
