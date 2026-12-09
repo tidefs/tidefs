@@ -8225,10 +8225,21 @@ sectors with 2 flushes. In the cut arms, native throughput/p95 were
 SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
 The throughput gate still fails. This is not physical-power evidence.
 
-**Taken — release integration (b851), packaged native block on `014b91962`.**
-Use the module built alongside the held-inode package to check the native
-block matrix and the existing 48-write replayable cut and clean checkpoint
-histories without a timed comparator or changes to the product.
+**Taken — release integration (b851), clean native checkpoint kernel fault.**
+Installed `014b91962` passed flat and indexed handoff, the native VM cuts,
+and the 48-write replayable cut with all 2,048 blocks exact after ublk
+recovery. In the clean replayable arm, the checkpoint returned, then the
+kernel faulted in a worker before unload completed. The pinned module
+contains large stack frames in the retained graph walk and sort helpers.
+Bound the stack used by this exact carrier without changing the graph or
+acknowledgment contract, then rerun the clean and cut histories. This is
+not a performance comparison.
+
+| Failed installed check | SHA-256 |
+| --- | --- |
+| Run log | `1240ea13db6fded1d7fb0b6454bbb33327be7f2173817343566b5c75c7d3f18e` |
+| Pinned CLI, module, kernel and fixture inputs | `fe0cc18fc906a45ec069b4f7ac31c1225cd2d07161256583c62d198f3b21351e` |
+| Clean checkpoint console | `3054e3d57c45ac7eecf1909a861d04b276a7cb4c780eef1c423aaef46b61030d` |
 
 ### M3/M7: run the bounded native replay workload from the installed package
 
