@@ -24,6 +24,14 @@ the snapshot intact. The storage-node VFSSEND2 frame handler reopened its
 acknowledged payload. These checks do not qualify a network outage, loss of a
 member, hardware power loss, or migration of an older raw-slot receive.
 
+**Taken — session four, local snapshot stream restore:** verify whether the
+installed `snapshot receive` restores a real mounted filesystem. The
+changed-record reopen tests above do not call the live-owner CLI. Check
+full receive on a separate local Pool with a sparse file, before and after
+fresh reopen. Fix the owning receive boundary or make unsupported input and
+configurations explicit; do not fall back to writing behind a mounted owner.
+This does not change documented offline snapshot rollback or remote transport.
+
 **Sparse seek after FUSE owner loss.** On Linux `7.0.0-44-generic`,
 24 live files with 128 KiB chunks reported the expected `SEEK_DATA` and
 `SEEK_HOLE` offsets before and after filling a hole, after owner `SIGKILL`,
