@@ -42,6 +42,27 @@ scrub after export and read-only reopen. This verifies safe refusal, not
 mounted backup/restore. Carrier log SHA-256:
 `a908ce6c619d16200ab2d940d3253d09702d41251a28a2d8400f4dbede8083a9`.
 
+**Offline restore passes; stream receive remains unavailable.** The installed
+`9d092518232bab08444ca4af58911ed5675af16e` QA package on Linux
+`7.0.0-44-generic` recovered all 24 sparse files and their retained snapshot
+after killing the FUSE owner. After clean export, `snapshot rollback --devices`
+restored the earlier snapshot. Two fresh mounts matched the original bytes;
+the first also checked inode numbers, hole boundaries, and the absence of a
+file added after the snapshot. This is not a cut during rollback.
+
+The same package's `tidefs-storage-node` client reached its server over TCP
+and reported health. Receive on that connection refused before sending the
+root-authentication key, and the target did not appear. This checks refusal
+without an authenticated confidential session, not a successful receive over
+provisioned transport. It is separate from the mounted `tidefsctl` refusal above.
+
+| Installed artifact or run | SHA-256 |
+| --- | --- |
+| `tidefsctl` | `f69d45e60c5ab0b2fdf946c926951c35702e1236a86a477571a974a1a71344fd` |
+| `tidefs-storage-node` | `1a483407cfcf4cedbcb52c53e61a93413b7d940b0b8c0ece84e9651909a41809` |
+| FUSE recovery and offline rollback log | `1d93dbb1a604d9c55d2e2371a7cc8756f813c0b5fd01437d47b34c737652585d` |
+| TCP client refusal log | `fa3fe2996b3779318956762c2a46e36a69e9ac043587540dd32b71227003836b` |
+
 **Sparse seek after FUSE owner loss.** On Linux `7.0.0-44-generic`,
 24 live files with 128 KiB chunks reported the expected `SEEK_DATA` and
 `SEEK_HOLE` offsets before and after filling a hole, after owner `SIGKILL`,
