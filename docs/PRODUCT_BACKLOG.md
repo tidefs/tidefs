@@ -1085,10 +1085,15 @@ numbers do not isolate this change. The focused suite checked inherited
 records, occupied-transaction retry, and signed reopen with a retained
 snapshot. The on-disk format and publication ordering are unchanged.
 
-**Taken — session three, mounted `READDIRPLUS` reply budget:** check wire
-capacity before resolving inode attributes, then account only successful
-reply entries. Cover the Linux FUSE adapter and shared reply builder; keep
-namespace and `FORGET` ordering on ingress. No Pool or mutation changes.
+Mounted `READDIRPLUS` checks whether a name and its aligned record fit
+before resolving that row's cookie and attributes. An error in a fitting
+row refuses the reply; only delivered non-dot children add kernel lookup
+references. It still replies on ingress, ordered with `FORGET` and edits.
+Rocq checks the prefix and reference accounting model, not the kernel.
+The Linux tests exercised an out-of-budget attribute fault, an in-budget
+`EIO`, and a failed send. The raw-loop CLI then recovered all 158,192 names
+and 1 GiB exactly after owner loss; the 150,000-name listing took 147 ms.
+This was a regression check, not an isolated throughput comparison.
 
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
