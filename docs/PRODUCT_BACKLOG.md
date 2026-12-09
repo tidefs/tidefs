@@ -5446,12 +5446,34 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
-**Taken — release integration (b851), clustered FUSE on the installed
-mirror-rebuild candidate.** Use the real three-voter raw-member fixture to
-check lost reply on a warm FUSE edit stream and cuts during follower replay
-on the reclaimable member. Reopen exact bytes through the retained FUSE
-handle and check committed edits after restart. Excludes the ublk/guest
-writer-recall work and physical failure domains.
+### M5: clustered FUSE on the installed mirror-rebuild candidate
+
+The installed package from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
+both clustered FUSE rows on three separate Linux 7.0.0 voter VMs with
+raw members and a separate FUSE client VM. The first run held the second
+durable reply on a warm TLS edit stream and killed the leader before the
+reply reached FUSE. The retained descriptor recovered the exact overwrite;
+after restarting the voters, each original member verified exactly two
+committed edits. The replacement writer verified the bytes and returned
+its grant.
+
+The second run reused six previously staged slots on a small raw member.
+The fixture killed voter 2 before its backup root write, then killed it
+again during cold replay after only the backup contained the new root.
+The final reopen changed only the exact root sector, recovered both root
+copies and verified all eight committed edits on all three voters. The
+FUSE client and the replacement writer read the exact final bytes.
+
+Logs, images and inputs are retained in `m5-filesystem.4ptgZj` under
+the installed candidate's guest artifacts. These tests share a physical
+host. They do not qualify physical failures, clustered native carriers,
+clustered virtiofs or release performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed input list | `e3d950379008a441725ba5f0eaf6441bbd529a2d09abd56170765918596c49f9` |
+| Both FUSE run logs | `606d4d45fd005d91114f4e949875fc5d2a243a5fc9bdbea884e0663bf5580144` |
+| Raw media and console hash list | `3139e232c268c222a613a2cac5f1e956eafc909f21f701ec519671a8144503a4` |
 
 ### M5: voter-loss replay on the installed receipt-reclamation candidate
 
