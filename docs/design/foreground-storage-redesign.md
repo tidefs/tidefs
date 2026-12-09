@@ -1158,12 +1158,23 @@ slot is free.
 [RebakeWriteCustody.v](../../proofs/local-root/RebakeWriteCustody.v) checks
 these two release boundaries for one ticket. It assumes the provider can
 prove terminal release and the allocator can prove reuse eligibility.
-On Linux, hold an exact posted write, stop the requester, and test that a
-conflicting range and the charged result slot remain unavailable before
-terminal collection. After collection, check that the slot can be reused
-but the abandoned range is still excluded. Exercise a separate proven
-unsent withdrawal, then repeat the process cuts and exact reopen for a
-fully funded control. Keep ordinary Store sync and selector repair unchanged.
+
+Two Linux runs of the private detached-body prototype held a provider
+at the member write after posting a request. The fixture dropped the
+requester's reply receiver but kept its write continuation. Another write
+to the same member completed at a disjoint range. With both reservations
+held, another admission refused even after the abandoned write's status
+became readable. After collecting and discarding that result, the fixture
+admitted a write at a different offset and verified that the abandoned
+bytes stayed intact and had no placement receipt. A separate reservation
+dropped without calling submit also returned a slot. The prototype does
+not reuse the abandoned range; that is not evidence that recovery can
+safely recycle it. This was a real provider on a file-backed member, not
+kernel cancellation or the canonical rebake append path.
+
+Repeat this test for an exact reservation on the canonical append frontier,
+including the existing process cuts and exact reopen. Keep ordinary Store
+sync and selector repair unchanged.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing

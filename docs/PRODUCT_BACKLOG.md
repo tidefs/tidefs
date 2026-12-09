@@ -3166,9 +3166,16 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, rebake held-write custody diagnostic:** exercise a
-posted member write with a scratch range reservation and terminal result
-slot. Do not change the host executor, allocator, or selector.
+Two Linux runs of the private detached-body prototype
+(`tidefs/tidefs@f3e62b98c` plus a scratch test patch) held a posted member
+write while an independent write completed on the same member. Dropping
+the reply receiver did not release its admission slot. Another reservation
+still refused when the provider status was readable but uncollected.
+After collection and discard, a new write used a different offset; the
+abandoned bytes stayed intact and had no receipt. Dropping a reservation
+without submitting also returned a slot. This does not test cancellation
+or the canonical append path. No runtime change. Test log SHA-256:
+`2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
 `RebakeWriteCustody.v` checks separate release of write completion credit
 and append space. The serial append plan is not a reservation outside
@@ -3176,7 +3183,7 @@ the Pool borrow, and the private provider's import lock does not exclude
 overlap within one Pool. A possibly posted write retains both charges
 until exact terminal collection. An abandoned or failed write can then
 release its completion slot but not its range without allocator evidence.
-No runtime change; a held-write carrier test remains open.
+No runtime change; custody on the canonical append path remains open.
 
 Two Linux singleton runs (`tidefs/tidefs@20f577797` plus a scratch patch)
 held the existing detached member read pin in a one-result test slot after
