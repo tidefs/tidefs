@@ -46,3 +46,31 @@ Definition code := "{ const { assert!(GENESIS_FRAMES == " ++ NilZero.string_of_u
  "view.catalog.is_empty()" "view.snapshots.is_empty()" "view.first_free == LABEL_AREA_BYTES + GENESIS_FRAMES * BLOCK" ++ " }".
 Set Printing Width 1000.
 Redirect "genesis-stamp" Eval vm_compute in code.
+
+(* Empty exclusive file. A zeroing write or its barrier may fail after some
+   blocks were written, but neither identity nor genesis has been offered.
+   The adapter's exclusive open and completed-I/O semantics are assumptions. *)
+Definition initialize_before_labels_with {A : Type}
+    (sequence : A -> A -> A) open_new zero_bytes stable labels :=
+  sequence open_new (sequence (sequence zero_bytes stable) labels).
+Definition initialize_before_labels := @initialize_before_labels_with bool andb.
+
+Theorem initialized_labels_exact fresh zeroed stable labeled :
+  initialize_before_labels fresh zeroed stable labeled = true <->
+    fresh=true /\ zeroed=true /\ stable=true /\ labeled=true.
+Proof. unfold initialize_before_labels, initialize_before_labels_with.
+  rewrite !andb_true_iff; tauto. Qed.
+
+Theorem interrupted_zero_never_labels fresh zeroed stable labeled :
+  zeroed=false \/ stable=false ->
+  initialize_before_labels fresh zeroed stable labeled = false.
+Proof. intros H. destruct (initialize_before_labels fresh zeroed stable labeled) eqn:E;
+  try reflexivity. apply initialized_labels_exact in E as (_ & Z & S & _).
+  destruct H as [F|F]; congruence. Qed.
+
+(* Existing host code acquires the exclusive new file; this checked sequence
+   is the new zero-and-stabilize boundary before entering the label writer. *)
+Definition initialize_new_zeroes_code := initialize_before_labels_with
+  (fun a b => a ++ b) "{ " "zero_member(&file, size)?; "
+  "file.sync_data()?; " "}".
+Redirect "initialize-new-zeroes" Eval vm_compute in initialize_new_zeroes_code.

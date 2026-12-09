@@ -65,8 +65,9 @@ pub enum PoolCommand {
         #[arg(long, conflicts_with = "mountpoint")]
         no_mount: bool,
 
-        /// Write zeroes over each fresh member before pool initialization (destructive)
-        #[arg(long = "zero", conflicts_with = "canonical_member")]
+        /// Write zeroes over each fresh member before pool initialization.
+        /// The canonical path requires a new append-only regular file.
+        #[arg(long = "zero", conflicts_with_all = ["reclaimable", "replayable", "external_volume", "external_pack_slots"])]
         zero: bool,
 
         /// Mount the root filesystem at this new directory instead of the default runtime path
@@ -555,6 +556,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     replayable,
                     external_volume,
                     external_pack_slots,
+                    zero,
                     json,
                 ) {
                     eprintln!("tidefsctl pool create: {e}");
@@ -2819,6 +2821,7 @@ fn create_canonical_member(
     replayable: bool,
     external_volume: bool,
     external_pack_slots: Option<u8>,
+    zero: bool,
     json: bool,
 ) -> Result<(), String> {
     use tidefs_local_member::{LocalPool, MemberIdentity};
@@ -2835,6 +2838,8 @@ fn create_canonical_member(
         LocalPool::create_replayable
     } else if reclaimable {
         LocalPool::create_reclaimable
+    } else if zero {
+        LocalPool::create_new_zeroed
     } else {
         LocalPool::create_new
     };

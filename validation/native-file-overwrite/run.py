@@ -77,6 +77,35 @@ def sole(log, prefix):
     return selected[0]
 
 
+def disk_delta(log, prefix):
+    before, after = ([int(x) for x in sole(log, prefix + tag + ' ').split()]
+                     for tag in ('before', 'after'))
+    delta = {name: after[i] - before[i] for name, i in COUNTERS.items()}
+    if any(v < 0 for v in delta.values()):
+        raise RuntimeError('lower disk counters went backwards')
+    return delta
+
+
+def zero_failure(opts, cut_at_ack):
+    disk = opts.artifacts / 'scratch.raw'
+    with disk.open('xb') as image:
+        image.truncate(40 * 1024 * 1024)
+    sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    cut = opts.artifacts / 'write.console'
+    cut_at_ack(guest(opts, disk, 'zero-failure-cut'), cut, b'NFW:zero-refused-unlabeled',
+               event_label=b'NFW-host: SIGKILL QEMU after refused creation')
+    if lines(cut).count('NFW:zero-refused-unlabeled') != 1:
+        raise RuntimeError('missing refusal before cut')
+    recovery = opts.artifacts / 'recovery.console'
+    with recovery.open('xb') as out:
+        sp.run(guest(opts, disk, 'zero-failure-recover'), stdin=sp.DEVNULL, stdout=out,
+               stderr=sp.STDOUT, timeout=100, check=True)
+    got = lines(recovery)
+    if got.count('NFW:cold-zero-refused-unlabeled') != 1 or got.count('NFW:exit=0') != 1:
+        raise RuntimeError('cold partial member did not refuse')
+    print('ENOSPC left an unlabeled file; cold pool status refused it')
+
+
 def sample(opts, dst, arm, cut_at_ack):
     disk = dst / 'scratch.raw'
     with disk.open('xb') as image:
@@ -90,15 +119,17 @@ def sample(opts, dst, arm, cut_at_ack):
         raise RuntimeError('guest exited instead of being cut')
     if log.count('NFW:prewritten-member-byte-identical') != (arm == 'prewritten'):
         raise RuntimeError(f'unexpected member preparation in {cut}')
+    if log.count('NFW:zero-created-exclusive') != (arm == 'zero-create'):
+        raise RuntimeError(f'unexpected zero-create receipt in {cut}')
+    setup = None
+    if arm != 'zfs':
+        setup = (int(sole(log, 'NFW:setup-ns=')) / 1e6,
+                 int(sole(log, 'NFW:member-sectors=')), disk_delta(log, 'NFW:lower-setup-'))
     report = sole(log, 'NFW:elapsed-ns=')
     elapsed, p95, writes, total = map(int, re.fullmatch(r'(\d+) p95-ns=(\d+) writes=(\d+) bytes=(\d+)', report).groups())
     if (writes, total) != (96, 96 * 4032) or not 0 < p95 <= elapsed:
         raise RuntimeError('unexpected workload counters or duration')
-    before, after = ([int(x) for x in sole(log, 'NFW:lower-' + tag + ' ').split()]
-                     for tag in ('before', 'after'))
-    delta = {name: after[i] - before[i] for name, i in COUNTERS.items()}
-    if any(v < 0 for v in delta.values()):
-        raise RuntimeError('lower disk counters went backwards')
+    delta = disk_delta(log, 'NFW:lower-')
     recovery = dst / 'recovery.console'
     with recovery.open('xb') as out:
         sp.run(guest(opts, disk, arm + '-recover'), stdin=sp.DEVNULL, stdout=out,
@@ -106,14 +137,17 @@ def sample(opts, dst, arm, cut_at_ack):
     got = lines(recovery)
     if got.count('NFW:recovered-exact-bytes') != 1 or got.count('NFW:exit=0') != 1:
         raise RuntimeError(f'no cold recovery in {recovery}')
-    return total * 1e9 / elapsed / 2**20, p95 / 1e6, delta
+    return total * 1e9 / elapsed / 2**20, p95 / 1e6, delta, setup
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('cli', 'kernel', 'busybox', 'vfs', 'spl', 'zfs', 'zfs_userspace', 'artifacts'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve())
-    parser.add_argument('--prewritten-control', action='store_true',
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--zero-create', action='store_true', help='compare --zero creation to OpenZFS')
+    modes.add_argument('--zero-failure', action='store_true', help='cut after ENOSPC in zero initialization')
+    modes.add_argument('--prewritten-control', action='store_true',
                         help='compare normal versus prewritten ext4 slots; diagnostic only')
     opts = parser.parse_args()
     if ',' in str(opts.artifacts):
@@ -122,20 +156,33 @@ def main():
     opts.artifacts.mkdir()
     helpers = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))
     stage(opts, opts.artifacts, helpers['system_runtime'])
-    samples = {'tidefs': [], 'prewritten' if opts.prewritten_control else 'zfs': []}
+    if opts.zero_failure:
+        zero_failure(opts, helpers['cut_at_ack'])
+        save_digests(opts, sorted(opts.artifacts.glob('*.console')))
+        return
+    arms = ('tidefs', 'prewritten') if opts.prewritten_control else (
+        ('tidefs', 'zero-create', 'zfs') if opts.zero_create else ('tidefs', 'zfs'))
+    samples = {arm: [] for arm in arms}
     for i in range(1, 4):
         for arm in samples:
             dst = opts.artifacts / f'{i}-{arm}'
             dst.mkdir()
-            rate, tail, delta = sample(opts, dst, arm, helpers['cut_at_ack'])
+            rate, tail, delta, setup = sample(opts, dst, arm, helpers['cut_at_ack'])
             samples[arm].append((rate, tail))
             print(f'{i} {arm}: {rate:.4f} MiB/s, p95 {tail:.3f} ms, lower {delta}; cold recovery passed', flush=True)
+            if setup:
+                ms, sectors, io = setup
+                print(f'{i} {arm}: create {ms:.3f} ms, allocated sectors {sectors}, lower {io}', flush=True)
     for arm, pairs in samples.items():
         for metric, series in zip(('MiB/s', 'p95 ms'), zip(*pairs)):
             mid = statistics.median(series)
             print(f'{arm}: median {mid:.4f} {metric}, spread {(max(series)-min(series))/mid:.2%}')
+    save_digests(opts, sorted(opts.artifacts.glob('*/*.console')))
+
+
+def save_digests(opts, consoles):
     inputs = [opts.cli, opts.kernel, opts.vfs, opts.spl, opts.zfs, opts.busybox,
-              *sorted(opts.artifacts.glob('*/*.console')), opts.artifacts / 'boot.cpio.gz']
+              *consoles, opts.artifacts / 'boot.cpio.gz']
     with (opts.artifacts / 'sha256.txt').open('x') as out:
         for path in inputs:
             with path.open('rb') as src:

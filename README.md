@@ -203,6 +203,13 @@ members with zeroes before initialization. Both modes refuse conflicting
 TideFS metadata; `--zero` also refuses any existing TideFS pool labels. Zeroing
 is not a secure-erase guarantee.
 
+With the development-only canonical regular-file create path, `--zero`
+initializes the whole new append-only member and syncs it before writing
+labels. It never writes an existing path and is not accepted with other
+canonical member formats. It is optional: without it, unused space remains
+sparse. The full write costs time and backing space at creation; a failed
+initialization can leave an unlabeled file, not a usable pool.
+
 On a live local FUSE pool, `tidefsctl filesystem create <pool>/<path>`
 mounts the new filesystem at its path under the mounted parent filesystem.
 For example, `<pool>/projects/app` mounts at `<pool-mount>/projects/app`

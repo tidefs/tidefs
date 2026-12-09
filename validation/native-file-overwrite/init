@@ -24,9 +24,46 @@ open_fuse() {
         $bb sleep 0.05
     done
 }
+create_pool() {
+    tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 67108864 --devices "$member" "$@"
+}
+refuse_partial() {
+    [ -f "$member" ] && [ "$($bb stat -c %s "$member")" = 67108864 ]
+    [ "$($bb stat -c %b "$member")" -gt 8192 ]
+    actual=$($bb sha256sum "$member" | $bb cut -d ' ' -f1)
+    empty=$($bb dd if=/dev/zero bs=1048576 count=64 2>/dev/null | $bb sha256sum | $bb cut -d ' ' -f1)
+    [ "$actual" = "$empty" ]
+    if tidefsctl pool status "$p" --canonical-member "$m" --devices "$member"; then exit 31; fi
+}
 case " $($bb cat /proc/cmdline) " in
-    *' tidefs_nfw=tidefs-cut '*|*' tidefs_nfw=prewritten-cut '*)
-        tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 67108864 --devices "$member"
+    *' tidefs_nfw=zero-failure-cut '*)
+        if create_pool --zero >/error 2>&1; then exit 30; fi
+        $bb cat /error
+        $bb grep -Fq 'No space left on device' /error
+        $bb sync -f /work
+        refuse_partial
+        echo NFW:zero-refused-unlabeled
+        while :; do $bb sleep 1; done
+        ;;
+    *' tidefs_nfw=zero-failure-recover '*)
+        refuse_partial
+        echo NFW:cold-zero-refused-unlabeled
+        $bb umount /work
+        exit 0
+        ;;
+    *' tidefs_nfw=tidefs-cut '*|*' tidefs_nfw=prewritten-cut '*|*' tidefs_nfw=zero-create-cut '*)
+        set --
+        if $bb grep -qw tidefs_nfw=zero-create-cut /proc/cmdline; then set -- --zero; fi
+        workload create tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 67108864 --devices "$member" "$@"
+        echo "NFW:member-sectors=$($bb stat -c %b "$member")"
+        if [ "$#" -gt 0 ]; then
+            [ "$($bb stat -c %b "$member")" -ge 131072 ]
+            before=$($bb sha256sum "$member")
+            if create_pool --zero >/error 2>&1; then exit 32; fi
+            $bb grep -Fq 'File exists' /error
+            [ "$($bb sha256sum "$member")" = "$before" ]
+            echo NFW:zero-created-exclusive
+        fi
         tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$member"
         open_fuse
         workload seed /mnt
@@ -64,7 +101,7 @@ case " $($bb cat /proc/cmdline) " in
         workload seed /mnt
         zpool sync nativebench
         ;;
-    *' tidefs_nfw=tidefs-recover '*|*' tidefs_nfw=prewritten-recover '*)
+    *' tidefs_nfw=tidefs-recover '*|*' tidefs_nfw=prewritten-recover '*|*' tidefs_nfw=zero-create-recover '*)
         open_fuse
         workload verify /mnt
         $bb umount /mnt

@@ -33,3 +33,12 @@ to a new ext4 file, syncs it, and compares the SHA-256 of every member byte
 before handing it to native VFS. This isolates ext4's first-write cost for
 unwritten extents. It is not a native mount option, is not a procedure for
 live pools, and pays for a full member rewrite outside the timed interval.
+
+Use `--zero-create` to alternate ordinary TideFS, TideFS created with
+`--zero`, and OpenZFS. The runner reports TideFS pool creation time,
+allocated member sectors, and lower I/O during creation separately from
+steady overwrites. It also checks that a second `--zero` create refuses an
+existing member without changing any bytes. `--zero-failure` uses an ext4
+image too small for initialization, cuts after `ENOSPC`, and verifies that
+the entire partial file reads as zeros and cannot be opened as a pool after
+a cold boot.

@@ -693,6 +693,19 @@ fn check_verified_image(reference: &FrameRef, image: &[u8], seen: &[u8]) -> Resu
     Ok(())
 }
 
+// Only called on a fresh exclusively held file before label publication.
+// A bounded buffer keeps initialization memory independent of member size.
+fn zero_member(file: &File, size: u64) -> io::Result<()> {
+    static ZEROES: [u8; 256 * 1024] = [0; 256 * 1024];
+    let mut at = 0;
+    while at < size {
+        let len = (size - at).min(ZEROES.len() as u64) as usize;
+        file.write_all_at(&ZEROES[..len], at)?;
+        at += len as u64;
+    }
+    Ok(())
+}
+
 /// Exclusive writer. New allocations append unless the owner has marked a free
 /// prefix slot on a reclaimable member. Initialization never formats an existing file.
 pub struct FreshMember {
@@ -728,9 +741,14 @@ impl FreshMember {
     }
 
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
-        Self::create_with_layout(path, id, Layout::new(size)?)
+        Self::create_with_layout(path, id, Layout::new(size)?, false)
     }
-    fn create_with_layout(path: &Path, id: MemberIdentity, layout: Layout) -> Result<Self, Error> {
+    fn create_with_layout(
+        path: &Path,
+        id: MemberIdentity,
+        layout: Layout,
+        zero_initialize: bool,
+    ) -> Result<Self, Error> {
         let size = layout.size;
         let parent = path
             .parent()
@@ -750,6 +768,12 @@ impl FreshMember {
         import::local_backing(&file)?;
         import::lock(&file, true)?;
         file.set_len(size)?;
+        if zero_initialize {
+            // No label or descriptor is offered until the newly created file
+            // is fully initialized and durable. Leave an unlabeled file on
+            // failure; do not unlink a path that may no longer name this file.
+            include!("initialize_new_zeroes.inc");
+        }
         if layout.format == MemberFormat::Replayable {
             // Materialize the zero-valued intent bytes while the new file is
             // private to this owner and before either identity is published.

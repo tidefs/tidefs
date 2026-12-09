@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -53,6 +54,32 @@ static void diskstats(const char *label)
     printf("NFW:lower-%s %s", label, line);
 }
 
+/* Time only the create command, including its durable initialization. */
+static int create(char **cmd)
+{
+    int status;
+    uint64_t start;
+    pid_t pid;
+
+    diskstats("setup-before");
+    if (fflush(stdout))
+        return 1;
+    start = now();
+    pid = fork();
+    if (pid < 0)
+        return 1;
+    if (pid == 0) {
+        execvp(cmd[0], cmd);
+        perror(cmd[0]);
+        _exit(127);
+    }
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 1;
+    printf("NFW:setup-ns=%llu\n", (unsigned long long)(now() - start));
+    diskstats("setup-after");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     unsigned char buf[BYTES], expected[BYTES];
@@ -60,6 +87,8 @@ int main(int argc, char **argv)
     char name[16];
     int fd[FILES], dir, seed, verify;
 
+    if (argc >= 3 && !strcmp(argv[1], "create"))
+        return create(argv + 2);
     if (argc != 3)
         return 2;
     seed = !strcmp(argv[1], "seed");

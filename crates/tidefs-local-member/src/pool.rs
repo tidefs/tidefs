@@ -1022,6 +1022,13 @@ impl LocalPool {
         )
     }
 
+    /// Create an append-only pool after writing and syncing every byte of its
+    /// new regular-file member. This neither opens existing members for write
+    /// nor changes the canonical format.
+    pub fn create_new_zeroed(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        Self::create_layout(path, id, super::Layout::new(size)?, true, JoinedMember::new)
+    }
+
     /// Initialize a fresh file pool using an exclusively owned synchronous
     /// port for every data and metadata Join, including the initial root leaves.
     /// This does not select a PCIe device or change the on-disk format.
@@ -1080,7 +1087,7 @@ impl LocalPool {
         let mut layout = super::Layout::new(size)?;
         layout.format = crate::MemberFormat::PackBank;
         layout.bank_slots = slots;
-        Self::create_layout(path, id, layout, JoinedMember::new)
+        Self::create_layout(path, id, layout, false, JoinedMember::new)
     }
     fn create_using(
         path: &Path,
@@ -1092,19 +1099,25 @@ impl LocalPool {
         // Check before creating anything; three root leaves are mandatory.
         let mut layout = super::Layout::new(size)?;
         layout.format = format;
-        Self::create_layout(path, id, layout, join)
+        Self::create_layout(path, id, layout, false, join)
     }
     fn create_layout(
         path: &Path,
         id: MemberIdentity,
         layout: super::Layout,
+        zero_initialize: bool,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<Self, Error> {
         if layout.size < 2 * LABEL_AREA_BYTES + GENESIS_FRAMES * BLOCK {
             return Err(Error::NoSpace);
         }
         let mut p = Self {
-            member: join(FreshMember::create_with_layout(path, id, layout)?)?,
+            member: join(FreshMember::create_with_layout(
+                path,
+                id,
+                layout,
+                zero_initialize,
+            )?)?,
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
             pressure: None,
