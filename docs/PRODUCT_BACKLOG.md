@@ -544,6 +544,12 @@ existing exact index totals; the regression checks replayed values on the
 primary and replica with both indexes held. A truly held owner still refuses
 with `owner_busy`; no cached topology or client retry was added.
 
+**Taken — local operator delivery: operator pool lifecycle cutover.** Put
+owner selection and root automount on `pool import`; let the selected owner
+serve filesystem mount/umount and volume attach/detach. Retire the duplicate
+mount entrypoints with their callers. Start with the local userspace owner;
+verify activation without a mount and honest native support before exposing it.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
