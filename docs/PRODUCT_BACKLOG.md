@@ -4066,6 +4066,13 @@ check. The shutdown fix passed a separate RBD run. With incomplete pairs,
 variable latency, and different backing-disk sizes, these data do not
 establish parity. Leave the cap unmerged. No runtime path changed.
 
+**Taken — Pool cache delivery, sustained clustered block reads:** replay
+the exact direct ublk warm and eviction-miss workload on current master,
+after detached and bounded witness I/O. Include a zero-retention control,
+record completion, traffic and latency, and still require minority
+refusal. This does not change the voter transport or port the ordered
+cluster allowance ahead of its performance gate.
+
 The canonical voter Pool-read diagnostic (`7ce8b9a46`, runner `72104ca3a`)
 completed three batches of 32 exact 4 KiB direct ublk reads, each with a
 conditioning read. In every batch the holder used RAM for the payload,
