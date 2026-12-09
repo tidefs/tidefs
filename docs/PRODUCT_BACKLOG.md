@@ -8751,6 +8751,14 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
+**Taken — session three, superseded singleton receipt ceilings.** Let the
+ordinary raw Pool checkpoint retire older reservation markers only when the
+current marker verifies against the converged Pool authority and no exact
+hold requires the old birth. Reopen must keep the same ceiling and durable
+root, never use an old marker as fallback, and continue forward allocation.
+This does not change receipt reservation, rollover refusal, barrier
+coalescing, replicas, or the new mapping allocator.
+
 Session three is replacing the singleton raw allocator's one-window search
 with selected, disjoint append ranges and one ordered replay frontier.
 A range transition must be bound to the current epoch and exact next birth;
