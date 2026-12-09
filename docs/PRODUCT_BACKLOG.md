@@ -2879,6 +2879,12 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, FUSE file barriers at a busy receipt frontier:**
+On the private detached receipt runtime, park mounted file `fsync`,
+`fdatasync`, and `flush` replies on the existing completion instead of
+reporting an I/O failure for contention. Check real ingress, cancellation,
+and exact recovery without changing the append or selector protocol.
+
 **Host submission under saturation, private candidate:** Linux FUSE on
 `40deba246` kept serving a cold lookup while a deferred read was parked
 at a full host read endpoint; the blocking `b76ea1e81` control did not.
