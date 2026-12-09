@@ -14903,6 +14903,15 @@ mod block_device_open_tests {
         assert_eq!(read_body(live.location).unwrap().payload, payload);
         assert_eq!(read_body(retained_ref.location).unwrap().payload, retained_bytes);
         drop(reuse);
+        let later_bytes = b"independent fresh NEXT";
+        let next = pool.reserve_plain_raw_body(a, later_bytes.len() as u64).unwrap().unwrap();
+        assert_eq!(next.reservation.range.start, retained_ref.location.record_offset +
+            LocalObjectStore::checked_record_total_len_u64(retained_ref.location.payload_len));
+        let next = next.install(later_bytes).unwrap();
+        assert_eq!(read_body(next.sync_and_verify().unwrap()).unwrap().payload, later_bytes);
+        assert_eq!(read_body(live.location).unwrap().payload, payload);
+        assert_eq!(read_body(retained_ref.location).unwrap().payload, retained_bytes);
+        drop(next);
 
         let successor = ObjectKey::from_name(b"first control append beside selected bodies");
         pool.put(IoClass::Data, successor, b"new control record").unwrap();
