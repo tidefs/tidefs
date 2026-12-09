@@ -3692,10 +3692,14 @@ FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
-**Taken — Pool cache delivery, shared RAM policy roster:** refuse a
-limit file or slot mounted separately inside a configured host cache
-policy. Check both local FUSE and peer admission via the shared roster;
-do not change budget sizes or attachment authority.
+Configured host RAM admission now refuses a limit file or slot mounted
+separately inside the policy directory. On Linux, the old FUSE owner
+admitted a second reservation through a bind-mounted replacement while the
+original slot was held. The fix kept the original reservation, bypassed
+retention on the second mount, and served exact data. The same guard made
+a clustered ublk reader bypass the substituted slot and fetch exact data
+over RXE; it still refused reads in minority. This does not coordinate
+separate policies across mount namespaces.
 
 On Linux 7.0.0-44 with managed ublk and nested RXE, the exact last-block
 probe with a free slot sent no payload datagrams; the first-block and

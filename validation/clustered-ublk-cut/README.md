@@ -126,6 +126,11 @@ the only host slot exclusively. The reader must report bypass and fetch
 all three probes over RXE. Both still require fresh voter contact and
 refuse in minority. See [host policy](../mounted-ram-admission/README.md).
 
+Use `--reader-host-ram bind-slot` with the same options to bind a different
+file over the only slot in the reader guest. The reader must bypass
+retention, read exact bytes through direct ublk and RXE, and refuse in
+minority.
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer

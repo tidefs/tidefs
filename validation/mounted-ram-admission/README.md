@@ -23,6 +23,11 @@ attachments before enabling, disabling or editing the policy. Never
 replace a slot inode while an owner is running. Recreate the policy before
 mounting after a reboot if `/run` is volatile.
 
+Keep `limit` and every slot on the policy directory's mount. A separately
+mounted entry, including a bind mount from the same filesystem, disables
+retention for a new attachment. A kernel that cannot enforce this check
+also disables retention for a configured policy.
+
 `pool status --json` reports `mounted_cache_host_admission` as `reserved`,
 `bypassed`, or `not_configured`. Valid but full, zero, or broken policy means
 no retention for that mount; reads return authoritative data as before. If
@@ -55,6 +60,9 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
+The runner also substitutes a slot by bind mount while one FUSE owner
+holds the original, then binds an alternate `limit` over the real one.
+The next owner must bypass retention in both cases and read exact data.
 
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
