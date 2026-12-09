@@ -226,11 +226,11 @@ impl Machine {
         offer: tidefs_delegation_rpc::GrantOffer,
         at: u64,
         leaf: &[u8],
-    ) -> std::io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+    ) -> std::io::Result<[u8; tidefs_delegation_rpc::VOLUME_BLOCK_BYTES]> {
         use std::io::ErrorKind;
         let s = self.0.lock().unwrap();
         let vol = s.read_grant(offer, leaf)?;
-        vol.read(at, tidefs_delegation_rpc::INLINE_BLOCK_BYTES)?
+        vol.read(at, tidefs_delegation_rpc::VOLUME_BLOCK_BYTES)?
             .try_into()
             .map_err(|_| ErrorKind::InvalidData.into())
     }

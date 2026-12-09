@@ -161,9 +161,6 @@ impl<'a> PeerFlight<'a> {
         Err(io::ErrorKind::TimedOut.into())
     }
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
-        self.poll_into(Some(dst))
-    }
-    fn poll_into(&mut self, dst: Option<&mut [u8]>) -> Result<Progress, Error> {
         self.lane.poll_with(dst, |b| {
             // The closure runs only for a matched receive. A missing key must
             // never turn a remote endpoint into a plaintext lane.

@@ -20,10 +20,9 @@ mod incoming;
 pub use incoming::IncomingReturn;
 mod cache;
 pub mod control;
-pub use cache::{
-    inline_io_range, CacheReadError, InlineAssembly, InlineFill, InlineLookup, InlineRange,
-    PreparedRead, VolumeCache, INLINE_BLOCK_BYTES, INLINE_BYTES, INLINE_CHUNKS,
-};
+pub use cache::{CacheReadError, PreparedRead, VolumeCache};
+/// Logical block size for clustered volumes, independent of wire frame payload size.
+pub const VOLUME_BLOCK_BYTES: usize = 4096;
 mod frame_use;
 pub use frame_use::FrameUse;
 mod holder;

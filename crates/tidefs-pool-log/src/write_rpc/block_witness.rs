@@ -10,7 +10,7 @@ use tidefs_canonical_frame::{
     encode_into, DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
 };
 use tidefs_delegation_rpc::{
-    Access, BoundView, GrantOffer, Holder, Scope, INLINE_BLOCK_BYTES as BLOCK,
+    Access, BoundView, GrantOffer, Holder, Scope, VOLUME_BLOCK_BYTES as BLOCK,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 

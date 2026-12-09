@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::{GateError, Holder, Use};
+use crate::{GateError, Holder, Use, VOLUME_BLOCK_BYTES};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
@@ -8,13 +8,6 @@ use std::{
 use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
 use tidefs_local_member::{AttachedVolume, Error, VolumeProjection};
 
-mod assembly;
-pub use assembly::InlineAssembly;
-mod inline;
-pub use inline::{
-    inline_io_range, InlineFill, InlineLookup, InlineRange, INLINE_BLOCK_BYTES, INLINE_BYTES,
-    INLINE_CHUNKS,
-};
 const CACHE_FRAMES: usize = 32;
 #[derive(Debug)]
 pub enum CacheReadError {
@@ -51,7 +44,6 @@ pub struct VolumeCache {
 struct CacheState {
     frames: VecDeque<Entry>,
     limit: usize,
-    map: Option<inline::Map>,
 }
 impl CacheState {
     // A canonical frame reference does not include its pool. Every retained
@@ -78,7 +70,6 @@ impl Default for VolumeCache {
             state: Mutex::new(CacheState {
                 frames: VecDeque::with_capacity(CACHE_FRAMES),
                 limit: CACHE_FRAMES,
-                map: None,
             }),
         }
     }
@@ -90,8 +81,8 @@ impl VolumeCache {
 
     /// Set the retained payload budget (0..=32 frames). Zero retains no
     /// payload; authenticated reads still publish their private results.
-    /// Shrinking drops the oldest entries immediately. This never evicts the
-    /// verified map or revokes a grant, and does not bound in-flight buffers.
+    /// Shrinking drops the oldest payloads immediately. This neither revokes
+    /// a grant nor bounds in-flight buffers.
     pub fn set_frame_limit(&self, limit: usize) -> Result<(), CacheReadError> {
         if limit > CACHE_FRAMES {
             return Err(CacheReadError::Range);
@@ -119,7 +110,6 @@ impl VolumeCache {
             pin: Some(pin),
             bytes: Vec::new(),
             fills: Vec::new(),
-            map: None,
         };
         let s = holder.scope();
         if s.pool != map.pool() || s.dataset != map.dataset().0 || view.root_digest != map.digest()
@@ -182,7 +172,7 @@ impl VolumeCache {
         if offer.scope != h.scope()
             || offer.mode != crate::Access::Read
             || refs[0].payload_len as usize != MAX_PAYLOAD
-            || refs[1].payload_len as usize != INLINE_BLOCK_BYTES - MAX_PAYLOAD
+            || refs[1].payload_len as usize != VOLUME_BLOCK_BYTES - MAX_PAYLOAD
             || refs[0].key.ordinal % 2 != 0
             || refs[1].key.ordinal != refs[0].key.ordinal + 1
             || refs.iter().any(|r| r.key.dataset.0 != offer.scope.dataset)
@@ -195,9 +185,8 @@ impl VolumeCache {
         let mut staged = PreparedRead {
             cache: self,
             pin: Some(pin),
-            bytes: vec![0; INLINE_BLOCK_BYTES],
+            bytes: vec![0; VOLUME_BLOCK_BYTES],
             fills: Vec::new(),
-            map: None,
         };
         if offer.view != view {
             return Err(CacheReadError::WrongView.into());
@@ -239,7 +228,6 @@ pub struct PreparedRead<'a> {
     pin: Option<Use<'a>>,
     bytes: Vec<u8>,
     fills: Vec<Entry>,
-    map: Option<inline::Map>,
 }
 impl PreparedRead<'_> {
     pub fn publish(self, dst: &mut [u8]) -> Result<(), CacheReadError> {
@@ -266,9 +254,6 @@ impl PreparedRead<'_> {
             .as_ref()
             .expect("pin until drop")
             .publish_read(|| {
-                if let Some(map) = self.map.take() {
-                    state.map = Some(map)
-                }
                 for e in self.fills.drain(..) {
                     state.insert(e);
                 }

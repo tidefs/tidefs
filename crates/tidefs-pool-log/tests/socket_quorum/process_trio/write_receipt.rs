@@ -2,7 +2,7 @@
 //! Drop a write before or after forwarding it. No injected receipt or callback can
 //! release the queue. The production client must use the separate recall lane.
 use super::{reader_process::retry, *};
-use tidefs_delegation_rpc::INLINE_BLOCK_BYTES as BLOCK;
+use tidefs_delegation_rpc::VOLUME_BLOCK_BYTES as BLOCK;
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll, ALPN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 async fn bounded(s: &mut (impl tokio::io::AsyncRead + Unpin), max: usize) -> Vec<u8> {

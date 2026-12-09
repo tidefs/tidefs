@@ -9285,10 +9285,27 @@ projection, root selector, legacy write shape and voter payload-read route
 are removed. `cluster voter --control-only`, clustered filesystem voters,
 and ordinary local block attachments keep their own paths.
 
-**Taken — session nine:** remove the retired inline cache fixture, its
-frame-use helpers and any fixture-only proof. Retain the current block
-witness, cache pressure, exact frame, and recall assertions on the
-canonical cache. Preserve file-backed volume projections and their gates.
+The retired inline cache, frame-use helpers and fixture-only model are gone.
+The canonical witness tests cover exact frame identity across pools and roots,
+eviction, corrupt fragments, and recall before publication. File-backed
+volume projections keep their own cache and grant checks.
+
+The default Nix package from `1b7b6e403131be9b0de255e136605b690f3b2da7`
+passed 11 [clustered ublk cases](../validation/clustered-ublk-cut/README.md)
+on independently booted Linux `7.0.0-44-generic` guests. The 64 MiB volume
+recovered 1,024 exact blocks over RXE after restarting all voter kernels.
+The same binary passed two-frame and zero-frame cache checks, elected voter
+loss, minority read and write refusal, a peer partition, lost READY after a
+posted receive, failed drain with an external Linux opener, lost issuance
+with a missed first quorum check, and a leader cut before write reply
+delivery. The retained opener and partition each blocked the successor;
+the ambiguous write used two submissions for two operations and one receipt
+query, with exact cold readback. The delegation proof and 68 ordinary
+Linux Rust tests passed. This does not identify the earlier untraced
+writer EIO or qualify physical RNICs.
+
+- Installed CLI SHA-256: `ff4e83b9dfbcc0083acd440c0ad2566769bfbbba5188791d5fc21a5f8cc13af3`.
+- Installed carrier log SHA-256: `ecf523f5a0f03ef968b4e282b15569773f06a7d5af77b9b5d2aa74e408af526f`.
 
 The locked Linux package from `0dcc57d006d3a751c022dc26400a2c27826ddfdb`
 passed the [installed clustered-ublk runner](../validation/clustered-ublk-cut/README.md).

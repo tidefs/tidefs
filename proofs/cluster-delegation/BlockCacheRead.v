@@ -1,12 +1,9 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool.
-Require Import Holder CachePublish SparseFill PairLookup.
+Require Import Holder CachePublish PairLookup.
 Import ListNotations.
-(* An installed map supplies the entire list of allocated frame identities in
-   the requested block. None means unknown, not a sparse block. A cache entry
-   denotes a fully verified immutable payload; a producer response is not one. *)
-Definition required lo hi (m:option (list row)) :=
- option_map (fun rows=>map identity (filter (touches lo hi) rows)) m.
+(* The checked witness supplies the exact fragment identities. None means
+   unknown, not zeroes. A cache entry denotes a verified immutable payload. *)
 Definition complete_block h g selected staged (need:option (list nat)) (present:nat->bool) :=
  match need with None=>None | Some refs=>
  if forallb present refs && publishable h g selected staged then Some refs else None end.
@@ -20,21 +17,18 @@ Proof. unfold complete_block. destruct need as [ns|]; [|intuition congruence].
  - split; [discriminate|]. intros [[= <-] [P Q]]. rewrite Q,andb_true_r in E.
    rewrite Forall_forall in P. assert (forallb present ns=true) by (apply forallb_forall;exact P). congruence.
 Qed.
-Theorem missing_allocation_refuses lo hi rows r h g root view present : In r rows ->
- touches lo hi r=true -> present (identity r)=false ->
- complete_block h g root view (required lo hi (Some rows)) present=None.
-Proof. intros I T M. destruct (complete_block h g root view (required lo hi (Some rows)) present) as [xs|] eqn:E; auto.
- apply complete_block_exact in E as [R [P _]]. simpl in R. inversion R; subst.
- rewrite Forall_forall in P. assert (In (identity r) (map identity (filter (touches lo hi) rows))) as A.
- { apply in_map,filter_In. auto. } specialize (P _ A). congruence. Qed.
-(* Residency is indexed by (pool, full canonical reference). A verified map
-   for this pool does not import entries from a different pool. *)
+Theorem missing_witness_fragment_refuses refs r h g root view present : In r refs ->
+ present r=false -> complete_block h g root view (Some refs) present=None.
+Proof. intros I M. destruct (complete_block h g root view (Some refs) present) as [xs|] eqn:E; auto.
+ apply complete_block_exact in E as [[= <-] [P _]]. rewrite Forall_forall in P.
+ specialize (P _ I). congruence. Qed.
+(* Residency is indexed by (pool, full canonical reference). *)
 Definition resident_payload (entries:list (nat*nat)) pool frame :=
  existsb (fun e => (fst e =? pool) && (snd e =? frame)) entries.
-Theorem foreign_pool_cannot_supply_block lo hi rows r h g root view pool entries :
- In r rows -> touches lo hi r=true -> ~ In (pool,identity r) entries ->
- complete_block h g root view (required lo hi (Some rows)) (resident_payload entries pool)=None.
-Proof. intros I T M. apply (missing_allocation_refuses _ _ _ r); auto.
+Theorem foreign_pool_cannot_supply_block refs r h g root view pool entries :
+ In r refs -> ~ In (pool,r) entries ->
+ complete_block h g root view (Some refs) (resident_payload entries pool)=None.
+Proof. intros I M. apply (missing_witness_fragment_refuses _ r); auto.
  unfold resident_payload. destruct (existsb _ entries) eqn:E; [|reflexivity].
  apply existsb_exists in E as [[p f] [InE Eq]]. apply andb_true_iff in Eq as [P F].
  simpl in P,F. apply Nat.eqb_eq in P,F. subst. contradiction. Qed.
@@ -105,29 +99,29 @@ Qed.
    or a recall of the sink. The next block has its own cache and gate checks;
    both may have changed since the refused demand. *)
 Theorem checked_miss_separates_block_results attempts sink src cert g idx digest
-    h lo hi rows missing resident later next_need next_resident :
+    h refs missing resident later next_need next_resident :
  observe_pair attempts sink src cert g idx digest Sink=Some None ->
- In missing rows -> touches lo hi missing=true -> resident (identity missing)=false ->
+ In missing refs -> resident missing=false ->
  (exists t, In (Validated t) attempts /\ lookup t sink src cert g idx digest Sink=None) /\
- complete_block h g digest digest (required lo hi (Some rows)) resident=None /\
+ complete_block h g digest digest (Some refs) resident=None /\
  (forall staged refs, complete_block later g digest staged next_need next_resident=Some refs <->
     next_need=Some refs /\ Forall (fun n=>next_resident n=true) refs /\ publishable later g digest staged=true).
-Proof. intros A M T P. split.
+Proof. intros A M P. split.
  - exact (checked_decision_witness _ _ _ _ _ _ _ _ _ A).
- - split; [eapply missing_allocation_refuses; eauto | intros; apply complete_block_exact]. Qed.
+ - split; [eapply missing_witness_fragment_refuses; eauto | intros; apply complete_block_exact]. Qed.
 
 (* Losing all lookup routes is not a checked negative or a sparse hole. It
    changes neither the resident frames nor the holder's publication gate. *)
 Theorem interrupted_lookup_separates_block_results n sink src cert g idx digest
-    h lo hi rows missing resident refs :
- In missing rows -> touches lo hi missing=true -> resident (identity missing)=false ->
- Forall (fun r=>resident r=true) refs -> publishable h g digest digest=true ->
+    h refs missing resident warm :
+ In missing refs -> resident missing=false ->
+ Forall (fun r=>resident r=true) warm -> publishable h g digest digest=true ->
  observe_pair (repeat Interrupted n) sink src cert g idx digest Sink=None /\
- complete_block h g digest digest (required lo hi (Some rows)) resident=None /\
- complete_block h g digest digest (Some refs) resident=Some refs.
-Proof. intros M T A R P. split.
+ complete_block h g digest digest (Some refs) resident=None /\
+ complete_block h g digest digest (Some warm) resident=Some warm.
+Proof. intros M A R P. split.
  - induction n; simpl; auto.
- - split; [eapply missing_allocation_refuses; eauto | apply complete_block_exact; auto]. Qed.
+ - split; [eapply missing_witness_fragment_refuses; eauto | apply complete_block_exact; auto]. Qed.
 
 (* One selected frame was still missing when a pair lookup started. A checked
    negative supplies no bytes; inspect one actual cache snapshot at capture.

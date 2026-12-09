@@ -178,19 +178,6 @@ absent receipt is not a negative decision.
 This assumes authentic credentials and exact digest identities; it does not
 establish TLS or collision resistance.
 
-`SparseFill.v` checks frame selection against a complete, validated sparse map.
-`cached_map_covers_all_rows` proves that comparing the map's highest frame
-version to the grant's applied index is equivalent to checking each row.
-`uncovered_row_refuses_range` applies even if that row is outside the read.
-For the zero-length map lookup, `map_only_requires_no_payload_and_open_grant`
-requires an empty payload and an open, matching publication gate. It assumes
-a verified map and does not model the election or transport.
-Accepting a range requires exactly the references for its allocated chunks, in
-order. An empty accepted list cannot hide an allocation in that range. Even a
-fully verified reply cannot override the holder's recall floor. The proof
-assumes the map and frame identities have already been checked; it does not
-establish hash collision resistance or a property of TLS.
-
 `PeerFrame.v` models one source/sink setup. In every event sequence from an
 unused endpoint, a send requires a posted receive and authenticated readiness,
 and at most one send occurs. A ready message for a different session does not
@@ -367,15 +354,12 @@ source admission, not a proof of TLS or a guarantee against a later recall.
 The model proves neither
 that two network calls see the same snapshot nor that a verbs queue drained.
 
-`PeerCache.v` connects a verified map selection, a matched receive and the
-holder's publication check. A zero-length range witnesses no payload. A stale
-map cannot select a frame, and a receive after recall changes neither the
-destination nor the installed frame identities. The model assumes correct
-root and frame verification and authenticated completions; it does not prove
-the provider, lock implementation, encryption or cache replacement policy.
+`PeerCache.v` proves the FIFO payload retention bound, including zero
+retention. `BlockCacheRead.v` ties a checked block witness and its exact
+captured fragments to publication under the holder gate, and models why a
+foreign pool cannot supply an otherwise identical frame reference.
 
-`CanonicalBlockWitness.v` specifies a bounded alternative to the fixture's
-complete frame map. A non-Byzantine voter reads one canonical 4 KiB block,
+`CanonicalBlockWitness.v` specifies the bounded two-fragment witness. A non-Byzantine voter reads one canonical 4 KiB block,
 then returns two ordered frame references, correlated to the exact holder,
 grant, applied index, root, and block. The peer does not choose the references.
 Publication requires both verified fragments and a still-open local read gate.

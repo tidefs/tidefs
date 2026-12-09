@@ -2,7 +2,7 @@
 //! Exercise the queue used by the Linux carrier, without claiming a kernel
 //! teardown on this host. Explicit finish stands for that trusted boundary.
 use super::*;
-use tidefs_delegation_rpc::INLINE_BLOCK_BYTES as BLOCK;
+use tidefs_delegation_rpc::VOLUME_BLOCK_BYTES as BLOCK;
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
 async fn readback(
     q: &tidefs_pool_log::write_rpc::BlockQueue<'_>,

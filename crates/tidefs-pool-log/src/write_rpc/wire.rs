@@ -79,7 +79,7 @@ pub(super) async fn recv_call(
     let holder = h[36..52].try_into().unwrap();
     let incarnation = nz(&h, 52)?;
     let round = nz(&h, 60)?;
-    if len != PREFIX + tidefs_delegation_rpc::INLINE_BLOCK_BYTES
+    if len != PREFIX + tidefs_delegation_rpc::VOLUME_BLOCK_BYTES
         || h != header(d.pool, holder, incarnation, round, CALL, len)
     {
         return Err(bad());

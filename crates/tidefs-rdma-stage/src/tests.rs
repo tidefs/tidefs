@@ -164,7 +164,7 @@ fn recv(id: u64) -> Completion {
     }
 }
 #[test]
-fn member_receive_cannot_report_success_without_a_destination() {
+fn member_receive_cannot_report_success_with_an_empty_destination() {
     let f = Fixture::new();
     let recovered = f.reader.recover_pool(0).unwrap();
     let map = recovered.volume_projection(DATA).unwrap();
@@ -172,8 +172,8 @@ fn member_receive_cannot_report_success_without_a_destination() {
     lane.recv(&f.holder, f.recall.grant, &map, 0).unwrap();
     state.borrow_mut().event = Some(recv(1));
     assert!(matches!(
-        lane.poll_with(None, |_| Ok(())),
-        Err(Error::Read(CacheReadError::WrongView))
+        lane.poll(&mut []),
+        Err(Error::Read(CacheReadError::Range))
     ));
     assert!(f.holder.recall(&f.recall).unwrap().is_some());
 }

@@ -143,11 +143,11 @@ impl<'a> Lane<'a> {
     /// pending pin and provider resources. Receive bytes remain private until gate
     /// publication. A send completion is not acceptance at the other endpoint.
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
-        self.poll_with(Some(dst), |_| Ok(()))
+        self.poll_with(dst, |_| Ok(()))
     }
     fn poll_with(
         &mut self,
-        dst: Option<&mut [u8]>,
+        dst: &mut [u8],
         open: impl FnOnce(&mut [u8; FRAME_BYTES]) -> io::Result<()>,
     ) -> Result<Progress, Error> {
         if self.quarantined {
@@ -183,10 +183,7 @@ impl<'a> Lane<'a> {
                     f.frame.finish()?;
                     return Err(Error::Provider(e));
                 }
-                match dst {
-                    Some(dst) => f.frame.publish(&b, dst),
-                    None => f.frame.install(&b),
-                }?;
+                f.frame.publish(&b, dst)?;
                 Ok(Progress::Published)
             }
             Op::Recv => {

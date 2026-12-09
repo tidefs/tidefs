@@ -1188,7 +1188,7 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
 
 #[tokio::test]
 async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publish() {
-    use tidefs_delegation_rpc::{BoundView, GrantOffer, Recall, INLINE_BLOCK_BYTES as BLOCK};
+    use tidefs_delegation_rpc::{BoundView, GrantOffer, Recall, VOLUME_BLOCK_BYTES as BLOCK};
     use tidefs_pool_log::write_rpc::{Client, WRITER_READ_ALPN};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let dir = tempfile::tempdir().unwrap();

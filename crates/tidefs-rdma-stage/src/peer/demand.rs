@@ -4,9 +4,9 @@
 use super::*;
 #[cfg(feature = "verbs")]
 use tidefs_canonical_frame::FrameRef;
-use tidefs_delegation_rpc::INLINE_BLOCK_BYTES;
+use tidefs_delegation_rpc::VOLUME_BLOCK_BYTES;
 // Two frame ordinals per aligned block, within a u64 byte-addressed volume.
-const ORDINALS: u64 = 2 * (u64::MAX / INLINE_BLOCK_BYTES as u64);
+const ORDINALS: u64 = 2 * (u64::MAX / VOLUME_BLOCK_BYTES as u64);
 fn selector(ordinal: u64) -> io::Result<[u8; 16]> {
     if ordinal >= ORDINALS {
         return Err(invalid());
@@ -186,7 +186,6 @@ impl<'a> DemandEndpoint<'a, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tidefs_delegation_rpc::INLINE_CHUNKS;
     #[test]
     fn route_context_rejects_another_selector_or_pair() {
         let a = selector(1).unwrap();
@@ -210,7 +209,7 @@ mod tests {
     #[test]
     fn request_is_canonical_bounded_and_separate_from_scheduled_setup() {
         let ctx = [0x35; 32];
-        for n in 0..INLINE_CHUNKS as u64 {
+        for n in [0, 1, 17, 32767, ORDINALS - 2] {
             let b = selector(n).unwrap();
             assert_eq!(selected(b).unwrap(), n);
             assert_ne!(binding(ctx, b), ctx);
@@ -219,7 +218,7 @@ mod tests {
                 bad[i] ^= 1;
                 assert!(selected(bad).is_err());
             }
-            let next = selector((n + 1) % INLINE_CHUNKS as u64).unwrap();
+            let next = selector(n + 1).unwrap();
             assert_ne!(binding(ctx, b), binding(ctx, next));
         }
         assert_eq!(

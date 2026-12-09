@@ -4,7 +4,7 @@ use crate::{Decision, Domain};
 use std::{collections::BTreeMap, io, num::NonZeroU64 as Nz};
 use tidefs_delegation_rpc::{
     authority::{Reservations, WriteOutcome, WriteStatus},
-    Access, Holder, Scope, Use, INLINE_BLOCK_BYTES,
+    Access, Holder, Scope, Use, VOLUME_BLOCK_BYTES,
 };
 // Retain the canonical block record bytes and digest across the cutover.
 const BLOCK_MAGIC: &[u8; 8] = b"TWRT\x02\0\0\0";
@@ -80,7 +80,7 @@ impl WriteRequest {
         at: u64,
         data: &[u8],
     ) -> io::Result<Self> {
-        if data.len() != INLINE_BLOCK_BYTES || !at.is_multiple_of(INLINE_BLOCK_BYTES as u64) {
+        if data.len() != VOLUME_BLOCK_BYTES || !at.is_multiple_of(VOLUME_BLOCK_BYTES as u64) {
             return Err(invalid());
         }
         let mut b = BLOCK_MAGIC.to_vec();
@@ -131,8 +131,8 @@ impl PendingWrite<'_> {
 impl Domain {
     pub(super) fn io_range(&self, at: u64, len: usize) -> bool {
         self.canonical_volume()
-            && len == INLINE_BLOCK_BYTES
-            && at.is_multiple_of(INLINE_BLOCK_BYTES as u64)
+            && len == VOLUME_BLOCK_BYTES
+            && at.is_multiple_of(VOLUME_BLOCK_BYTES as u64)
             && at
                 .checked_add(len as u64)
                 .is_some_and(|end| end <= self.volume_bytes)
@@ -295,7 +295,7 @@ mod tests {
             holder: [5; 16],
             incarnation: Nz::MIN,
         };
-        let payload = [0x47; INLINE_BLOCK_BYTES];
+        let payload = [0x47; VOLUME_BLOCK_BYTES];
         let request = |at, bytes| {
             WriteRequest::from_peer(s, b"holder", Nz::MIN, Nz::MIN, d.root, at, bytes)
         };

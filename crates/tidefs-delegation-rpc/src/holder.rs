@@ -347,8 +347,7 @@ impl Use<'_> {
         dst: &mut [u8],
     ) -> Result<(), GateError> {
         if src.len() != dst.len()
-            || (src.len() > tidefs_canonical_frame::MAX_PAYLOAD
-                && src.len() != crate::INLINE_BLOCK_BYTES)
+            || (!src.is_empty() && src.len() != crate::VOLUME_BLOCK_BYTES)
         {
             return Err(GateError::InvalidRange);
         }

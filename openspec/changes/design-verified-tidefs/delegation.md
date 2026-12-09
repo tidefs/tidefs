@@ -466,8 +466,7 @@ guest boots.
 These are real userspace verbs calls and Linux software completions, with
 both endpoints in one process. They do not qualify physical RNIC DMA, two
 hosts, interoperability between RNICs, device reset, error flush, or fencing
-after a process dies. There is no automatic RDMA transport selection in the
-TCP inline-volume read path.
+after a process dies. The canonical block reader has no TCP payload fallback.
 
 ### Canonical cold fills, recall and cache reuse
 

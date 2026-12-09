@@ -4,7 +4,7 @@
 use super::*;
 use tidefs_delegation_rpc::{
     authority::{WriteOutcome, WriteStatus},
-    GrantOffer, Holder, Use, INLINE_BLOCK_BYTES,
+    GrantOffer, Holder, Use, VOLUME_BLOCK_BYTES,
 };
 #[must_use = "dropping a live block queue intentionally strands its holder pin"]
 pub struct BlockQueue<'a> {
@@ -44,14 +44,14 @@ impl Client {
 impl BlockQueue<'_> {
     /// Verified domain capacity, in 4 KiB sectors.
     pub fn block_count(&self) -> u64 {
-        self.client.domain.volume_bytes / INLINE_BLOCK_BYTES as u64
+        self.client.domain.volume_bytes / VOLUME_BLOCK_BYTES as u64
     }
 
     fn offset(&self, block: usize, len: usize) -> io::Result<u64> {
         let at = u64::try_from(block)
             .ok()
-            .and_then(|b| b.checked_mul(INLINE_BLOCK_BYTES as u64));
-        at.filter(|&at| len == INLINE_BLOCK_BYTES && self.client.domain.io_range(at, len))
+            .and_then(|b| b.checked_mul(VOLUME_BLOCK_BYTES as u64));
+        at.filter(|&at| len == VOLUME_BLOCK_BYTES && self.client.domain.io_range(at, len))
             .ok_or_else(|| io::ErrorKind::InvalidInput.into())
     }
     fn idle(&self) -> io::Result<()> {

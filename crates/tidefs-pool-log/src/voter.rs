@@ -377,7 +377,7 @@ impl Voter {
         offer: tidefs_delegation_rpc::GrantOffer,
         at: u64,
         leaf: &[u8],
-    ) -> io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+    ) -> io::Result<[u8; tidefs_delegation_rpc::VOLUME_BLOCK_BYTES]> {
         self.data_barrier().await?;
         self.applied.canonical_block_for(offer, at, leaf)
     }
@@ -391,7 +391,7 @@ impl Voter {
         offer: tidefs_delegation_rpc::GrantOffer,
         at: u64,
         leaf: &[u8],
-    ) -> io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+    ) -> io::Result<[u8; tidefs_delegation_rpc::VOLUME_BLOCK_BYTES]> {
         if &self.domain != domain {
             return Err(io::ErrorKind::InvalidInput.into());
         }

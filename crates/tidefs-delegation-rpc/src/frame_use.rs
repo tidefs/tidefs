@@ -2,15 +2,14 @@
 //! One asynchronous immutable-frame fill against a pinned volume map. The
 //! transport owns this until its last device access has completed. Dropping it
 //! with an uncertain result intentionally leaves the holder pin outstanding.
-use crate::{CacheReadError, Holder, Use, VolumeCache};
+use crate::{CacheReadError, Holder, Use};
 use std::num::NonZeroU64;
-use tidefs_canonical_frame::{verify, FrameRef, FRAME_BYTES};
+use tidefs_canonical_frame::{verify, FrameRef};
 use tidefs_local_member::VolumeProjection;
 #[must_use = "an abandoned asynchronous fill retains its grant pin"]
 pub struct FrameUse<'a> {
     pin: Use<'a>,
     expected: FrameRef,
-    cache: Option<&'a VolumeCache>,
 }
 impl<'a> FrameUse<'a> {
     pub fn begin(
@@ -35,29 +34,7 @@ impl<'a> FrameUse<'a> {
         Ok(Self {
             pin,
             expected,
-            cache: None,
         })
-    }
-    /// Bind one allocated frame of a verified inline map, even if its payload
-    /// is absent locally. A miss or hole before posting must not strand a pin.
-    pub fn begin_inline(
-        h: &'a Holder,
-        grant: NonZeroU64,
-        cache: &'a VolumeCache,
-        ordinal: u64,
-    ) -> Result<Self, CacheReadError> {
-        let (pin, _) = h.begin_read_view(grant)?;
-        match cache.peer_ref(&pin, ordinal) {
-            Ok(expected) => Ok(Self {
-                pin,
-                expected,
-                cache: Some(cache),
-            }),
-            Err(e) => {
-                pin.complete()?;
-                Err(e)
-            }
-        }
     }
     /// Bind an already authenticated frame witness to its exact local read
     /// offer. `expected` must come from the trusted volume, not the RDMA peer.
@@ -81,15 +58,7 @@ impl<'a> FrameUse<'a> {
         Ok(Self {
             pin,
             expected,
-            cache: None,
         })
-    }
-    /// Form canonical SEND bytes from this exact cached immutable reference.
-    /// The caller's buffer is unchanged on miss, mismatch or closed grant.
-    pub fn encode_cached(&self, out: &mut [u8; FRAME_BYTES]) -> Result<(), CacheReadError> {
-        self.cache
-            .ok_or(CacheReadError::WrongView)?
-            .peer_bytes(&self.pin, self.expected, out)
     }
     /// Linearize the single bounded queue post with recall. The inner operation
     /// must not block for a reply/completion or reenter the holder. An outer
@@ -108,27 +77,10 @@ impl<'a> FrameUse<'a> {
     /// Call only after the transport has retrieved the exact receive completion.
     /// A rejected result is discarded; nothing is copied on any validation error.
     pub fn publish(self, frame: &[u8], dst: &mut [u8]) -> Result<(), CacheReadError> {
-        self.publish_to(frame, Some(dst))
-    }
-    /// A cache-only receive has no caller buffer. A member read that is not
-    /// bound to a cache cannot use this as a successful no-op.
-    pub fn install(self, frame: &[u8]) -> Result<(), CacheReadError> {
-        self.publish_to(frame, None)
-    }
-    fn publish_to(self, frame: &[u8], dst: Option<&mut [u8]>) -> Result<(), CacheReadError> {
         let result = match verify(&self.expected, frame) {
             Err(_) => Err(CacheReadError::InvalidFrame),
-            Ok(bytes) if dst.as_ref().is_some_and(|d| d.len() != bytes.len()) => {
-                Err(CacheReadError::Range)
-            }
-            Ok(bytes) => match (self.cache, dst) {
-                (Some(cache), dst) => cache.publish_peer(&self.pin, self.expected, bytes, dst),
-                (None, Some(dst)) => self
-                    .pin
-                    .publish_read(|| dst.copy_from_slice(bytes))
-                    .map_err(Into::into),
-                (None, None) => Err(CacheReadError::WrongView),
-            },
+            Ok(bytes) if dst.len() != bytes.len() => Err(CacheReadError::Range),
+            Ok(bytes) => self.pin.publish_read(|| dst.copy_from_slice(bytes)).map_err(Into::into),
         };
         self.pin.complete()?;
         result

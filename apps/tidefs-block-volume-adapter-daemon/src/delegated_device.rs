@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tidefs_block_volume_adapter_core::BlockVolumeCompletionClass::Completed;
-use tidefs_delegation_rpc::{GrantOffer, Holder, INLINE_BLOCK_BYTES as BLOCK};
+use tidefs_delegation_rpc::{GrantOffer, Holder, VOLUME_BLOCK_BYTES as BLOCK};
 use tidefs_pool_log::write_rpc::{BlockQueue, Client, RecallPoll};
 use tokio::runtime::Runtime;
 fn runtime() -> io::Result<Runtime> {

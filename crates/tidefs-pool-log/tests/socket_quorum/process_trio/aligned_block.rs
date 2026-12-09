@@ -2,7 +2,7 @@
 //! One aligned logical block is one decision, even at the short last frame.
 use super::*;
 use tidefs_canonical_frame::MAX_PAYLOAD;
-use tidefs_delegation_rpc::{CacheReadError, VolumeCache, INLINE_BLOCK_BYTES as BLOCK};
+use tidefs_delegation_rpc::{CacheReadError, VolumeCache, VOLUME_BLOCK_BYTES as BLOCK};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {

@@ -50,7 +50,7 @@ impl Domain {
         } else {
             !self.canonical_volume()
                 || (self.root != [0; 32]
-                    && self.volume_bytes.is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64))
+                    && self.volume_bytes.is_multiple_of(tidefs_delegation_rpc::VOLUME_BLOCK_BYTES as u64))
         }
     }
 
