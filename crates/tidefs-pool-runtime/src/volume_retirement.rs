@@ -43,12 +43,21 @@ fn select(
 ) -> RetirementScanResult<Option<(u64, Vec<ObjectKey>)>> {
     let mut protected = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     protected.add_roots(&runtime.pool, &runtime.root, false)?;
+    let mut remaining_plan_keys = MAX_GRAPH_KEYS as u64;
     for cursor in &runtime.root.volume_reclaim_cursors {
         protected.nominate(cursor.plan.object_key)?;
-        // A separate durable lifecycle still owns this plan. Do not spend its
-        // nominations by treating a pending lifecycle object as named debt.
+        // A separate durable lifecycle still owns this plan. Charge the
+        // whole plan before reading it, including already handed-off rows.
         if cursor.next_index < cursor.candidate_count {
-            for key in load_volume_reclaim_plan(&runtime.pool, cursor.plan)? {
+            remaining_plan_keys = remaining_plan_keys.checked_sub(cursor.candidate_count)
+                .ok_or(VolumeRetirementScanError::Deferred)?;
+            let keys = load_volume_reclaim_plan(&runtime.pool, cursor.plan)?;
+            if keys.len() as u64 != cursor.candidate_count {
+                return Err(PoolRuntimeError::CorruptRoot(
+                    "volume-reclaim plan count differs from its cursor",
+                ).into());
+            }
+            for key in keys {
                 protected.nominate(key)?;
             }
         }

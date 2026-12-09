@@ -6300,7 +6300,11 @@ impl LocalObjectStore {
     /// commit object without an operator repair pass.
     #[must_use]
     pub fn version_locations_of(&self, key: ObjectKey) -> Vec<ObjectLocation> {
-        self.history.get(&key).cloned().unwrap_or_default()
+        self.version_locations(key).to_vec()
+    }
+
+    pub(crate) fn version_locations(&self, key: ObjectKey) -> &[ObjectLocation] {
+        self.history.get(&key).map_or(&[], Vec::as_slice)
     }
 
     /// Receipt births admissible as historical Pool evidence on this member.

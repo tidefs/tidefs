@@ -94,3 +94,17 @@ Theorem named_history_survives_partial_or_unselected_checkpoint owner scan detac
   owner = false \/ scan = false \/ detached = true \/ pairs = false \/ selected = false ->
   consume_named_history owner scan detached pairs selected = false.
 Proof. now destruct owner, scan, detached, pairs, selected; cbn; intuition discriminate. Qed.
+
+(* The owner admits the whole scan or keeps all named nomination history.
+   Bounds apply before reading the plan or copying histories. A bounded
+   lifecycle cursor still needs an exact plan count after authentication. *)
+Definition admit_named_work limit historical_roots receipt_births plan_keys :=
+  Nat.leb historical_roots limit && Nat.leb receipt_births limit &&
+  Nat.leb plan_keys limit.
+
+Theorem named_budget_refusal_preserves_nomination_history
+    limit roots receipts plan_keys owner detached pairs selected :
+  admit_named_work limit roots receipts plan_keys = false ->
+  consume_named_history owner (admit_named_work limit roots receipts plan_keys)
+    detached pairs selected = false.
+Proof. intro H. rewrite H. apply named_history_survives_partial_or_unselected_checkpoint. auto. Qed.

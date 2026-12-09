@@ -14582,8 +14582,8 @@ impl Pool {
             return Ok(None);
         };
         let store = self.devices[0].store();
-        let payloads = store.version_locations_of(projection.root);
-        if payloads.len() > limit || store.version_locations_of(projection.receipt).len() > limit {
+        let payloads = store.version_locations(projection.root);
+        if payloads.len() > limit || store.version_locations(projection.receipt).len() > limit {
             return Ok(None);
         }
         // A durable but unselected prepare can lie between two activated
