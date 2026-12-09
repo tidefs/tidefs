@@ -185,6 +185,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
         else if (!strcmp(action, "volume")) command = "/catalog-pressure volume";
         else if (!strcmp(action, "clone")) command = "/catalog-pressure clone";
         else if (!strcmp(action, "snapshot")) command = "/catalog-pressure snapshot";
+        else if (!strcmp(action, "resize")) command = "/catalog-pressure resize";
         else if (fs_snapshot) command = "/catalog-pressure filesystem-snapshot";
         else fail("invalid catalog pressure action");
         if (system(command) != 0) fail("catalog pressure");

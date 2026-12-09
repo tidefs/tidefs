@@ -54,7 +54,7 @@ def stage(opts, dst):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_hold_pressure in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'filesystem-snapshot'):
+            if opts.mixed_hold_pressure in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
@@ -376,7 +376,7 @@ def main():
                    help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     p.add_argument('--mixed-pressure-mirror', action='store_true',
-                   help='run snapshot or named volume provisioning pressure against a two-member raw mirror')
+                   help='run snapshot or named volume administration pressure against a two-member raw mirror')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
@@ -396,7 +396,7 @@ def main():
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
                        help='count exact backing payload reads of a fragmented named-volume range')
-    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'create', 'snapshot', 'volume', 'clone', 'filesystem-snapshot'),
+    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'),
                        help='sync an already accepted write after pressure from the sibling carrier')
     modes.add_argument('--mixed-resize-pressure', action='store_true',
                        help='verify low-space shrink refuses without writing and reopens exact')
@@ -442,8 +442,10 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
-    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('filesystem-snapshot', 'snapshot', 'volume', 'clone'):
-        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure filesystem-snapshot, snapshot, volume, or clone')
+    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):
+        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure filesystem-snapshot, snapshot, volume, clone, or resize')
+    if opts.mixed_hold_pressure == 'resize' and not opts.mixed_pressure_mirror:
+        p.error('--mixed-hold-pressure resize requires --mixed-pressure-mirror')
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
@@ -563,6 +565,8 @@ def main():
                 markers += (f'M2:mixed-{held}-refused-without-writes ',)
             elif held in ('volume', 'clone'):
                 markers += (f'M2:mixed-provision-refused-without-writes {held} ',)
+            elif held == 'resize':
+                markers += ('M2:mixed-resize-refused-without-writes', 'M2:mixed-resize-geometry-and-tail-exact')
         member_mib = (12 if held == 'filesystem-snapshot' else 10) if members else 16
         for member in (disk, *members):
             with member.open('xb') as image:
@@ -586,7 +590,7 @@ def main():
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == ((128, 16) if members else (1648, 68))
                           and synced[4:] == ['snapshot-refused'])
-            if members and held in ('snapshot', 'volume', 'clone'):
+            if members and held in ('snapshot', 'volume', 'clone', 'resize'):
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == (128, 16) and synced[4:] == ['catalog-refused'])
             boundary = synced
@@ -629,6 +633,9 @@ def main():
                 raise RuntimeError(f'invalid mounted snapshot pressure boundary: {count}')
             cmdline += f' tidefs_catalog=fs-snap-{count}'
             markers += (f'M2:mixed-catalog-cold-exact fs-snap-{count}',)
+        elif held == 'resize':
+            cmdline += ' tidefs_catalog=resize'
+            markers += ('M2:mixed-resize-geometry-and-tail-exact',)
         elif held in ('volume', 'clone'):
             expected_stop = 'catalog-refused' if members else 'write-refused'
             prefix = f'M2:mixed-provision-refused-without-writes {held} '

@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -45,7 +45,7 @@ if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] |
     fi
     if { [ "$mode" = pressure-hold-catalog ] || [ "$mode" = pressure-hold-create ]; }; then
         tidefsctl volume create "$pool/spare2" --size 8388608 --devices "$@"
-    elif [ "$mode" = pressure-hold-snapshot ] || [ "$mode" = pressure-hold-volume ] || [ "$mode" = pressure-hold-clone ]; then
+    elif [ "$mode" = pressure-hold-snapshot ] || [ "$mode" = pressure-hold-volume ] || [ "$mode" = pressure-hold-clone ] || [ "$mode" = pressure-hold-resize ]; then
         tidefsctl volume create "$pool/spare" --size 8388608 --devices "$@"
     fi
     if [ "$mode" = owner-retire ]; then
@@ -79,10 +79,11 @@ attach() {
     until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
         kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
     done
-    tidefsctl block attach "$pool/v" >/client.log 2>&1 & client=$!
+    lines=$($bb wc -l < /owner.log)
+    tidefsctl block attach "$pool/${1:-v}" >/client.log 2>&1 & client=$!
     i=0
     while :; do
-        disk=$($bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p' /owner.log)
+        disk=$($bb tail -n "+$((lines + 1))" /owner.log | $bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p')
         if [ -n "$disk" ] && [ -b "$disk" ]; then break; fi
         kill -0 "$owner"; kill -0 "$client"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
     done
@@ -90,9 +91,23 @@ attach() {
     id=${disk#/dev/ublkb}
     diskseq=/sys/block/ublkb$id/diskseq
 }
+detach() {
+    # Release the foreground attach connection after all block users close.
+    kill -TERM "$client"
+    wait "$client" || [ "$?" = 143 ]
+    i=0
+    while [ -e "$disk" ] || [ -e "/sys/class/ublk-char/ublkc$id" ]; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
+    done
+}
 case "$mode" in drain-fail|shutdown-fail|secondary-close-fail|span-verify) export LD_PRELOAD=/checkpoint-cut.so;; esac
 mount_owner "$@"
 unset LD_PRELOAD
+if [ "$mode" = pressure-hold-resize ]; then
+    attach spare
+    printf 'retained volume tail\n' | $bb dd of="$disk" bs=4096 seek=257 conv=sync,fsync 2>/dev/null
+    detach
+fi
 attach
 if [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     m2-consumer busy-seed "$order"
@@ -259,7 +274,7 @@ elif [ "$pressure_seed" = yes ]; then
     fi
     if [ "$mode" = pressure-hold-create ]; then
         tidefsctl filesystem create "$pool/new-control" --no-mount
-    elif [ "$mode" = pressure-hold-snapshot ] || [ "$mode" = pressure-hold-volume ] || [ "$mode" = pressure-hold-clone ]; then
+    elif [ "$mode" = pressure-hold-snapshot ] || [ "$mode" = pressure-hold-volume ] || [ "$mode" = pressure-hold-clone ] || [ "$mode" = pressure-hold-resize ]; then
         tidefsctl snapshot create "$pool/spare@kept"
     elif [ "$mode" = pressure-hold-filesystem-snapshot ]; then
         printf 'retained bytes\n' > /expected-snapshot
@@ -270,7 +285,7 @@ elif [ "$pressure_seed" = yes ]; then
     case "$mode" in
     pressure-hold-catalog) M2_CATALOG_ACTION=rename m2-consumer "$mode" "$order";;
     pressure-hold-create) M2_CATALOG_ACTION=create m2-consumer pressure-hold-catalog "$order";;
-    pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone)
+    pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize)
         M2_CATALOG_ACTION=${mode#pressure-hold-} m2-consumer pressure-hold-catalog "$order";;
     pressure-hold-filesystem-snapshot)
         M2_CATALOG_ACTION=filesystem-snapshot m2-consumer "$mode" "$order";;
@@ -283,7 +298,10 @@ elif [ "${mode#pressure-reopen}" != "$mode" ]; then
         case "$arg" in tidefs_pressure=*) prefix=${arg#*=};; tidefs_catalog=*) catalog=${arg#*=};; esac
     done
     m2-consumer "$mode" "$prefix"
-    if [ -n "$catalog" ]; then /catalog-pressure verify "$catalog"; fi
+    case "$catalog" in
+        ''|resize) :;;
+        *) /catalog-pressure verify "$catalog";;
+    esac
 elif [ "$mode" = span-seed ] || [ "$mode" = span-verify ]; then
     m2-consumer "$mode" "$order"
     if [ "$mode" = span-verify ]; then
@@ -313,14 +331,16 @@ elif [ "$mode" = busy-export ]; then
 else
     m2-consumer "$mode" "$order"
 fi
-# Release the foreground attach connection after all block users close.
-# The Pool owner drains its block attachment before leaving FUSE.
-kill -TERM "$client"
-wait "$client" || [ "$?" = 143 ]
-i=0
-while [ -e "$disk" ] || [ -e "/sys/class/ublk-char/ublkc$id" ]; do
-    kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
-done
+detach
+if [ "$mode" = pressure-hold-resize ] || [ "${catalog:-}" = resize ]; then
+    attach spare
+    [ "$($bb cat "/sys/block/ublkb$id/size")" = 16384 ]
+    printf 'retained volume tail\n' | $bb dd of=/expected-tail bs=4096 conv=sync 2>/dev/null
+    $bb dd if="$disk" bs=4096 skip=257 count=1 iflag=direct 2>/dev/null | $bb cmp /expected-tail -
+    echo M2:mixed-resize-geometry-and-tail-exact
+    volume_to_drain=spare
+    detach
+fi
 [ "$mode" != seed ]
 if [ "$mode" = pressure-resize ]; then
     sectors_written() { $bb awk '{print $7}' /sys/block/vda/stat; }
@@ -340,7 +360,7 @@ fi
 i=0
 until tidefsctl pool export "$pool" >/export.log 2>&1; do
     i=$((i+1))
-    if [ "$i" -ge 60 ] || ! $bb grep -Fq "block attachment 'v' is busy" /export.log; then
+    if [ "$i" -ge 60 ] || ! $bb grep -Fq "block attachment '${volume_to_drain:-v}' is busy" /export.log; then
         $bb cat /export.log; exit 1
     fi
     $bb sleep .05

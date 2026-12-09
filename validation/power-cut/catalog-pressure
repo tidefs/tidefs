@@ -117,6 +117,23 @@ volume|clone)
     done
     echo "M2:mixed-provision-no-refusal $action"; exit 1
     ;;
+resize)
+    # Spend the remaining unclaimed credit through the existing catalog gate.
+    # Then try a partial-chunk shrink of a detached volume with a written tail.
+    "$0" volume
+    for member in $member_disks; do $bb sync "/dev/$member"; done
+    before=$(member_sectors)
+    rc=0
+    tidefsctl volume resize "$pool/spare" --size 1052672 > /resize.log 2>&1 || rc=$?
+    after=$(member_sectors)
+    $bb cat /resize.log
+    [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /resize.log
+    if $bb grep -Fiq 'uncertain' /resize.log || [ "$before" != "$after" ]; then
+        printf 'M2:mixed-resize-refused-with-writes before=[%s] after=[%s]\n'             "$(printf '%s' "$before" | $bb tr '\n' /)" "$(printf '%s' "$after" | $bb tr '\n' /)"
+        exit 1
+    fi
+    echo M2:mixed-resize-refused-without-writes
+    ;;
 snapshot|filesystem-snapshot)
     action=$1
     case "$action" in
