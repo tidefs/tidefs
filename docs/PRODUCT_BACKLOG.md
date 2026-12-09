@@ -2874,6 +2874,34 @@ Rust refinement or physical power-loss behavior.
 Integrated log SHA-256:
 `38f321865977cbbe0ad30d30578b2992e4f77582bea2b13f5767f8f4d4d68f28`.
 
+**Installed mirror checks at `tidefs/tidefs@629bd3b6`.** The default Nix
+package passed the mounted late-barrier rename refusal and cold readback.
+On Linux `7.0.0-44-generic`, it also passed the named ublk volume-map cut,
+shrink and snapshot restore. In both sync orders on a shared FUSE/ublk
+mirror, nested VM cuts preserved acknowledged file and volume data. A cut
+after the next root payload reached one member did not admit the unfinished
+edit; a fresh guest synced a different edit and another boot verified it.
+These are VM cuts, not physical power-loss tests.
+
+| Workload through drain | TideFS, seconds | Reference, seconds | Median ratio |
+| --- | --- | --- | ---: |
+| `generic/001` on Linux `7.4.0-070400rc6-generic` | 86.842 / 319.062 / 136.880 | ext4 RAID1: 8.306 / 7.692 / 40.724 | 16.48× |
+| 5,198-path selftests slice on Linux `7.0.0-44-generic` | 81.760 / 61.647 / 43.075 | OpenZFS mirror: 1.641 / 3.965 / 1.708 | 36.09× |
+
+All six xfstests row checks and independent copy witnesses passed. A
+separate trace confirmed one completed kernel `syncfs` request and one
+file `fsync`; cold recovery verified both files after owner loss. In all
+six archive runs, two checks after reopen verified names, metadata and
+25,128,021 file bytes. Run-to-run spread was large in both comparisons.
+The row missed 1.25×; the slice does not qualify OpenZFS parity, p95
+latency, or full-tree extraction. Neither comparison isolates the effect
+of the reclaim commit from other changes or host variation.
+
+Log SHA-256: rename `902a1fa653e6c295bb5b5ff03e78b76c0edaee8231da422b55700954ef4caba3`,
+local cuts `f80dbea506f2fac2095014f5c2b0e302e68b2936204b11277c72bc965dd70f3c`,
+row `e2d319e6979a601fa6a96dee2ad7c90be2ac80103081b9858f294e0ed216d3e9`,
+archive `d4e5df0edcd488befef00dddc491d0cf124daff0dd7ebec2748f7fa6170fced2`.
+
 **Avoid republishing unchanged mirrored tables.** `a06e1f0e8` retains
 quota and feature-root tables only when the current receipt verifies both
 indexed mirror copies and the bytes match. Changed tables still take the
