@@ -1806,6 +1806,13 @@ Run log SHA-256:
 Trace counts and medians SHA-256:
 `453e210cfc48f813752677cb8aa386824b46a65ad4fbf62b88edfa79702772a3`.
 
+**Taken — release integration (b851), physical framing reads at import.**
+Try one bounded read window per raw member framing scan during open, without
+reusing views between admission phases. Keep the existing selector, receipt,
+record and error checks. Measure call count, bytes and untraced readiness on
+fresh and reopened mounts, including corruption refusal. Do not change raw
+inventory selection, allocation, or the live checkpoint scan.
+
 **Regular-file Store preflight retains the writable member handles.**
 Ordinary writable Store open checks receipts through duplicates of the
 retained handles and rescans the original handles for activation. A
