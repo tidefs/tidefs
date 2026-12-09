@@ -93,6 +93,7 @@ with tempfile.TemporaryDirectory() as work:
               'SharedFrame.occupied_exact', 'SharedFrame.occupied_unchanged', 'SharedFrame.repeat_keeps_logical_binding',
               'SharedFrame.exact_image_authenticates', 'SharedFrame.reuse_requires_fresh_authentication', 'SharedFrame.verify_on_accept', 'SharedFrame.verification_exact', 'SharedFrame.first_failure', 'SharedFrame.repeat_skips_verification',
               'SharedFrame.retained_data_exact', 'SharedFrame.new_walk_requires_authentication',
+              'SharedFrame.cached_digest_is_of_fresh_bytes', 'SharedFrame.digest_insert_preserves_valid',
               'VolumeMap.contained', 'VolumeMap.disjoint_same_level', 'VolumeMap.unchanged_range',
               'VolumeMap.native_overwrite_exact', 'VolumeMap.native_shared_parent_keeps_both',
               'VolumeMap.native_index_budget_covers_paths',

@@ -10,6 +10,8 @@ use kernel::{
     error::{code, Result},
 };
 
+#[path = "digest_memo.rs"]
+mod digest_memo;
 #[path = "../tidefs-canonical-frame/src/fs_graph.rs"]
 mod fs_graph;
 #[path = "../tidefs-canonical-frame/src/intent_wire.rs"]

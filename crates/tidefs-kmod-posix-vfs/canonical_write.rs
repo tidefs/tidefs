@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use core::ptr::NonNull;
+use core::{cell::RefCell, ptr::NonNull};
 use fs_graph::clean_writer::{
     DirectoryEdit, DirectoryEffect, ExclusiveMember, NamespaceWriter, OpenError, Rename, Scratch,
     WriteAt,
@@ -72,6 +72,7 @@ impl Memory {
 struct State {
     mem: Memory,
     owner: NamespaceWriter<Port>,
+    memo: Option<KVVec<u8>>,
 }
 
 fn map(e: OpenError) -> Error {
@@ -116,7 +117,8 @@ unsafe extern "C" fn tc_writer_open(
             hash,
         )
         .map_err(map)?;
-        KBox::new(State { mem, owner }, GFP_KERNEL).map_err(Into::into)
+        let memo = KVVec::from_elem(0, digest_memo::BYTES, GFP_KERNEL).ok();
+        KBox::new(State { mem, owner, memo }, GFP_KERNEL).map_err(Into::into)
     };
     match run() {
         Ok(state) => {
@@ -154,8 +156,12 @@ unsafe extern "C" fn tc_writer_edit(
         return code::EINVAL.to_errno();
     };
     let (candidate, work) = state.mem.work();
+    let memo = RefCell::new(digest_memo::Memo::new(
+        state.memo.as_mut().map_or(&mut [], |buf| buf.as_mut_slice()),
+    ));
+    let digest = |fresh: &[u8]| memo.borrow_mut().hash(fresh, hash);
     let result = if bytes.is_null() {
-        state.owner.resize(ino, len, work, candidate, hash)
+        state.owner.resize(ino, len, work, candidate, digest)
     } else {
         let data = unsafe { core::slice::from_raw_parts(bytes, len) };
         state.owner.write_at(
@@ -167,7 +173,7 @@ unsafe extern "C" fn tc_writer_edit(
             },
             work,
             candidate,
-            hash,
+            digest,
         )
     };
     match result {

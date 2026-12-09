@@ -138,3 +138,31 @@ Definition verify_native_data_code := first_with
  (fun b yes no=>"{ if "++b++" { "++yes++" } else { "++no++" } }")
  "(self.mark)(edge)?" "Ok(())" "read_payload(&edge, sector, self.read, self.hash).map(|_| ())".
 Redirect "verify-native-retained-data" Eval vm_compute in verify_native_data_code.
+
+(* This cache retains only a deterministic function result. The input of
+   every invocation is obtained as before, including reads of published bytes.
+   No edge, I/O result, comparison against the expected digest or freshness
+   decision is carried by a cached digest. Slot collisions can only cost time. *)
+Section ByteMemo.
+Context {Bytes Digest : Type}.
+Variable digest : Bytes -> Digest.
+Variable same : Bytes -> Bytes -> bool.
+Hypothesis reflects : forall a b, same a b = true -> a = b.
+Definition digest_from (entry : option (Bytes * Digest)) fresh :=
+  match entry with
+  | Some (prior, result) => if same prior fresh then result else digest fresh
+  | None => digest fresh
+  end.
+Definition valid_entry (entry : option (Bytes * Digest)) :=
+  forall prior value, entry = Some (prior, value) -> value = digest prior.
+Theorem cached_digest_is_of_fresh_bytes entry fresh :
+  valid_entry entry -> digest_from entry fresh = digest fresh.
+Proof.
+  intros H; destruct entry as [[prior result]|]; simpl; [|reflexivity].
+  destruct (same prior fresh) eqn:E; [|reflexivity].
+  apply reflects in E; subst; apply H; reflexivity.
+Qed.
+Theorem digest_insert_preserves_valid fresh :
+  valid_entry (Some (fresh, digest fresh)).
+Proof. unfold valid_entry; intros ? ? H; now inversion H. Qed.
+End ByteMemo.
