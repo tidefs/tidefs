@@ -1420,12 +1420,9 @@ impl PoolRuntime {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
         }
         if let Some(transaction) = protected_transaction {
-            if !self.can_protect_mounted_snapshot() {
-                return Err(PoolRuntimeError::CorruptRoot(
-                    "protected filesystem transaction lost its Pool authority",
-                ));
-            }
-            let protected = self.held_administrative_payload_bytes()?;
+            let protected = self.protected_coupled_raw_root_bytes()?.ok_or(
+                PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"),
+            )?;
             // Both classes share this complete replica roster. Price the
             // whole transaction before staging any immutable dependencies.
             encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
@@ -1553,17 +1550,18 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        let protected = if !self.is_unpublished()
-            && (dataset_type == DatasetType::Volume || !metadata.is_empty())
-        {
+        let protected = if self.is_unpublished() {
+            None
+        } else if dataset_type == DatasetType::Volume {
+            self.protected_coupled_raw_root_bytes()?
+        } else if !metadata.is_empty() {
             self.protected_ordinary_root_bytes()?
         } else {
             None
         };
         if let Some(protected) = protected {
-            // In this qualified singleton Metadata and Data resolve to the
-            // same member and receipt authority, so one exact plan can include
-            // the initial metadata, semantic root, and selecting checkpoint.
+            // The qualified roster shares Metadata and Data placement, so one
+            // plan can include initial metadata, the semantic root and selector.
             self.validate_root_publication(&next)?;
             let entries = metadata.iter().map(|(key, bytes)| (*key, bytes.as_slice()))
                 .chain(std::iter::once((reference.object_key, semantic_root)))
@@ -1710,7 +1708,7 @@ impl PoolRuntime {
         );
         let next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
-        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             let mut entries: Vec<_> = objects
                 .iter()
                 .map(|(key, bytes)| (*key, bytes.as_slice()))
@@ -1801,7 +1799,7 @@ impl PoolRuntime {
             .insert(volume.dataset_id, volume_reference);
         next.generation = pool_generation;
 
-        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             self.validate_root_publication(&next)?;
             let entries = [
                 (snapshot_reference.object_key, snapshot_bytes.as_slice()),
@@ -2062,7 +2060,7 @@ impl PoolRuntime {
         next.dataset_roots.insert(clone_id, clone_reference);
         next.generation = pool_generation;
 
-        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(
                 next,
@@ -2685,9 +2683,9 @@ impl PoolRuntime {
         self.external_mutation_deadline.is_none() && self.pool.has_single_raw_checkpoint_inventory()
     }
 
-    /// Mounted snapshots can price their dependencies on a complete mirror as
-    /// well as a raw singleton. This does not widen other administrative paths.
-    pub fn can_protect_mounted_snapshot(&self) -> bool {
+    /// One coupled dependency and selector plan can protect pending data on
+    /// these complete raw rosters. Split staging still requires a singleton.
+    pub fn can_protect_coupled_raw_root(&self) -> bool {
         self.external_mutation_deadline.is_none()
             && (self.pool.has_single_raw_checkpoint_inventory()
                 || self.pool.has_complete_raw_protection_mirror())
@@ -2697,6 +2695,13 @@ impl PoolRuntime {
     /// credit for pending writes, selected file promises and the raw reserve.
     fn protected_ordinary_root_bytes(&self) -> Result<Option<u64>> {
         if !self.can_protect_ordinary_root() {
+            return Ok(None);
+        }
+        Ok(Some(self.held_administrative_payload_bytes()?))
+    }
+
+    fn protected_coupled_raw_root_bytes(&self) -> Result<Option<u64>> {
+        if !self.can_protect_coupled_raw_root() {
             return Ok(None);
         }
         Ok(Some(self.held_administrative_payload_bytes()?))

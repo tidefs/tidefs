@@ -9404,7 +9404,7 @@ impl PoolDatasetOwner {
                 name: String::from_utf8_lossy(&name).into_owned(),
             });
         }
-        let protect_snapshot_append = self.store.can_protect_mounted_snapshot()
+        let protect_snapshot_append = self.store.can_protect_coupled_raw_root()
             && !has_raw_reclaim_fallback_roots(self.store.pool());
         // If the source needs committing, that is a separate durability
         // obligation. Do not run its maintenance on a clean source before
@@ -9413,7 +9413,7 @@ impl PoolDatasetOwner {
             self.sync_all()?;
         }
         let protect_snapshot_append = protect_snapshot_append
-            && self.store.can_protect_mounted_snapshot()
+            && self.store.can_protect_coupled_raw_root()
             && self.mounted_mutation_quiescence_failure().is_none();
         let source_root = self.selected_current_root_summary()?;
         self.begin_mutation("create snapshot")?; // was: let previous_state = self.filesystem.state.clone()
