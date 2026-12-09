@@ -17669,7 +17669,6 @@ impl PoolDatasetOwner {
         if self.filesystem.mutation_requires_reopen
             || self.filesystem.intent_log.requires_reopen()
             || self.store.publication_requires_reopen()
-            || self.store.pool().requires_receipt_authority_recovery()
         {
             return Err(FileSystemError::MutationRequiresReopen { operation });
         }

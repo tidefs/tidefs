@@ -724,7 +724,7 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
-        self.publication_requires_reopen
+        self.publication_requires_reopen || self.pool.mutation_requires_reopen()
     }
 
     /// Attach the renewable deadline of an externally committed writer lease.
@@ -2474,7 +2474,7 @@ impl PoolRuntime {
             pending_plans: self.root.volume_reclaim_cursors.len() as u64,
             ..VolumeReclaimOutcome::default()
         };
-        if self.publication_requires_reopen {
+        if self.publication_requires_reopen() {
             outcome.handoff_error = Some(PoolRuntimeError::PublicationRequiresReopen.to_string());
             return outcome;
         }
@@ -2799,7 +2799,7 @@ impl PoolRuntime {
     }
 
     fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
-        if self.publication_requires_reopen {
+        if self.publication_requires_reopen() {
             return Err(PoolRuntimeError::PublicationRequiresReopen);
         }
         self.ensure_external_mutation_authority(operation)

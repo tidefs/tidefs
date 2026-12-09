@@ -5839,6 +5839,19 @@ impl Pool {
         self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::RecoveryRequired
     }
 
+    /// Report a lower-layer fence to owners before they accept buffered edits.
+    /// A closed gate on a read-only or locked Pool is not a new failure, and
+    /// explicit lifecycle transitions keep their own recovery rules.
+    #[must_use]
+    pub fn mutation_requires_reopen(&self) -> bool {
+        self.canonical_root_selection_uncertain
+            || self.requires_receipt_authority_recovery()
+            || (!self.read_only
+                && !self.locked
+                && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+                && !self.raw_store_mutation_allowed.load(Ordering::Acquire))
+    }
+
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {
         if self.next_placement_receipt_generation == 0 {
             Err(StoreError::InvalidOptions {
