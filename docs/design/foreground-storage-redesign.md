@@ -272,12 +272,21 @@ units from a quiescent member. The exact selected offset and raw sequence
 reject a same-key replacement even when it contains identical bytes. That
 sequence is a fixture identity, not an allocation birth or a live source pin.
 
-Before a mounted trial, bind the group to one exact live allocation under the
-Pool owner. Charge whole-group write, readback and scrub as well as range
-reads. Keep production whole-record checks until the selected mapping binds
-the frame interpretation and each unit independently; the fixture's direct
-read does not validate the enclosing raw header, footer or trailer. Never
-promote a partial verification into a whole-group scrub or repair result.
+Bind the plain frame as well as the payload units. The fixture records an
+envelope digest alongside the unit digests. After a successful member
+barrier, it observes the fixed header, footer, and trailer around a strict
+whole-group readback. The fixture chooses those byte ranges from checked
+geometry, not lengths from the unverified header. The reader matches the
+envelope before reading payload. This checks exact envelope bytes; it does
+not recalculate the raw trailer's whole-record digests on a partial read.
+Untouched payload remains unverified. Never report a partial read as a
+whole-group scrub or use it to certify repair.
+
+Before a mounted trial, bind the selected geometry and frame interpretation
+to one exact live allocation under the Pool owner. A raw sequence and a
+quiescent member do not establish that custody. Keep production whole-record
+checks until that boundary exists. Charge the envelope reads, mapping,
+whole-group write and readback, and scrub when comparing costs.
 
 **Is this good enough?** Not if eight independent objects require eight
 placement decisions or eight durable publications per group. On a small

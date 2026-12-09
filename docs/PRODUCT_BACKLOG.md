@@ -2016,25 +2016,24 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, shared plain-group envelope:** extend the quiescent
-partial-read fixture to bind and check the fixed raw envelope without
-fetching other payload units. Do not change production read or scrub.
-
 **One durable placement can carry independently verified plain units.**
 The [shared-placement fixture](../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)
 wrote one 1 MiB Pool object on a Linux file-backed raw singleton. A reopen
-before root selection still found the predecessor. After selection, the
-fixture fetched and hashed 128 KiB for an aligned request and 256 KiB for
-a 12-byte read crossing a unit boundary. Damage outside the returned slice
-but inside a touched unit failed verification; the unaffected unit still
-read exactly. A new placement with identical bytes did not satisfy the old
-selected root. Both partial-unit release tests passed.
+before root selection still found the predecessor. After selection, an
+aligned request fetched and verified 128 KiB of payload; a 12-byte read
+straddling a boundary fetched and verified 256 KiB. Both reads also checked
+224 bytes of raw header, footer, and trailer against the root's envelope
+hash. Each damaged envelope region was refused before payload I/O. Damage
+inside a touched unit but outside the requested slice was refused. An intact
+neighbor still read exactly, but the strict whole-object read failed. A new
+placement with identical bytes did not satisfy the old root.
 
-The fixture's selected root carries 336 bytes, including eight unit
-digests. The payload counts exclude root reads, Pool reopen work, and
-media I/O below the file; they do not measure throughput. The fixture
-opens only its quiescent image. It does not change the production whole-record
-verifier or demonstrate live pins, placement reuse, or crash recovery.
+The fixture's selected root carries 368 bytes, including the envelope hash
+and eight unit digests. The counted bytes exclude root reads, Pool reopen
+work, and media I/O below the file; these are not throughput results. Both
+partial-unit release tests passed. The fixture uses a quiescent image. It
+does not change production reads or scrub and does not demonstrate live
+pins, placement reuse, or crash recovery.
 
 **A selected logical group can verify only the units a read touches.**
 The [partial-read fixture](../crates/tidefs-local-object-store/tests/selected_partial_units.rs)
