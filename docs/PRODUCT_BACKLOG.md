@@ -2296,6 +2296,11 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, signed serial rebake fixture:** exercise the Pool
+receipt fence with the real filesystem transaction codec and an unchanged
+file copied to fresh keys. Test normal filesystem reopen before and after
+selection. No mounted worker, allocator, or reclaim changes.
+
 PoolRuntime can select one staged filesystem root through the existing
 raw singleton receipt fence. It checks the captured owner, Pool root,
 placement epoch, filesystem binding, and exact staged receipt. Root
