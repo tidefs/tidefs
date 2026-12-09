@@ -9688,12 +9688,20 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
-**Taken — session three, exact reservations for disjoint raw control staging.**
-Try placing the next directory and complete page writes into separate aligned
-extents, preserving body placement and the control append budget. Require a
-real packing witness, not summed free space. Check rotation and reopen on the
-same 256 MiB mounted workload. This does not claim canonical body mapping,
-mounted admission policy, or the right to spend a previously held range.
+**Not shipped — disjoint staging for a complete inventory rewrite.** The
+private `c83052c5` build bound exact ranges in the directory and fit each
+page or descriptor wholly in one range. It selected three paged layouts
+in each FUSE profile on 256 MiB Linux loop members, versus one in the
+same-build single-range control. Separate two-copy runs passed exact
+bytes and metadata after owner loss, writable reopen with a synced guard
+update, and final read-only reopen. Copy three still left three strict
+and one writeback files short (two each in the controls). The selected
+layouts still withheld about 432–440 KiB for a complete rewrite even when
+only four to ten pages changed. Rocq checked preservation of the reserved
+ranges, not allocator progress or disk I/O. Keep the candidate private:
+more ways to fit a full rewrite do not remove its capacity cost. The next
+handoff should reserve space for bounded changes, not more copies of the
+same inventory.
 
 **Not shipped — separate workspace for the next inventory rewrite.** The
 private `b374550b` build reserved a range for the next directory and all
