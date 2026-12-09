@@ -9728,13 +9728,26 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
-**Taken — session three, bounded exact raw inventory deltas.** Test an
-immutable page base plus one bounded digest-selected patch of raw record
-births. Reserve the complete patch and its selector metadata separately
-from body and control credit. When a patch cannot fit, refuse or rebase
-without spending any address still held by the predecessor. Check real
-Linux loop rotation, recovery and six copies; this does not change the
-canonical Pool mapping or mounted admission ownership.
+**Not shipped — bounded inventory overlay.** The private `40ee1259`
+build reserved 72 KiB for one digest-bound patch and its selector metadata,
+with occasional rebases onto new base pages. It proposed 51 strict and 99
+writeback paged handoffs on 256 MiB Linux loop members, versus four and
+three in the same-build full-reservation controls. Copy two restored all
+prior file lengths. Copy three left 30 strict and 60 writeback files short,
+versus one each in the controls. At one strict boundary a 133,802-byte
+claim saw just 130,847 bytes of usable credit; a subsequent retry saw zero.
+More frequent handoffs and a smaller staging reserve did not preserve the
+last body frame and its publication for each replacement.
+
+Separate two-copy runs passed the mounted owner-loss recovery gate in both
+profiles, but their final selected paged inventories were bases, not
+patches. The 64 MiB Linux loop component test (`8e03f347`) separately
+reconstructed exact additions, retirement and omission by birth and refused
+a damaged patch while still decoding the unchanged base. Rocq checked the
+logical overlay by birth, not the Rust implementation or disk I/O. Keep the
+prototype private. The remaining boundary is to place and retain enough
+complete body frames and their publication credit through the handoff, not
+to lower the staging reservation further.
 
 **Not shipped — disjoint staging for a complete inventory rewrite.** The
 private `c83052c5` build bound exact ranges in the directory and fit each
