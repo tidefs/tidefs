@@ -23,12 +23,8 @@ mod output;
 mod parser;
 
 use std::path::PathBuf;
-use std::process;
 
 use clap::{Parser, Subcommand};
-
-use tidefs_posix_filesystem_adapter_daemon::coherency_profile::CoherencyProfile;
-use tidefs_posix_filesystem_adapter_daemon::{self, MountAuthority, MountConfig};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -50,32 +46,6 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Launch the FUSE development mount harness
-    Mount {
-        /// Backing directory for local object store
-        backing_dir: PathBuf,
-
-        /// FUSE mountpoint directory
-        mountpoint: PathBuf,
-
-        /// Run in foreground (default)
-        #[arg(long)]
-        foreground: bool,
-
-        /// Enable debug output
-        #[arg(long)]
-        debug: bool,
-
-        /// Filesystem path to mount (default "root"). Resolved through the internal catalog.
-        #[arg(long = "filesystem", default_value = "root")]
-        filesystem: String,
-
-        /// Path to a sealed pool key envelope file (84 bytes, "VEKF" magic).
-        /// When set, the pool is opened with per-object encryption.
-        #[arg(long = "encryption-envelope", value_name = "PATH")]
-        encryption_envelope: Option<PathBuf>,
-    },
-
     /// Manage pools; includes the pool-backed FUSE harness
     Pool {
         #[command(subcommand)]
@@ -181,22 +151,6 @@ fn main() {
     output::configure(cli.units);
 
     match cli.command {
-        Command::Mount {
-            backing_dir,
-            mountpoint,
-            foreground,
-            debug,
-            filesystem,
-            encryption_envelope,
-        } => handle_mount(
-            backing_dir,
-            mountpoint,
-            foreground,
-            debug,
-            filesystem,
-            encryption_envelope,
-        ),
-
         Command::Pool { cmd } => commands::pool::handle_pool(cmd),
 
         Command::Defrag { path, recursive } => commands::defrag::handle_defrag(&path, recursive),
@@ -222,65 +176,6 @@ fn main() {
         Command::Kernel { cmd } => commands::kernel::handle_kernel(cmd),
         #[cfg(feature = "receive-merge")]
         Command::Merge { cmd } => commands::merge::handle_merge(cmd),
-    }
-}
-
-fn handle_mount(
-    backing_dir: PathBuf,
-    mountpoint: PathBuf,
-    foreground: bool,
-    debug: bool,
-    filesystem: String,
-    encryption_envelope: Option<PathBuf>,
-) {
-    commands::refuse_runtime_pool_path("mount", "mount", &backing_dir);
-
-    let encryption_config = if let Some(ref envelope_path) = encryption_envelope {
-        let root_auth_key = commands::root_authentication_key_or_exit("mount");
-        match tidefs_posix_filesystem_adapter_daemon::resolve_encryption_key_from_envelope(
-            envelope_path,
-            &root_auth_key,
-        ) {
-            Some(config) => Some(config),
-            None => {
-                eprintln!(
-                    "tidefsctl mount: failed to unseal encryption envelope {}",
-                    envelope_path.display()
-                );
-                eprintln!(
-                    "tidefsctl mount: wrong root auth key, corrupt envelope, or tampered file"
-                );
-                process::exit(1);
-            }
-        }
-    } else {
-        None
-    };
-
-    let config = MountConfig {
-        backing_dir,
-        mountpoint,
-        pool_name: None,
-        pool_redundancy_policy: tidefs_local_object_store::PoolRedundancyPolicy::default(),
-        pool_uuid: None,
-        foreground,
-        debug,
-        read_only: false,
-        rebuild_only: false,
-        writeback_cache: false,
-        coherency_profile: CoherencyProfile::Writeback,
-        block_devices: None,
-        import_owner: None,
-        dataset_path: Some(filesystem),
-        encryption: encryption_config,
-        snapshot_name: None,
-        mount_authority: MountAuthority::standalone(),
-        runtime: tidefs_posix_filesystem_adapter_daemon::MountRuntimeOptions::default(),
-    };
-
-    if let Err(err) = tidefs_posix_filesystem_adapter_daemon::run_mount(config) {
-        eprintln!("tidefsctl mount: {err}");
-        process::exit(1);
     }
 }
 
@@ -330,35 +225,13 @@ mod tests {
     }
 
     #[test]
-    fn cli_parse_mount_minimum() {
-        use clap::Parser;
-        let args = Cli::try_parse_from(["tidefsctl", "mount", "/tmp/backing", "/tmp/mountpoint"]);
-        assert!(args.is_ok(), "mount with two positional args should parse");
-    }
-
-    #[test]
-    fn cli_parse_mount_with_flags() {
-        use clap::Parser;
-        let args = Cli::try_parse_from([
-            "tidefsctl",
-            "mount",
-            "/tmp/backing",
-            "/tmp/mountpoint",
-            "--foreground",
-            "--debug",
-            "--filesystem",
-            "root",
-        ]);
-        assert!(args.is_ok(), "mount with flags should parse");
-        assert!(Cli::try_parse_from([
-            "tidefsctl",
-            "mount",
-            "/tmp/backing",
-            "/tmp/mountpoint",
-            "--dataset",
-            "root",
-        ])
-        .is_err());
+    fn bare_mount_is_not_an_operator_entrypoint() {
+        let error = Cli::try_parse_from(["tidefsctl", "mount", "/tmp/backing", "/tmp/mountpoint"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        assert!(!render_long_help(Cli::command()).lines().any(|line| {
+            line.trim_start().starts_with("mount ")
+        }));
     }
 
     #[test]

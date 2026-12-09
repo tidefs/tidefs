@@ -843,12 +843,6 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
             "compile staged filesystem or volume prefetch/residency policy source and render blocked support",
     },
     CommandSurface {
-        path: "mount",
-        class: CommandClass::UserspaceHarness,
-        routing: RoutingSemantics::UserspaceHarness,
-        summary: "launch the current direct FUSE development harness",
-    },
-    CommandSurface {
         path: "pool mount",
         class: CommandClass::UserspaceHarness,
         routing: RoutingSemantics::UserspaceHarness,

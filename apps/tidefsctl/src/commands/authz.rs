@@ -187,7 +187,6 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "merge resolve",
     "merge validate",
     "merge show",
-    "mount",
     "pool mount",
     "pool integrity-check",
     "pool scrub",
