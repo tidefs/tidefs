@@ -1872,10 +1872,28 @@ size. No runtime, format, or default changed. Timing log SHA-256:
 trace log SHA-256:
 `c063b076b4ae5790ecf929a0ea574b38392f39b23ed4f5345096383b7e359e57`.
 
-**Taken — snajpagent, FUSE read request shape:** isolate aligned direct
-versus buffered reads on the existing local singleton, using identical 1 MiB
-application requests and exact member syscall counts. No defaults, cache
-policy, executor or carrier implementation change.
+**Aligned direct reads avoid the buffered whole-chunk amplification.**
+The `tidefs/tidefs@d7974619a` Linux FUSE build read the same 64 MiB file
+using 64 aligned 1 MiB `preadv` calls. One buffered and one `O_DIRECT`
+pass per chunk size used fresh file-backed singleton Pools, exact
+checksums, and clean read-only reopen. All four passed length, EOF, and
+SHA-256 checks.
+
+| Chunk size and open mode | Member `pread64`s | Manifest-bearing reads | Chunk-bearing reads | Total returned |
+| --- | ---: | ---: | ---: | ---: |
+| 128 KiB buffered | 4,096 | 512 | 512 | 75.23 MiB |
+| 128 KiB direct | 2,304 | 64 | 512 | 65.94 MiB |
+| 1 MiB buffered | 4,096 | 512 | 512 | 514.48 MiB |
+| 1 MiB direct | 512 | 64 | 64 | 64.31 MiB |
+
+These are successful member syscalls and returned bytes, not physical I/O
+or untraced timings. The larger chunk fits this aligned direct workload
+but still amplifies ordinary buffered reads. Do not change the default or
+require applications to use `O_DIRECT`. Keep verification units small for
+buffered and partial reads, and batch adjacent units when a larger request
+already covers them. This trace does not qualify either layout against
+OpenZFS or a mixed workload. No runtime change. Trace summary SHA-256:
+`0a56b6dc4aeeac7f7134ee56a42ae524829a809ff58582b5dafc41e8490312f9`.
 
 **Sequential FUSE reads spend little time waiting for the Pool owner.**
 Three instrumented runs from `tidefs/tidefs@80926ecb1` repeated the TideFS
