@@ -2319,6 +2319,10 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, rebake transaction metadata:** use one protected
+batch for the signed successor and its transaction metadata. Verify known
+capacity refusal and normal reopen; no mounted scheduler or allocator work.
+
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
 payload. The admission plan includes bodies, receipts, and the generation
