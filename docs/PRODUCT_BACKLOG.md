@@ -2296,6 +2296,11 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, rebake staging credit:** withhold foreground claims and
+selected file reservations before staging a bounded ordinary Data batch for
+a serial filesystem replacement. No independent install, allocator, or
+mounted scheduling changes.
+
 A Linux raw-singleton filesystem test prepared a signed replacement
 transaction for a sparse file, copying one verified chunk to a new key and
 receipt. Normal read-only reopen ignored the staged root before selection.
