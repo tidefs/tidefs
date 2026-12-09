@@ -2709,6 +2709,26 @@ caller still waits under the owner, the transport still copies buffers and
 uses a retry timer, and neither independent writes nor a performance gain
 are qualified. No runtime change landed.
 
+**Mounted write before admission, private candidate:** Linux FUSE on
+`0298e9672` held file A at the host worker's tagged `pwrite` and ran file B
+through another worker on the same raw member. B's tagged write reached a
+separate range, and B's `pwrite` and `fsync` returned while A was still
+held. This passed both within one mount and between a root and child
+mount of the same Pool. The same build with detached writes disabled did
+not send B's body to the member before release. In the same-mount cut,
+killing the owner after B's sync refused takeover specifically for
+in-flight member I/O. After release, read-only reimport found exact B,
+empty A, and the unchanged guard. Fixture `906bde3c5`.
+
+This path stages one aligned 64 KiB `O_DIRECT` write into an empty file
+before changing live inode state. It uses a fixed, non-reused arena on a
+plain singleton. An earlier diagnostic reached B's sync but returned
+`EIO` on a concurrent read-open of A. The passing fixture verifies A's
+size while held and its contents after reopen, not that live open. Keep
+the runtime off `master`: admission and locator readback still contain
+synchronous owner work; buffered and overlapping writes, retained-root
+reuse, and matched performance remain unqualified.
+
 Keep the shared V2 integrity prefix experiment unmerged. It forks the
 BLAKE3 state after the common fields and still hashes the entire payload
 in both transcripts. The Linux release test matched both original digests

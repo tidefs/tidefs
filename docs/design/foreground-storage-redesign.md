@@ -634,6 +634,19 @@ reach the member while A is held. A second test must cover independent B
 sync and exact reopen while A remains unselected, then verify that sync-all
 still includes A once it is ready.
 
+One tested way to keep the current commit group correct is to stage the
+body **before** accepting the write. A pending attempt owns bytes and a
+range but leaves the live inode on its predecessor, so a sync of B need
+not project away an already accepted mutation of A. Recheck the exact
+predecessor, open handle and operation policy before admitting the stable
+result; a competing write or truncate must not authorize the stale plan.
+Use the existing inode, extent, intent and commit-group accounting at
+acceptance. This does not make the selector asynchronous or excuse an
+owner wait during credit reservation, receipt seal, or later publication.
+[MountedWriteBeforeAdmission.v](../../proofs/local-root/MountedWriteBeforeAdmission.v)
+checks the abstract acceptance rule. The mounted fixture exercises distinct
+files and owner loss, not same-inode conflict handling.
+
 [DetachedBodyReference.v](../../proofs/local-root/DetachedBodyReference.v)
 checks the exact-reference predicate under an already selected authority.
 It does not prove that the filesystem selects the right ready set, that
