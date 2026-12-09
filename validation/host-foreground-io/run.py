@@ -285,6 +285,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 first, other = (a.mount / name for name in ('held', 'other'))
                 a.put(first.name, b'')
                 a.put(other.name, b'')
+                assert first.stat().st_size == 0
+                with first.open('rb') as previous:
+                    assert previous.read() == b''
                 arm.touch()
                 held = sp.Popen([sys.executable, __file__, 'direct-writer', first, row / 'held-data'],
                                 stdout=sp.PIPE, stderr=sp.PIPE)
@@ -313,7 +316,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     start, length = map(int, ready.read_text().split())
                     other_start, other_length = map(int, sibling.read_text().split())
                     assert start + length <= other_start or other_start + other_length <= start
-                    assert other.read_bytes() == other_payload and first.read_bytes() == b''
+                    assert other.read_bytes() == other_payload
+                    assert first.stat().st_size == 0, 'unacknowledged body changed A size'
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0
