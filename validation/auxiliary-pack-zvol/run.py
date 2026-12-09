@@ -42,7 +42,7 @@ def ublk_present():
 
 
 @contextlib.contextmanager
-def attach(args, log, packs=None, trace=None):
+def attach(args, log, packs=None, trace=None, short_root=None):
     assert not ublk_present()
     if packs is not None:
         args = [*args, '--pack-copy-dir', packs, '--pack-bytes', '65536', '--pack-follow']
@@ -50,7 +50,7 @@ def attach(args, log, packs=None, trace=None):
         # Attaching to a live ublk process can interrupt its io_uring wait.
         # Start tracing before launch; -D keeps the CLI our direct child.
         args = ['strace', '-D', '-f', '-qq', '-ttt', '-yy', '-s', '0', '-e', 'trace=pread64',
-                '-e', 'signal=none', '-o', trace, '--', *args]
+                '-e', 'signal=none', '-o', trace, *(short_root or ()), '--', *args]
     with log.open('xb') as fd:
         child = sp.Popen(args, stdin=sp.DEVNULL, stdout=fd, stderr=sp.STDOUT)
     try:
@@ -224,11 +224,13 @@ def backing_counts(member, packs, trace, intervals, replayable):
             at = int(offset)
             file = Path(path)
             if file == member:
-                assert int(result) == BLOCK, line
-                if at in roots:
+                if not replayable and at in (BLOCK, backup + BLOCK) and int(result) == 2 * BLOCK:
+                    counts['root_pair'] += 1
+                elif at in roots:
+                    assert int(result) == BLOCK, line
                     counts['root'] += 1
                 else:
-                    assert label_bytes <= at < backup, line
+                    assert int(result) == BLOCK and label_bytes <= at < backup, line
                     counts['arena'] += 1
             elif file.parent == packs and file.suffix == '.tpack':
                 if at == 0 and int(result) == 2 * BLOCK:
@@ -258,7 +260,7 @@ def damage_first_pack_frame(fd, page, packs, data):
                 assert pack.write(byte) == 1
 
 
-def profile(cli, work, replayable, expect_combined):
+def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root):
     member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
     for tag in ('member', 'pack'):
@@ -266,7 +268,10 @@ def profile(cli, work, replayable, expect_combined):
         dest = packs if tag == 'pack' else None
         requests = [(size, at) for size in READ_SIZES for at in (0, size, size * 2)]
         intervals = []
-        with attach(args, log, dest, trace) as disk:
+        inject = None if short_root is None else (
+            '-E', f'LD_PRELOAD={short_root.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}',
+        )
+        with attach(args, log, dest, trace, inject) as disk:
             if dest is not None:
                 wait_for_packs(packs, log)
             with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, max(READ_SIZES)) as page:
@@ -290,7 +295,16 @@ def profile(cli, work, replayable, expect_combined):
                 assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
         for (size, at), counts in zip(requests, backing_counts(member, packs, trace, intervals, replayable)):
             frames = frame_reads(size, [at])
-            assert counts['root'] == (6 if replayable else 4) and counts['arena'] > 0, counts
+            assert counts['arena'] > 0, counts
+            root_counts = counts['root'], counts['root_pair']
+            if short_root:
+                assert root_counts == (5, 1), counts
+            elif replayable:
+                assert root_counts == (6, 0), counts
+            elif expect_root_pairs:
+                assert root_counts == (0, 2), counts
+            else:
+                assert root_counts in ((4, 0), (0, 2)), counts
             if dest:
                 assert counts['pack_header'] + counts['pack_first'] > 0, counts
                 assert counts['pack_body'] + counts['pack_first'] == frames, counts
@@ -312,9 +326,13 @@ if __name__ == '__main__':
     parser.add_argument('--replayable', action='store_true', help='use a fresh replayable member instead of append-only')
     parser.add_argument('--expect-combined', action='store_true',
                         help='require combined first-frame reads and exercise corrupt header/frame fallback')
+    parser.add_argument('--expect-root-pairs', action='store_true', help='require two combined root reads')
+    parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
     opts = parser.parse_args()
     if opts.expect_combined and not opts.trace_reads:
         parser.error('--expect-combined requires --trace-reads')
+    if (opts.expect_root_pairs or opts.short_root_read) and (not opts.trace_reads or opts.replayable):
+        parser.error('root-pair options require an append-only --trace-reads run')
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
     assert os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1' and os.geteuid() == 0
@@ -327,7 +345,7 @@ if __name__ == '__main__':
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
     if opts.trace_reads:
-        profile(cli, work, opts.replayable, opts.expect_combined)
+        profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.short_root_read)
     else:
         print(command('zfs', 'version'), flush=True)
         compare(cli, work, opts.replayable)
