@@ -1044,6 +1044,52 @@ Test the complete executor against a clean control, dirty seal work, a
 displaced payload, and partial I/O at the selector. Keep ordinary recovery
 free to walk history when needed.
 
+#### Hand off one prepared successor
+
+Keep the handoff inside the Pool's existing exact root replacement. The
+filesystem supplies the authenticated successor and its staged receipt.
+The Pool Runtime verifies that replacement and constructs the canonical
+root; the Pool binds the member layout and owns the selector. Do not hand
+the worker a mutable Pool or give the filesystem a second selector API.
+
+Before issuing a write, reserve one ticket for the exact parent receipt,
+member and append frontier, next receipt generation, encoded successor,
+selector copies, and terminal completion. Prepare the canonical bytes
+outside the owner turn from an immutable view with a byte cap. Recheck
+the view and the quoted frontier before handing off the ticket. The
+canonical root encodes the frontier before its own append, after any
+dependency seal. If that seal could move the quoted frontier, defer the
+optional attempt rather than re-encode or re-quote after touching media.
+
+Keep the existing durability sequence. Quote the dependency seal,
+including any terminator write and readback retained by the implementation.
+Quote the framed successor and receipt plus the new tail, their prepare
+barrier and exact readback, both selector writes with a barrier and
+readback per copy, then the selected-receipt check and final Pool seal.
+Compute byte credit from the encoded record ranges and the selector
+format, not from the trace. Count every issued transfer, and reserve
+buffer and completion credit with the physical ranges. A clean lane
+must not fall back to a broad seal or repair after admission.
+
+After the first modifying submission, an error, a partial transfer that
+cannot finish within credit, or loss of the owner cannot be reported as a
+preflight refusal. Keep the existing uncertainty fence. Cancellation does
+not release the ticket while I/O is outstanding. Recovery can choose the
+successor from one authenticated newer selector copy; the live publisher
+must still finish both copies, verify the selected receipt, complete the
+final seal, and confirm the current owner before acknowledging success.
+Do not roll back or start another optional attempt on an uncertain result.
+
+[RebakePreparedSuccessor.v](../../proofs/local-root/RebakePreparedSuccessor.v)
+checks the ordered handoff from the dependency seal. It treats
+verified, terminal completions as inputs. It does not prove carrier
+costs, buffer ownership, or crash recovery. The carrier test must cut
+before prepare, after prepare readback, and after the first selector
+copy. It must also hold and cancel one request, prove that its range and
+completion credit stay reserved until collection, and verify exact reopen
+after a fully funded control. This scope leaves ordinary Store sync and
+selector repair unchanged.
+
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
 with OpenZFS or Ceph.

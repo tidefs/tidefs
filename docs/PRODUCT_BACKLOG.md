@@ -3108,9 +3108,13 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake prepared successor handoff:** design
-and check the admission-to-selection contract for the optional singleton.
-No Store, selector, or ordinary publication changes.
+`RebakePreparedSuccessor.v` checks the ordered handoff for an admitted
+optional singleton commit. A completion for another ticket or phase does
+not advance it. Failure after issue requires recovery, not preflight
+refusal. One selector copy can suffice for recovery, but acknowledgment
+requires both verified copies, the final seal, and a current owner. The
+model assumes verified completions; it does not bound the carrier or
+implement buffer custody. No runtime change.
 
 In two Linux singleton traces (`tidefs/tidefs@b57dbe5a8` plus a scratch
 patch), one 1,436-byte positioned read covered both adjacent canonical
