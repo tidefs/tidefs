@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -42,6 +42,9 @@ if [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] |
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
         tidefsctl filesystem create "$pool/secondary" --no-mount --devices "$@"
+    fi
+    if [ "$mode" = pressure-hold-catalog ]; then
+        tidefsctl volume create "$pool/spare2" --size 8388608 --devices "$@"
     fi
     if [ "$mode" = owner-retire ]; then
         tidefsctl volume create "$pool/sibling" --size 8388608 --devices "$@"
@@ -248,10 +251,18 @@ elif [ "$pressure_seed" = yes ]; then
     # letting it interleave with the consumer's serial result record.
     $bb dmesg -n 3
     m2-consumer busy-seed "$order"
+    if [ "$mode" = pressure-hold-catalog ]; then
+        # First confirm this same owner can rename the same volume with credit.
+        tidefsctl volume rename "$pool/spare2" "$pool/spare"
+    fi
     case "$mode" in pressure-resize) m2-consumer pressure-fill "$order";; *) m2-consumer "$mode" "$order";; esac
 elif [ "${mode#pressure-reopen}" != "$mode" ]; then
-    for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_pressure=*) prefix=${arg#*=};; esac; done
+    catalog=
+    for arg in $($bb cat /proc/cmdline); do
+        case "$arg" in tidefs_pressure=*) prefix=${arg#*=};; tidefs_catalog=*) catalog=${arg#*=};; esac
+    done
     m2-consumer "$mode" "$prefix"
+    if [ -n "$catalog" ]; then /catalog-pressure verify "$catalog"; fi
 elif [ "$mode" = span-seed ] || [ "$mode" = span-verify ]; then
     m2-consumer "$mode" "$order"
     if [ "$mode" = span-verify ]; then

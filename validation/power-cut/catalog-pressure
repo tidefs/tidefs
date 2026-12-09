@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+bb=/bin/busybox
+pool=mirrorcut
+other() { case "$1" in spare) echo spare2;; spare2) echo spare;; *) exit 2;; esac; }
+verify() {
+    current=$1
+    absent=$(other "$current")
+    tidefsctl volume list --pool "$pool" >/catalog-list.log
+    # The first column holds the fully qualified name.
+    $bb awk -v kept="$pool/$current" -v missing="$pool/$absent" '
+        $1 == kept { present++ }
+        $1 == missing { wrong++ }
+        END { exit !(present == 1 && wrong == 0) }
+    ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
+}
+case "$1" in
+rename)
+    from=spare
+    i=0
+    while [ "$i" -lt 1024 ]; do
+        to=$(other "$from")
+        before=$($bb awk '{print $7}' /sys/block/vda/stat)
+        rc=0
+        tidefsctl volume rename "$pool/$from" "$pool/$to" >/rename.log 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then
+            from=$to
+            i=$((i + 1))
+            continue
+        fi
+        after=$($bb awk '{print $7}' /sys/block/vda/stat)
+        $bb cat /rename.log
+        # A known admission refusal must not advance the member or fence its owner.
+        [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /rename.log
+        if $bb grep -Fiq 'uncertain' /rename.log || [ "$before" != "$after" ]; then exit 1; fi
+        verify "$from"
+        echo "M2:mixed-catalog-refused-without-writes $from $i"
+        exit 0
+    done
+    echo 'M2:mixed-catalog-no-refusal'; exit 1
+    ;;
+verify)
+    verify "$2"
+    echo "M2:mixed-catalog-cold-exact $2"
+    ;;
+*) exit 2;;
+esac

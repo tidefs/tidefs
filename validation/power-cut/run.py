@@ -54,6 +54,8 @@ def stage(opts, dst):
             if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
+            if opts.mixed_hold_pressure == 'catalog':
+                files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
                 (out / 'mixed-receipt').write_text(opts.mixed_receipt)
@@ -389,7 +391,7 @@ def main():
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
                        help='count exact backing payload reads of a fragmented named-volume range')
-    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk'),
+    modes.add_argument('--mixed-hold-pressure', choices=('fuse', 'ublk', 'catalog'),
                        help='sync an already accepted write after pressure from the sibling carrier')
     modes.add_argument('--mixed-resize-pressure', action='store_true',
                        help='verify low-space shrink refuses without writing and reopens exact')
@@ -531,7 +533,10 @@ def main():
         resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
         markers = ('M2:mixed-resize-refused-without-writes',) if resize else ()
         if held:
-            markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {held} ')
+            carrier = 'ublk' if held == 'ublk' else 'fuse'
+            markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')
+            if held == 'catalog':
+                markers += ('M2:mixed-catalog-refused-without-writes ',)
         with disk.open('xb') as image:
             image.truncate(16 << 20)
         mode = f'pressure-hold-{held}' if held else 'pressure-resize' if resize else 'pressure-fill'
@@ -559,10 +564,17 @@ def main():
                 enough = not boundary and (v, f) == (4096, 512)
         if not enough:
             raise RuntimeError(f'unexpected pressure boundary: {boundary}, prefix {volumes}/{files}')
-        reopen = f'pressure-reopen-{held}' if held else 'pressure-reopen'
-        reopened = boot(opts, f'mixed-{reopen}:volume-first', disk,
-                        expect=('M2:mixed-pressure-exact ', 'M2:mixed-clean-export'),
-                        extra_cmdline=f'tidefs_pressure={volumes}:{files}')
+        reopen = f'pressure-reopen-{carrier}' if held else 'pressure-reopen'
+        cmdline = f'tidefs_pressure={volumes}:{files}'
+        markers = ('M2:mixed-pressure-exact ', 'M2:mixed-clean-export')
+        if held == 'catalog':
+            name = next(line.split()[1] for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
+            if name not in ('spare', 'spare2') or synced[4:] != ['write-refused']:
+                raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')
+            cmdline += f' tidefs_catalog={name}'
+            markers += (f'M2:mixed-catalog-cold-exact {name}',)
+        reopened = boot(opts, f'mixed-{reopen}:volume-first', disk, expect=markers,
+                        extra_cmdline=cmdline)
         if exact not in reopened:
             raise RuntimeError('the acknowledged mixed prefix changed on reopen')
         return
