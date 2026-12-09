@@ -6546,6 +6546,25 @@ credit. Keep admission on real credit and coordinate the release/geometry
 boundary with session three; this claim does not replace raw selector or
 protection ownership, or session two's retained partial-chunk work.
 
+Session five owns mounted file and directory admission for this row. Budget
+publication before acknowledging new work; a clean refusal must preserve
+previously accepted changes. This excludes session six's Pool catalog rename
+and dataset creation, and leaves raw free-space inventory, protected locations,
+and checkpoint selection with session three. Mounted admission needs the raw
+planner to distinguish clean no-fit from an uncertain write, and to account
+for control records separately from the space held for ordinary data writes.
+
+The pinned row on a disposable split-layout build on Linux 6.8 reached both
+copies and matched expected stdout. It did not pass the correctness gate:
+writeback reported input/output errors during both copies, and both scratch
+exports refused with `ENOSPC`. The same build passed the independent first
+128 KiB replacement and owner-loss recovery check in both modes but failed
+sustained replacement. On the strict trace, a publication retry cleared the
+first geometry refusal. A later dirty group needed about 74 MB of publication
+records and the largest candidate window was only 28 KiB. Changing which
+reserve one retry can spend does not bound the cost of the acknowledged group.
+Do not merge the split-layout experiment as a fix or close the row.
+
 On the unmodified `938387d6` Linux FUSE CLI, both profiles copied
 257,687,552 bytes on pass one and zero bytes on pass two. Cross-device
 clone and `copy_file_range` returned `EXDEV`; the first 128 KiB write
