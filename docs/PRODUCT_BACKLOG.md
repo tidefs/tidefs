@@ -11312,10 +11312,39 @@ mirror create):
 `916dfb5bb4c49a59bb79c377c6545bc7ab93c9d21665c2b4b4c7abce59fc0f5e`.
 This does not establish parity or near-full allocation progress.
 
-**Taken — session six, ordinary live Pool property refusal:** verify whether
-`pool set` under raw capacity pressure leaks a failed property candidate to
-live reads or later publishes it. Keep the prior selected property and the
-credit for earlier writes. This does not claim per-dataset policy or reclaim.
+**A refused Pool property change preserves the selected value and accepted
+writes.** On the installed `24f322cd5` mirror control, 128 pressured `pool set`
+requests succeeded. The next reported uncertain publication, wrote 16 and
+32 sectors to the respective members, and live `pool get` reported the
+attempted worker limit (3) instead of the last confirmed value (2). The
+control stopped at the visibility failure; it did not test a cold value or
+subsequent FUSE sync. Control console SHA-256:
+`ac69170f594dd8c0ea2e86427c66c7b4c0e2663e84f9fa6e4ccdaae50ef065bd`.
+
+`24faa193d` keeps the proposal local to one publication, not in the staged
+catalog that later writes can carry. On a qualified raw singleton or complete
+two-member mirror, Pool properties share the catalog rename append plan and
+preserve credit for accepted writes. Successful selection applies the worker
+policy; an uncertain result retains the last confirmed live value and fences
+mutation until reopen. The checked
+[`PoolPropertyPublication`](../proofs/local-root/PoolPropertyPublication.v)
+model covers known refusal, success, and uncertainty. It assumes correct
+publisher classification; neither it nor the fault unit test proves media
+ordering. The exact landed Runtime passed 78 fault-enabled tests. A separate
+minimal-build test rejected an unsupported compression setting and recovered
+an unrelated synced file without selecting that setting.
+
+The exact default install from `e2726bf7ee7f2dac7ebd02be12381ebfdf64eb3e`
+(CLI SHA-256 `4d11a504eab20a373bb474b83d7464de2b0b7ece86f75efabfea50cbe8fbbc1d`)
+passed four checks on Linux `7.0.0-44-generic`: mirror and singleton property
+pressure, mirror catalog rename, and mixed busy export. `ENOSPC` left every
+member's written-sector count unchanged. The accepted FUSE write synced on
+its original descriptor, both carriers exported cleanly, and fresh boots
+verified the previous worker limit and exact data. Property gate log SHA-256
+(mirror / singleton):
+`bbced8aacad37ef80268ac304f85072e591cc4d45e7281b5c1ebf31b7fd3d0c9` /
+`bc9792a65e42612bfc86e06ff54a6062ce6eb7eaea9db89921e229ab2461b679`.
+No format, per-dataset policy, leased-owner admission, or reclaim change.
 
 **Ordinary live catalog rename under pressure.** On the installed baseline
 `b0b2b2640`, ublk hit write-time `ENOSPC` while a FUSE write was pending. An
