@@ -30,6 +30,9 @@ def stage(opts, dst):
         if opts.native_overwrite:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'overwrite.c', '-o', out / 'bin' / 'overwrite'], check=True)
+        if opts.native_truncate:
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                    HERE / 'truncate.c', '-o', out / 'bin' / 'resize-probe'], check=True)
         if opts.neighbor_ublk is not None:
             (out / 'neighbor-ublk').touch()
             if opts.neighbor_ublk != 'builtin':
@@ -56,6 +59,8 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     p.add_argument('--neighbor-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
+    p.add_argument('--native-truncate', action='store_true',
+                   help='truncate and re-extend a linked file, then cold-reopen the exact bytes')
     p.add_argument('--native-overwrite', action='store_true',
                    help='cut the VM after an acknowledged native overwrite and reopen via FUSE')
     p.add_argument('--descriptor-cut', choices=('backup', 'primary'),
@@ -65,7 +70,9 @@ def main():
     opts = p.parse_args()
     if opts.handback and not opts.descriptor_cut:
         p.error('--handback requires --descriptor-cut')
-    if opts.descriptor_cut:
+    if opts.native_truncate and (opts.descriptor_cut or opts.native_overwrite):
+        p.error('--native-truncate is a separate cut profile')
+    if opts.descriptor_cut or opts.native_truncate:
         opts.native_overwrite = True
     if opts.native_overwrite and opts.neighbor_ublk is None:
         p.error('--native-overwrite also requires --neighbor-ublk')
@@ -91,6 +98,8 @@ def main():
     if opts.native_overwrite:
         command_line = argv.index('-append') + 1
         argv[command_line] += ' tidefs_native=overwrite'
+        if opts.native_truncate:
+            argv[command_line] += ' tidefs_native_resize=1'
         expected = ['M3:native-writer-excludes-hard-link-open']
         if opts.descriptor_cut:
             from cut_disk import cut, inspect
@@ -103,9 +112,10 @@ def main():
             expected += ['M3:native-ready-for-lower-cut', 'M3-host: cut before lower descriptor write']
         else:
             cut_at_ack = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))['cut_at_ack']
-            cut_at_ack(argv, dst / 'write-cut.console', b'M3:native-overwrite-fsynced',
+            ack = 'M3:native-truncate-fsynced' if opts.native_truncate else 'M3:native-overwrite-fsynced'
+            cut_at_ack(argv, dst / 'write-cut.console', ack.encode(),
                        event_label=b'M3-host: SIGKILL QEMU after native file fsync')
-            expected.append('M3:native-overwrite-fsynced')
+            expected.append(ack)
         cut_log = (dst / 'write-cut.console').read_text(errors='replace')
         if any(cut_log.splitlines().count(marker) != 1 for marker in expected):
             raise SystemExit(f'native overwrite missing a marker: {expected}')
@@ -125,6 +135,8 @@ def main():
         markers += ('M3:ublk-indexed-neighbor-verified', 'M3:unselected-volume-corruption-refused')
     if opts.native_overwrite:
         markers = ('M3:fuse-recovered-native-overwrite-and-hard-link', 'M3:exit=0')
+    if opts.native_truncate:
+        markers = ('M3:fuse-recovered-native-truncate', 'M3:exit=0')
     if opts.descriptor_cut:
         markers = ('M3:exact-root-reopened-read-only', 'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or

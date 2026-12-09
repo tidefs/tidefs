@@ -212,3 +212,38 @@ Theorem native_replayable_pending_intent_refuses headers tip exact_pair linked a
     requested held :
   replayable_clean headers tip exact_pair linked arena graphs false requested held = false.
 Proof. unfold replayable_clean; now rewrite !andb_false_r. Qed.
+
+(* Size changes retain only the same inode's old prefix and zero any growth.
+   The adapter gets this projection only after the stable graph receipt. *)
+Definition resize_prefix_with {N} (minimum : N -> N -> N) (old size : N) :=
+  minimum old size.
+Definition resize_prefix := @resize_prefix_with nat Nat.min.
+Definition resize_byte {A} (zero : A) (old : list A) (size pos : nat) : option A :=
+  if Nat.ltb pos size then
+    if Nat.ltb pos (resize_prefix (List.length old) size) then nth_error old pos else Some zero
+  else None.
+Theorem resize_retains_old_prefix {A} (zero : A) old size pos :
+  pos < size -> pos < List.length old -> resize_byte zero old size pos = nth_error old pos.
+Proof.
+  intros S O. unfold resize_byte,resize_prefix,resize_prefix_with.
+  apply Nat.ltb_lt in S as E; rewrite E.
+  assert (F : pos < Nat.min (List.length old) size).
+  { destruct (Nat.min_spec (List.length old) size) as [[_ ->]|[_ ->]]; assumption. }
+  apply Nat.ltb_lt in F. now rewrite F.
+Qed.
+Theorem resize_zero_extends {A} (zero : A) old size pos :
+  List.length old <= pos -> pos < size -> resize_byte zero old size pos = Some zero.
+Proof.
+  intros O S. unfold resize_byte,resize_prefix,resize_prefix_with.
+  apply Nat.ltb_lt in S as E; rewrite E.
+  assert (F : Nat.min (List.length old) size <= pos).
+  { eapply Nat.le_trans; [apply Nat.le_min_l|exact O]. }
+  apply Nat.ltb_ge in F. now rewrite F.
+Qed.
+Theorem resize_ends_at_size {A} (zero : A) old size pos :
+  size <= pos -> resize_byte zero old size pos = None.
+Proof. intros H. apply Nat.ltb_ge in H. now unfold resize_byte; rewrite H. Qed.
+
+Definition native_resize_prefix_code := resize_prefix_with
+  (fun old size => old ++ ".min(" ++ size ++ ")") "old.len()" "size".
+Redirect "native-resize-prefix" Eval vm_compute in native_resize_prefix_code.

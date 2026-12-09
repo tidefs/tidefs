@@ -131,7 +131,7 @@ pub(super) struct Updated {
 }
 
 #[no_mangle]
-unsafe extern "C" fn tc_writer_overwrite(
+unsafe extern "C" fn tc_writer_edit(
     state: *mut c_void,
     ino: u64,
     bytes: *const u8,
@@ -142,9 +142,14 @@ unsafe extern "C" fn tc_writer_overwrite(
     let Some(ino) = NonZeroU64::new(ino) else {
         return code::EINVAL.to_errno();
     };
-    let bytes = unsafe { core::slice::from_raw_parts(bytes, len) };
     let (candidate, work) = state.mem.work();
-    match state.owner.overwrite(ino, bytes, work, candidate, hash) {
+    let result = if bytes.is_null() {
+        state.owner.resize(ino, len, work, candidate, hash)
+    } else {
+        let data = unsafe { core::slice::from_raw_parts(bytes, len) };
+        state.owner.overwrite(ino, data, work, candidate, hash)
+    };
+    match result {
         Ok(edge) => {
             unsafe {
                 *out = Updated {

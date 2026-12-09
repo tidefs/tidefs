@@ -109,6 +109,16 @@ if $bb grep -qw tidefs_native=handback /proc/cmdline; then
     while :; do $bb sleep 1; done
 fi
 if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+    if $bb grep -qw tidefs_native_resize=1 /proc/cmdline; then
+        open_fuse "$ds" --read-only
+        /bin/resize-probe verify /mnt
+        [ "$($bb stat -c %i /mnt/live)" = "$($bb cat /work/expected-ino)" ]
+        $bb umount /mnt
+        wait "$pid"
+        echo M3:fuse-recovered-native-truncate
+        $bb umount /work
+        exit 0
+    fi
     selected_cut
     if [ -n "$mode" ]; then
         [ "${#expected}" -eq 64 ]
@@ -216,8 +226,13 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
         IFS= read -r go
         [ "$go" = go ]
     fi
-    /bin/overwrite
-    echo M3:native-overwrite-fsynced
+    if $bb grep -qw tidefs_native_resize=1 /proc/cmdline; then
+        /bin/resize-probe resize /native
+        echo M3:native-truncate-fsynced
+    else
+        /bin/overwrite
+        echo M3:native-overwrite-fsynced
+    fi
     while :; do $bb sleep 1; done
 fi
 refuse_native 116 "$f" "$old"

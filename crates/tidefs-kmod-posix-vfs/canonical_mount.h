@@ -34,7 +34,7 @@ extern int tidefs_canon_verify(const u8 *sector, const u8 *dataset, u64 ino, u64
 struct tc_updated { u64 offset, version; u8 digest[32]; };
 extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, void **out);
 extern void tc_writer_drop(void *state);
-extern int tc_writer_overwrite(void *state, u64 ino, const u8 *bytes, size_t len, struct tc_updated *out);
+extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, struct tc_updated *out);
 extern int tc_writer_sync(void *state);
 int tc_put(void *ctx, u64 offset, const u8 *sector);
 int tc_sync(void *ctx);
@@ -70,7 +70,8 @@ struct tc_job {
 	struct tc_mount *m;
 	const char *argument;
 	struct tc_file *file;
-	const u8 *bytes;
+	const u8 *bytes; /* NULL for resize; otherwise full replacement bytes */
+	size_t len;
 	struct tc_updated updated;
 	int err;
 };
@@ -88,8 +89,8 @@ static void tc_work(struct work_struct *work)
 	if (job->argument)
 		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), &m->writer);
 	else
-		job->err = tc_writer_overwrite(m->writer, job->file->ino, job->bytes,
-					       job->file->size, &job->updated);
+		job->err = tc_writer_edit(m->writer, job->file->ino, job->bytes,
+					  job->len, &job->updated);
 	revert_creds(old);
 	memalloc_nofs_restore(nofs);
 }
@@ -158,13 +159,19 @@ static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 
 	if (iocb->ki_pos < 0)
 		return -EINVAL;
-	if ((u64)iocb->ki_pos >= f->size || !iov_iter_count(to))
+	if (!iov_iter_count(to))
 		return 0;
 	sector = kmalloc(4096, GFP_NOFS);
 	if (!sector)
 		return -ENOMEM;
 	mutex_lock(&m->io);
-	ret = m->fenced ? -EIO : tidefs_canon_sector(m, f->offset, sector);
+	if (m->fenced || (u64)iocb->ki_pos >= f->size) {
+		ret = m->fenced ? -EIO : 0;
+		mutex_unlock(&m->io);
+		goto free;
+	}
+	n = min_t(size_t, f->size - iocb->ki_pos, iov_iter_count(to));
+	ret = tidefs_canon_sector(m, f->offset, sector);
 	if (!ret)
 		ret = tidefs_canon_verify(sector, m->dataset, f->ino,
 					f->version, f->size, f->digest);
@@ -172,13 +179,14 @@ static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 		m->fenced = true;
 	mutex_unlock(&m->io);
 	if (!ret) {
-		n = min_t(size_t, f->size - iocb->ki_pos, iov_iter_count(to));
+
 		ret = copy_to_iter(sector + 64 + iocb->ki_pos, n, to);
 		if (ret)
 			iocb->ki_pos += ret;
 		else
 			ret = -EFAULT;
 	}
+free:
 	kfree(sector);
 	return ret;
 }
@@ -213,8 +221,8 @@ static ssize_t tc_overwrite(struct kiocb *iocb, struct iov_iter *from)
 		return -EINVAL;
 	if (!n)
 		return 0;
-	if ((iocb->ki_flags & IOCB_APPEND) || (u64)iocb->ki_pos > f->size ||
-	    n > f->size - iocb->ki_pos)
+	if ((iocb->ki_flags & IOCB_APPEND) || (u64)iocb->ki_pos > 4032 ||
+	    n > 4032 - iocb->ki_pos)
 		return -EOPNOTSUPP;
 	buf = kmalloc(8192, GFP_NOFS);
 	if (!buf)
@@ -226,12 +234,20 @@ static ssize_t tc_overwrite(struct kiocb *iocb, struct iov_iter *from)
 		goto free;
 	}
 	mutex_lock(&m->io);
+	/* A concurrent truncate may have changed the bound while copying. */
+	if ((u64)iocb->ki_pos > f->size || n > f->size - iocb->ki_pos) {
+		ret = m->fenced ? -EIO : -EOPNOTSUPP;
+		iov_iter_revert(from, copied);
+		mutex_unlock(&m->io);
+		goto free;
+	}
 	ret = m->fenced ? -EIO : tidefs_canon_sector(m, f->offset, buf);
 	if (!ret)
 		ret = tidefs_canon_verify(buf, m->dataset, f->ino, f->version, f->size, f->digest);
 	if (!ret) {
 		memcpy(buf + 64 + iocb->ki_pos, buf + 4096, copied);
 		job.bytes = buf + 64;
+		job.len = f->size;
 		ret = tc_run(&job);
 	}
 	if (!ret) {
@@ -251,13 +267,47 @@ free:
 	return ret;
 }
 
-static int tc_refuse_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iattr *attrs)
+static int tc_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iattr *attrs)
 {
-	return -EOPNOTSUPP;
+	struct inode *inode = d_inode(entry);
+	struct tc_mount *m = inode->i_sb->s_fs_info;
+	struct tc_file *f = inode->i_private;
+	struct tc_job job = { .m = m, .file = f };
+	unsigned int allowed = ATTR_SIZE | ATTR_MTIME | ATTR_CTIME | ATTR_FILE |
+			       ATTR_OPEN | ATTR_KILL_SUID | ATTR_KILL_SGID | ATTR_KILL_PRIV;
+	int err;
+
+	if (!m->writable)
+		return -EROFS;
+	if (!(attrs->ia_valid & ATTR_SIZE) || (attrs->ia_valid & ~allowed))
+		return -EOPNOTSUPP;
+	err = setattr_prepare(idmap, entry, attrs);
+	if (err)
+		return err;
+	if (attrs->ia_size > 4032)
+		return -EFBIG;
+	job.len = attrs->ia_size;
+	/* VFS holds the inode lock. All payload I/O is direct to the verified
+	 * frame, not through this inode's page cache. Publish the binding and
+	 * the shared Linux inode size together under the I/O mutex.
+	 */
+	mutex_lock(&m->io);
+	err = m->fenced ? -EIO : tc_run(&job);
+	if (!err) {
+		f->offset = job.updated.offset;
+		f->version = job.updated.version;
+		memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+		f->size = job.len;
+		i_size_write(inode, f->size);
+	} else if (err != -ENOSPC && err != -EOVERFLOW) {
+		m->fenced = true;
+	}
+	mutex_unlock(&m->io);
+	return err;
 }
 
 static const struct inode_operations tc_file_iops = {
-	.setattr = tc_refuse_setattr,
+	.setattr = tc_setattr,
 };
 
 static const struct file_operations tc_fops = {
@@ -320,6 +370,11 @@ static int tc_iterate(struct file *file, struct dir_context *ctx)
 	}
 	return 0;
 }
+static int tc_refuse_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iattr *attrs)
+{
+	return -EOPNOTSUPP;
+}
+
 static const struct inode_operations tc_dir_iops = {
 	.lookup = tc_lookup,
 	.setattr = tc_refuse_setattr,

@@ -7,6 +7,11 @@ use super::{super::namespace_wire, *};
 // this edit leaves the unbound Pool lifecycle leaf unchanged.
 const EDIT_FRAMES: u64 = 5;
 
+enum Edit<'a> {
+    Overwrite(&'a [u8]),
+    Resize(usize),
+}
+
 pub struct NamespaceWriter<P> {
     port: P,
     request: Request,
@@ -112,11 +117,38 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
     /// Replace the bytes of a linked regular file, keeping its inode and all
     /// name aliases. The caller supplies the bounded write result; this path
     /// reauthenticates the old edge and prohibits length changes for now.
-    #[inline(never)]
     pub fn overwrite(
         &mut self,
         inode: NonZeroU64,
         data: &[u8],
+        work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<leaf_wire::Edge, OpenError> {
+        self.edit(inode, Edit::Overwrite(data), work, candidate, hash)
+    }
+
+    /// Change the same linked inode's size. Extension must not resurrect
+    /// bytes from an earlier, longer incarnation of the file.
+    pub fn resize(
+        &mut self,
+        inode: NonZeroU64,
+        size: usize,
+        work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<leaf_wire::Edge, OpenError> {
+        if size > wire::MAX_PAYLOAD {
+            return Err(OpenError::ShapeChange);
+        }
+        self.edit(inode, Edit::Resize(size), work, candidate, hash)
+    }
+
+    #[inline(never)]
+    fn edit(
+        &mut self,
+        inode: NonZeroU64,
+        edit: Edit<'_>,
         mut work: Scratch<'_>,
         candidate: &mut Sector,
         hash: impl Fn(&[u8]) -> [u8; 32],
@@ -125,9 +157,6 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             return Err(OpenError::NotExclusive);
         }
         let end = self.bytes - LABEL_AREA_BYTES;
-        if end - self.frontier < EDIT_FRAMES * BLOCK {
-            return Err(OpenError::NoSpace);
-        }
         let old = inspect_namespace(
             self.bytes,
             self.request,
@@ -142,34 +171,50 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             self.fenced = true;
             return Err(OpenError::Unverified);
         }
+        let id = self.request.identity;
+        let dataset = self.request.dataset;
+        let [image, readback, scratch] = &mut *work.graph.sectors;
+        let table = read_payload(&fs.inodes, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+        let (row, edge) = row_err(Tree::Inodes.rows(table))?
+            .enumerate()
+            .find_map(|(i, row)| {
+                let (n, edge) =
+                    namespace_wire::inode_row(row, dataset, fs.inodes.frame.key.version, None)
+                        .ok()?;
+                (n == inode).then_some((i, edge))
+            })
+            .ok_or(OpenError::ShapeChange)?;
+        let old_len = edge.frame.payload_len as usize;
+        match edit {
+            Edit::Overwrite(data) if old_len != data.len() => return Err(OpenError::ShapeChange),
+            Edit::Resize(size) if size == old_len => return Ok(edge),
+            _ => (),
+        }
+        if end - self.frontier < EDIT_FRAMES * BLOCK {
+            return Err(OpenError::NoSpace);
+        }
         let g = self
             .tip
             .descriptor
             .generation
             .checked_add(1)
             .ok_or(OpenError::Clock)?;
-        let id = self.request.identity;
-        let dataset = self.request.dataset;
-        let [image, readback, scratch] = &mut *work.graph.sectors;
-        let table = read_payload(&fs.inodes, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
-        let (row, old_len) = row_err(Tree::Inodes.rows(table))?
-            .enumerate()
-            .find_map(|(i, row)| {
-                let (n, edge) =
-                    namespace_wire::inode_row(row, dataset, fs.inodes.frame.key.version, None)
-                        .ok()?;
-                (n == inode).then_some((i, edge.frame.payload_len as usize))
-            })
-            .ok_or(OpenError::ShapeChange)?;
-        if old_len != data.len() {
-            return Err(OpenError::ShapeChange);
-        }
         let len = table.len();
         let at = len - row_err(Tree::Inodes.rows(table))?.len() * Tree::Inodes.stride()
             + row * Tree::Inodes.stride()
             + 8;
-        let leaf = &mut work.map[0];
+        let [leaf, resize, ..] = &mut *work.map;
         leaf[..len].copy_from_slice(table);
+        let data = match edit {
+            Edit::Overwrite(data) => data,
+            Edit::Resize(size) => {
+                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+                let prefix = include!("native_resize_prefix.inc");
+                resize[..prefix].copy_from_slice(&old[..prefix]);
+                resize[prefix..size].fill(0);
+                &resize[..size]
+            }
+        };
         // No subsequent work on this instance may use the previous view
         // after any write or unconfirmed receipt. Unknown is not success.
         self.fenced = true;
