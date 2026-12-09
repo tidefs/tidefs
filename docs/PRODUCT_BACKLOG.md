@@ -3067,6 +3067,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached frame revalidation before member post:**
+Keep a computed body separate from a posted write. Revalidate the mounted
+predecessor and writer before a first or retried member post. Hold compute
+while changing the predecessor and check exact media and reopen.
+
 **Detached FUSE body framing, private candidate:** the Linux runtime
 `40ed2d455` handed raw framing and body digests to an optional host-wide
 compute lane, before the separate member write. With one compute job held,
