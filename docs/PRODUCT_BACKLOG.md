@@ -851,13 +851,15 @@ Wider gaps and dirty overlaps still waited. Both carriers reopened exactly.
 64 KiB can read one verified allocation on each side of a leaf boundary
 without holding the Pool owner during payload I/O. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced while the second member read was held; on `ebeadc588` it waited.
-Cross-leaf holes and dirty overlaps still waited. Direct reads and reopen
-verified exact bytes. Receipt checks and pin lifetime are unchanged.
+Dirty overlaps still waited. Direct reads and reopen verified exact bytes.
+Receipt checks and pin lifetime are unchanged.
 
-**Taken — mounted ublk read across one sparse block at a leaf boundary (snajpagent):**
-detach reads spanning two verified allocations with a one-block gap across
-adjacent leaves. Keep wider gaps and dirty overlaps guarded, with no change
-to the shared raw pin or receipt checks.
+**Mounted ublk read across one sparse block at a leaf boundary:** two
+verified allocations in adjacent leaves can now be read outside the Pool
+owner with one zero block between them. The [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md)
+let FUSE sync during the second payload read; on `22098bf5e` it waited.
+Two-hole and dirty-overlap controls still waited. Direct reads and reopen
+verified exact bytes. Receipt checks and the shared raw pin are unchanged.
 
 **Cold FUSE reads during a clean mounted ublk flush:** retain read views
 when the singleton raw member has no Store work beyond the barrier. In the
