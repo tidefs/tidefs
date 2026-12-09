@@ -8323,6 +8323,12 @@ flushes per write interval. Log SHA-256:
 The throughput gate still fails. This package check does not exercise all
 carriers and is not physical-power evidence.
 
+**Taken — release integration (b851), fault checks on the pinned native package.**
+Teach `validation/ublk-to-native` to stage the two existing lower-device
+fault histories with the pinned kernel's built-in `dm-flakey`. Run them on
+the installed checkpoint candidate. The same fixture must still accept an
+explicit matching module; no runtime behavior change is planned.
+
 ### M3/M7: fold the replayable window under the quiesced native owner
 
 `tidefsctl block checkpoint-native` folds the verified window under its
