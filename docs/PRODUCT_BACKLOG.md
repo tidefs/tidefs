@@ -2947,6 +2947,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake planner tail I/O:** attribute the
+pre-append write in the existing rebake traces and identify its credit
+boundary. Trace and design only; no sync, selector, or rollover changes.
+
 Two Linux raw-singleton traces (`tidefs/tidefs@f12606615`) separated the
 signed rebake publisher's final typed-root reread from its canonical Pool
 commit. The reread made three member reads (1,402 bytes). After it, the
