@@ -7083,18 +7083,19 @@ mod tests {
         owner.root.file_reservations.set(peer, page).unwrap();
         let mut claim = owner.payload_claim();
         // A dirty release cannot cancel the selected peer, and the parked
-        // grant's unpublished growth must also be covered. Not the writer's
-        // own grant: it can be converted by this filesystem.
+        // grant's unpublished growth and the unrelated inode in the active
+        // dataset must also be covered.
         let dirty = [(peer, 0), (parked, 2 * page)];
-        let fits = credit - owner.file_append_floor(3 * page).unwrap();
+        let local_floor = page;
+        let fits = credit - 4 * owner.pool.data_object_append_cost(page).unwrap();
         let frontiers = owner.pool.raw_member_next_records();
-        claim.replace_filesystem(&owner, writer, 0, dirty.into_iter(), fits).unwrap();
-        assert!(matches!(claim.replace_filesystem(&owner, writer, 0, dirty.into_iter(), fits + 1),
+        claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })));
         assert_eq!(claim.reserved_bytes(), fits);
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
         // Releasing a previously admitted claim requires no new free space.
-        claim.replace_filesystem(&owner, writer, 0, [(parked, u64::MAX)].into_iter(), 0).unwrap();
+        claim.replace_filesystem(&owner, writer, u64::MAX, [(parked, u64::MAX)].into_iter(), 0).unwrap();
         assert_eq!(owner.physical_capacity().unwrap().available_bytes, credit);
     }
 

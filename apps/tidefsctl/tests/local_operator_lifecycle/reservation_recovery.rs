@@ -140,6 +140,12 @@ fn child_filesystem_cannot_spend_a_synced_reservation() {
 
 #[test]
 #[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn small_file_grant_survives_sibling_inode_growth() {
+    check_file_reservation_under_pressure(None, 4 << 20);
+}
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
 fn small_file_grant_survives_child_payload_pressure() {
     check_file_reservation_under_pressure(Some("child"), 4 << 20);
 }
