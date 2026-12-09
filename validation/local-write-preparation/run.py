@@ -34,7 +34,7 @@ LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
 OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
-              "overwrite-chunk-zero", *LARGE_OVERWRITES)
+              "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
              "peer-new": PEER}
 
@@ -60,6 +60,8 @@ def overwrite(shape):
         return [(128 << 10, CHILD[128 << 10:256 << 10])]
     if shape == "overwrite-chunk-zero":
         return [(128 << 10, bytes(128 << 10))]
+    if shape == "overwrite-hole-zero":
+        return [(128 << 10, bytes(128 << 10) + CHILD[256 << 10:])]
     assert shape == "overwrite"
     return [(0, CHILD)]
 
@@ -135,6 +137,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
+                              "overwrite-hole-zero": "2",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -197,8 +200,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             child_path, root_path = mnt / "child" / "new", mnt / "root"
             if shape in OVERWRITES:
                 previous = LARGE_PREVIOUS if shape in LARGE_OVERWRITES else PREVIOUS
-                if shape in DISJOINT_OVERWRITES:
-                    hole_start, hole_end = 256 << 10, 384 << 10
+                if shape in DISJOINT_OVERWRITES or shape == "overwrite-hole-zero":
+                    hole_start = (128 if shape == "overwrite-hole-zero" else 256) << 10
+                    hole_end = hole_start + (128 << 10)
                     with child_path.open("xb", buffering=0) as f:
                         assert f.write(previous[:hole_start]) == hole_start
                         f.seek(hole_end)
@@ -349,7 +353,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                     assert f.read() == expected
                     if shape in ("overwrite-zero", "overwrite-chunk-zero"):
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
-                    if shape in DISJOINT_OVERWRITES:
+                    if shape in DISJOINT_OVERWRITES or shape == "overwrite-hole-zero":
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_end
             elif shape:

@@ -44,12 +44,14 @@ files, including the full-chunk hole. The `split`, `shared-chunk`, and
 Run `serial --extents overwrite` on the baseline and `overlap --extents
 overwrite` on the candidate. A 384 KiB overwrite of an existing file must
 let the root sync before release only on the candidate. `serial --extents
-overwrite-partial` and `serial --extents overwrite-zero` keep encoding
-under the owner. Reopen checks the exact prefix or zero chunk, including
-that the previously allocated zero chunk still reports data. Use
+overwrite-partial` keeps encoding under the owner. Use
 `--extents overwrite-chunk` to test an aligned interior chunk instead of
 the whole file. Reopen checks the untouched prefix and suffix too. Use
-`serial --extents overwrite-chunk-zero` for an aligned zero-chunk control.
+`--extents overwrite-chunk-zero` with `serial` on the baseline and `overlap`
+on the candidate to hold an allocated chunk's zero overwrite at encoding.
+After reopen it must still report as data. `overlap --extents
+overwrite-hole-zero` leaves a zero-written hole unallocated and checks the
+adjacent changed data after reopen.
 Use `serial --extents overwrite-large-chunk` on the baseline and `overlap
 --extents overwrite-large-chunk` on the candidate to replace one aligned
 128 KiB chunk at 512 KiB in a 768 KiB file. `serial --extents

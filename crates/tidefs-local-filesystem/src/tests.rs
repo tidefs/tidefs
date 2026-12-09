@@ -100,7 +100,7 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     fs.write_file_by_inode(inode, (2 * first) as u64, &bytes[2 * first..prefix]).unwrap();
     fs.write_file_by_inode(inode, start as u64, &bytes[start..]).unwrap();
     let image = fs.pin_detached_file(inode).unwrap();
-    let _prepared = PreparedFileChunks::encode(&image.record, &image.extents, &image.policy).unwrap();
+    assert!(image.encode().unwrap().is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 
     let replacement = [0x42; 4096];

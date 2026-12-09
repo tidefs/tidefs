@@ -2489,14 +2489,7 @@ struct DetachedFileImage {
 
 impl DetachedFileImage {
     fn encode(&self) -> Result<Option<PreparedFileChunks>> {
-        // A zero chunk in an overwrite may have to remain allocated.
-        // Check before encoding a batch we cannot use.
-        if self.base_size != 0 && self.extents.segments().any(|(_, bytes)| {
-            bytes.chunks(content_chunk_size() as usize).any(|chunk| chunk.iter().all(|&b| b == 0))
-        }) {
-            return Ok(None);
-        }
-        PreparedFileChunks::encode(&self.record, &self.extents, &self.policy).map(Some)
+        PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)
     }
 }
 

@@ -2460,6 +2460,7 @@ type ChunkDescriptor = (u64, u32, IntegrityDigest64);
 pub(crate) struct PreparedFileChunks {
     batch: Vec<ChunkPayload>,
     descriptors: Vec<ChunkDescriptor>,
+    zero_chunks: Vec<u64>,
 }
 
 impl PreparedFileChunks {
@@ -2467,11 +2468,13 @@ impl PreparedFileChunks {
         record: &InodeRecord,
         extents: &PinnedWriteExtents,
         policy: &ContentCompressionPolicy,
-    ) -> Result<Self> {
+        overwrite: bool,
+    ) -> Result<Option<Self>> {
         let grain = content_chunk_size();
         let chunk_size = u64::from(grain);
         let mut batch = Vec::new();
         let mut descriptors = Vec::new();
+        let mut zero_chunks = Vec::new();
         let mut extents = extents.segments().peekable();
         let mut scratch = Vec::new();
         let mut index = 0;
@@ -2496,15 +2499,38 @@ impl PreparedFileChunks {
                 }
                 &scratch
             };
-            if let Some((payload, descriptor)) = prepare_complete_sparse_chunk(record, index, chunk, policy)? {
+            let zero = chunk.iter().all(|&byte| byte == 0);
+            if !zero || overwrite {
+                let (payload, descriptor) = match prepare_encoded_chunk(record, index, chunk, policy) {
+                    // The guarded writer can skip an unallocated zero without
+                    // invoking the codec. Leave that decision to it on error.
+                    Err(_) if zero => return Ok(None),
+                    encoded => encoded?,
+                };
                 batch.push(payload);
                 descriptors.push(descriptor);
+                if zero {
+                    zero_chunks.push(index);
+                }
             }
             while extents.next_if(|(offset, bytes)| offset + bytes.len() as u64 <= chunk_end).is_some() {
             }
             index += 1;
         }
-        Ok(Self { batch, descriptors })
+        Ok(Some(Self { batch, descriptors, zero_chunks }))
+    }
+
+    fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
+        if self.zero_chunks.is_empty() {
+            return;
+        }
+        let (batch, descriptors) = std::mem::take(&mut self.batch).into_iter()
+            .zip(std::mem::take(&mut self.descriptors))
+            .filter(|(_, row)| self.zero_chunks.binary_search(&row.0).is_err()
+                || find_chunk_in_manifest(old, row.0).is_some_and(|chunk| !chunk.is_hole()))
+            .unzip();
+        self.batch = batch;
+        self.descriptors = descriptors;
     }
 }
 
@@ -2549,13 +2575,22 @@ fn prepare_complete_sparse_chunk(
     if bytes.iter().all(|&byte| byte == 0) {
         return Ok(None);
     }
+    prepare_encoded_chunk(record, index, bytes, compression_policy).map(Some)
+}
+
+fn prepare_encoded_chunk(
+    record: &InodeRecord,
+    index: u64,
+    bytes: &[u8],
+    compression_policy: &ContentCompressionPolicy,
+) -> Result<(ChunkPayload, ChunkDescriptor)> {
     let encoded = encode_content_chunk(record, index, bytes, compression_policy)?;
     let checksum = checksum64(&encoded);
     let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, index);
-    Ok(Some((
+    Ok((
         (key, encoded),
         (index, bytes.len() as u32, checksum),
-    )))
+    ))
 }
 
 fn sparse_manifest_with_generations(
@@ -3210,7 +3245,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             reason: "mounted patch predecessor no longer matches the write authority",
         });
     }
-    if let (Some(prepared), ContentLayout::Chunked(old)) = (prepared, predecessor.layout()) {
+    if let (Some(mut prepared), ContentLayout::Chunked(old)) = (prepared, predecessor.layout()) {
         let grain = content_chunk_size();
         let inherited = if old.chunk_size != grain {
             None
@@ -3239,6 +3274,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             None
         };
         if let Some(inherited) = inherited {
+            prepared.omit_zeros_over_holes(old);
             return publish_sparse_patch_batch(
                 grain,
                 request.dedup_index,

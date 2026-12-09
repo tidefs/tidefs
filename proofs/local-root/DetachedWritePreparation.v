@@ -237,17 +237,18 @@ Proof.
   intro H. apply Nat.ltb_lt in H. unfold overwritten_byte. now rewrite H.
 Qed.
 
-(* An overwrite can leave a zero chunk allocated depending on the
-   predecessor. Accept detached output only when it omitted no chunks. *)
-Definition detached_batch_covers_file overwrite chunk_count encoded_count :=
-  negb overwrite || Nat.eqb chunk_count encoded_count.
+(* An overwrite encodes its zero payload speculatively; only the
+   authenticated predecessor can decide whether to retain that encoding. *)
+Definition select_overwrite_chunk {Ref} (zero prior_allocated : bool) (ready : Ref) :=
+  if zero && negb prior_allocated then None else Some ready.
 
-Theorem overwrite_with_omitted_chunk_falls_back chunk_count encoded_count :
-  encoded_count < chunk_count ->
-  detached_batch_covers_file true chunk_count encoded_count = false.
-Proof.
-  intro H. unfold detached_batch_covers_file; cbn. apply Nat.eqb_neq. lia.
-Qed.
+Theorem zero_overwrite_preserves_predecessor_allocation {Ref} (ready : Ref) allocated :
+  select_overwrite_chunk true allocated ready = if allocated then Some ready else None.
+Proof. now destruct allocated. Qed.
+
+Theorem nonzero_overwrite_materializes {Ref} (ready : Ref) allocated :
+  select_overwrite_chunk false allocated ready = Some ready.
+Proof. reflexivity. Qed.
 
 (* One whole logical chunk is replaced. Every other row, including a hole,
    retains its exact predecessor reference. The dirty pin/selected base
