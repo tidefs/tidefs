@@ -8321,12 +8321,38 @@ The work moved off the first mutation; startup still scales with unused
 raw capacity. A durable, format-qualified bound and physical power-cut
 validation remain open.
 
-**Taken — release integration agent, bounded raw voter cold recovery:**
-remove the capacity-sized startup scan on the enrolled append-only member.
-Do not treat the selected allocator frontier as a bound on abandoned I/O.
-Check a durable append window before admitting writes; rotated-out windows
-must remain spent after repeated crashes. Exercise raw startup work,
-foreign-window refusal, and the mounted second cut during replay.
+New filesystem voter enrollments seal a bounded append reservation before
+writing any of its frames. On takeover the voter starts at the greatest
+intact limit, not the selected allocator’s committed frontier. Each refill
+syncs and reads back both limits; cold takeover can spend up to 32 unused
+frames. Older unbounded enrollments refuse startup and require a verified
+unbound seed for this workflow. Member allocation is bounded independently
+of unused capacity; journal replay, append-arena reuse and physical power
+loss remain separate gates.
+
+The Nix install from `f98100ab978dd7697a97e56affbe0a395a5be7e2` on Linux `7.0.0-44-generic`
+read 167,936 bytes per voter before the first mounted rename on both 8 MiB
+and 512 MiB raw members. No additional sectors were read from the leader’s
+member during the first rename and directory sync. The previous installed
+`c63a06332d62b08734ef4bdfcdeafc0db5af658b` read 132,186,112 bytes per voter
+on the 128 MiB control. The new package refused another voter’s intact seal
+without changing the member. On the second replay cut it appended above an
+abandoned frame near the previous limit, leaving that frame intact. Both
+replay cuts (rename and extending truncate), the raw lost-reply cut and the
+file-backed acknowledged cut verified one commit and fresh mounted readback
+after handback. Rocq checked spent-prefix preservation and exact replay;
+focused canonical frame and voter tests passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `de9fef1498bca96eda3fb4bc3ad6bacff7b81f702c16a27aadb395c97246db7f` |
+| 8 MiB raw | `44aaf767e4d446a83494accda4d97dc50fe24b7fbc0ea37e38b84b3f1a424752` |
+| 512 MiB raw | `6156ca12ad65b5f9eb264ad71ae59428c4caf9556ced20f17673c2346fb0aa50` |
+| 128 MiB old control | `984f62232fa9aa6554544ab98993bb1663f512ce261f0bb667e8049536133e92` |
+| Replay with abandoned frame and foreign-seal refusal | `f84902054e406871995a939548acf0d511b7aac5c89094538e9d82acffaed7f4` |
+| Replay of extending truncate | `2be379dea5ae53e38c9c043dc7c4b7b74da5031185ddddfc914ac61a632d4d5e` |
+| Raw lost reply | `3b0c87f98bebf5cfe80bb38202dd7fc10304e72f1b56e8ced02606a96c76b084` |
+| File-backed acknowledged cut | `00ff6be628f7e812712e2705761e29cb1c6c75abca86170d9afd8a345905d86b` |
 
 - Tested package source: `f8de2113c5597d29c059731f3fd97e2e66dd427e`.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
