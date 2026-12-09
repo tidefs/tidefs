@@ -14579,7 +14579,7 @@ mod block_device_open_tests {
         mapping[64..].copy_from_slice(&expected);
         let key = ObjectKey::from_name(b"fixture extent leaf");
         let mut started = false;
-        pool.put_canonical_root_with_dependencies(&[(key, &mapping)], 32, &mut started,
+        pool.put_canonical_root_with_dependencies(&[(key, &mapping)], 32, None, &mut started,
             |_| key.as_bytes().to_vec()).unwrap();
         assert!(started);
         pool.sync_all().unwrap();
