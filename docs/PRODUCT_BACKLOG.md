@@ -8677,11 +8677,36 @@ leader check and exact-root verification on **each** operation.
 - Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
 - Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
-**Taken — release integration agent, clustered filesystem byte edit cost:**
-measure durable mounted overwrite, then use the existing bounded software
-publication batch for overwrite and resize. Keep the same canonical graph,
-commit cursor and exact recovery and handback requirements. No journal,
-ordinary local member or clustered volume change.
+Clustered file overwrite and truncate now stage all six immutable frames
+under one reserved batch before the mirrored root publication. Rename uses
+the same publication routine. The journal and media format did not change.
+
+Three alternating trials per package on Linux `7.0.0-44-generic` timed
+96 serial six-byte `pwrite` + `fsync` pairs after eight warmups on the
+same three-voter FUSE fixture. Each trial checked the retained inode and
+guard bytes, restarted all voters, and verified the exact result under a
+distinct holder. This is a TideFS before/after comparison, not OpenZFS parity.
+
+| Installed source | Median pairs/s | Median trial p95 (ms) | Concatenated logs SHA-256 |
+| --- | ---: | ---: | --- |
+| `a36389b9cc670705de829d1bc4c6ab0b4c43af06` | 71.973 | 16.833 | `0d3cef130b2bfeb85d9e670c7d3860a536e1982db656b6e11903a509dcbaff13` |
+| `139655182b74cba41923c6902e750e137fa25393` | 100.436 | 12.562 | `8be29329c61546aed2f61ceae6bea23de99946f68424eb106c5455b1c157afa8` |
+
+The candidate recovered the exact edit once after cutting a raw follower
+before publication and again during cold replay (overwrite, truncate and
+rename). Overwrite replay left an abandoned frame untouched. Lost protected
+replies for overwrite and truncate recovered exactly one edit and handed
+back the grant. Rocq and focused Join and voter tests passed. VM cuts do not
+qualify physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed candidate CLI | `2cd799b883566e7d73549d5c03b58430af4a701d47f8125859163d67e39d2829` |
+| Overwrite replay cut with abandoned frame | `2f634685c31c0519e9d4defdcfd632fd13bee6de3dcbd7837164259ce53b8357` |
+| Truncate replay cut | `28f5b77dea869f96bec4c88e0bfa24d57a282e3f52791ec16f63b9fedcf7a17a` |
+| Rename replay cut | `e262eb7a4642503ffcf73f7e23a76d97f0dbbc2732607bbb7ca6643f1eca7c8a` |
+| Overwrite lost reply | `092168967fb0a11f08edf44104336610a097697f12d51167a8dc1e70d92ea1c3` |
+| Truncate lost reply | `be2cbeea2e6e86d9c510019db6b5a1631804e61ef6176924e0b9788e553dd44c` |
 
 Clustered filesystem voters now persist the five or six immutable
 rename dependencies in one checked batch, then publish the same backup
