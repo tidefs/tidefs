@@ -4756,11 +4756,34 @@ release package.
 
 ### M3–M4: extend the installed M2 candidate through host and guest handoff
 
-**Taken — release integration agent:** use the already installed
-`25412ec7b5c12c2778336b1b771965c2821d3d42` candidate for host FUSE and
-ublk owner loss, indexed native block handback, and the two local guest
-reset cases with host readback. This is a package-regression slice, not
-clustered carrier development or a performance comparison.
+The installed M2 candidate `25412ec7b5c12c2778336b1b771965c2821d3d42`
+also passed these host and guest histories on QEMU 8.2.2. The x86 host
+used the packaged Linux 7.0.0 kernel with built-in ublk; the virtiofs
+consumer used ARM64 Linux 6.8.0-31.
+
+- Killing the busy owner returned `ECONNABORTED` to the pending FUSE
+  sync and `EIO` to the pending ublk write. Fresh attachments recovered
+  the earlier acknowledged bytes and found the failed block still a hole.
+- Native block reopened flat and indexed ublk volumes, including holes.
+  The native writer refused a competing path to the same member inode.
+  After both flat and indexed VM cuts immediately after native flush,
+  a fresh ublk attachment recovered the exact writes. Damaged reachable
+  indexed data prevented native writer publication.
+- Both guest reset tests held a write while the old queues began stopping.
+  The old guest saw no result from the held write. Fresh guests and host
+  ublk or FUSE read the committed data, and stale roots were refused.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Input manifest | `780cd1c937734ad28cb53f9d9688ba70ffeb736beebe962c8642471282fb2f26` |
+| Combined run log | `3ad66a628e930c67740188f1bde3cf51b6ae69365cd5b4c73a9d6eef7e992589` |
+| Native block digest checks | `b0dbb851602ba693e69730521e44aad087a3a7cf56bcebd8ab96fb6ef1df6250` |
+| Guest block result | `33c18e19aa4a2a5d86f80aeca10a0b1d9fb39f0bcec65bac557be3ea7805971c` |
+| Guest virtiofs result | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
+
+The guest tests check drain before stop, not an injected callback after
+stop. This does not qualify the full POSIX or lifecycle matrix, clustered
+backing, physical power loss, FPGA, or matched performance.
 
 ### Exact-package M2–M4 VM run
 
