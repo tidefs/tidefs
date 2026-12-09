@@ -167,6 +167,19 @@ Theorem volume_append_keeps_view_and_fallback_withdraws view :
   volume_read_view true true view = None.
 Proof. repeat split. Qed.
 
+(* A clean export still waits for the real barrier. Read views can survive
+   only if this barrier does not repair or publish any Store authority. *)
+Definition clean_volume_barrier_view (clean barrier_only failed : bool)
+    (view : option child_read_stamp) :=
+  volume_read_view (clean && barrier_only) failed view.
+
+Theorem clean_volume_barrier_keeps_view_only_without_authority_work view :
+  clean_volume_barrier_view true true false view = view /\
+  clean_volume_barrier_view false true false view = None /\
+  clean_volume_barrier_view true false false view = None /\
+  clean_volume_barrier_view true true true view = None.
+Proof. repeat split. Qed.
+
 (* Withdraw before rollback I/O. Previously acquired pins remain in force. *)
 Definition volume_rollback (view : option child_read_stamp) (held : bool) :=
   (volume_read_view true true view, held).

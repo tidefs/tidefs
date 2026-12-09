@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Observe an ordinary ublk fsync and an independent FUSE fsync."""
 import argparse
+import errno
 import hashlib
 import mmap
 import os
@@ -92,7 +93,7 @@ def actor(kind, path):
         if kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
-        elif kind not in ('file', 'copy', 'scan', 'scan-large'):
+        elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -106,7 +107,17 @@ def actor(kind, path):
             # Observe WRITE completion before readback or submitting FLUSH.
             print('written', flush=True)
             block_io(fd, BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
-        os.fsync(fd)
+        if kind == 'clean-error':
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                assert error.errno == errno.EIO, error
+            else:
+                raise AssertionError('failed member barrier acknowledged')
+            os.fsync(fd)
+            print('member EIO propagated; clean retry succeeded', file=sys.stderr, flush=True)
+        else:
+            os.fsync(fd)
     finally:
         os.close(fd)
     print('done', flush=True)
@@ -119,6 +130,8 @@ def scenario(cli, work, mode):
     assert not list(Path('/sys/class/ublk-char').iterdir())
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
+    clean_flush = mode.startswith('cold-clean-')
+    clean_error = mode == 'cold-clean-error-overlap'
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     dirty_read = mode == 'block-read-dirty'
@@ -184,6 +197,8 @@ def scenario(cli, work, mode):
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
                 if block_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
+                if clean_error:
+                    mounted_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
                 if mixed_read:
                     mounted_env.update(TIDEFS_TEST_SYNC_ARM=str(row / 'arm.sync'),
                                        TIDEFS_TEST_SYNC_READY=str(row / 'held.sync'),
@@ -312,6 +327,8 @@ def scenario(cli, work, mode):
                 maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
                 assert int(maximum.read_text()) * 1024 >= len(SCAN_PAYLOAD) + BLOCK
                 block = start('scan-large' if large_scan else 'scan', disks['volume'])
+            elif clean_flush:
+                block = start('clean-error' if clean_error else 'clean', disks['volume'])
             else:
                 block = start('large' if fallback else 'volume', disks['volume'])
             fuse = start('cold' if cold else 'file', file)
@@ -359,7 +376,7 @@ def scenario(cli, work, mode):
                 if mixed_read:
                     assert os.write(gates['.sync'], b'g') == 1
                     done(writer)
-                assert os.write(gates[''], b'g') == 1
+                assert os.write(gates[''], b'e' if clean_error else b'g') == 1
                 if copy or scan:
                     assert select([block.stdout], [], [], 10)[0]
                     assert block.stdout.readline() == b'written\n'
@@ -372,7 +389,9 @@ def scenario(cli, work, mode):
             export()
             mount('reopen')
             for volume, disk in disks.items():
-                if pair_read:
+                if clean_flush:
+                    payload = b''
+                elif pair_read:
                     payload = PAIR_PREFIX + gap + SPAN
                 elif block_read:
                     payload = SPAN
@@ -429,6 +448,8 @@ if __name__ == '__main__':
         parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
+                                             'cold-clean-serial', 'cold-clean-overlap',
+                                             'cold-clean-error-overlap',
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'block-read-zero', 'block-read-disjoint-serial',
                                              'block-read-disjoint-overlap',

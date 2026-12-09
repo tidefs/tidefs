@@ -9147,11 +9147,24 @@ impl LocalObjectStore {
     pub(crate) fn selector_covers_final_barrier(&self, birth: u64) -> bool {
         birth.checked_add(1).is_some_and(|frontier| {
             self.can_reuse_dependency_barrier(frontier)
-                && self.prepublication_append_start.is_none()
-                && self.raw_span.is_some_and(|span| !span.strict_barrier_has_work(self.current_offset))
+                && self.raw_selectors_need_no_barrier_work()
                 && self.raw_receipt_selection.is_some_and(|choice| {
-                    !choice.needs_repair() && choice.receipt().is_some_and(|selected| selected.sequence == birth)
+                    choice.receipt().is_some_and(|selected| selected.sequence == birth)
                 })
+        })
+    }
+
+    fn raw_selectors_need_no_barrier_work(&self) -> bool {
+        self.prepublication_append_start.is_none()
+            && self.raw_span.is_some_and(|span| !span.strict_barrier_has_work(self.current_offset))
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair())
+    }
+
+    /// Full Store sync has no write or selector work beyond the member barrier.
+    /// The caller must keep the owner and still run the barrier itself.
+    pub(crate) fn full_sync_only_barriers_raw_member(&self) -> bool {
+        self.raw_member_next_record().is_some_and(|frontier| {
+            self.can_reuse_dependency_barrier(frontier) && self.raw_selectors_need_no_barrier_work()
         })
     }
 

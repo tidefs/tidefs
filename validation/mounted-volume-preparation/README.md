@@ -66,6 +66,13 @@ first. FUSE `fsync` must finish before release on the candidate. In
 read guarded. Check exact bytes from both allocations and the zero gap
 after reopen.
 
+Run `cold-clean-serial` on the baseline and `cold-clean-overlap` on the
+candidate. A block client flushes a volume with no pending edits; the child
+must return its exact range while the actual member barrier is held on the
+candidate. `cold-clean-error-overlap` injects `EIO` at that barrier; the block
+caller must see the error, a fresh flush must succeed, and both carriers must
+reopen with the original bytes.
+
 Run `mixed-read-serial` on the baseline and `mixed-read-overlap` on the
 candidate. Hold the ublk payload read, then hold a primary writer at its
 member sync. A cold read on the child must return the exact 1 MiB range at

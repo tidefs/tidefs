@@ -11114,6 +11114,14 @@ impl Pool {
         Ok(aggregate)
     }
 
+    /// With the owner held, sync cannot change read authority in this shape.
+    #[must_use]
+    pub fn full_sync_only_barriers_raw_member(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory()
+            && self.pending_deletions.is_empty()
+            && self.devices[0].store().full_sync_only_barriers_raw_member()
+    }
+
     /// Flush all devices.
     pub fn sync_all(&mut self) -> Result<()> {
         self.ensure_writable("pool sync_all")?;
@@ -27974,6 +27982,23 @@ mod tests {
         // on that same store. The strict barrier must publish it.
         assert_eq!(pool.devices[survivor].store().strict_sync_calls, before + 1);
         assert_eq!(pool.get_with_receipt(&selected).unwrap().as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn clean_raw_full_sync_keeps_barrier_but_refuses_pending_reclaim() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"pending reclaim on clean export");
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, b"guard").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.full_sync_only_barriers_raw_member());
+        let before = pool.raw_primary_store().full_sync_calls;
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_primary_store().full_sync_calls, before + 1);
+        let pending = pool.persist_pending_obsolete_placements(&receipt, receipt.generation + 1).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(!pool.full_sync_only_barriers_raw_member());
     }
 
     #[test]

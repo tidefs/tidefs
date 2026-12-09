@@ -2899,9 +2899,10 @@ impl SharedPoolDatasetOwner {
             // The read generation still fences physical reuse independently.
             return prepared.flush_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime);
         }
-        let mut owner = self.borrow_mut();
-        let runtime = owner.pool_runtime_mut("flush Pool volume")?;
-        volume.flush(runtime).map_err(FileSystemError::PoolRuntime)
+        let mut owner = self.lock_selected();
+        let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
+        let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+        volume.flush_local_with_withdrawal(runtime, &mut withdraw).map_err(FileSystemError::PoolRuntime)
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.

@@ -3261,6 +3261,22 @@ impl PoolVolume {
         self.flush_inner(runtime, None, None, &mut || {})
     }
 
+    /// Keep disjoint mounted read views only during a clean raw barrier.
+    /// This does not skip sync, change authority checks, or retry a mutation.
+    pub fn flush_local_with_withdrawal(
+        &mut self,
+        runtime: &mut PoolRuntime,
+        withdraw: &mut dyn FnMut(),
+    ) -> Result<()> {
+        if self.export_pin.is_none()
+            || !self.dirty_ranges.is_empty()
+            || !runtime.pool().full_sync_only_barriers_raw_member()
+        {
+            withdraw();
+        }
+        self.flush_inner(runtime, None, None, &mut || {}).inspect_err(|_| withdraw())
+    }
+
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {
