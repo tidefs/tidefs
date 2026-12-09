@@ -4661,6 +4661,13 @@ establish full-member handback or physical loss.
 | Before-backup | `9c6fd7e62096e1f6123ba11d4fef0bc3b8a21c7b7d2c40e1dec24f90ea9b8165` |
 | Before-primary | `f2cb98410f04c133024ed4852f6b0160e8eff11ccd88df0fdd4b27458539cf4e` |
 
+### M3: bounded native VFS regular-file creation
+
+**Taken — release integration agent:** publish an empty regular inode and
+its name together in the private append-only native mount. Verify
+`open(O_CREAT|O_EXCL)`, writable reopen, and exact cold FUSE recovery. No
+new media format or directory-tree support in this slice.
+
 ### M3: bounded native VFS append
 
 The installed `8b3b2e2a2807feaf1118a67fe0da1c0b23e7b1b4` candidate passed `--native-append` on
