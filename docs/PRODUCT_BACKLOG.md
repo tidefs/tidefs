@@ -929,6 +929,40 @@ CLI SHA-256: `9a8eff55cfa284454290beaa7d3ccc1a82d7b32ef43be22f8643e62c9da85502`.
 Run log SHA-256: `f2628f728625c572e02cab6fdd63a5b55b761e1770dfe0bc1a16c09ce5d0cc23`.
 Trace summary SHA-256: `bac7762cec746d2398351a7163648548b410bfe4a8e26d4e9b79fb05cfb1ad91`.
 
+**The gap persists with `fsync` before every close.** In six alternating
+runs on the first 128 archive files, both filesystems used the same
+writer, file `fsync` before each close, and deepest-first directory `fsync`.
+The installed `91ca5cc3` and OpenZFS 2.2.2 took a median 41.333 s and
+8.050 s, respectively, through those calls. TideFS ranged from 13.657 s
+to 70.250 s and OpenZFS from 4.882 s to 10.362 s on the shared host. All
+runs verified 135 paths and 631,857 bytes twice. TideFS lost its owner
+immediately after the final directory sync; OpenZFS reopened after clean
+export. This fixture has no symlink and is not the stock-tar workload.
+The 4,096-file version of this diagnostic reached the 600 s limit in the
+first TideFS arm before any final directory sync, cut, or OpenZFS arm.
+
+A separate zero-loss trace on installed `b3920778` observed 2,253 backing
+`fdatasync` calls through owner exit, including exactly 17 inside 127 of
+128 file sync callbacks and 18 inside the remaining one. Each of 135
+filesystem root publications used the separate canonical dependency and
+checkpoint stages. This traces syscalls, not physical flushes. The slice
+again recovered exactly on both passes after the owner kill.
+Bracket log SHA-256:
+`e1f79e548609eae39e6746bd6a826c1e269340f50c7109df1b331251c084905d`.
+Newer trace summary SHA-256:
+`6623cded40356385c114ee1e618976726c80bbca90a371ed31c3ab1ec4f8b7be`.
+
+**Taken — session eight, shared prepare for ordinary filesystem roots.**
+Try the existing bounded raw-singleton shared prepare for immutable typed
+filesystem roots selected by the ordinary mounted metadata publisher.
+Leave separately published filesystem metadata, receipt and selector
+machinery, reclaim-only updates, named volumes, and the new-file and
+existing-file write/acknowledgement paths unchanged. Require exact
+readback, both selector writes, the existing conservative fallback, and
+the existing uncertain-publication fence. Require injected failure and
+reopen coverage and count member syncs from the actual mounted writer;
+do not call a syscall reduction parity.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
