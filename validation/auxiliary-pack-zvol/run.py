@@ -15,6 +15,8 @@ import sys
 import time
 
 BLOCK = 4096
+# Each canonical volume chunk occupies one frame with a 64-byte header.
+CHUNK = BLOCK - 64
 SIZE = 512 * 1024
 SAMPLES = 256
 READ_SIZES = (4096, 131072)
@@ -83,6 +85,10 @@ def cpu():
     return tuple(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
 
 
+def frame_reads(size, offsets):
+    return sum((at + size - 1) // CHUNK - at // CHUNK + 1 for at in offsets)
+
+
 def measure(disk, data, size, offsets):
     with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, size) as page:
         def read(at):
@@ -148,7 +154,7 @@ def compare(cli, work):
                     if dest is not None:
                         # Each complete pack contributes its data frames, excluding its header.
                         wait_for(lambda: sum(p.stat().st_size // BLOCK - 1 for p in packs.glob('*.tpack'))
-                                 == SIZE // BLOCK * 2, log.read_text)
+                                 == (SIZE + CHUNK - 1) // CHUNK, log.read_text)
                         # The name precedes verified readback. The final hit
                         # count below, not this wait, proves pack use.
                         time.sleep(0.5)
@@ -158,8 +164,13 @@ def compare(cli, work):
                         results.setdefault((arm, size), []).append(result)
                 if dest is not None:
                     report = log.read_text()
-                    hits = sum((SIZE // size + SAMPLES) * (size // BLOCK) * 2 for size in READ_SIZES)
-                    assert f'auxiliary pack reads={hits} fallbacks=0 ' in report and ' error=None' in report, report
+                    hits = sum(frame_reads(size, range(0, SIZE, size)) + frame_reads(size, offsets[size])
+                               for size in READ_SIZES)
+                    match = re.search(r'^auxiliary pack reads=(\d+) fallbacks=0 ', report, re.M)
+                    # The kernel can split a read inside a canonical chunk,
+                    # causing an extra hit but not removing a required hit.
+                    assert match and int(match[1]) >= hits and ' error=None' in report, report
+                    print(f'pack trial {trial}: {match[1]} hits (at least {hits} required), zero fallbacks', flush=True)
                     assert not list(packs.iterdir()), report
         for arm in ('zvol', 'member', 'pack'):
             for size in READ_SIZES:
