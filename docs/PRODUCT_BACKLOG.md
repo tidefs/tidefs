@@ -865,14 +865,16 @@ bytes.
 **Mounted ublk read with one interior or trailing edit:** a read of up to
 64 KiB within one authenticated allocation can apply one staged overwrite
 or zero after payload I/O. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced while the read was held; on `2533e7ba3` it waited. Two overlapping
-edits and dirty cross-leaf reads still waited. Exact pending and committed
-bytes were verified before flush and after reopen.
+FUSE synced while the read was held; on `2533e7ba3` it waited. Dirty
+cross-leaf reads still waited. Exact bytes were verified before flush and
+after reopen.
 
-**Taken — mounted ublk read with two staged blocks (snajpagent):**
-apply two pending overwrites or zeroes after reading one authenticated
-allocation outside the Pool owner. Keep three edits and dirty cross-leaf
-reads guarded, without changing the 64 KiB budget or shared pin.
+**Mounted ublk read with two staged blocks:** a read of up to 64 KiB within
+one authenticated allocation can apply two pending edits after payload I/O.
+In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held read of a range with a pending overwrite and
+zero; on `40516bf6f` it waited. Three edits and dirty cross-leaf reads still
+waited. Exact bytes were verified before flush and after reopen.
 
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
