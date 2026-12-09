@@ -319,3 +319,39 @@ pub fn orphan_index_root_object_key() -> ObjectKey {
 pub fn feature_flags_roots_object_key() -> ObjectKey {
     ObjectKey::from_name("tidefs:dataset:feature-flags-roots:v0")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_object_keys_match_durable_heap_formatted_names() {
+        let values = [0, 1, 0xf, 0x10, 0xfedc_ba98_7654_3210, u64::MAX];
+        for dataset in [
+            DatasetId::from_bytes([0; 16]),
+            DatasetId::from_bytes([0x42; 16]),
+        ] {
+            let keys = FilesystemObjectKeyspace::new(dataset);
+            for id in values {
+                let inode = InodeId::new(id);
+                for version in values {
+                    let parent =
+                        format!("tidefs.local-filesystem.v1.content/{id:016x}/v{version:016x}");
+                    let expected = tidefs_pool_runtime::filesystem_object_key(
+                        dataset,
+                        ObjectKey::from_name(&parent),
+                    );
+                    assert_eq!(keys.content(inode, version), expected);
+                    for chunk in values {
+                        let leaf = format!("{parent}/chunk/{chunk:016x}");
+                        let expected = tidefs_pool_runtime::filesystem_object_key(
+                            dataset,
+                            ObjectKey::from_name(&leaf),
+                        );
+                        assert_eq!(keys.content_chunk(inode, version, chunk), expected);
+                    }
+                }
+            }
+        }
+    }
+}
