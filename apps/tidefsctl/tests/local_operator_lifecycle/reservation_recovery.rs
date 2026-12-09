@@ -540,6 +540,15 @@ fn rollback_preserves_the_attached_child_mount() {
         !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("no space"),
         "{output:?}"
     );
+    // The Pool excluded the child's grant when refusing; the diagnostic
+    // must not report those same bytes as available to the root.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let available: u64 = stderr
+        .split_once(", available ")
+        .and_then(|(_, tail)| tail.split_once(',').map(|(bytes, _)| bytes))
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap_or_else(|| panic!("missing available bytes: {stderr}"));
+    assert!(available <= (128 << 20) - GRANT, "{stderr}");
     verify_child();
     assert_eq!(fs::metadata(&target).unwrap().len(), 0);
     assert_eq!(
