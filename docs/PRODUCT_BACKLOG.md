@@ -5298,10 +5298,14 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
-**Taken — Pool cache delivery, local read timing reference:** repeat the
-byte-checked warm zvol workload before comparing TideFS. Require stable
-reference throughput and p95 within the performance noise allowance. Do
-not use an unstable run to qualify new cache policy. No runtime change.
+The warm zvol alone still fails the timing noise gate on shared Linux QA.
+Four batches of 4,096 exact direct reads each used a 512 KiB working set,
+4 KiB volume blocks, checksums on, compression off, and `sync=standard`.
+The 4 KiB median was 9,090 IOPS and 0.133 ms p95, with worst deviations
+of 3.1% and 13.5%. At 128 KiB the median was 5,187 IOPS and 0.184 ms
+p95, with deviations of 9.8% and 8.2%. Guest CPU steal was 5.9–10.1%.
+The reference did not meet the 5% allowance, so no paired TideFS timings
+were taken. This does not qualify new cache policy or change the runtime.
 
 An eligible 4 KiB standalone named ublk read now releases the shared Pool
 owner after selecting and pinning the authenticated allocation. On Linux
