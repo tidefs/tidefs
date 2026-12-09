@@ -200,9 +200,10 @@ def run(opts, scratch):
         with child(boot(writer, 'reset-inflight' if opts.inflight else 'reset'), console) as guest:
             flushed = 'guest-block reset-flush-acked'
             recovered = 'guest-block reset-read-exact'
+            successor = 'guest-block reset-successor-flush-acked'
             until(lambda: flushed in lines(console), guest, owner)
-            if recovered in lines(console):
-                raise RuntimeError('unexpected recovered marker before reset')
+            if any(marker in lines(console) for marker in (recovered, successor)):
+                raise RuntimeError('unexpected successor activity before reset')
             conflict = scratch / 'contender'
             result = sp.run(export('writable', conflict, initial), capture_output=True, timeout=8)
             (dst / 'contender.log').write_bytes(result.stdout + result.stderr)
@@ -226,7 +227,7 @@ def run(opts, scratch):
                         f.write(b'x')
 
             with qmp_reset(qmp, dst / 'qmp.log', release) as quit_guest:
-                until(lambda: recovered in lines(console), guest, owner)
+                until(lambda: successor in lines(console), guest, owner)
                 history = lines(console)
                 if opts.inflight:
                     stop = history.index(STOP_REQUEST, before_reset)
@@ -238,7 +239,7 @@ def run(opts, scratch):
                             or lines(writer_log) != ['guest-block hold-member-write', 'guest-block release-member-write']):
                         raise RuntimeError('old request was not drained before the replacement ring')
                 markers = [line for line in history if line.startswith('guest-block reset-')]
-                if markers != [flushed, recovered]:
+                if markers != [flushed, recovered, successor]:
                     raise RuntimeError(f'wrong reset history: {markers}')
                 quit_guest()
                 if guest.wait(timeout=8) != 0:
@@ -247,12 +248,14 @@ def run(opts, scratch):
             raise RuntimeError('old backend did not exit and release its socket')
 
     tip = status()
-    if tip['generation'] != initial['generation'] + (3 if opts.inflight else 2) or not tip['root_copies_match']:
+    publications = 1 + 2 + int(opts.inflight)  # takeover, two flushed writes, optional drained write
+    if tip['generation'] != initial['generation'] + publications or not tip['root_copies_match']:
         raise RuntimeError('takeover and guest writes published an unexpected number of generations')
     expected = bytearray(BYTES)
     expected[8192:12288] = bytes((i * 29 + 23) % 251 for i in range(4096))
     if opts.inflight:
         expected[16384:20480] = bytes([0xcb]) * 4096
+    expected[24576:28672] = bytes([0x7d]) * 4096
     digest = hashlib.sha256(expected).hexdigest()
     with child(export('read-only', reader, tip), dst / 'reader.log') as owner:
         until(reader.is_socket, owner)
@@ -282,7 +285,7 @@ def run(opts, scratch):
         for path in inputs:
             with path.open('rb') as f:
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
-    print('guest flush, system reset, writer custody and exact fresh read-only attachment passed')
+    print('guest flush, system reset, successor flush, writer custody and exact fresh attachment passed')
 
 
 def main():

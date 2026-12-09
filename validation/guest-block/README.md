@@ -73,10 +73,12 @@ The first guest writes and reads back one exact page and checks that
 `fsync` completes a Linux block flush. A second writer must get `MemberBusy`
 without creating a socket while the original attachment is live. QEMU then
 resets the machine without a guest shutdown. The rebooted kernel must read
-the page through the same export. After disconnect, the writer must exit
-and remove its socket. A fresh read-only attachment reads the entire volume
-before and after rebinding its driver; the runner compares both hashes with
-an independently generated disk image, including the holes.
+the page through the same export, then write a different block, complete a
+Linux block flush, and read it back through the replacement queue. After
+disconnect, the writer must exit and remove its socket. A fresh read-only
+attachment reads the entire volume before and after rebinding its driver;
+the runner compares both hashes with an independently generated disk image,
+including the holes.
 
 To overlap reset with a second direct write, add `--inflight` and use
 an unused artifact directory. This variant needs a dynamically linked CLI
@@ -85,8 +87,8 @@ A test-only shim pauses that write before its first member payload write.
 The runner starts reset while the write is paused and checks that the old
 queue does not report stop or let a new ring start until the pause is
 released. The write can commit without returning to the old guest. Fresh
-readback requires both pages exactly; the root must advance once per write,
-not twice for the interrupted request.
+readback requires all three pages exactly. The root must advance once per
+write, not twice for the interrupted request.
 
 To verify handback through Linux ublk, add `--handback-ublk MODULE` with the
 matching uncompressed module, or `--handback-ublk builtin` if the kernel has

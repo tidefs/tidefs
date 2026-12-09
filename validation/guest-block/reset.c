@@ -11,6 +11,7 @@
 #define FRAME 4096
 #define CAPACITY (32 * FRAME)
 #define OFFSET (2 * FRAME)
+#define SUCCESSOR_OFFSET (6 * FRAME)
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "reset probe failed: %s\n", #x); return 1; } } while (0)
 
 static int flushes(unsigned long long *count)
@@ -29,12 +30,21 @@ static int flushes(unsigned long long *count)
     return fclose(f) ? -1 : ok;
 }
 
+static int write_flush(int fd, const unsigned char *page, off_t offset)
+{
+    unsigned long long before = 0, after = 0;
+    CHECK(flushes(&before) == 0);
+    CHECK(pwrite(fd, page, FRAME, offset) == FRAME);
+    CHECK(fsync(fd) == 0 && flushes(&after) == 0 && after > before);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 1 || (argc == 2 && strcmp(argv[1], "inflight") == 0));
     _Alignas(FRAME) unsigned char page[FRAME], expected[FRAME];
     const unsigned char hole[FRAME] = {0};
-    unsigned long long bytes = 0, before = 0, after = 0;
+    unsigned long long bytes = 0;
     struct stat st;
     int fd = open("/dev/vda", O_RDWR | O_DIRECT);
     CHECK(fd >= 0 && fstat(fd, &st) == 0 && S_ISBLK(st.st_mode));
@@ -44,11 +54,16 @@ int main(int argc, char **argv)
     CHECK(pread(fd, page, FRAME, OFFSET) == FRAME);
     if (memcmp(page, expected, FRAME) == 0) {
         puts("guest-block reset-read-exact");
+        CHECK(pread(fd, page, FRAME, SUCCESSOR_OFFSET) == FRAME);
+        CHECK(memcmp(page, hole, FRAME) == 0);
+        memset(expected, 0x7d, FRAME);
+        CHECK(write_flush(fd, expected, SUCCESSOR_OFFSET) == 0);
+        CHECK(pread(fd, page, FRAME, SUCCESSOR_OFFSET) == FRAME);
+        CHECK(memcmp(page, expected, FRAME) == 0);
+        puts("guest-block reset-successor-flush-acked");
     } else {
         CHECK(memcmp(page, hole, FRAME) == 0);
-        CHECK(flushes(&before) == 0);
-        CHECK(pwrite(fd, expected, FRAME, OFFSET) == FRAME);
-        CHECK(fsync(fd) == 0 && flushes(&after) == 0 && after > before);
+        CHECK(write_flush(fd, expected, OFFSET) == 0);
         CHECK(pread(fd, page, FRAME, OFFSET) == FRAME && memcmp(page, expected, FRAME) == 0);
         puts("guest-block reset-flush-acked");
         CHECK(fflush(stdout) == 0);

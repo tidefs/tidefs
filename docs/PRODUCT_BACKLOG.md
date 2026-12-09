@@ -5083,11 +5083,24 @@ check clustered backing, or substitute for the single-package result above.
 
 ### M4: verify a successor write after local guest block reset
 
-**Taken — release integration agent:** require the rebooted Linux guest
-on the replacement ring to write and flush a different block. Verify the
-exact prior and successor contents on a fresh consumer and host ublk.
-This covers only the existing local reset fixture, not clustered guest
-block, new ring semantics, or a simulated post-stop callback.
+The installed `25412ec7b` CLI passed ordinary and held-write QEMU reset on
+the pinned Linux 7.0.0 kernel. The rebooted guest read the original page
+on the new queue, then wrote, flushed and read a distinct page. In the
+held-write case the old guest reported no result from its interrupted
+write. The root advanced once per write. A fresh read-only guest and host
+ublk verified all expected pages and holes; ublk refused the stale root.
+The old probe, which stopped after reading on the replacement queue, failed
+the new check even though it recovered the original page.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Input manifest | `327059437056c3b4a0ae28c4fe45e7473c34a30c8af7cac4eb8934d6c7b27229` |
+| Reset and ublk handback manifest | `f67ed147f805dca0d08e5f2142e898d7aa10f4c78167d65baf1cda1899957450` |
+| Held-write reset and ublk handback manifest | `9801abf458a6a8aaf4de800f04bdf5f226b622ff9fb1eaf2ad735e928fc082f7` |
+| Original probe refusal | `2b23b42a7e12eee35f0a7a034c02956d40b829b7a607201ee60895b103aac929` |
+
+This extends the local reset fixture. It does not inject a post-stop
+callback or test clustered backing, host power loss or physical DMA.
 
 ### M4: recover one canonical volume across guest reset
 
