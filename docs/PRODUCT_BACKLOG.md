@@ -11204,11 +11204,26 @@ No on-media layout, standalone carrier custody or durable-write barrier
 changed. Output manifest SHA-256:
 `5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
-**Taken — session 926a, mounted receipt-reservation rollover refusal.**
-Check the ordinary named ublk and FUSE write handles after an unsuccessful
-reservation extension, distinct from a ceiling read failure and from any
-explicit topology recovery path. Preserve the existing receipt and flush
-protocol; do not make a failed reservation a successful acknowledgement.
+**Mounted receipt-reservation rollover refusal.** `e56a0ae3f` fences
+mounted mutations when a receipt reservation fails to extend. The old
+binary returned `EIO` on the triggering flush but still accepted writes
+through both original named ublk descriptors. With the fix, after the fault
+was removed, those descriptors refused later writes and flushes. The held
+FUSE file refused `fdatasync`, and the held directory refused `fsync` and
+`mkdir`. Both receipt selectors still identified the prior generation. After
+separate whole-guest kills, fresh boots recovered the prior volume and file
+bytes in the fault arm and the newly acknowledged bytes in the healthy arm.
+Both recovered the snapshot, its unrelated guard and its holes exactly.
+
+The Linux `7.0.0-44-generic` singleton fixture used release CLI source
+`bf41784ac` (SHA-256 `35890341a8bf947b63c8f46b758953d3bf8c0121f0d2bca379c85e700b6a4fbd`).
+The landed `31e29d082` retains identical local carrier inputs; subsequent
+cluster-only modules were not part of this build. The focused Store test,
+75 Runtime tests, and [`VolumeOwnerFence`](../proofs/local-root/VolumeOwnerFence.v)
+checked the Pool admission path. Output manifest SHA-256:
+`f7ce06165d3ae6aa1fdb2768a8dff2ac172ea87013c8c62a14124e416b40e55d`.
+This changes no format or healthy-path barriers. It is not physical
+power-loss, OpenZFS parity, or live-pack acceptance evidence.
 
 The mounted Pool now refuses buffered edits when its lower receipt-generation
 gate closes (`8c34f5f50`, regression and checked model `a2d8feccd`). Before
