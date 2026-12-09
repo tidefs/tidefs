@@ -8193,6 +8193,14 @@ than returning clean `ENOSPC`. The longer installed pressure probe timed
 out after accepting the held volume write, before it reached the snapshot
 attempt. Neither result demonstrates lost acknowledged bytes.
 
+**Taken — session six, mirrored mounted snapshot admission.** Extend the
+existing mixed FUSE and named ublk pressure run to two healthy raw mirror
+members. With a previously accepted ublk write held open, the first
+mounted snapshot `ENOSPC` must leave both members untouched; the original
+block descriptor must still sync, and cold reopen must verify both carriers
+and the selected names. This is the administrative snapshot's append plan,
+not general mirrored placement, sustained reclaim, or per-dataset intent.
+
 `40ac65b5` checks the next raw reclaim-queue delta before staging it. A
 refused delta leaves the prior queue syncable; all 25 raw-member tests passed
 on `e10153a9`. On that same build, three ordinary FUSE runs on two 64 MiB
