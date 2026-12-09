@@ -286,6 +286,16 @@ handoff.
    a proven drain before reuse, and the existing publication fence for
    uncertain effects.
 
+Treat a full endpoint as backpressure only when the transport proves it
+sent nothing. Park the continuation without holding the dispatcher or an
+execution slot. A partial descriptor transfer, or a full post without an
+exact completion, is not permission to retry a write; retain the fence
+until recovery can exclude a late effect.
+[HostExecutorSubmission.v](../../proofs/local-root/HostExecutorSubmission.v)
+checks this distinction for an abstract send. It assumes the transport can
+tell a zero-byte attempt from a partial send; it does not prove that the
+kernel, provider or owner honor the fence.
+
 [HostExecutorCompletion.v](../../proofs/local-root/HostExecutorCompletion.v)
 checks the per-slot state machine. It treats terminal provider release and
 the ordered observation of owner stop as inputs. It does not prove a provider

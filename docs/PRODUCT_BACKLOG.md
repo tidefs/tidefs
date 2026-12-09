@@ -2553,6 +2553,21 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Host submission under saturation, private candidate:** Linux FUSE on
+`40deba246` kept serving a cold lookup while a deferred read was parked
+at a full host read endpoint; the blocking `b76ea1e81` control did not.
+With the only host write worker held by Pool A, a write on Pool B parked
+before sending descriptors. It completed after capacity returned. Killing
+B before posting let a fresh import claim succeed while A still held the
+worker; the separate mount startup probe refused the full endpoint. Once
+capacity returned, reopen found B's exact previous bytes. The cut after
+posting still blocked takeover while the provider held the import record.
+Mirror service-loss recovery and cross-Pool capacity also passed. Fixture
+`827b452f8`. This separates submission from completion. The current write
+caller still waits under the owner, the transport still copies buffers and
+uses a retry timer, and neither independent writes nor a performance gain
+are qualified. No runtime change landed.
+
 Keep the shared V2 integrity prefix experiment unmerged. It forks the
 BLAKE3 state after the common fields and still hashes the entire payload
 in both transcripts. The Linux release test matched both original digests
