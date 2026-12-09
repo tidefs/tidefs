@@ -36,3 +36,27 @@ Proof.
   apply Nat.eqb_eq in E. auto.
 Qed.
 Print Assumptions success_requires_current_handle_and_existing_barrier.
+
+(* One Pool count, independent of the notifier the reply is parked on. *)
+Inductive reply_action := Enqueue | Complete | ReplaceNotifier.
+
+Definition update_credit cap count action :=
+  match action with
+  | Enqueue => if count <? cap then S count else count
+  | Complete => Nat.pred count
+  | ReplaceNotifier => count
+  end.
+
+Theorem credit_stays_bounded cap count action :
+  count <= cap -> update_credit cap count action <= cap.
+Proof.
+  intros H. destruct action; unfold update_credit; try exact H.
+  - destruct (count <? cap) eqn:E; try exact H.
+    apply Nat.ltb_lt in E. exact E.
+  - eapply Nat.le_trans; [apply Nat.le_pred_l | exact H].
+Qed.
+
+Theorem rollover_does_not_admit_a_ninth cap :
+  update_credit cap (update_credit cap cap ReplaceNotifier) Enqueue = cap.
+Proof. unfold update_credit. now rewrite Nat.ltb_irrefl. Qed.
+Print Assumptions credit_stays_bounded.
