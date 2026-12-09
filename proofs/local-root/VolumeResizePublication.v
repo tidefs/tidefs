@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import Arith Bool Lia.
+From Coq Require Import Arith Bool Lia List.
 
 (* Addresses are blocks. Reads come from an exact, previously selected map.
    Replacing a boundary span removes its suffix without copying payload. *)
@@ -56,3 +56,36 @@ Print Assumptions unfunded_resize_does_not_append.
 Print Assumptions refused_plan_leaves_predecessor.
 Print Assumptions prepared_plan_leaves_predecessor.
 Print Assumptions admitted_footprint_leaves_protected_bytes.
+
+(* A succession of catalog edits cannot spend a pending writer's credit.
+   Rejections keep the prior generation and do not advance the append tail.
+   This models known space refusals, not I/O or a concurrent owner. *)
+Definition catalog_edit (protected cost : nat) (state : nat * nat) :=
+  let '(credit, catalog) := state in
+  match step credit protected 0 0 cost true true with
+  | Selected => (credit - cost, S catalog)
+  | _ => state
+  end.
+
+Lemma unfunded_catalog_edit_leaves_credit_and_catalog protected cost credit catalog :
+  credit < protected + cost ->
+  catalog_edit protected cost (credit, catalog) = (credit, catalog).
+Proof.
+  intro H. unfold catalog_edit, step, admission.
+  replace (protected + 0 + 0 + cost) with (protected + cost) by lia.
+  now rewrite (proj2 (Nat.leb_gt _ _) H).
+Qed.
+
+Lemma catalog_edits_preserve_pending_claim protected costs state :
+  protected <= fst state ->
+  protected <= fst (fold_left (fun current cost => catalog_edit protected cost current) costs state).
+Proof.
+  revert state. induction costs as [|cost costs IH]; intros [credit catalog] funded; simpl in *.
+  - exact funded.
+  - apply IH. unfold catalog_edit, step, admission.
+    destruct (protected + 0 + 0 + cost <=? credit) eqn:H; simpl; [|exact funded].
+    now apply Nat.leb_le in H; lia.
+Qed.
+
+Print Assumptions unfunded_catalog_edit_leaves_credit_and_catalog.
+Print Assumptions catalog_edits_preserve_pending_claim.
