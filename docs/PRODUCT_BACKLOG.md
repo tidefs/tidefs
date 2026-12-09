@@ -2521,6 +2521,17 @@ vs. 2.45 s. The runs varied too much to claim a speedup. This does not
 establish foreground progress during repair. The separate writer-first
 stall during idle reclaim planning is tracked under locking and concurrency.
 
+The installed default package from `tidefs/tidefs@6ad64bc1` also passed
+this fixture on Linux `7.0.0-44-generic`. With two private mirrored member
+files, the CLI refused repair on a healthy mount, and scrub then exposed
+one damaged copy without attempting repair. Explicit repair selected the
+clean mirror, advanced the receipt and reconciled the live and retained
+snapshot manifests. A fresh read-only mount returned all 1,048,576 file
+bytes and both scrub scopes passed. Repair admitted two verification
+workers. This is not a timing comparison, a repair interruption, or a
+physical power cut. Result SHA-256:
+`8e19231fe21add50e4f19b5a469b0c609dcdb8329ad88ccc1a629a5a10177881`.
+
 A normal writable `pool mount` can resume a pending device removal. The
 startup probe uses read-only handles to authenticate the selected filesystem
 root and resolve its access policy on the complete predecessor topology.
