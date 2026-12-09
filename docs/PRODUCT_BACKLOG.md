@@ -13429,10 +13429,21 @@ arena layout.
 On the same emulated device, the isolated pair cost was 1.42–1.61 ms
 median and 2.76–4.55 ms p95 across four runs when both atomic synchronous
 writes and both direct readbacks were submitted in pairs. Those timings
-exclude ublk, arbitration and root folding. Test this specific alternative
-through the real carrier before adding it; keep the two full readbacks and
-refuse unsupported media. Evidence manifest SHA-256:
+exclude ublk, arbitration and root folding. Evidence manifest SHA-256:
 `d55710c621d5f89f0b9d5464ac777e6df8197b2434eef4bed6aaa54fa4569412`.
+
+The follow-up Linux ublk build (`871651c27`, not on `master`) ran both
+atomic synchronous writes concurrently and verified both full images.
+Median results on matched RAM-backed nested NVMe were 329.07 writes/s
+at 4.179 ms p95, versus OpenZFS at 517.96 writes/s and 3.014 ms p95.
+Parallel writes still issued 332 backing flushes; the explicit one-flush
+arm issued 177 but reached only 258.22 writes/s at 6.967 ms p95. All 12
+arms returned exact bytes after orderly reopen. Starting the experimental
+I/O thread before blocking shutdown signals left the ublk disk allocated;
+starting it on the serving thread fixed that failure, with 18 clean stops
+and no leftover slot. Neither prototype meets parity. Stop iterating on
+this arena and keep the shipped layout. Evidence manifest SHA-256:
+`d541c8e67792e34e801e211a7da8e9ed026a6e57df83373478149456dae66d96`.
 
 **Taken — session 926a, named ublk dataset `sync=disabled`.** Durable sync
 remains the default. An explicit dataset setting may acknowledge FLUSH and
