@@ -132,7 +132,7 @@ impl PoolDatasetOwner {
         if result.is_err() && old == 0 {
             self.filesystem.buffered_space.remove(&id);
         }
-        result.map_err(|e| self.map_physical_capacity_error(e, next.saturating_sub(old)))
+        result.map_err(|e| self.map_physical_capacity_error(e))
     }
 
     /// Only walk chunks affected by this request. A second write into the

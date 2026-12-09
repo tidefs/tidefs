@@ -4004,7 +4004,7 @@ impl PoolDatasetOwner {
         }
         self.store
             .ensure_physical_capacity(requested_bytes)
-            .map_err(|error| self.map_physical_capacity_error(error, requested_bytes))?;
+            .map_err(|error| self.map_physical_capacity_error(error))?;
         self.reserve_dataset_growth(requested_bytes)
     }
 
@@ -4072,34 +4072,33 @@ impl PoolDatasetOwner {
     }
 
     fn capacity_reservation_error(&self, requested: u64) -> FileSystemError {
-        let dataset_available = self.filesystem.dataset_capacity.available_bytes();
-        let dataset_capacity = self.filesystem.dataset_capacity.total_bytes();
-        let (available, capacity) = self
-            .store
-            .physical_capacity()
-            .map(|physical| {
-                (
-                    dataset_available.min(physical.available_bytes),
-                    dataset_capacity.min(physical.total_bytes),
-                )
-            })
-            .unwrap_or((0, dataset_capacity));
+        let (available, capacity) = self.store.physical_capacity().map_or(
+            (0, self.filesystem.dataset_capacity.total_bytes()),
+            |physical| (physical.available_bytes, physical.total_bytes),
+        );
+        self.content_no_space(requested, available, capacity)
+    }
+
+    fn content_no_space(&self, requested: u64, available: u64, capacity: u64) -> FileSystemError {
+        let dataset = &self.filesystem.dataset_capacity;
         FileSystemError::NoSpace {
             resource: LocalStorageResource::ContentBytes,
             requested,
-            available,
-            capacity,
-            allocated: self.filesystem.dataset_capacity.used_bytes(),
+            available: available.min(dataset.available_bytes()),
+            capacity: capacity.min(dataset.total_bytes()),
+            allocated: dataset.used_bytes(),
         }
     }
 
-    fn map_physical_capacity_error(
-        &self,
-        error: PoolRuntimeError,
-        requested: u64,
-    ) -> FileSystemError {
+    fn map_physical_capacity_error(&self, error: PoolRuntimeError) -> FileSystemError {
         match error {
-            PoolRuntimeError::PhysicalNoSpace { .. } => self.capacity_reservation_error(requested),
+            // The refusing check already excluded other writers' claims and
+            // protected grants. A fresh capacity query has lost that context.
+            PoolRuntimeError::PhysicalNoSpace { requested_bytes, available_bytes } => self.content_no_space(
+                requested_bytes,
+                available_bytes,
+                self.store.pool().pool_stats().total_capacity_bytes,
+            ),
             other => FileSystemError::from(other),
         }
     }
@@ -12536,7 +12535,7 @@ impl PoolDatasetOwner {
             // a direct copy needs the append space immediately.
             self.store
                 .ensure_physical_capacity(physical_admit_bytes)
-                .map_err(|error| self.map_physical_capacity_error(error, physical_admit_bytes))?;
+                .map_err(|error| self.map_physical_capacity_error(error))?;
             let handle =
                 self.reserve_dataset_replacement(physical_admit_bytes, replacement_credit_bytes)?;
             handle.commit();
@@ -12641,7 +12640,7 @@ impl PoolDatasetOwner {
         });
         self.store
             .check_unwritten_growth(self.object_keyspace().dataset_id(), live, new_unwritten, siblings)
-            .map_err(|error| self.map_physical_capacity_error(error, new_unwritten))
+            .map_err(|error| self.map_physical_capacity_error(error))
     }
 
     /// Snapshot the group before charging new hole bytes. A refusal has
