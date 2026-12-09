@@ -636,6 +636,11 @@ it waited. An append sharing the old final chunk still waited. The exact
 prefix and appended bytes survived reopen. EOF selection and publication
 order are unchanged.
 
+**Taken — detached aligned sparse FUSE extension (snajpagent):**
+prepare a bounded aligned extent beyond a chunk-aligned predecessor EOF
+without encoding or reserving preparation bytes for the gap. Keep extensions
+that share the old final chunk guarded. No placement or publication change.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
