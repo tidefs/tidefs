@@ -145,6 +145,7 @@ class Pool:
         mount_env = env.copy()
         if detached_file and not scenario.endswith('-control') and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DETACHED_FILE_WRITES'] = '1'
+            mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
         mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
         with self.log.open('ab') as log:
             self.owner = sp.Popen([cli, 'pool', 'mount', self.name, self.mount,
