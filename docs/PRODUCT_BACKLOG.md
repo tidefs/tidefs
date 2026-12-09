@@ -1064,12 +1064,18 @@ receipt without changing the selected root or the raw append frontier.
 Rocq checks the abstract ordering, refusal, and clean-evidence reuse;
 it does not verify the Rust implementation or Pool I/O.
 
-**Taken — session three, mounted metadata write tracking:** have the
-filesystem transaction encoder return the exact inode and directory writes
-chosen for the successful staging attempt. Avoid deriving them again by
-probing synthesized keys across the full namespace. Keep on-disk bytes,
-current receipt checks, snapshot protection and Runtime/Pool publication
-unchanged. This does not claim prepared rebake input or manifest page reuse.
+The filesystem encoder now records the inode and directory writes chosen
+by the successful staging attempt. A retry drops the entire attempted write
+set. Publication uses those records to update mounted metadata birth ids
+instead of deriving keys for every inode a second time. Reclaim still
+compares the predecessor and successor manifests where needed.
+
+The Linux raw-loop run created and synced 150,000 wide names and 8,192 side
+names in 64.5 s, then recovered every name and all 1 GiB after immediate
+owner `SIGKILL`. The previous 68.2 s run used an earlier base, so the two
+numbers do not isolate this change. The focused suite checked inherited
+records, occupied-transaction retry, and signed reopen with a retained
+snapshot. The on-disk format and publication ordering are unchanged.
 
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
