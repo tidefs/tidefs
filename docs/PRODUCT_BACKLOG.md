@@ -3639,6 +3639,22 @@ enough: 59 of the converting file's 60 selected chunks had moved after
 their last rewrite. Test placement of the converted data as well as space
 for the next durable publication. Neither fixed-layout policy shipped.
 
+Placing the converted chunks in a separate area did not finish the same
+replay. A private build synced 6,459,392 bytes with the completed chunks
+in fixed slots. Putting each chunk's verified placement receipt beside it
+reduced that to 6,279,168 bytes. After the owner kill, all 47 completed
+chunks and their matching receipts occupied the intended slots, none of
+the 512 sibling chunks had moved, and 10,498,048 bytes remained reserved.
+Neither layout shipped. Space for the next publication is still required.
+
+**Available space with outstanding file grants.** Pool and filesystem
+`space.available` and filesystem statistics exclude bytes already promised
+to files, including grants in another dataset. A dirty release cannot make
+its previous grant available to another dataset before publication. These
+figures bound new allocation; they do not prove an existing grant can be
+fully converted. The mounted regression checks the root, child and Pool
+with the grant on either mount, after release and on read-only reopen.
+
 **Dataset usage listing.** Flushing one filesystem's usage record keeps
 previously listed siblings and does not append another manifest when its
 membership is unchanged. The root and child both remained discoverable
