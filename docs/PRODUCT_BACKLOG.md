@@ -2949,6 +2949,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake commit preflight:** model independent
+append and device-work admission before canonical planning. Design and
+Rocq only; no selector, rollover, or runtime changes.
+
 Reanalysis of the same two signed rebake traces identified the pre-append
 write as the empty dependency batch's raw tail terminator. Each wrote
 96 zero bytes, read them back at the same offset, then synced before the
