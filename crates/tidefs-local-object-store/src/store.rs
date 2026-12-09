@@ -9566,16 +9566,11 @@ impl LocalObjectStore {
             self.raw_checkpoint_locations(&self.history)?,
         )?;
         let payload_len = payload.len() as u64;
-        let Some(descriptor) = raw_span::largest_gap(&staging)
-            .and_then(|gap| raw_span::Active::checkpoint_metadata_start(&gap, payload_len))
-        else {
-            return Ok(None);
-        };
         let minimum = active.end.saturating_sub(self.current_offset);
-        let mut transition = active.prepare_checkpoint(
+        let mut transition = active.prepare_direct_checkpoint(
             limit,
             payload,
-            descriptor,
+            &staging,
             self.raw_checkpoint_locations(&projected)?,
         )?;
         let direct = transition.as_ref().map_or(0, |t| t.next.end - t.next.start);

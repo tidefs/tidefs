@@ -343,6 +343,7 @@ impl Active {
         Ok(free_gaps(limit, held))
     }
 
+    #[cfg(test)]
     pub(super) fn checkpoint_metadata_start(staging: &Range<u64>, payload_len: u64) -> Option<u64> {
         staging
             .end
@@ -352,6 +353,24 @@ impl Active {
 
     pub(super) fn checkpoint_metadata_bytes(payload_len: u64) -> Option<u64> {
         inventory_end(0, payload_len)
+    }
+
+    pub(super) fn prepare_direct_checkpoint(
+        self,
+        limit: u64,
+        payload: Vec<u8>,
+        staging: &[Range<u64>],
+        retained: Vec<Range<u64>>,
+    ) -> Result<Option<Transition>> {
+        let Some(metadata) = Self::checkpoint_metadata_bytes(payload.len() as u64) else {
+            return Ok(None);
+        };
+        let Some((descriptor, window)) = direct_checkpoint_placement(
+            staging, &free_gaps(limit, retained), metadata,
+        ) else {
+            return Ok(None);
+        };
+        self.transition(descriptor, window.clone(), window, payload).map(Some)
     }
 
     pub(super) fn prepare_checkpoint(
@@ -469,8 +488,62 @@ fn free_gaps(limit: u64, mut held: Vec<Range<u64>>) -> Vec<Range<u64>> {
 
 pub(super) fn largest_gap(gaps: &[Range<u64>]) -> Option<Range<u64>> {
     gaps.iter()
-        .max_by_key(|gap| (gap.end - gap.start, std::cmp::Reverse(gap.start)))
+        .max_by_key(|gap| window_score(gap))
         .cloned()
+}
+
+fn window_score(range: &Range<u64>) -> (u64, std::cmp::Reverse<u64>) {
+    (range.end - range.start, std::cmp::Reverse(range.start))
+}
+
+/// The staging gaps exclude the predecessor; the successor gaps exclude
+/// only retained records. Both lists are sorted and sector aligned. Place
+/// metadata at either edge of a staging gap: an interior position cannot
+/// leave a larger contiguous window. Only the occupied gap is split.
+fn direct_checkpoint_placement(
+    staging: &[Range<u64>],
+    successor: &[Range<u64>],
+    metadata: u64,
+) -> Option<(u64, Range<u64>)> {
+    let mut widest = &(0..0);
+    let mut other = widest;
+    for gap in successor {
+        if window_score(gap) > window_score(widest) {
+            other = widest;
+            widest = gap;
+        } else if window_score(gap) > window_score(other) {
+            other = gap;
+        }
+    }
+    let mut gaps = successor.iter().peekable();
+    let mut best: Option<(u64, Range<u64>)> = None;
+    for stage in staging {
+        let Some(right) = stage.end.checked_sub(metadata).filter(|&off| off >= stage.start) else {
+            continue;
+        };
+        while gaps.peek().is_some_and(|gap| gap.end <= stage.start) {
+            gaps.next();
+        }
+        let gap = *gaps.peek()?;
+        if gap.start > stage.start || stage.end > gap.end {
+            return None;
+        }
+        let untouched = if gap == widest { other } else { widest };
+        for offset in [stage.start, right] {
+            let window = [gap.start..offset, offset + metadata..gap.end, untouched.clone()]
+                .into_iter()
+                .max_by_key(window_score)
+                .expect("three candidate windows");
+            if window.end - window.start >= ALIGN
+                && best.as_ref().is_none_or(|(previous, range)| {
+                    (window_score(&window), offset) > (window_score(range), *previous)
+                })
+            {
+                best = Some((offset, window));
+            }
+        }
+    }
+    best
 }
 
 /// The widest aligned window that intersects at most the allowed copy
