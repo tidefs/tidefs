@@ -10246,6 +10246,12 @@ exact retained bytes and omitted the retired record. Rocq checked the
 [retry model](../proofs/local-root/RawCheckpointRetry.v); it does not verify
 the Rust atomics or disk I/O. This fix does not establish full-copy reuse.
 
+**Taken — session three, retry after pending raw checkpoint work:** keep a
+prepublication tail or unpersisted reclaim authority from consuming an online
+checkpoint attempt at the same frontier. Verify retirement and cold reads on
+one Linux raw member. Scope is the Store's attempt eligibility, not mounted
+admission, queue nominations, or placement geometry.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
