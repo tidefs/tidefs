@@ -2977,6 +2977,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached FUSE body admission at saturation:**
+Bound and park eligible first-chunk writes on the private raw singleton
+when its existing two body slots are occupied. Test three mounted writers,
+read progress, and explicit release or loss. Leave selector work separate.
+
 **FUSE file barriers at a busy receipt frontier, private candidate:**
 The Linux singleton runtime `6d3d4d5fd` held one delegated receipt write.
 `fsync`, `fdatasync`, and `close` reached FUSE while it was held. With
