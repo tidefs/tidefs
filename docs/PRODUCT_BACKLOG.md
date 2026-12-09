@@ -4578,6 +4578,12 @@ took 0.027 s. These are elapsed request and phase totals, not CPU time;
 they do not establish a causal speedup across revisions. Copy publication
 remains with session four; shared reclaim remains with session three.
 
+**Taken — session four, copy destination key formatting:** remove temporary
+heap strings from the filesystem content-key builders so that the mirror
+vacancy probe does not add allocations when it returns to the serial path.
+Keep the exact manifest and leaf key bytes, including dataset scoping.
+This changes neither Pool admission nor record and selector ordering.
+
 Paired log SHA-256: `340cb97d188aa173d295ad2853c02b5dcce9580f87158a973cf7f40f66c63115`.
 Barrier probe SHA-256: `386860f5386ec4a34ebb8031aeb2da06ee672723d37077f99d19473f9a940d4c`.
 Trace summary SHA-256: `4c2c221dce1486462e0fab02cbba2df799830c88583ca3f9e791dda67802ca12`.
