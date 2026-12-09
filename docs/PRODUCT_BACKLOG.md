@@ -1010,14 +1010,28 @@ a stream missing a selected page. Rocq checks the abstract page selection,
 ranks, predecessor preservation, and empty drain; it does not verify Rust
 or Pool I/O.
 
-The manifest is still rebuilt as a whole at commit. A short rank seek
-still runs under the mount's engine lock. Next, capture a small immutable
-read view without holding the mount-wide lock while walking it. Unrelated
-directory edits must use separate admission, and cross-directory rename
-must lock each affected durable inode in one order and revalidate the move.
-Prove real overlap with a held stage and an unrelated operation, not just
-better timing. The full source-tree and equivalent-durability throughput
-and latency gates remain open.
+Plain FUSE `READDIR` captures a validated handle, counted view and the
+requested parent, then walks the page and replies outside the engine lock
+and FUSE ingress loop. The Linux cookie is the only continuation cursor.
+The worker retains at most one running and one queued page per mount;
+additional requests run inline. `READDIRPLUS` still resolves attributes
+and accounts for the kernel's delivered lookup references on ingress.
+
+On the Linux raw-loop carrier, an interposer held the first plain
+`READDIR` reply at `/dev/fuse`. An unrelated stat and mkdir on the same
+mount completed before release; the old build blocked stat. A subsequent
+cross-directory rename was followed by an exact 512-name listing using
+48-byte `getdents64` calls, including both dot inodes, numeric cookies,
+EOF and seek. Before the fix a nested `..` named the directory itself.
+The held-reply test forced plain `READDIR` at negotiation; it is not a
+`READDIRPLUS` performance or namespace mutation concurrency result.
+
+The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
+an ordering boundary before it can leave ingress. Unrelated directory
+edits still need separate admission, and cross-directory rename must
+lock both durable directories in one order and revalidate the move.
+The full source-tree and equivalent-durability throughput and latency
+gates remain open.
 
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
 and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.
