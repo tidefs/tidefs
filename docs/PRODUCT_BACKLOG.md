@@ -6060,6 +6060,12 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
+**Taken — release integration (b851), packaged ARM64 virtiofs acceptance.**
+Build and install an exact `master` archive with the synchronous-write fix.
+Repeat both synchronous-open rows and the abrupt worker-loss and drained
+reset controls using only its packaged worker and CLI. This claim does not
+cover other carriers or the final integrated release.
+
 ### M4: synchronous writes through ARM64 virtiofs
 
 The ARM64 worker now admits `O_DSYNC` and `O_SYNC` on writable regular
