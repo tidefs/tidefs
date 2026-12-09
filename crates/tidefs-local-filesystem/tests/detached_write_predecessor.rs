@@ -123,7 +123,7 @@ fn parked_file_reply_credit_outlives_the_receipt_notifier() {
     let ctx = RequestCtx { uid: 0, gid: 0, pid: std::process::id(), umask: 0, groups: vec![0] };
     let handle = engine.open(file.inode_id, O_WRONLY, &ctx).unwrap();
     let owner = engine.shared_pool_owner();
-    let prepare_body = |name| {
+    let prepare_body = |name: &[u8]| {
         let reservation = owner.borrow_mut().pool_runtime_mut("test body")
             .unwrap().pool_mut().reserve_plain_raw_body(ObjectKey::from_name(name), 4096)
             .unwrap().unwrap();
