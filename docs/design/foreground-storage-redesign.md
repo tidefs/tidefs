@@ -733,14 +733,28 @@ admitted logical length immediately before submitting each body, including
 repeated reads and zero-length bodies. Verify the exact payload and
 re-observe the current receipt before returning bytes. Charge
 receipt and header I/O separately, including that final observation. Refuse
-an exhausted read count before probing the receipt, and bound the whole
-control-phase cost of an admitted operation, not just each receipt's size.
-Reserve enough for the final receipt check before issuing a body. A
-refusal before body submission does not spend body credit. A short read,
-stale receipt, failed check, cancellation, or discarded result does not
-refund issued work. An optional retry requires a fresh maintenance grant
-after the previous attempt drains; do not borrow foreground or recovery
-credit.
+an exhausted body-read count before probing the receipt. Before the first
+member read, reserve control credit for the initial receipt, record framing,
+and final receipt check. Quote submissions and requested bytes, not bytes
+returned. If the read path cannot bound retries or split submissions within
+that quote, refuse it; do not fall through to ordinary recovery.
+
+A refusal before body submission does not spend body credit. For the
+first serial trial, charge the full control reservation when the probe is
+admitted, even if an early refusal leaves part of it unused. This avoids
+recycling credit through a stream of failed probes. A short read, stale
+receipt, failed check, cancellation, or discarded result does not refund
+issued work. An optional retry requires a fresh maintenance grant after
+the previous attempt drains; do not borrow foreground or recovery credit.
+
+[RebakeControlCredit.v](../../proofs/local-root/RebakeControlCredit.v)
+checks that the reservation covers each control phase, that the admitted
+trace fits both control limits, and that failed probes cannot make the
+admitted count unbounded. It assumes correct upper bounds for the chosen
+read path; it does not derive syscall costs or bound wall-clock latency.
+Use the indexed framed sizes to keep the quote tight: charging the maximum
+receipt size on every probe would reject small moves unnecessarily. Keep
+the quote and counters local to an attempt, not in a global admission lock.
 
 An issued-work debit is not a buffer lease. The provider holds its slot,
 buffer and exact member reference until terminal release and result

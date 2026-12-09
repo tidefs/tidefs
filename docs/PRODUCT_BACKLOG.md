@@ -2911,9 +2911,13 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, signed rebake control credit:** model the cost
-reserved before probing and what a refused read spends. Design and Rocq
-only; no loader or reader change.
+The [signed rebake control-credit model](../proofs/local-root/RebakeControlCredit.v)
+checks that a read reserves submissions and bytes for both receipt checks
+and record framing before it probes. An exhausted body-read count refuses
+without a probe. Once admitted, a failed probe does not return control
+credit to the attempt, even if no body was issued. Rocq checked the model;
+its upper bounds still need to be established on the reader. No runtime
+admission or loader change.
 
 Two Linux traces (`tidefs/tidefs@341de0143`) exercised a test-only split
 reader on a staged signed root. With 191 bytes of body credit, it read
