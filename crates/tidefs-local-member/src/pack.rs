@@ -93,6 +93,22 @@ impl<'a> PackRead<'a> {
             .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
         {
             self.opened = None;
+            if p.slot == 0 {
+                let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
+                let mut first = [0; 2 * FRAME_BYTES];
+                file.read_exact_at(&mut first, 0)?;
+                let (header, bytes) = first.split_at(FRAME_BYTES);
+                let count = PackDirectory::check_header(header, len, p.id)?;
+                self.opened = Some(CheckedPack {
+                    pin: &p.pin,
+                    id: p.id,
+                    file,
+                    count,
+                });
+                // A checked header does not authenticate even the adjacent frame.
+                verify(&p.frame, bytes)?;
+                return Ok(payload(&p.frame, bytes));
+            }
             let (file, count) = self.dir.checked(p.id, &p.pin)?;
             self.opened = Some(CheckedPack {
                 pin: &p.pin,
@@ -103,9 +119,14 @@ impl<'a> PackRead<'a> {
         }
         let opened = self.opened.as_ref().unwrap();
         let bytes = PackDirectory::raw(&opened.file, opened.count, p)?;
-        Ok(bytes[tidefs_canonical_frame::HEADER_BYTES..][..p.frame.payload_len as usize].to_vec())
+        Ok(payload(&p.frame, &bytes))
     }
 }
+
+fn payload(frame: &FrameRef, bytes: &[u8]) -> Vec<u8> {
+    bytes[tidefs_canonical_frame::HEADER_BYTES..][..frame.payload_len as usize].to_vec()
+}
+
 impl PackDirectory {
     pub fn open(path: &Path) -> Result<Self, Error> {
         let f = Self::lock_directory(path, true)?;
@@ -269,7 +290,7 @@ impl PackDirectory {
         remote.mirror(first.id, f, &expected)?;
         Ok(len as u64)
     }
-    fn checked(&self, id: PackId, pin: &PackPin) -> Result<(File, u32), Error> {
+    fn open_pinned(&self, id: PackId, pin: &PackPin) -> Result<(File, u64), Error> {
         if !self.owns_pin(pin) {
             return Err(Error::WriterFenced);
         }
@@ -281,16 +302,22 @@ impl PackDirectory {
         if !pin.same_inode(&meta) {
             return Err(Error::InvalidPack);
         }
+        Ok((f, meta.len()))
+    }
+    fn checked(&self, id: PackId, pin: &PackPin) -> Result<(File, u32), Error> {
+        let (f, len) = self.open_pinned(id, pin)?;
         let mut h = [0; FRAME_BYTES];
         f.read_exact_at(&mut h, 0)?;
-        if blake3::hash(&h).as_bytes() != &id.0 {
+        Ok((f, Self::check_header(&h, len, id)?))
+    }
+    fn check_header(h: &[u8], len: u64, id: PackId) -> Result<u32, Error> {
+        if blake3::hash(h).as_bytes() != &id.0 {
             return Err(Error::InvalidPack);
         }
-        let len = meta.len();
         let target = PackTarget::from_bytes(len)?;
-        let count =
-            crate::pack_header::count(&h, len, target.frames()).ok_or(Error::InvalidPack)? as u32;
-        Ok((f, count))
+        crate::pack_header::count(h, len, target.frames())
+            .map(|count| count as u32)
+            .ok_or(Error::InvalidPack)
     }
     fn raw(f: &File, count: u32, p: &PackedFrame) -> Result<[u8; FRAME_BYTES], Error> {
         if p.slot >= count {
@@ -313,6 +340,6 @@ impl PackDirectory {
     }
     pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
         let b = self.read_raw(p)?;
-        Ok(b[tidefs_canonical_frame::HEADER_BYTES..][..p.frame.payload_len as usize].to_vec())
+        Ok(payload(&p.frame, &b))
     }
 }
