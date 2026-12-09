@@ -663,6 +663,17 @@ def same_dataset_peer_ram(lab, source):
     probe('READ-OWNER-COLD', source, False)
     command('START-CONTENDER')
     await_reader('CUT-DATASET-RAM-BYPASSED')
+    before, traffic = lab.roce.copy(), lab.traffic.copy()
+    started = time.monotonic()
+    command('READ-BOTH')
+    await_reader('CUT-DATASET-RAM-EXACT READ-BOTH')
+    overlap_ms = (time.monotonic() - started) * 1000
+    require(lab.roce[SECOND_SOURCE, 6] > before[SECOND_SOURCE, 6] and
+            lab.roce[6, SECOND_SOURCE] > before[6, SECOND_SOURCE],
+            'overlapping bypassed reader did not fetch over RXE')
+    require(any(lab.traffic[s, 6] > traffic[s, 6] for s in (1, 2, 3)),
+            'overlapping readers received no voter response')
+    print(f'READ-BOTH: {overlap_ms:.3f} ms, exact direct reads overlapped', flush=True)
     probe('READ-CONTENDER-COLD', SECOND_SOURCE, False)
     probe('READ-CONTENDER-REPEAT', SECOND_SOURCE, False)
     probe('READ-OWNER-WARM', source, True)
@@ -690,7 +701,13 @@ def same_dataset_peer_ram(lab, source):
     stop_source(SUCCESSOR_SOURCE)
     reopen_voter(SUCCESSOR_SOURCE)
     stop_source(SECOND_SOURCE)
-    print('PASS: one host retained a same-dataset peer cache, denied a concurrent reader, and reused it after return',
+    lab.spawn(7, 'write')
+    lab.wait('writer after detached witness readers', lambda: 7 not in lab.vm, 120, holders=(7,))
+    require(lab.has(7, f'CUT-EXACT write {lab.opts.blocks} ') and
+            lab.has(7, f'CUT-EXACT read {lab.opts.blocks} ') and
+            lab.has(7, 'CUT-HOLDER-DONE write'),
+            'writer did not publish and return after overlapping readers')
+    print('PASS: same-dataset readers overlapped, reused one host cache, and released writer progress',
           flush=True)
 
 
@@ -1503,7 +1520,7 @@ def main():
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
-                   7 if opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, three fully populated members, and staging.
