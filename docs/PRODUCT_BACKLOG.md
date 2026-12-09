@@ -8789,6 +8789,14 @@ guest and booting cold. The mounted owner then refused snapshot rollback with
 `ENOSPC` after releasing the export. This run establishes neither snapshot
 byte recovery under exhaustion nor physical reuse by the original attachment.
 
+**Taken — session six, ordinary named volume provisioning:** check whether
+creating a sparse volume or a writable clone can spend previously granted
+write credit on a local raw singleton. Known capacity refusal must leave
+member writes and names unchanged, and the original FUSE descriptor and
+named ublk volume must still reopen with exact bytes. This uses the existing
+mixed-carrier gate and excludes resize, snapshot creation and retirement,
+raw reclaim geometry, and the per-dataset intent path.
+
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
 next attempt wrote 56 member sectors and reported uncertain publication.
