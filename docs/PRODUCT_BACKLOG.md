@@ -7458,11 +7458,24 @@ fallbacks during the timing. Wide reads improved in each pair (median
 and guest CPU steal ranged from 31% to 38%. This does not qualify small
 reads, OpenZFS parity, or a cache tier.
 
-**Taken — Pool cache delivery, auxiliary-pack read comparison:** compare
-the existing canonical ublk auxiliary pack with an OpenZFS zvol on the
-same host and equivalent backing. Use the same exact direct-read workload
-and warm-up, with a member-only TideFS control and verified pack hits in
-the pack arm. No runtime policy, quota, or named-volume changes.
+The [warm auxiliary-pack comparison](../validation/auxiliary-pack-zvol/README.md)
+did not qualify the existing cache path. Canonical ublk with and without
+packs and a single-device OpenZFS zvol used the same six-vCPU Linux guest,
+ext4 backing, 512 KiB seeded working set, and 256 exact aligned direct reads
+per size, with a full warm-up before each batch. Each of the three pack
+runs reported 9,490 frame hits including warm-up and zero fallbacks.
+
+| Request | Median zvol IOPS / p95 | Median member IOPS / p95 | Median pack IOPS / p95 |
+| --- | ---: | ---: | ---: |
+| 4 KiB | 1,294 / 3.36 ms | 511 / 4.12 ms | 536 / 3.99 ms |
+| 128 KiB | 670 / 3.95 ms | 417 / 4.36 ms | 365 / 4.92 ms |
+
+CPU steal varied between 17% and 38%, and the optimized TideFS CLI was a
+Cargo build, not a package. This is diagnostic evidence, not a physical
+NVMe comparison or a measurement of durable write performance. Keep new
+auxiliary admission policy behind the performance gate. The pack path
+still verifies the member catalog and map before reading cached frames;
+separate that cost from pack I/O before extending it. No runtime change.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

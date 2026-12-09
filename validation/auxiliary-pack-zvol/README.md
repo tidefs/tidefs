@@ -1,0 +1,43 @@
+# Warm auxiliary-pack reads against a zvol
+
+Run in a disposable Linux QA guest with ublk, OpenZFS, Python 3, loop
+devices, and ext4 backing. Use a pinned CLI and a new scratch directory
+on that backing. Do not run alongside another ublk workload.
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -u validation/auxiliary-pack-zvol/run.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+The runner compares canonical ublk with packs, the same member without
+packs, and a single-device zvol with 4 KiB volume blocks and compression
+off. It writes and syncs identical seeded bytes before timing, warms the
+entire 512 KiB working set before each batch, and verifies all 256 aligned
+`O_DIRECT` reads at each of 4 KiB and 128 KiB. It rotates arm order over
+three rounds. The pack arms must show at least the expected hits and zero
+fallbacks after drain. Throughput includes data comparison; p95 measures
+`preadv` only. The runner exports its own zpool and detaches its loop
+device. Logs and scratch files remain in the supplied directory.
+
+## First measurement
+
+Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
+module `2.4.1`; optimized Cargo CLI from `d15f19c6e` (SHA-256
+`9b2ae6ac14a6e205050b6593381c6e06f2a419cf39d4cf8f18a4a0fb1a22375b`).
+Numbers below are in trial order; all pack arms counted exactly 9,490
+frame hits, including warm-up, and zero fallbacks.
+
+| Device | Read | Trial IOPS | Trial p95 (ms) |
+| --- | ---: | --- | --- |
+| OpenZFS zvol | 4 KiB | 556 / 1,294 / 2,046 | 8.76 / 3.36 / 3.05 |
+| TideFS member | 4 KiB | 461 / 1,142 / 511 | 4.12 / 3.77 / 12.35 |
+| TideFS pack | 4 KiB | 513 / 536 / 1,429 | 10.13 / 3.99 / 3.40 |
+| OpenZFS zvol | 128 KiB | 581 / 670 / 846 | 3.95 / 3.97 / 3.94 |
+| TideFS member | 128 KiB | 631 / 417 / 334 | 4.21 / 7.38 / 4.36 |
+| TideFS pack | 128 KiB | 365 / 407 / 340 | 4.64 / 8.89 / 4.92 |
+
+TideFS missed the median throughput and p95 targets at both sizes. Guest
+CPU steal ranged from 17% to 38%, and these were warm file-backed reads,
+not an installed-package, cold-cache, physical NVMe, or durability
+comparison. Do not use this run to qualify new admission policy.
