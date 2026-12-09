@@ -8,7 +8,7 @@ use openraft::{
     BasicNode, ServerState,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     num::NonZeroU64 as Nz,
     path::Path,
@@ -22,13 +22,16 @@ use tidefs_delegation_rpc::{
 use tidefs_pool_log::{Domain, Types, Voter};
 use tokio::time::{sleep, timeout};
 
+#[path = "support/volume.rs"]
+mod volume;
+
 type Engine = Voter;
 #[derive(Default)]
 struct Bus {
     nodes: BTreeMap<u64, Engine>,
     cut: Option<u64>,
-    refuse_next_probe: BTreeSet<(u64, u64)>,
-    refused_probes: BTreeSet<(u64, u64)>,
+    refuse_next_probes: BTreeMap<(u64, u64), usize>,
+    refused_probes: BTreeMap<(u64, u64), usize>,
 }
 #[derive(Clone)]
 struct Factory {
@@ -45,12 +48,10 @@ impl RaftNetworkFactory<Types> for Factory {
     async fn new_client(&mut self, target: u64, _: &BasicNode) -> Link {
         // The settled leader's existing replication links are unaffected.
         // OpenRaft 0.9.24 creates a new Link for each target of a read check.
-        let refuse_probe = self
-            .bus
-            .lock()
-            .unwrap()
-            .refuse_next_probe
-            .remove(&(self.me, target));
+        let mut b = self.bus.lock().unwrap();
+        let remaining = b.refuse_next_probes.entry((self.me, target)).or_default();
+        let refuse_probe = *remaining > 0;
+        *remaining = remaining.saturating_sub(1);
         Link {
             f: self.clone(),
             to: target,
@@ -76,13 +77,14 @@ impl RaftNetwork<Types> for Link {
         _: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
         if self.refuse_probe && msg.entries.is_empty() {
-            self.f
+            *self.f
                 .bus
                 .lock()
                 .unwrap()
                 .refused_probes
-                .insert((self.f.me, self.to));
-            return Err(Unreachable::new(&io::Error::other("one probe refused")).into());
+                .entry((self.f.me, self.to))
+                .or_default() += 1;
+            return Err(Unreachable::new(&io::Error::other("read probe refused")).into());
         }
         self.peer()?
             .append(self.f.me, msg)
@@ -191,11 +193,11 @@ async fn recheck_needs_a_new_quorum_on_the_same_voter() {
     let leader = live_leader(&nodes, None).await;
     let r = &nodes[&leader];
     let term = r.metrics().current_term;
-    let refused: BTreeSet<_> = (1..=3)
+    let refused: BTreeMap<_, _> = (1..=3)
         .filter(|&id| id != leader)
-        .map(|id| (leader, id))
+        .map(|id| ((leader, id), 1))
         .collect();
-    bus.lock().unwrap().refuse_next_probe = refused.clone();
+    bus.lock().unwrap().refuse_next_probes = refused.clone();
     let reply = r.barrier().await;
     assert_eq!(bus.lock().unwrap().refused_probes, refused);
     reply.expect("a complete new round on the same leader");
@@ -211,6 +213,58 @@ async fn recheck_needs_a_new_quorum_on_the_same_voter() {
         r.stop().await.unwrap();
     }
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn canonical_read_check_recovers_after_two_complete_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let (domain, seed) = volume::seed(dir, [72; 16]);
+    let mut nodes = BTreeMap::new();
+    for id in 1..=3 {
+        let member = dir.join(format!("member-{id}"));
+        volume::copy_member(&seed, &member);
+        let node = Voter::open_canonical(
+            &dir.join(format!("log-{id}")),
+            domain.clone(),
+            id,
+            Factory {
+                me: id,
+                bus: bus.clone(),
+            },
+            volume::owner(dir, &member),
+            "vol".to_owned(),
+            true,
+        )
+        .await
+        .unwrap();
+        bus.lock().unwrap().nodes.insert(id, node.clone());
+        nodes.insert(id, node);
+    }
+    nodes[&1].bootstrap().await.unwrap();
+    let leader = live_leader(&nodes, None).await;
+    let node = &nodes[&leader];
+    let term = node.metrics().current_term;
+    let refused: BTreeMap<_, _> = (1..=3)
+        .filter(|&id| id != leader)
+        .map(|id| ((leader, id), 2))
+        .collect();
+    bus.lock().unwrap().refuse_next_probes = refused.clone();
+    let reply = node.barrier().await;
+    assert_eq!(bus.lock().unwrap().refused_probes, refused);
+    reply.expect("a complete third round on the same leader");
+    assert_eq!(node.metrics().current_term, term);
+
+    bus.lock().unwrap().cut = Some(leader);
+    assert_eq!(
+        node.barrier().await.unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    bus.lock().unwrap().nodes.clear();
+    for (_, node) in nodes {
+        node.stop().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn isolated_leader_cannot_grant_and_new_majority_keeps_committed_reader() {
     let tmp = tempfile::tempdir().unwrap();

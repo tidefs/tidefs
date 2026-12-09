@@ -296,6 +296,10 @@ holder read succeeded without switching leaders, reopening the attachment
 or sending any new RoCEv2 packets. The row still requires refusal after the
 subsequent voter kernel cuts. This tests recovery from a missed confirmation,
 not the cause of an unexplained I/O failure on an uncut link.
+Add `--read-probe-streams 2` to withhold two response streams per follower
+instead of one. Use the same flag with `--successor-read-probe-cut` for a
+direct writer read. Neither case permits a second holder request to stand
+in for recovery within the original request.
 
 Use `--fragment-control-cut --blocks 8 --member-mib 192` with `--rxe-root`
 to interrupt the sink's next voter pair lookup after the first fragment of

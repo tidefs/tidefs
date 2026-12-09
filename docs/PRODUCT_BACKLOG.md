@@ -13451,11 +13451,29 @@ packets recorded by the switch were forwarded. This was before restart or
 peer RDMA. Console and TCP archive SHA-256
 `dc80f358648209e32c21640609bd0427ace67cea7cf3a205244fd8f7b29beb78`.
 
-**Taken — session nine (within #2735):** keep an admitted canonical block
-quorum check pending after successive insufficient rounds, within its
-existing deadline. Require a wholly fresh majority and applied floor; stop
-on rejection or expiry. Own only incomplete quorum recovery and its
-carrier test, not Raft timing, journal storage, or filesystem modes.
+An admitted canonical block quorum check now retries an insufficient round
+within the original two-second deadline. Rejection still stops the check.
+The controlled comparison used three canonical voters and refused both
+followers for two complete checks. The old implementation returned
+`WouldBlock`; the new one completed a fresh third round on the same leader
+and timed out when the leader was cut off. `QuorumCut.v` checks that the
+last round must supply its own majority and applied floor before expiry.
+The native comparison log SHA-256 is
+`ac7ce10a1df74ac4bf6aa758c4eb4d8007455dcd7e91caa51b5e31ded28c698c`.
+
+The installed `c06d0443c` plus patch build (CLI SHA-256
+`5860c708151d6278cfcdd1bc48fe804d8ecc936f1d5360f75736f6eea30b2388`)
+passed nine separate-kernel Linux ublk cases. It wrote and verified 1,024
+blocks on a 64 MiB volume and recovered all 1,024 after restarting all
+three voter kernels, with 32,896 source and 2,056 reverse RoCEv2 packets
+over RXE. It also passed the warm and successor read cuts, minority write
+refusal, leader loss before a write reply, peer partition and withdrawal,
+retained opener, orderly handoff, and loss of all first return replies.
+The old build also passed the warm two-stream cut: only the controlled
+comparison proves two failed checks. Console and TCP archive SHA-256
+`80c1c1f6681f30767911cc190832042bc5324e751438289f8751a571257ca8ed`.
+This verifies software RXE, not physical RNICs, and does not explain every
+earlier uncut EIO.
 
 The canonical Linux ublk and clustered guest writers now share the bounded
 saved-write path. The old Linux writer returned EIO after all three initial

@@ -264,7 +264,7 @@ class Lab:
         self.frame_ready = set()
         self.dropped_frame_control = 0
         self.fragment_pairs_dropped = set()
-        self.read_probe_flows = {}
+        self.read_probe_flows = {slot: set() for slot in (1, 2, 3)}
         self.read_probe_calls = set()
         self.dropped_probe_replies = Counter()
         self.dropped_rxe = Counter()
@@ -425,11 +425,13 @@ class Lab:
         if not (dest == leader and slot <= 3 and src == 19201 and payload and
                 any(peer == leader for peer, _ in self.read_probe_calls)):
             return False
-        # Lose data on the first response stream from each peer only. The
-        # failed check drops those streams; any fresh connection stays live.
-        if self.read_probe_flows.setdefault(slot, dst) != dst:
-            return False
-        if not self.dropped_probe_replies[slot]:
+        # A failed check drops its interrupted stream. Leave new streams
+        # alone after withholding the selected number from each peer.
+        flows = self.read_probe_flows[slot]
+        if dst not in flows:
+            if len(flows) == self.opts.read_probe_streams:
+                return False
+            flows.add(dst)
             print(f'HOST: withholding voter {slot} response data to {leader}:{dst}', flush=True)
         self.dropped_probe_replies[slot] += 1
         return True
@@ -1088,12 +1090,13 @@ def run(opts, tmp):
             commands.write(b'READ-AFTER-PROBE-CUT\n')
             commands.flush()
             try:
-                lab.wait('exact warm read after one failed voter check',
+                lab.wait('exact warm read after interrupted voter confirmation',
                          lambda: lab.has(6, 'CUT-READ-PROBE-RECOVERED'), 30)
             finally:
                 print('Dropped peer response packets:', dict(lab.dropped_probe_replies),
                       'holder read flows:', sorted(lab.read_probe_calls), flush=True)
             require(set(lab.dropped_probe_replies) == set(votes) - {elected} and
+                    all(len(lab.read_probe_flows[s]) == opts.read_probe_streams for s in votes if s != elected) and
                     len(lab.read_probe_calls) == 1 and next(iter(lab.read_probe_calls))[0] == elected and
                     lab.roce == before and
                     {s for s in votes if lab.has(s, 'confirmed a fresh majority')} == {elected},
@@ -1316,13 +1319,14 @@ def run(opts, tmp):
                     commands.write(b'READ-AFTER-PROBE-CUT\n')
                     commands.flush()
                     try:
-                        lab.wait('exact direct successor read after one failed voter check',
+                        lab.wait('exact direct successor read after interrupted voter confirmation',
                                  lambda: lab.has(8, f'CUT-SUCCESSOR-READ-RECOVERED {target}'),
                                  30, holders=(8,))
                     finally:
                         print('Dropped successor peer response packets:', dict(lab.dropped_probe_replies),
                               'holder read flows:', sorted(lab.read_probe_calls), flush=True)
                     require(set(lab.dropped_probe_replies) == set(votes) - {elected} and
+                            all(len(lab.read_probe_flows[s]) == opts.read_probe_streams for s in votes if s != elected) and
                             len(lab.read_probe_calls) == 1 and next(iter(lab.read_probe_calls))[0] == elected and
                             lab.roce == before and not lab.successor_write_calls,
                             'successor did not read through the elected voter before its first write')
@@ -1450,9 +1454,11 @@ def main():
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
     parser.add_argument('--reader-control-cut', action='store_true', help='also restore reader-to-voter control on the same warm attachment')
-    parser.add_argument('--read-probe-cut', action='store_true', help='withhold one voter confirmation round during a warm ublk read')
+    parser.add_argument('--read-probe-cut', action='store_true', help='interrupt voter confirmation during a warm ublk read')
     parser.add_argument('--successor-read-probe-cut', action='store_true',
-                        help='withhold one voter confirmation round on a selected direct successor writer read')
+                        help='interrupt voter confirmation on a selected direct successor writer read')
+    parser.add_argument('--read-probe-streams', type=int, choices=[1, 2], default=1,
+                        help='number of response streams to withhold from each follower in a read probe cut')
     parser.add_argument('--source-return', action='store_true',
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--source-connect-cut', action='store_true',
@@ -1548,6 +1554,8 @@ def main():
             '--read-probe-cut requires --warm-minority-read with the default cache and no other reader fault')
     require(not opts.successor_read_probe_cut or (opts.issue_cut and not opts.read_probe_cut),
             '--successor-read-probe-cut requires --issue-cut and no reader probe cut')
+    require(opts.read_probe_streams == 1 or opts.read_probe_cut or opts.successor_read_probe_cut,
+            '--read-probe-streams requires a read probe cut')
     require(not opts.fragment_recall or (opts.rxe_root and opts.blocks == 2 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or

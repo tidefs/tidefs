@@ -1362,6 +1362,9 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
 #[path = "socket_quorum/worker_io.rs"]
 mod worker_io;
 
+#[path = "support/volume.rs"]
+mod volume;
+
 #[path = "socket_quorum/canonical.rs"]
 mod canonical;
 
