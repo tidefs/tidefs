@@ -4236,11 +4236,41 @@ outstanding.
 
 ### M3/M7: measure durable overwrites on the native filesystem
 
-**Taken — release integration agent:** compare the existing canonical native
-VFS overwrite against an OpenZFS filesystem on matched Linux KVM. Keep the
-file size, sync and recovery requirements equal. Measure the required write
-round trips before extending the native path to length changes. This does
-not cover native block, FUSE throughput, or broader POSIX workloads.
+The [installed comparison](../validation/native-file-overwrite/README.md)
+from `b9a17fce664019a1a5e9c326ce55df839a1668b4` missed the OpenZFS target. On the
+same Ubuntu `7.0.0-44-generic` kernel and KVM geometry, both arms acknowledged
+96 overwrites with one `fsync` after each 4,032-byte write. All six cold
+recovery runs read exact bytes and lengths after QEMU was killed. TideFS
+reopened through FUSE; OpenZFS imported the same file vdev. The TideFS CLI
+was Nix-installed; its module was built from the same source against Ubuntu
+headers, not the pinned Nix release kernel. OpenZFS userspace was
+`2.2.2-0ubuntu9.5`; its kernel module was `2.4.1-1ubuntu5.1`.
+
+| Arm | MiB/s by run | p95 ms by run | Median MiB/s | Median p95 ms |
+| --- | --- | --- | ---: | ---: |
+| TideFS native | 1.1320 / 1.1888 / 1.1799 | 3.815 / 3.405 / 3.469 | 1.1799 | 3.469 |
+| OpenZFS | 2.1275 / 2.0640 / 2.1370 | 1.976 / 1.978 / 1.886 | 2.1275 | 1.976 |
+
+Both arms issued zero lower read sectors during the timed batch. TideFS
+wrote 9,216 sectors and completed 480 flushes per run; OpenZFS wrote 6,144
+sectors and completed 192 flushes. The counts do not account for deferred
+OpenZFS checkpoint work. TideFS p95 spread was 11.80%, above the 5% noise
+limit; its fastest trial still missed both targets. This is a bounded
+hot-file diagnostic, not xfstests or a release performance pass.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `ee9bc419ab67ef8b00721475dd2d223b3f9b62b024592e285bcb24052abbd991` |
+| Native VFS module | `c18b5f7a32509c7d84123eb78fda90c0144f2313d8d55ccd8477b7a6e650f740` |
+| Guest kernel | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
+| OpenZFS module | `7a5c7cd83080df26a7a32f78d850286234ba58ff1e63c7483583b1fb406043ee` |
+| Boot archive | `7c27c5198f82dbecbc7440bac346446383889c901512d468d863b0ac48ce8d7d` |
+| Comparison log | `af6fd7bd1860a1171c90698e1ed635e83696b3066a9c2926dff69382f5ea1773` |
+
+**Taken — release integration agent:** check whether a native file or
+directory `fsync` can consume the already confirmed write receipt instead
+of issuing another lower flush. Do not elide the actual publication
+barriers or acknowledge uncertain writes.
 
 ### M3: durable mutations through the canonical native VFS
 

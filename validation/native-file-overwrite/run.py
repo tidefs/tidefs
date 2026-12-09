@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Alternate native TideFS and OpenZFS durable file workloads in the same Linux guest configuration."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import statistics
+import subprocess as sp
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+COUNTERS = {'read_sectors': 2, 'write_sectors': 6, 'flushes': 15}
+
+
+def stage(opts, dst, system_runtime):
+    runtime = runpy.run_path(str(HERE.parent / 'power-cut' / 'run.py'))['elf_runtime_paths']
+    with tempfile.TemporaryDirectory(prefix='initrd-', dir=dst) as tmp:
+        out = Path(tmp)
+        for name in ('bin', 'dev', 'proc', 'sys', 'work', 'mnt', 'etc'):
+            (out / name).mkdir()
+        for src, name in ((opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
+                          (opts.vfs, 'vfs.ko'), (opts.spl, 'spl.ko'), (opts.zfs, 'zfs.ko'),
+                          (HERE / 'init', 'init')):
+            shutil.copyfile(src, out / name)
+            (out / name).chmod(0o755)
+        (out / 'bin/sh').symlink_to('busybox')
+        (out / 'etc/mtab').symlink_to('/proc/self/mounts')
+        libs = {p.relative_to('/'): p for p in runtime(opts.cli)}
+        for name in ('zpool', 'zfs'):
+            exe = opts.zfs_userspace / 'sbin' / name
+            shutil.copyfile(exe, out / 'bin' / name)
+            (out / 'bin' / name).chmod(0o755)
+            for path in system_runtime(exe, opts.zfs_userspace):
+                relative = path.relative_to(opts.zfs_userspace if path.is_relative_to(opts.zfs_userspace) else '/')
+                if relative in libs and libs[relative] != path:
+                    raise RuntimeError(f'conflicting runtime dependencies at {relative}')
+                libs[relative] = path
+        for relative, src in libs.items():
+            target = out / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+            target.chmod(0o755)
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                HERE / 'workload.c', '-o', out / 'bin' / 'workload'], check=True)
+        with (dst / 'boot.cpio').open('xb') as archive:
+            names = ['./' + str(p.relative_to(out)) for p in sorted(out.rglob('*'))]
+            sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=out,
+                   input=('\0'.join(names) + '\0').encode(), stdout=archive, check=True)
+        sp.run(['gzip', '-1', dst / 'boot.cpio'], check=True)
+
+
+def guest(opts, disk, phase):
+    return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2',
+            '-m', '768', '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
+            '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
+            '-initrd', opts.artifacts / 'boot.cpio.gz',
+            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_nfw={phase}',
+            '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
+            '-device', 'virtio-blk-pci,drive=member,serial=tidefs-nfw-scratch']
+
+
+def lines(console):
+    got = console.read_text(errors='replace').splitlines()
+    if any(bad in line for line in got for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')):
+        raise RuntimeError(f'kernel failure in {console}')
+    return got
+
+
+def sole(log, prefix):
+    selected = [line.removeprefix(prefix) for line in log if line.startswith(prefix)]
+    if len(selected) != 1:
+        raise RuntimeError(f'expected exactly one {prefix}')
+    return selected[0]
+
+
+def sample(opts, dst, arm, cut_at_ack):
+    disk = dst / 'scratch.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 * 1024 * 1024)
+    sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    cut = dst / 'write.console'
+    cut_at_ack(guest(opts, disk, arm + '-cut'), cut, b'NFW:overwrite-fsynced',
+               event_label=b'NFW-host: SIGKILL QEMU after file fsync')
+    log = lines(cut)
+    if any(line.startswith('NFW:exit=') for line in log):
+        raise RuntimeError('guest exited instead of being cut')
+    report = sole(log, 'NFW:elapsed-ns=')
+    elapsed, p95, writes, total = map(int, re.fullmatch(r'(\d+) p95-ns=(\d+) writes=(\d+) bytes=(\d+)', report).groups())
+    if (writes, total) != (96, 96 * 4032) or not 0 < p95 <= elapsed:
+        raise RuntimeError('unexpected workload counters or duration')
+    before, after = ([int(x) for x in sole(log, 'NFW:lower-' + tag + ' ').split()]
+                     for tag in ('before', 'after'))
+    delta = {name: after[i] - before[i] for name, i in COUNTERS.items()}
+    if any(v < 0 for v in delta.values()):
+        raise RuntimeError('lower disk counters went backwards')
+    recovery = dst / 'recovery.console'
+    with recovery.open('xb') as out:
+        sp.run(guest(opts, disk, arm + '-recover'), stdin=sp.DEVNULL, stdout=out,
+               stderr=sp.STDOUT, timeout=100, check=True)
+    got = lines(recovery)
+    if got.count('NFW:recovered-exact-bytes') != 1 or got.count('NFW:exit=0') != 1:
+        raise RuntimeError(f'no cold recovery in {recovery}')
+    return total * 1e9 / elapsed / 2**20, p95 / 1e6, delta
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('cli', 'kernel', 'busybox', 'vfs', 'spl', 'zfs', 'zfs_userspace', 'artifacts'):
+        parser.add_argument(arg, type=lambda s: Path(s).resolve())
+    opts = parser.parse_args()
+    if ',' in str(opts.artifacts):
+        parser.error('QEMU disk path cannot contain a comma')
+    os.umask(0o077)
+    opts.artifacts.mkdir()
+    helpers = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))
+    stage(opts, opts.artifacts, helpers['system_runtime'])
+    samples = {'tidefs': [], 'zfs': []}
+    for i in range(1, 4):
+        for arm in samples:
+            dst = opts.artifacts / f'{i}-{arm}'
+            dst.mkdir()
+            rate, tail, delta = sample(opts, dst, arm, helpers['cut_at_ack'])
+            samples[arm].append((rate, tail))
+            print(f'{i} {arm}: {rate:.4f} MiB/s, p95 {tail:.3f} ms, lower {delta}; cold recovery passed', flush=True)
+    for arm, pairs in samples.items():
+        for metric, series in zip(('MiB/s', 'p95 ms'), zip(*pairs)):
+            mid = statistics.median(series)
+            print(f'{arm}: median {mid:.4f} {metric}, spread {(max(series)-min(series))/mid:.2%}')
+    inputs = [opts.cli, opts.kernel, opts.vfs, opts.spl, opts.zfs, opts.busybox,
+              *sorted(opts.artifacts.glob('*/*.console')), opts.artifacts / 'boot.cpio.gz']
+    with (opts.artifacts / 'sha256.txt').open('x') as out:
+        for path in inputs:
+            with path.open('rb') as src:
+                print(hashlib.file_digest(src, 'sha256').hexdigest(), path, file=out)
+
+
+if __name__ == '__main__':
+    main()

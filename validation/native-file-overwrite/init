@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+umask 077
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "NFW:exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tidefs-nfw-scratch ]
+$bb mount -t ext4 /dev/vda /work
+p=07070707070707070707070707070707
+m=08080808080808080808080808080808
+ds=04040404040404040404040404040404
+member=/work/member
+open_fuse() {
+    tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$ds" --canonical-edit --devices "$member" &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i + 1)); [ "$i" -lt 200 ] && kill -0 "$pid" || return 1
+        $bb sleep 0.05
+    done
+}
+case " $($bb cat /proc/cmdline) " in
+    *' tidefs_nfw=tidefs-cut '*)
+        tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 67108864 --devices "$member"
+        tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$member"
+        open_fuse
+        workload seed /mnt
+        $bb umount /mnt
+        wait "$pid"
+        root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$member" | $bb sed -n 's/^Root digest: //p')
+        [ "${#root}" = 64 ]
+        $bb insmod /vfs.ko
+        tidefsctl pool mount-native "$p" /mnt --member-file "$member" --canonical-member "$m" \
+            --filesystem "$ds" --expected-root-digest "$root" --overwrite-existing
+        $bb grep -q ' /mnt .* - tidefs ' /proc/self/mountinfo
+        ;;
+    *' tidefs_nfw=zfs-cut '*)
+        $bb insmod /spl.ko
+        $bb insmod /zfs.ko
+        zfs version
+        $bb truncate -s 67108864 "$member"
+        zpool create -m none -o cachefile=none -o ashift=12 nativebench "$member"
+        zfs create -o mountpoint=/mnt -o compression=off -o dedup=off -o atime=off \
+            -o recordsize=4K -o sync=standard nativebench/data
+        for pair in atime:off compression:off dedup:off recordsize:4096 sync:standard; do
+            [ "$(zfs get -Hp -o value "${pair%:*}" nativebench/data)" = "${pair#*:}" ]
+        done
+        $bb grep -q ' /mnt .* - zfs ' /proc/self/mountinfo
+        workload seed /mnt
+        zpool sync nativebench
+        ;;
+    *' tidefs_nfw=tidefs-recover '*)
+        open_fuse
+        workload verify /mnt
+        $bb umount /mnt
+        wait "$pid"
+        echo NFW:recovered-exact-bytes
+        $bb umount /work
+        exit 0
+        ;;
+    *' tidefs_nfw=zfs-recover '*)
+        $bb insmod /spl.ko
+        $bb insmod /zfs.ko
+        zpool import -d "$member" -N nativebench
+        zfs mount nativebench/data
+        workload verify /mnt
+        zpool export nativebench
+        echo NFW:recovered-exact-bytes
+        $bb umount /work
+        exit 0
+        ;;
+    *) exit 2 ;;
+esac
+workload overwrite /mnt
+# Keep the measured guest alive with the filesystem attached. The host
+# cuts the VM here, rather than letting an export sync deferred work.
+echo NFW:overwrite-fsynced
+while :; do $bb sleep 1; done
