@@ -4308,10 +4308,19 @@ OpenZFS parity: the best TideFS run missed both targets.
 | TideFS native | 1.1847 / 1.2388 / 0.8052 | 3.405 / 3.228 / 5.847 | 1.1847 | 3.405 |
 | OpenZFS | 2.1002 / 2.2455 / 2.2041 | 1.878 / 1.791 / 1.872 | 2.2041 | 1.872 |
 
-Native writeback still completed four lower flushes per overwrite; trace
-actual dependency and descriptor publication separately before changing
-barrier ordering. Native length and namespace changes are not qualified
-by this run.
+An Ubuntu-kernel function/block trace of the same installed source found
+108 edits including warmup. Each edit staged five frames, then ext4
+committed one journal transaction with two lower flush requests. Each
+of the two descriptor confirmations then caused one lower flush, with
+no intervening journal commit. All 2,700 trace entries were retained;
+FUSE cold recovery passed. Trace console SHA-256:
+`cbb3c5499a3649de58e469e63111d0cc85769a6075868380f23f0434230aeb84`.
+Native length and namespace changes remain unqualified.
+
+**Taken — release integration agent:** isolate the ext4 journal work when
+filling the first native append slots. Compare recovery and measured lower
+flushes with prewritten zero slots. Do not change any TideFS descriptor
+ordering or broaden the filesystem profile.
 
 | Artifact | SHA-256 |
 | --- | --- |
