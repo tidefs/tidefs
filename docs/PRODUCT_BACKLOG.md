@@ -2319,6 +2319,11 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
+**Taken — snajpagent, rebake mounted-owner handoff:** verify a staged
+signed replacement under the live owner, withdrawing detached admission,
+keeping a pinned read safe, and preserving dirty sibling state. No scheduler,
+page-cache retirement, raw custody or reclaim change.
+
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
 payload. The admission plan includes bodies, receipts, and the generation
