@@ -1,28 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Bounded inline volume. Nothing is imported by trusting a digest alone.
+//! Canonical block writes and immutable receipts for the committed log.
 use crate::{Decision, Domain};
 use std::{collections::BTreeMap, io, num::NonZeroU64 as Nz};
-use tidefs_canonical_frame::{
-    encode_into, verify, volume_root, DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES,
-    MAX_PAYLOAD,
-};
 use tidefs_delegation_rpc::{
     authority::{Reservations, WriteOutcome, WriteStatus},
-    inline_io_range as range, Access, Holder, Scope, Use, INLINE_BLOCK_BYTES,
+    Access, Holder, Scope, Use, INLINE_BLOCK_BYTES,
 };
-pub const VOLUME_BYTES: u64 = tidefs_delegation_rpc::INLINE_BYTES;
-const MAGIC: &[u8; 8] = b"TWRT\x01\0\0\0";
+// Retain the canonical block record bytes and digest across the cutover.
+const BLOCK_MAGIC: &[u8; 8] = b"TWRT\x02\0\0\0";
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
-}
-// Keep the interpretation of existing v1 records unchanged on replay.
-const BLOCK_MAGIC: &[u8; 8] = b"TWRT\x02\0\0\0";
-fn tag(len: usize) -> &'static [u8; 8] {
-    if len == INLINE_BLOCK_BYTES {
-        BLOCK_MAGIC
-    } else {
-        MAGIC
-    }
 }
 #[derive(Clone, Ord, PartialOrd, Eq, PartialEq)]
 struct Key {
@@ -46,7 +33,7 @@ impl<'a> Entry<'a> {
         let num = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
         let at = num(144);
         let data = &b[152..];
-        if &b[..8] != tag(data.len()) || data.is_empty() || !d.io_range(at, data.len()) {
+        if &b[..8] != BLOCK_MAGIC || !d.io_range(at, data.len()) {
             return None;
         }
         Some(Self {
@@ -93,14 +80,10 @@ impl WriteRequest {
         at: u64,
         data: &[u8],
     ) -> io::Result<Self> {
-        if data.is_empty()
-            || !(data.len() <= MAX_PAYLOAD
-                || (data.len() == INLINE_BLOCK_BYTES
-                    && at.is_multiple_of(INLINE_BLOCK_BYTES as u64)))
-        {
+        if data.len() != INLINE_BLOCK_BYTES || !at.is_multiple_of(INLINE_BLOCK_BYTES as u64) {
             return Err(invalid());
         }
-        let mut b = tag(data.len()).to_vec();
+        let mut b = BLOCK_MAGIC.to_vec();
         b.extend(s.pool);
         b.extend(s.dataset);
         b.extend(s.holder);
@@ -146,28 +129,9 @@ impl PendingWrite<'_> {
     }
 }
 impl Domain {
-    pub fn empty_volume(pool: [u8; 16], dataset: [u8; 16]) -> Self {
-        let root = volume_root(pool, DatasetId(dataset), VOLUME_BYTES, std::iter::empty());
-        Self {
-            pool,
-            dataset,
-            root,
-            filesystem: false,
-            volume_bytes: VOLUME_BYTES,
-        }
-    }
-    pub(super) fn inline_volume(&self) -> bool {
-        self.volume_bytes == VOLUME_BYTES
-            && self.root == Self::empty_volume(self.pool, self.dataset).root
-    }
-    pub(super) fn has_volume(&self) -> bool {
-        self.volume_bytes != 0
-    }
     pub(super) fn io_range(&self, at: u64, len: usize) -> bool {
-        if self.inline_volume() {
-            return range(at, len);
-        }
-        len == INLINE_BLOCK_BYTES
+        self.canonical_volume()
+            && len == INLINE_BLOCK_BYTES
             && at.is_multiple_of(INLINE_BLOCK_BYTES as u64)
             && at
                 .checked_add(len as u64)
@@ -189,7 +153,7 @@ impl Domain {
         data: &[u8],
     ) -> io::Result<PendingWrite<'a>> {
         let (s, leaf) = h.principal();
-        if !self.contains_scope(s) || data.is_empty() || !self.io_range(at, data.len()) {
+        if !self.contains_scope(s) || !self.io_range(at, data.len()) {
             return Err(invalid());
         }
         let pin = h
@@ -202,81 +166,28 @@ impl Domain {
         })
     }
 }
-struct Chunk {
-    reference: FrameRef,
-    frame: Box<[u8; FRAME_BYTES]>,
-}
-#[derive(Default)]
 pub(super) struct Volume {
-    chunks: BTreeMap<u64, Chunk>,
-    canonical: Option<Box<crate::canonical::Canonical>>,
+    canonical: Box<crate::canonical::Canonical>,
     results: BTreeMap<Key, ([u8; 32], WriteOutcome)>,
 }
 impl Volume {
     pub(super) fn canonical(canonical: crate::canonical::Canonical) -> Self {
         Self {
-            canonical: Some(Box::new(canonical)),
-            ..Self::default()
+            canonical: Box::new(canonical),
+            results: BTreeMap::new(),
         }
     }
     pub(super) fn after_apply(&self, index: u64) -> io::Result<()> {
-        self.canonical
-            .as_ref()
-            .map_or(Ok(()), |c| c.after_apply(index))
+        self.canonical.after_apply(index)
     }
     pub(super) fn after_replay(&self) -> io::Result<()> {
-        self.canonical.as_ref().map_or(Ok(()), |c| c.after_replay())
+        self.canonical.after_replay()
     }
-    pub(super) fn root(&self, d: &Domain) -> [u8; 32] {
-        if let Some(c) = &self.canonical {
-            return c.root();
-        }
-        volume_root(
-            d.pool,
-            DatasetId(d.dataset),
-            VOLUME_BYTES,
-            self.chunks.values().map(|c| &c.reference),
-        )
+    pub(super) fn root(&self) -> [u8; 32] {
+        self.canonical.root()
     }
     pub(super) fn read(&self, at: u64, n: usize) -> io::Result<Vec<u8>> {
-        if let Some(c) = &self.canonical {
-            return c.read(at, n);
-        }
-        if !range(at, n) {
-            return Err(invalid());
-        }
-        let mut b = vec![0; n];
-        let mut done = 0;
-        while done < n {
-            let pos = at as usize + done;
-            let ord = (pos / MAX_PAYLOAD) as u64;
-            let off = pos % MAX_PAYLOAD;
-            let count = (MAX_PAYLOAD - off).min(n - done);
-            if let Some(c) = self.chunks.get(&ord) {
-                let bytes = verify(&c.reference, &*c.frame)
-                    .map_err(|_| io::Error::other("invalid applied frame"))?;
-                b[done..done + count].copy_from_slice(&bytes[off..off + count]);
-            }
-            done += count
-        }
-        Ok(b)
-    }
-    pub(super) fn witness(
-        &self,
-        q: tidefs_delegation_rpc::InlineRange,
-    ) -> io::Result<(Vec<FrameRef>, Vec<u8>)> {
-        if self.canonical.is_some() {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let mut refs = Vec::with_capacity(self.chunks.len());
-        let mut bytes = Vec::new();
-        for (&ord, c) in &self.chunks {
-            refs.push(c.reference);
-            if q.covers(ord) {
-                bytes.extend(c.frame.as_slice());
-            }
-        }
-        Ok((refs, bytes))
+        self.canonical.read(at, n)
     }
     pub(super) fn receipt(
         &self,
@@ -336,7 +247,7 @@ impl Volume {
     ) -> io::Result<Decision> {
         let e = Entry::decode(d, raw).ok_or_else(invalid)?;
         let digest = *blake3::hash(raw).as_bytes();
-        let root = self.root(d);
+        let root = self.root();
         let mut out = WriteOutcome {
             index,
             root,
@@ -361,38 +272,10 @@ impl Volume {
         {
             if e.before != root {
                 out.status = WriteStatus::WrongRoot
-            } else if let Some(c) = &mut self.canonical {
-                out.root = c.apply(index.get(), term, digest, e.before, e.at, e.data)?;
-                out.count = e.data.len() as u32;
-                out.status = WriteStatus::Written;
             } else {
-                let mut changes = Vec::new();
-                let mut done = 0;
-                while done < e.data.len() {
-                    let pos = e.at as usize + done;
-                    let ord = pos / MAX_PAYLOAD;
-                    let start = ord * MAX_PAYLOAD;
-                    let within = pos - start;
-                    let len = MAX_PAYLOAD.min(VOLUME_BYTES as usize - start);
-                    let n = (len - within).min(e.data.len() - done);
-                    let mut data = self.read(start as u64, len)?;
-                    data[within..within + n].copy_from_slice(&e.data[done..done + n]);
-                    let key = FrameKey {
-                        kind: Kind::Data,
-                        object: ObjectId(*b"TIDE:VOL:RAW:v1\0"),
-                        dataset: DatasetId(d.dataset),
-                        ordinal: ord as u64,
-                        version: index.get(),
-                    };
-                    let mut frame = Box::new([0; FRAME_BYTES]);
-                    let reference = encode_into(key, &data, &mut frame).map_err(|_| invalid())?;
-                    changes.push((ord as u64, Chunk { reference, frame }));
-                    done += n
-                }
-                self.chunks.extend(changes);
-                out.status = WriteStatus::Written;
+                out.root = self.canonical.apply(index.get(), term, digest, e.before, e.at, e.data)?;
                 out.count = e.data.len() as u32;
-                out.root = self.root(d);
+                out.status = WriteStatus::Written;
             }
         }
         self.results.insert(e.key, (digest, out));
@@ -404,36 +287,29 @@ impl Volume {
 mod tests {
     use super::*;
     #[test]
-    fn committed_write_version_selects_one_shape_only() {
-        let d = Domain::empty_volume([3; 16], [4; 16]);
+    fn committed_volume_write_has_one_canonical_shape() {
+        let d = crate::test_volume_domain();
         let s = Scope {
             pool: d.pool,
             dataset: d.dataset,
             holder: [5; 16],
             incarnation: Nz::MIN,
         };
-        for n in [MAX_PAYLOAD, INLINE_BLOCK_BYTES] {
-            let mut raw =
-                WriteRequest::from_peer(s, b"holder", Nz::MIN, Nz::MIN, d.root, 0, &vec![0x47; n])
-                    .unwrap()
-                    .payload;
-            assert!(Entry::decode(&d, &raw).is_some());
-            assert_eq!(raw[4], if n == MAX_PAYLOAD { 1 } else { 2 });
-            raw[4] = 3 - raw[4];
-            assert!(Entry::decode(&d, &raw).is_none());
-        }
-        let mut b = WriteRequest::from_peer(
-            s,
-            b"holder",
-            Nz::MIN,
-            Nz::MIN,
-            d.root,
-            0,
-            &[0x47; INLINE_BLOCK_BYTES],
-        )
-        .unwrap()
-        .payload;
-        b[144] = 1;
-        assert!(Entry::decode(&d, &b).is_none());
+        let payload = [0x47; INLINE_BLOCK_BYTES];
+        let request = |at, bytes| {
+            WriteRequest::from_peer(s, b"holder", Nz::MIN, Nz::MIN, d.root, at, bytes)
+        };
+        let mut raw = request(0, &payload).unwrap().payload;
+        assert_eq!(&raw[..8], BLOCK_MAGIC);
+        assert!(Entry::decode(&d, &raw).is_some());
+        assert!(request(1, &payload).is_err());
+        assert!(request(0, &payload[..4032]).is_err());
+        raw[144] = 1;
+        assert!(Entry::decode(&d, &raw).is_none());
+        raw[144] = 0;
+        raw[4] = 1;
+        assert!(Entry::decode(&d, &raw).is_none());
+        raw.truncate(152 + 4032);
+        assert!(Entry::decode(&d, &raw).is_none());
     }
 }

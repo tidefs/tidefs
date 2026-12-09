@@ -73,7 +73,7 @@ payload. A grant is the result of a committed, applied record, not a plan made
 from local metrics. A timeout is an unknown outcome. Reopening rebuilds the
 table from the committed prefix, not every entry present in the file. The root
 is provisioned input: for arbitrary roots the log does not replicate the referenced
-data. The inline volume below has a known empty starting state instead.
+data. A block voter instead verifies a provisioned canonical Pool member.
 
 The reference [store](../../../crates/tidefs-pool-log/src/disk.rs) serializes
 votes and log writes, replaces a checksummed whole image, syncs file and parent,
@@ -171,35 +171,30 @@ with the wrong correlation, an extra byte or missing TLS close. These tests
 share one process and host; they do not establish independent failure domains,
 hardware durability or RDMA fencing.
 
-### Implemented inline volume writes
+### Canonical volume writes
 
-`Domain::empty_volume(pool, dataset)` starts a 32 KiB sparse volume. Only its
-canonical empty-map root admits `TWRT` entries. The fixed genesis root in the
-transport envelope identifies the log; it is **not** the current volume root.
-No external data is needed to reconstruct this volume from its committed log.
-An arbitrary nonempty root still admits delegation control only.
+A block voter must open its own canonical Pool member at the provisioned
+genesis and capacity. The genesis identifies the log; it is not the current
+volume root. The voter verifies the Pool's published receipt history against
+the committed Raft prefix before serving after restart. Control-only voters
+do not acquire a block projection by attaching an arbitrary root.
 
 A [write entry](../../../crates/tidefs-pool-log/src/volume.rs) carries a `TWRT`
-v1 header, pool and dataset, holder and incarnation, grant serial, operation ID,
-BLAKE3 fingerprint of the enrolled leaf, expected current root, offset and
-1–4,032 bytes of data. `TWRT` v2 uses the same fields but admits only one
-[aligned 4 KiB block](#aligned-logical-blocks). Operation IDs are scoped to that holder, leaf and grant.
-The leader submits the complete operand to the same Raft log as recalls. Apply
-first looks up the operation. An exact retry returns the saved decision, even
-after release. Reusing the ID with different bytes returns `Conflict` and does
-not replace the saved result. For a first attempt, apply checks for an open
-writer with the matching credential, then checks the expected root. A refusal
-changes no data and records the result. A successful write replaces at most
-two canonical frames and records its count, root and original log index. The
-full log bounds both storage and the result table; there is no eviction or
-checkpoint protocol. The logical map digest is shared with the file-backed
-volume reader and excludes physical placement.
+v2 header, pool and dataset, holder and incarnation, grant serial, operation
+ID, fingerprint of the enrolled leaf, expected current root, aligned byte
+offset and one 4 KiB block. The leader submits it to the same Raft log as
+recalls. An exact retry returns the saved decision even after release. Reusing
+the operation ID with different operands returns `Conflict`. On a first
+attempt the voter checks the open writer and its leaf, then the expected root.
+A successful canonical Pool publication records the result against the log
+position. A refusal changes no data. There is no inline log-only volume or
+write-record fallback.
 
 `PendingWrite` keeps the holder pin until the caller supplies the committed
 reply for the exact request. Keep the token and retry after an unknown outcome;
 dropping it does not free the grant. A writer serializes local reads and writes.
 `read_volume` takes a grant pin, obtains a leader barrier, checks the applied
-row and verifies the requested frames before copying under the holder gate.
+row and reads from the verified Pool before copying under the holder gate.
 The trusted local adapter and the socket write service construct the same log
 entry. They never accept an asserted credential fingerprint as evidence.
 
@@ -217,7 +212,7 @@ The `0x0301` request and `0x0302` decision use the 84-byte envelope. Term is
 zero: this RPC claims no leadership term. Configuration is fixed at 1. The
 request names the holder and incarnation in the envelope, then the dataset,
 target voter and service incarnation, grant, operation ID, expected root,
-offset and either 1–4,032 bytes or one aligned 4 KiB block. There is no `TWRT`
+offset and one aligned 4 KiB block. There is no `TWRT`
 field or peer-supplied log record.
 The server reconstructs the log record from those operands and the TLS leaf.
 A complete request must end with an authenticated half-close before lookup or
@@ -240,16 +235,10 @@ a lagging replica is not a definitive rejection. Keep the token and retry at
 the leader. A different certificate cannot retrieve the original result, even
 if it knows every logical operand.
 
-`inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result`
-uses an independent client encoder to write across a frame boundary and close
-without reading the reply. The holder stays pinned through leader loss. A retry
-on the surviving majority returns the original index. A write prepared before
-recall but applied after it changes no bytes. After restarting every voter,
-exact retries with the original certificate recover both decisions without any
-new log entries. A new reader then sees the committed bytes. The endpoints and
-separate files are on one host. Client journal recovery, mounted block
-frontends, arbitrary-volume import, flush/FUA, external
-bulk frames and independent power-failure testing are not covered.
+The [canonical guest fault cases](four-guest-quorum.md) distinguish exact
+receipt replay from authorization of fresh operations across restart and
+partition. The [installed Linux runner](../../../validation/clustered-ublk-cut/README.md)
+can also cut the response to a committed write on a real ublk attachment.
 
 ### Check a write receipt without submitting the write
 
@@ -283,85 +272,17 @@ data routes unavailable. Only the latter case recovers the original decision
 and permits a handoff. The [four-guest partition test](four-guest-quorum.md)
 checks the difference between a replica miss and a quorum decision.
 
-### Authenticated reads and sparse cache fills
+### Canonical block witnesses and cache fills
 
-`Client::prepare_read` accepts a read-only holder grant for the 32 KiB inline
-volume. A cold read uses the holder data service with ALPN `tidefs-read/1`
-(distinct from writes and voter RPCs). Request `0x0303` names the exact holder,
-incarnation, grant, applied index, logical map root, target slot/incarnation,
-offset and length. Before sending any map or data, the server obtains a leader
-barrier and checks the actual TLS leaf against the still-open read-only row and
-its view. The service never treats a writer's initial root as a current read
-view. The client also checks that its credential belongs to the local holder
-before using the cache.
-
-Reply `0x0304` binds the round, service identity and digest of the complete
-request. Either admitted read shape spans at most two frames. The body
-contains the complete map (at most nine sorted references) followed by exactly
-the allocated frames touching the range, in ordinal order. The receiver checks
-lengths before allocating (8,693-byte maximum body), requires a clean TLS
-half-close, recomputes the grant's root, then verifies each full frame against
-its reference. Only a **validated complete map** can establish a hole. Omitting
-a frame or a map entry is not a request to zero-fill the range.
-
-The holder cache retains one verified inline map and at most 32 immutable frame
-payloads, shared with the file-backed cache path. A read pins the grant before
-lookup. To reuse the map, the pool, dataset and root must match, and the
-grant's applied index must cover the highest frame version in the **whole**
-map. The cache computes that maximum when it verifies the map (zero for an
-empty map). The same check applies to a hole, a map-only read and selection of
-a peer frame. Grants need not have identical indices. An offline data hit also
-needs every allocated frame covering the range. On a miss, network work uses
-private bytes only. The final gate check, map and frame installation, and destination copy are
-atomic with respect to recall. Discarding a private TCP read cannot leave a
-kernel or NIC writing into the caller's memory.
-
-The cache keys each retained payload by pool and full canonical frame
-reference. Two pools can have identical frame references: installing one
-pool's map does not make the other pool's payload a hit. Local reads, block
-assembly and peer sends all use the same lookup.
-
-Two local readers can use the same verified frames without sharing a grant.
-The client checks its credential and domain before inspecting a holder's
-map, including when a peer requests a frame by reference. A staged cache hit
-still pins the reader that selected it. Recalling that reader prevents the
-copy; it does not evict the bytes or close the other reader's grant.
-
-`VolumeCache::set_frame_limit` sets a FIFO budget of 1–32 retained payloads
-(default 32). Shrinking drops the oldest entries immediately. It does not
-remove the verified map, cancel a read, flush a device, or bound memory used
-by private reads or posted RDMA buffers.
-
-A block queue does not need both frames resident at once. On a partial hit,
-`ReaderQueue::read` keeps its original read pin and copies every available
-slice into a private block. After each fetch it looks up the exact missing
-reference and copies its slice before requesting another frame. Evicting a
-frame after that copy is harmless. If eviction wins the race **before** the
-copy, the read fails without changing the caller's buffer. A successful fetch
-callback cannot certify bytes. Before each new fetch the queue checks its
-read grant. If the holder has already observed recall, it does not call the
-fetcher for the next missing frame. A recall racing an already selected fetch
-still needs the transport's own submission and completion checks. The final
-gate check rejects even a complete block after recall. The [five-guest RXE test](five-guest-rxe.md) exercises
-this with a one-frame source and sink across a voter leader stop. The read-only
-ublk backend takes ownership of that private block under the same publication
-check as a slice copy. It does not allocate another block for the result or
-lend cache memory. The queue worker still copies the requested sector range
-into the device buffer; consumer and device teardown still precede return.
-
-The socket test reads across an allocation boundary after cold voter restart.
-With the holder data listener stopped, warm bytes and a verified hole remain
-readable but a fresh cache misses. The test holds another received reply until
-after recall; publication leaves the caller's sentinel bytes unchanged and a
-second reader still misses in that cache. The test delays **publication**, not
-packets on a WAN. Neither this test nor the sparse-map model qualifies a
-mounted frontend, independent failure domains, DMA or device fencing.
-
-The optional [peer queue setup](delegation.md#authenticated-single-frame-peer-queues)
-is separate from the inline-volume read RPC. The authority can select two open
-readers of the same view. A dedicated TLS exchange then binds one encrypted
-canonical frame to their private two-sided queues. It does not negotiate a
-remote memory key or confer a write or flush delegation.
+On ALPN `tidefs-read/1`, `0x0313` asks for the witness to one aligned block
+under an exact read grant and applied Pool root. The voter obtains a quorum
+barrier, checks the authenticated holder and the live row, and reads that
+block from its Pool. Reply `0x0314` binds the round, service identity and
+request digest to the two fragment digests. The control response contains no
+payload. A cold read obtains the matching frames over RDMA and verifies both
+before publishing the block. The holder gate checks the grant again at
+publication; a valid witness is not a reservation to post or publish after
+recall. The cache keys retained payloads by pool and full frame reference.
 
 ### Reader pair discovery
 
@@ -408,21 +329,21 @@ A pair describes an observation, not a reservation for future work. The peers
 may query different snapshots; if either offer has changed, their setup
 transcripts no longer match. Each must still pin its exact grant and map.
 This RPC distributes neither peer addresses nor volume data. The pairing test
-covers discovery and revocation. A separate [RXE cache fill test](delegation.md#filling-the-inline-cache-from-another-reader)
-uses the discovered pair to transfer frame bytes between two reader processes.
+covers discovery and revocation. The [installed Linux RXE runner](../../../validation/clustered-ublk-cut/README.md)
+uses this pair lookup to transfer frames between independently booted kernels.
 
 ### Holder try-acquire
 
-`Client::try_acquire` asks for a read or write grant on the 32 KiB reference
-volume. It does not queue, recall other holders or cancel a waiting writer.
+`Client::try_acquire` asks for a read or write grant on the configured
+dataset. It does not queue, recall other holders or cancel a waiting writer.
 The service defaults to an empty enrollment list. Each voter must have the
 same trusted mapping from exact certificate to holder scope and maximum access.
 Changing the list does not revoke a grant. A certificate signed by the right
 CA is insufficient on its own. There is no remote enrollment or leader discovery.
 
 The `tidefs-acquire/1` request (`0x0305`) uses the data service envelope and
-a 41-byte body: dataset, target slot, target incarnation, nonzero attempt
-number and mode. The reply (`0x0306`) binds the request digest and transport
+a 73-byte body: dataset, target slot, target incarnation, nonzero attempt
+number, mode and the domain digest. The reply (`0x0306`) binds the request digest and transport
 round to its result: granted (serial, applied index, root), busy or stale.
 Both records must end at an authenticated TLS half-close. The client calls
 the holder's offer gate only after checking the whole reply. A lost response
@@ -783,21 +704,12 @@ holds only 4,032 payload bytes after its header. Do not split a guest block
 write into two independent replicated mutations: a recall or leader loss
 between them could leave the block partially written.
 
-The 32 KiB inline volume admits one 4,096-byte write at any of its eight
-block-aligned offsets. The one operation ID, expected root, receipt and retry
-cover the whole block. Apply stages both changed frames before replacing
-either; unchanged bytes in each frame come from the old version. Adjacent
-blocks can share a frame. Arbitrary byte writes of 1–4,032 bytes still use
-`TWRT` v1. A v1 block-sized write, a short v2 operand or a misaligned v2
-operand is invalid even on replay. The wire message types are unchanged;
-the service derives the log format from the validated operand. All voters
-must understand v2 before block writes are enabled. Mixed-version operation
-and rollback to a v1-only voter are not qualified.
-
-Writer reads and checked read-only cache fills accept the same block size and
-alignment. For block `k` (0 through 7), the first byte lies in frame `k` and
-the last in frame `k+1`. The final frame holds only 512 bytes. The two-frame
-witness limit and canonical frame format are unchanged.
+One operation ID, expected root, receipt and retry cover the whole write.
+The canonical Pool applies it at any 4 KiB-aligned offset inside the volume
+capacity. A short or misaligned operand, or an old inline record, is invalid
+even on replay. A witnessed peer read encodes one block as two independent
+transport fragments of 4,032 and 64 bytes; neither fragment can publish a
+partial block. This transport geometry does not describe the Pool's mapping.
 
 `process_trio::aligned_block::lost_block_reply_survives_takeover_and_cold_read_handoff`
 abandons the first write reply, observes the saved decision on another voter,
@@ -853,11 +765,6 @@ head during the tail fetch; both fragments must refill on the next read
 when the retention limit is zero. The installed `--reader-cache-frames`
 checks exercise eviction and refill through Linux ublk with software RDMA.
 
-The remaining inline fixture resolves a fetch from the cache rather than
-private staging. There a sibling can evict a fetched frame before capture,
-refusing that request without stopping the device. Neither path treats a
-peer transfer error as a successful concurrent fill.
-
 If a voter confirms that no pair exists, no source connection or receive is
 started for that frame. The queue checks the verified cache for the same
 map-selected frame: a concurrent fill may have installed it during lookup.
@@ -904,7 +811,7 @@ See the [canonical ublk check](two-guest-rxe.md#read-through-a-linux-block-devic
 
 The optional `delegated-volume` library entry point `run_delegated_device`
 uses the daemon's existing `run_ublk_live_device` loop. Its private storage
-backend exposes the 32 KiB inline volume as eight 4 KiB blocks, with one fresh
+backend exposes the canonical volume as 4 KiB blocks, with one fresh
 queue, depth one, no reconnect, no discard and no raw-fd bypass. Provisioning
 and acquiring a fresh write grant are the caller's responsibility. The CLI
 does not attach this backend.
@@ -917,7 +824,7 @@ mode before counting a use, so refusing a probe leaves a fresh writer eligible
 to attach. The standalone writer-read RPC checks the local credential and
 domain, range, voter slot and available call credit before taking a writer
 pin. In-process volume reads and write preparation also check the pool,
-dataset, inline-volume profile and byte range before taking a pin. These
+dataset, canonical volume profile and byte range before taking a pin. These
 checks do not authorize a read: the voter still checks the applied grant
 after the majority barrier, and the holder gates publication. Once the read is
 admitted to the grant, it counts as a use even if the caller cancels without
@@ -983,7 +890,7 @@ TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefs-block-volume-adapter-d
   --ignored --exact flush_and_recall_through_two_fresh_devices --nocapture
 ```
 
-The test checks that writing the last 4 KiB block of the 32 KiB device and
+The test checks that writing the last 4 KiB block of the canonical device and
 calling `sync_all` do not increase the kernel's completed flush count. The
 kernel must report write-through and no native FUA. With an aligned
 `O_DIRECT` buffer, the child tries a 4 KiB transfer starting one

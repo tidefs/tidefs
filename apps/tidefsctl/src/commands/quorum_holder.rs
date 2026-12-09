@@ -145,10 +145,9 @@ impl Quorum {
         if volume_bytes == 0
             || !volume_bytes.is_multiple_of(4096)
             || root == [0; 32]
-            || root == Domain::empty_volume(pool, dataset).root
         {
             return Err(bad(
-                "expected a non-fixture volume genesis and nonzero 4 KiB aligned capacity",
+                "expected a provisioned volume genesis and nonzero 4 KiB aligned capacity",
             ));
         }
         Ok(domain)

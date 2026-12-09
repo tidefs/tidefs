@@ -150,14 +150,14 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn only_complete_correlated_miss_or_exact_hit_is_evidence() {
-        let d = Domain::empty_volume([3; 16], [4; 16]);
+        let d = crate::test_volume_domain();
         let inc = Nz::new(8).unwrap();
         let round = Nz::new(10).unwrap();
         let digest = [0xa5; 32];
         let mut miss = header(d.pool, server_id(2), inc, round, MISS, ABSENT).to_vec();
         miss.extend(d.dataset);
         miss.extend(digest);
-        let read = async |b: &[u8]| recv(&mut &b[..], &d, 2, inc, round, digest, 4).await;
+        let read = async |b: &[u8]| recv(&mut &b[..], &d, 2, inc, round, digest, 4096).await;
         assert!(read(&miss).await.unwrap().is_none());
         for i in [8, 16, 20, 36, 52, 60, 68, 76, 84, 100] {
             let mut b = miss.clone();
@@ -172,7 +172,7 @@ mod tests {
         hit.extend(digest);
         hit.extend(19u64.to_le_bytes());
         hit.extend([0x45; 32]);
-        hit.extend(4u32.to_le_bytes());
+        hit.extend(4096u32.to_le_bytes());
         hit.push(1);
         assert_eq!(read(&hit).await.unwrap().unwrap().outcome().index.get(), 19);
         for i in [8, 16, 20, 36, 52, 60, 68, 76, 84, 100, 172, 176] {

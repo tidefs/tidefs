@@ -245,7 +245,7 @@ admission yields a non-copyable token: only explicit completion on its originati
 holder consumes the pin. Dropping a token, timing out or losing a worker leaves
 the grant pinned. An adapter must complete after its **last** visible or device
 side effect, not when it posts I/O. The two-sided staging lane below and the
-[inline write path](cluster-protocol.md#implemented-inline-volume-writes) use
+[canonical write path](cluster-protocol.md#canonical-volume-writes) use
 this gate; the stock mount does not.
 
 Recall advances the retirement floor under the same lock as admission. The
@@ -305,10 +305,10 @@ safe; dropping an unresolved device operation is not. Cached bytes can outlive
 their grant, but every later lookup must independently resolve its current map.
 This covers neither a guest buffer delivered asynchronously nor kernel cache hits.
 
-The [remote read path](cluster-protocol.md#authenticated-reads-and-sparse-cache-fills)
-uses the same final publication gate and payload slots. For the inline volume
-it can retain one complete checked sparse map, so both a data hit and a hole
-can be served without asking the authority while the read grant is live.
+The [remote read path](cluster-protocol.md#canonical-block-witnesses-and-cache-fills)
+uses the same final publication gate and payload slots. The clustered reader
+checks the exact witness for the two fragments of a canonical block. It uses
+verified cached bytes where available and RDMA for cold payloads.
 
 ### Two-sided staging and the local RC pair
 

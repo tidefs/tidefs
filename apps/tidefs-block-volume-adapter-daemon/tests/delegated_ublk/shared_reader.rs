@@ -60,7 +60,6 @@ async fn closing_one_device_cannot_return_the_other() {
             let spec = ReaderDevice {
                 client: &client,
                 holder: &holder,
-                cache: &cache,
                 offer,
                 first: id,
             };

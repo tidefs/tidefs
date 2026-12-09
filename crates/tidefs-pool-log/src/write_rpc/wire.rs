@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use tidefs_canonical_frame::MAX_PAYLOAD;
 pub(super) use tidefs_delegation_rpc::envelope::{header, HEADER};
 use tidefs_delegation_rpc::{
     authority::{WriteOutcome, WriteStatus},
@@ -80,8 +79,7 @@ pub(super) async fn recv_call(
     let holder = h[36..52].try_into().unwrap();
     let incarnation = nz(&h, 52)?;
     let round = nz(&h, 60)?;
-    if !((PREFIX + 1..=PREFIX + MAX_PAYLOAD).contains(&len)
-        || len == PREFIX + tidefs_delegation_rpc::INLINE_BLOCK_BYTES)
+    if len != PREFIX + tidefs_delegation_rpc::INLINE_BLOCK_BYTES
         || h != header(d.pool, holder, incarnation, round, CALL, len)
     {
         return Err(bad());
@@ -96,6 +94,10 @@ pub(super) async fn recv_call(
         holder,
         incarnation,
     };
+    let at = n(&b, 80);
+    if !d.io_range(at, len - PREFIX) {
+        return Err(bad());
+    }
     Ok((
         round,
         WriteRequest::from_peer(
@@ -104,7 +106,7 @@ pub(super) async fn recv_call(
             nz(&b, 32)?,
             nz(&b, 40)?,
             b[48..80].try_into().unwrap(),
-            n(&b, 80),
+            at,
             &b[PREFIX..],
         )?,
     ))
@@ -187,7 +189,7 @@ mod tests {
     // identity/close are checked by the actual stream tests, not by this cursor.
     #[tokio::test]
     async fn decision_requires_exact_request_round_and_count() {
-        let d = Domain::empty_volume([3; 16], [4; 16]);
+        let d = crate::test_volume_domain();
         let inc = Nz::new(9).unwrap();
         let round = Nz::new(18).unwrap();
         let mut b = b"TDRP\x01\0\0\0\x02\x03\0\0".to_vec();
@@ -202,21 +204,21 @@ mod tests {
         b.extend([33; 32]);
         b.extend(10u64.to_le_bytes());
         b.extend([59; 32]);
-        b.extend(7u32.to_le_bytes());
+        b.extend(4096u32.to_le_bytes());
         b.push(1);
         assert_eq!(
-            recv_reply(&mut b.as_slice(), &d, 2, inc, round, [33; 32], 7)
+            recv_reply(&mut b.as_slice(), &d, 2, inc, round, [33; 32], 4096)
                 .await
                 .unwrap()
                 .outcome
                 .count,
-            7
+            4096
         );
         for ix in [0, 8, 16, 20, 36, 52, 60, 68, 76, 84, 100, 172, 176] {
             let mut other = b.clone();
             other[ix] ^= 1;
             assert!(
-                recv_reply(&mut other.as_slice(), &d, 2, inc, round, [33; 32], 7)
+                recv_reply(&mut other.as_slice(), &d, 2, inc, round, [33; 32], 4096)
                     .await
                     .is_err(),
                 "offset {ix}"
@@ -224,7 +226,7 @@ mod tests {
         }
         b.push(0);
         assert!(
-            recv_reply(&mut b.as_slice(), &d, 2, inc, round, [33; 32], 7)
+            recv_reply(&mut b.as_slice(), &d, 2, inc, round, [33; 32], 4096)
                 .await
                 .is_err()
         );

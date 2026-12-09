@@ -548,12 +548,8 @@ fn holder_server(
 }
 
 fn check_genesis(domain: &Domain) -> io::Result<()> {
-    if domain.root == [0; 32]
-        || domain.root == Domain::empty_volume(domain.pool, domain.dataset).root
-    {
-        return Err(bad(
-            "voter requires a provisioned root, not an inline fixture",
-        ));
+    if domain.root == [0; 32] {
+        return Err(bad("voter requires a provisioned root"));
     }
     Ok(())
 }

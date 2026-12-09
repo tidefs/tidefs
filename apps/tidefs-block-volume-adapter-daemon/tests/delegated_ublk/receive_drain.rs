@@ -66,7 +66,7 @@ async fn expired_discard_does_not_return_the_reader() {
                 scope: source.scope, addr, name: "localhost", gids, local_identity: &sink_identity,
             })?;
             let mut stopped = serve_canonical_peer_reader(
-                ReaderDevice { client: &rc, holder: &r, offer: reader, cache: &cache, first: id },
+                ReaderDevice { client: &rc, holder: &r, offer: reader, first: id },
                 sink, stop,
             )?;
             for _ in 0..2 {

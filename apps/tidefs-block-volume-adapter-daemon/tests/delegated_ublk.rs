@@ -341,7 +341,6 @@ async fn flush_and_recall_through_two_fresh_devices() {
     };
     // A reader attachment cannot substitute its offer for the installed writer.
     // Refusing it must leave the real writer's one fresh attachment available.
-    let cache = tidefs_delegation_rpc::VolumeCache::default();
     assert!(wc
         .attach_reader_queue(
             h,
@@ -349,7 +348,6 @@ async fn flush_and_recall_through_two_fresh_devices() {
                 mode: Access::Read,
                 ..o
             },
-            &cache
         )
         .is_err());
     // A read past the volume is not a use of the first writer.

@@ -14,15 +14,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 mod wait_status;
 const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
-const REQUEST: usize = 41;
-const DOMAIN_REQUEST: usize = REQUEST + 32;
-fn request_len(domain: &Domain) -> usize {
-    if domain.canonical_volume() || domain.filesystem {
-        DOMAIN_REQUEST
-    } else {
-        REQUEST
-    }
-}
+const DOMAIN_OFFSET: usize = 41;
+const REQUEST: usize = DOMAIN_OFFSET + 32;
 const RESULT: usize = 81;
 #[derive(Clone)]
 pub struct Enrollment {
@@ -115,7 +108,7 @@ impl Server {
         let mut h = [0; HEADER];
         s.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
-        let len = request_len(&self.domain);
+        let len = REQUEST;
         if h != header(
             scope.pool,
             scope.holder,
@@ -130,7 +123,7 @@ impl Server {
         if b[..16] != scope.dataset
             || n(&b, 16) != self.id
             || nz(&b, 24)? != self.inc
-            || (len == DOMAIN_REQUEST && b[REQUEST..] != self.domain.wire_root())
+            || b[DOMAIN_OFFSET..] != self.domain.wire_root()
         {
             return Err(bad());
         }
@@ -323,9 +316,7 @@ impl Client {
                 b.extend(num.to_le_bytes());
             }
             b.push(opcode);
-            if request_len(&self.domain) == DOMAIN_REQUEST {
-                b.extend(self.domain.wire_root());
-            }
+            b.extend(self.domain.wire_root());
             let head = header(
                 scope.pool,
                 scope.holder,

@@ -27,7 +27,6 @@ pub use filesystem_queue::FilesystemQueue;
 mod filesystem_read;
 pub use filesystem_read::{FilesystemObservation, FilesystemResult};
 mod filesystem_rename;
-mod read;
 mod write_receipt;
 mod writer_read;
 pub const WRITE_RECEIPT_ALPN: &[u8] = b"tidefs-write-receipt/1";
@@ -133,7 +132,7 @@ impl Client {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        if !(domain.has_volume() || domain.filesystem)
+        if !(domain.canonical_volume() || domain.filesystem)
             || !domain.valid_mode()
             || peers.iter().enumerate().any(|(i, p)| {
                 p.leaf.is_empty()
@@ -364,7 +363,7 @@ impl Server {
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         index(id)?;
-        if !(domain.has_volume() || domain.filesystem) || !domain.valid_mode() {
+        if !(domain.canonical_volume() || domain.filesystem) || !domain.valid_mode() {
             return Err(denied());
         }
         let protocols: &[&[u8]] = if domain.filesystem {
@@ -437,10 +436,7 @@ impl Server {
             return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
         }
         if protocol == READ_ALPN {
-            if self.domain.canonical_volume() {
-                return block_witness::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
-            }
-            return read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
+            return block_witness::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
         }
         if protocol != ALPN {
             return Err(denied());

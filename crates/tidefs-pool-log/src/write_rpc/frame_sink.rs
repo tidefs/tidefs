@@ -83,7 +83,7 @@ enum FillError {
 }
 impl From<CacheReadError> for FillError {
     fn from(e: CacheReadError) -> Self {
-        Self::Stop(super::read::cache_err(e))
+        Self::Stop(io::Error::other(format!("delegated read: {e:?}")))
     }
 }
 impl<'a> FrameSink<'a> {

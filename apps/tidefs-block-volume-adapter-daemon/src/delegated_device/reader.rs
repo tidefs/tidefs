@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use tidefs_delegation_rpc::VolumeCache;
 use tidefs_pool_log::write_rpc::ReaderQueue;
 /// Owner inputs for an installed read grant. `first` is a voter routing hint.
 pub struct ReaderDevice<'a> {
     pub client: &'a Client,
     pub holder: &'a Holder,
     pub offer: GrantOffer,
-    pub cache: &'a VolumeCache,
     pub first: u64,
 }
 struct Backend<F> {
@@ -88,13 +86,12 @@ pub(super) fn serve_reads<'a>(
         client,
         holder,
         offer,
-        cache,
         first,
     } = spec;
     if !(1..=3).contains(&first) || tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let q = client.attach_reader_queue(holder, offer, cache)?;
+    let q = client.attach_reader_queue(holder, offer)?;
     let block_count =
         usize::try_from(capacity / BLOCK as u64).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut dev = Backend {

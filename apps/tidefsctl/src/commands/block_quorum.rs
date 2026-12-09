@@ -297,7 +297,6 @@ pub(super) fn attach_reader(target: &str, path: &Path) -> io::Result<()> {
                     client: &client,
                     holder: &holder,
                     offer,
-                    cache: &cache_residency.0,
                     first,
                 },
                 sink,

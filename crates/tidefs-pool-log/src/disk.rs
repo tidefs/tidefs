@@ -374,7 +374,7 @@ mod tests {
         use std::io::Write;
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("voter");
-        let domain = Domain::empty_volume([11; 16], [12; 16]);
+        let domain = crate::test_volume_domain();
         let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();
         let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
         s.blocking_append([

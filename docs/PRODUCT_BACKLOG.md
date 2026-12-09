@@ -9050,23 +9050,28 @@ source read a separate Pool copy at the committed root. This is not an
 installed reader, a cross-kernel peer cut, or physical RNIC coverage. The
 inline fixture is not a fallback for the canonical volume.
 
-**Taken — session nine:** finish the 32 KiB inline-volume cutover. Move
-the remaining pool-log and delegated ublk tests to real seeded canonical
-volumes, then remove the inline log projection, its root selector, and
-the superseded inline read and peer-source adapters in the same change.
-Keep `cluster voter --control-only`, the canonical clustered guest and
-ublk paths, and ordinary local block attachments. Keep shared verified
-frame, grant, and drain primitives used by current modes. Validate the
-retained failure assertions on the carrier that now owns them.
+**Session nine — clustered block authority cut over:** all socket and
+installed block carriers now use canonical Pool media. The old 32 KiB log
+projection, root selector, legacy write shape and voter payload-read route
+are removed. `cluster voter --control-only`, clustered filesystem voters,
+and ordinary local block attachments keep their own paths. The remaining
+inline cache fixture and its tests are a separate cleanup; no clustered
+block caller can reach that cache path.
 
-The installed `--attach-leader-cut` and `--fragment-leader-cut` cases replace
-the inline five-guest Linux source and sink. Both recovered exact direct
-reads and committed returns after voter loss. The retained opener and
-consumer checks now use canonical volume fixtures. The inline Linux peer
-adapter and its two-guest block cases are gone. The canonical stopped-reader
-check observes a real RXE flush after two expired waits and keeps the writer
-queued until both grants return. Non-block inline pool-log fixtures and their
-authority still need migration.
+The locked Linux package from `0dcc57d006d3a751c022dc26400a2c27826ddfdb`
+passed the [installed clustered-ublk runner](../validation/clustered-ublk-cut/README.md).
+The 64 MiB volume recovered 1,024 exact blocks after all three voter kernels
+restarted, with bidirectional software RXE traffic. In `--sink-ready-cut`,
+the reader refused the read and flushed the posted receive before the
+successor wrote. In `--issue-cut --successor-read-probe-cut`, a distinct
+writer verified the exact bytes after the lost issuance reply and isolated
+first read check. In `--write-cut --write-leader-cut`, the writer recovered
+the committed receipt after the serving kernel was killed; cold readback
+matched both blocks. The delegation proof and the pool-log unit and socket
+suites passed. Physical RNICs were not exercised.
+
+- Installed CLI SHA-256: `e53e14254cb876aecbca38da17dba3a9c1fd569329ae2baeee780b390ca90c98`.
+- Installed carrier log SHA-256: `82141c0ca0cd7b08156ce907ce7545ad76d777fbf03ceedd4e0f8e29b706060a`.
 
 **Taken — session nine (within #2719):** bind one aligned canonical block's
 RDMA frame references to the exact live read grant and applied Pool root.

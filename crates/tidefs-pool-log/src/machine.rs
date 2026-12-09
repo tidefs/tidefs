@@ -34,7 +34,7 @@ impl Applied {
             .table
             .read_leaf(offer)
             .is_none_or(|c| c.as_ref() != leaf)
-            || vol.root(&self.domain) != offer.view.root_digest
+            || vol.root() != offer.view.root_digest
         {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
@@ -45,8 +45,7 @@ impl Applied {
 pub struct Machine(Arc<Mutex<Applied>>);
 impl Machine {
     pub fn from_genesis(domain: Domain) -> Self {
-        let volume = domain.inline_volume().then(volume::Volume::default);
-        Self::new(domain, volume)
+        Self::new(domain, None)
     }
     pub(super) fn new(domain: Domain, volume: Option<volume::Volume>) -> Self {
         let table = Reservations::from_genesis(domain.pool, domain.dataset);
@@ -118,7 +117,7 @@ impl Machine {
                 let root = if let Some(fs) = filesystem.as_ref() {
                     fs.cursor.root()
                 } else {
-                    volume.as_ref().map_or(domain.root, |v| v.root(domain))
+                    volume.as_ref().map_or(domain.root, volume::Volume::root)
                 };
                 if let Some((fs, record)) =
                     filesystem.as_mut().zip(rec.as_ref()).filter(|(_, record)| {
@@ -222,25 +221,6 @@ impl Machine {
             .ok_or(std::io::ErrorKind::Unsupported)?;
         fs.admit(&s.domain, &s.table, member, request)
     }
-    pub(super) fn witness(
-        &self,
-        q: tidefs_delegation_rpc::InlineRange,
-        leaf: &[u8],
-    ) -> std::io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
-        use tidefs_delegation_rpc::{Access, GrantOffer};
-        let s = self.0.lock().unwrap();
-        let offer = GrantOffer {
-            scope: q.scope,
-            serial: q.grant,
-            mode: Access::Read,
-            view: q.view,
-        };
-        if !q.valid() {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        let vol = s.read_grant(offer, leaf)?;
-        vol.witness(q)
-    }
     pub(super) fn canonical_block_for(
         &self,
         offer: tidefs_delegation_rpc::GrantOffer,
@@ -250,9 +230,6 @@ impl Machine {
         use std::io::ErrorKind;
         let s = self.0.lock().unwrap();
         let vol = s.read_grant(offer, leaf)?;
-        if !s.domain.canonical_volume() {
-            return Err(ErrorKind::Unsupported.into());
-        }
         vol.read(at, tidefs_delegation_rpc::INLINE_BLOCK_BYTES)?
             .try_into()
             .map_err(|_| ErrorKind::InvalidData.into())
@@ -305,7 +282,7 @@ impl Machine {
             .volume
             .as_ref()
             .ok_or_else(|| ("volume", std::io::ErrorKind::Unsupported.into()))?;
-        if vol.root(&s.domain) != root {
+        if vol.root() != root {
             return Err(("applied root", std::io::ErrorKind::InvalidInput.into()));
         }
         vol.read(at, n).map_err(|e| ("member read", e))
@@ -326,7 +303,7 @@ impl Machine {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         let volume = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
-        Ok((volume.root(&s.domain), volume.read(at, n)?))
+        Ok((volume.root(), volume.read(at, n)?))
     }
     pub(super) fn after_replay(&self) -> std::io::Result<()> {
         let mut s = self.0.lock().unwrap();

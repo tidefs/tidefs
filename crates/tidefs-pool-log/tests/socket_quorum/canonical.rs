@@ -696,7 +696,7 @@ async fn canonical_journey(_native: bool) {
     // Stage both authenticated fragments. The sibling's clean close must
     // close this local publication gate even while quorum has no recall.
     let cache = VolumeCache::default();
-    let sibling = a.attach_reader_queue(&readers[0], ra, &cache).unwrap();
+    let sibling = a.attach_reader_queue(&readers[0], ra).unwrap();
     let fill = |reference, dst: &mut [u8]| {
         let offset = if reference == refs[0] { 0 } else { MAX_PAYLOAD };
         dst.copy_from_slice(&bytes[offset..offset + dst.len()]);

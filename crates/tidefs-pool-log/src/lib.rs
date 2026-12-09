@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![forbid(unsafe_code)]
-//! Three-voter full log: dataset delegations and bounded inline volume writes.
+//! Three-voter full log: dataset delegations and canonical Pool commits.
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
@@ -12,7 +12,7 @@ mod tls;
 pub mod transport;
 mod volume;
 pub mod write_rpc;
-pub use volume::{PendingWrite, WriteReply, WriteRequest, VOLUME_BYTES};
+pub use volume::{PendingWrite, WriteReply, WriteRequest};
 const MAX_BATCH: usize = 16;
 const MAX_PAYLOAD: usize = 20 * 1024;
 mod disk;
@@ -41,14 +41,16 @@ pub struct Record {
 }
 impl Domain {
     pub(crate) fn canonical_volume(&self) -> bool {
-        self.volume_bytes != 0 && !self.inline_volume()
+        !self.filesystem && self.volume_bytes != 0
     }
 
     fn valid_mode(&self) -> bool {
         if self.filesystem {
             self.volume_bytes == 0 && self.root != [0; 32]
         } else {
-            self.volume_bytes.is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64)
+            !self.canonical_volume()
+                || (self.root != [0; 32]
+                    && self.volume_bytes.is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64))
         }
     }
 
@@ -81,7 +83,7 @@ impl Domain {
                     && r.domain == *self
                     && r.payload.len() <= MAX_PAYLOAD
                     && (ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
-                        || (self.has_volume() && volume::Entry::decode(self, &r.payload).is_some())
+                        || volume::Entry::decode(self, &r.payload).is_some()
                         || (self.filesystem && filesystem_apply::RecordEdit::decode(self, &r.payload).is_some()))
             }
         }
@@ -103,4 +105,15 @@ fn failure(verb: openraft::ErrorVerb, msg: impl std::fmt::Display) -> ErrStore {
         verb,
         std::io::Error::other(msg.to_string()),
     )
+}
+
+#[cfg(test)]
+fn test_volume_domain() -> Domain {
+    Domain {
+        pool: [3; 16],
+        dataset: [4; 16],
+        root: [5; 32],
+        filesystem: false,
+        volume_bytes: 64 << 20,
+    }
 }

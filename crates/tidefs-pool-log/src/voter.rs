@@ -268,7 +268,7 @@ impl Voter {
     /// Submit the same immutable request on retry. Only a committed response
     /// is evidence for resolving the holder pin. A lost response is unknown.
     pub async fn write(&self, request: &WriteRequest) -> io::Result<WriteReply> {
-        if !self.domain.has_volume()
+        if !self.domain.canonical_volume()
             || volume::Entry::decode(&self.domain, &request.payload).is_none()
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -372,14 +372,6 @@ impl Voter {
         self.data_barrier().await.map_err(|e| ("quorum", e))?;
         self.applied.read_writer(scope, grant, leaf, root, at, len)
     }
-    pub(crate) async fn peer_frames(
-        &self,
-        q: tidefs_delegation_rpc::InlineRange,
-        leaf: &[u8],
-    ) -> io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
-        self.data_barrier().await?;
-        self.applied.witness(q, leaf)
-    }
     pub(crate) async fn canonical_block_for(
         &self,
         offer: tidefs_delegation_rpc::GrantOffer,
@@ -420,7 +412,7 @@ impl Voter {
         if !self.domain.contains_scope(h.principal().0) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if !self.domain.has_volume() {
+        if !self.domain.canonical_volume() {
             return Err(io::ErrorKind::Unsupported.into());
         }
         if !self.domain.io_range(at, dst.len()) {
