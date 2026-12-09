@@ -369,14 +369,21 @@ Use `--minority-write --blocks 1 --member-mib 192` to isolate two voters
 after the live Linux writer flushes and verifies a guard block. A direct read
 of that block must return `EIO` without changing the destination. The runner
 matches the voter-side quorum refusal to the holder-side read error by slot,
-round, and byte offset. The third voter still receives the following write
-request, but the writer's direct 4 KiB `pwrite` must return `EIO` without a
-subsequent flush. The faulted
+round, and byte offset. Only the reachable voter can receive the following
+write attempts. The writer's direct 4 KiB `pwrite` must return `EIO` without
+a subsequent flush. The faulted
 writer must retire the local device and socket without returning its grant.
 After all three voter kernels restart with connectivity restored, the new
 majority must refuse a distinct writer as busy without creating a device.
 This verifies the fence; it does not recover the faulted writer or prove
 the outcome of an interrupted media append.
+
+Use `--write-route-cut --blocks 2 --member-mib 192` with `--rxe-root` to
+withhold the first write TLS handshake at each voter after the guard write.
+Receipt and recall routes stay connected. The test requires the same writer
+attachment to finish the second write, verify both blocks, and return its
+grant. A new reader verifies both blocks over RXE after the voter restart.
+Use `--write-cut` separately to test loss of an acknowledgment after submission.
 
 For an unexpected writer read error, set `TIDEFS_TRACE_WRITER_READ=1` on the
 foreground writer and all voters before attaching. Collect both sets of logs.
@@ -406,6 +413,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Retained Linux opener | `--blocks 8 --member-mib 192 --failed-drain` |
 | Lost issuance reply | `--blocks 8 --member-mib 192 --issue-cut` |
 | Lost drained return replies | `--blocks 8 --member-mib 192 --return-cut` |
+| Complete interrupted write route pass | `--blocks 2 --member-mib 192 --write-route-cut` |
 | Lost write reply | `--blocks 2 --member-mib 192 --write-cut` |
 | Leader kernel cut before write reply delivery | `--blocks 2 --member-mib 192 --write-cut --write-leader-cut` |
 

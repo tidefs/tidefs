@@ -39,7 +39,9 @@ static unsigned request(const char *path, unsigned op, uint64_t block) {
     if (strlen(path) >= sizeof(addr.sun_path)) fail("socket path too long", block);
     strcpy(addr.sun_path, path);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct timeval deadline = {.tv_sec = 10};
+    /* A write can spend up to 22 seconds reconciling its exact operand.
+     * The fixture must not abandon the Linux I/O before that budget ends. */
+    struct timeval deadline = {.tv_sec = op == 2 ? 30 : 10};
     if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline)) ||
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline)) ||
         connect(fd, (struct sockaddr *)&addr, sizeof(addr))) fail("connect", block);

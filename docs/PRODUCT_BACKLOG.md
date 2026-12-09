@@ -13126,12 +13126,26 @@ expiry from voter core and runtime delay; keep the applied read floor,
 transport admission, and all recall/return rules unchanged. This does not
 cover journal storage format or member I/O execution.
 
-**Taken — session nine (within #2735):** make the canonical ublk writer use
-the existing bounded saved-write recovery used by the clustered guest
-writer. Check the same Linux request across a complete interrupted route
-pass, and verify that lost acknowledgments and loss of quorum cannot
-advance to a different operand or release the old grant. This owns block
-write routing, not guest device custody or voter journal changes.
+The canonical Linux ublk and clustered guest writers now share the bounded
+saved-write path. The old Linux writer returned EIO after all three initial
+write handshakes were withheld. The candidate kept the same attachment,
+finished and verified both writes, then returned its grant; a new reader
+verified both blocks over RXE after all three voter kernels restarted. In
+the separate lost-acknowledgment case it completed two write submissions
+with one receipt query and no resend. In minority, both direct read and
+write returned EIO, the local device retired without a grant return, and
+the restarted majority refused a distinct writer as busy.
+
+These are installed results from `3d52caabd` plus the bounded-write patch
+(`149c80712868716217b45358f70c35341384173e25a60232b9e5cff847fd0679`);
+CLI SHA-256 `9f1631d6f08e4bf1a91f3705acd8fecda6677fa51a556451b7bc9d3714746987`.
+Route-cut evidence SHA-256
+`974e84988938e78b4b1b59b08c4e112a1d095ed0f3ed7f30730e3af0d52be0ac`;
+lost acknowledgment and minority evidence SHA-256
+`65a1c8bb8820dc15e9fa4419374300aab7d0b36d9e3ea336da2d9db1296ca183`.
+`DeviceDrain.v` checks that retry uses only the pending operand and that
+recall blocks a resend. This does not explain every earlier uncut error or
+qualify physical RDMA.
 
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's

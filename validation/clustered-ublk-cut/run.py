@@ -277,6 +277,7 @@ class Lab:
         self.dropped_returns = Counter()
         self.write_flows = set()
         self.write_calls = set()
+        self.interrupted_write_routes = {}
         self.successor_write_calls = set()
         self.write_cut = None
         self.receipt_flows = set()
@@ -389,6 +390,18 @@ class Lab:
                     self.write_cut = flow
             if flags & 1 and flow in self.receipt_flows and self.write_cut:
                 self.receipt_calls.add(flow)
+
+    def interrupt_write_pass(self, slot, dest, tcp):
+        src, dst, _, payload = tcp
+        if slot != 4 or dest > 3 or dst != 19202 or not self.write_calls:
+            return False
+        if (dest not in self.interrupted_write_routes and
+                offers_alpn(payload, b'tidefs-write/1')):
+            self.interrupted_write_routes[dest] = src
+            print(f'HOST: withholding new write handshake to voter {dest} from 4:{src}', flush=True)
+        # Withhold the first data call at each voter, not its receipt or
+        # recall path. No operand can have reached these TLS sessions.
+        return self.interrupted_write_routes.get(dest) == src
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
@@ -529,7 +542,9 @@ class Lab:
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     (self.opts.return_cut and self.cut_return_reply(slot, dest, tcp))):
                             continue
-                        if tcp and self.opts.write_cut:
+                        if tcp and self.opts.write_route_cut and self.interrupt_write_pass(slot, dest, tcp):
+                            continue
+                        if tcp and (self.opts.write_cut or self.opts.write_route_cut):
                             self.observe_write_call(slot, dest, tcp)
                         if tcp and self.opts.write_cut and self.cut_write_reply(slot, dest, tcp):
                             if self.opts.write_leader_cut and tcp[3]:
@@ -621,8 +636,8 @@ def minority_write(lab, votes, leader, elected):
             'missing direct DATA refusal or local teardown')
     require(all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters) and
             lab.traffic[elected, 4] > traffic[elected, 4] and
-            [slot for slot, _ in attempted] == [elected],
-            'no single write call through the one reachable voter during the cut')
+            {slot for slot, _ in attempted} == {elected},
+            'no write call through the one reachable voter during the cut')
     print(f'Voter {elected} remained reachable; blocked frames: {dict(lab.dropped_isolated)}', flush=True)
     for slot in votes:
         lab.take_down(slot, cut=True)
@@ -774,6 +789,11 @@ def run(opts, tmp):
             require(lab.has(4, f'CUT-EXACT write {opts.blocks} '), 'no usable initial write evidence')
         require(lab.has(4, f'CUT-EXACT read {opts.blocks} ') and lab.has(4, f'CUT-HOLDER-DONE {writer_mode}'),
                 'no exact writer readback and committed return')
+        if opts.write_route_cut:
+            require(set(lab.interrupted_write_routes) == set(votes) and
+                    len(lab.write_calls) == 2 and len(lab.write_flows) == 2,
+                    'did not interrupt one complete write route pass before exact retry')
+            print('HOST: all first write routes interrupted; same attachment wrote and read both blocks', flush=True)
         if opts.return_cut:
             require({s for s, _ in lab.return_cut} == set(votes) and lab.dropped_returns[leader()],
                     'the switch did not lose the old writer’s committed return reply')
@@ -1424,6 +1444,8 @@ def main():
     parser.add_argument('--reader-host-ram', choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'bind-slot'], default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
+    parser.add_argument('--write-route-cut', action='store_true',
+                        help='interrupt each voter once before the second write can submit')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
@@ -1511,6 +1533,12 @@ def main():
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
     require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
             '--write-cut requires --blocks 2 without a simultaneous return cut')
+    if opts.write_route_cut:
+        other = [name for name, value in vars(opts).items()
+                 if type(value) is bool and value and name != 'write_route_cut']
+        require(opts.blocks == 2 and opts.rxe_root and not other and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--write-route-cut requires RXE and --blocks 2 without another scenario')
     require(not opts.write_leader_cut or (opts.write_cut and opts.rxe_root),
             '--write-leader-cut requires --write-cut and recovery over RXE')
     require(not opts.reader_control_cut or opts.warm_minority_read,
