@@ -1,0 +1,142 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool.
+
+(* One raw member's append frontier. Tickets stand for exact identities;
+   the runtime must bind the owner incarnation, member, range and births.
+   The backend supplies original terminal evidence. Selector verification
+   and the final seal are inputs from the existing canonical publisher. *)
+Inductive purpose := Receipt | Canonical.
+Inductive frontier := Idle | Reserved (ticket : nat) (p : purpose)
+  | Writing (ticket : nat) (p : purpose) (live : bool)
+  | Selecting (ticket : nat) | Fenced.
+Inductive decision := Admit | Park (ticket : nat) | Reopen.
+Inductive outcome := NoReply | ReceiptInstalled | CanonicalAcknowledged.
+
+Definition admission f :=
+  match f with
+  | Idle => Admit
+  | Reserved k _ | Writing k _ _ | Selecting k => Park k
+  | Fenced => Reopen
+  end.
+
+Definition reserve f k p :=
+  match admission f with
+  | Admit => (Reserved k p, Admit)
+  | wait => (f, wait)
+  end.
+
+(* The owner orders this transition before any potentially posted send.
+   An untouched reservation can instead be withdrawn. *)
+Definition issue f observed :=
+  match f with
+  | Reserved k p => if k =? observed then Writing k p true else f
+  | _ => f
+  end.
+
+Definition withdraw f observed (proved_unsent : bool) :=
+  match f with
+  | Reserved k _ => if (k =? observed) && proved_unsent then Idle else f
+  | _ => f
+  end.
+
+Definition abandon f :=
+  match f with
+  | Writing k p _ => Writing k p false
+  | Selecting _ => Fenced
+  | _ => f
+  end.
+
+Definition collect f observed terminal verified current : frontier * outcome :=
+  match f with
+  | Writing k p live =>
+      if (k =? observed) && terminal then
+        if live && verified && current then
+          match p with
+          | Receipt => (Idle, ReceiptInstalled)
+          | Canonical => (Selecting k, NoReply)
+          end
+        else (Fenced, NoReply)
+      else (f, NoReply)
+  | _ => (f, NoReply)
+  end.
+
+Definition finish f observed verified_selection final_seal current : frontier * outcome :=
+  match f with
+  | Selecting k =>
+      if k =? observed then
+        if verified_selection && final_seal && current then (Idle, CanonicalAcknowledged)
+        else (Fenced, NoReply)
+      else (f, NoReply)
+  | _ => (f, NoReply)
+  end.
+
+Theorem both_append_kinds_wait_on_the_existing_ticket k p live :
+  admission (Writing k p live) = Park k /\ admission (Selecting k) = Park k.
+Proof. now split. Qed.
+
+Theorem a_second_reservation_cannot_replace_the_first k other p q :
+  reserve (fst (reserve Idle k p)) other q = (Reserved k p, Park k).
+Proof. reflexivity. Qed.
+
+Theorem only_an_exact_proved_unsent_reservation_withdraws f seen unsent :
+  f <> Idle -> withdraw f seen unsent = Idle ->
+  exists p, f = Reserved seen p /\ unsent = true.
+Proof.
+  destruct f as [|k p|k p live|k|]; simpl; try congruence.
+  destruct ((k =? seen) && unsent) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [Same Unsent].
+  apply Nat.eqb_eq in Same. subst k. eauto.
+Qed.
+
+Theorem a_possibly_posted_ticket_cannot_withdraw k p unsent :
+  withdraw (issue (Reserved k p) k) k unsent = Writing k p true.
+Proof. simpl. now rewrite Nat.eqb_refl. Qed.
+
+Theorem no_reservation_can_cross_a_pending_selection k other p :
+  reserve (Selecting k) other p = (Selecting k, Park k).
+Proof. reflexivity. Qed.
+
+Theorem a_nonterminal_result_cannot_release_an_abandoned_write k p live seen verified current :
+  collect (abandon (Writing k p live)) seen false verified current =
+    (Writing k p false, NoReply).
+Proof. simpl. now rewrite andb_false_r. Qed.
+
+Theorem only_the_original_ticket_can_release_the_result k p live seen terminal verified current :
+  seen <> k -> collect (Writing k p live) seen terminal verified current =
+    (Writing k p live, NoReply).
+Proof.
+  intros Different. assert (NotSame : (k =? seen) = false).
+  { apply Nat.eqb_neq. congruence. }
+  now simpl; rewrite NotSame.
+Qed.
+
+Theorem draining_an_abandoned_write_fences_both_append_kinds k p live verified current :
+  collect (abandon (Writing k p live)) k true verified current = (Fenced, NoReply) /\
+  admission Fenced = Reopen.
+Proof. simpl. rewrite Nat.eqb_refl. now split. Qed.
+
+Theorem stable_receipt_and_canonical_have_distinct_outcomes k :
+  collect (Writing k Receipt true) k true true true = (Idle, ReceiptInstalled) /\
+  collect (Writing k Canonical true) k true true true = (Selecting k, NoReply).
+Proof. simpl. rewrite Nat.eqb_refl. now split. Qed.
+
+Theorem canonical_ack_requires_its_exact_selection_and_final_seal f seen selection seal current :
+  finish f seen selection seal current = (Idle, CanonicalAcknowledged) ->
+  f = Selecting seen /\ selection = true /\ seal = true /\ current = true.
+Proof.
+  destruct f as [|k p|k p live|k|]; simpl; try discriminate.
+  destruct (k =? seen) eqn:Same; [|discriminate].
+  apply Nat.eqb_eq in Same. subst k.
+  destruct selection, seal, current; intuition discriminate.
+Qed.
+
+Print Assumptions both_append_kinds_wait_on_the_existing_ticket.
+Print Assumptions a_second_reservation_cannot_replace_the_first.
+Print Assumptions only_an_exact_proved_unsent_reservation_withdraws.
+Print Assumptions a_possibly_posted_ticket_cannot_withdraw.
+Print Assumptions no_reservation_can_cross_a_pending_selection.
+Print Assumptions a_nonterminal_result_cannot_release_an_abandoned_write.
+Print Assumptions only_the_original_ticket_can_release_the_result.
+Print Assumptions draining_an_abandoned_write_fences_both_append_kinds.
+Print Assumptions stable_receipt_and_canonical_have_distinct_outcomes.
+Print Assumptions canonical_ack_requires_its_exact_selection_and_final_seal.

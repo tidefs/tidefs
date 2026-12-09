@@ -3407,9 +3407,14 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, shared append frontier contract:** reconcile the
-ordinary detached receipt and canonical rebake handoffs at the Store seam.
-Design and model only; no host executor, allocator, or selector changes.
+`SharedAppendFrontier.v` checks one Store reservation for ordinary receipt
+and canonical rebake appends. A live conflict waits on the existing ticket;
+an abandoned write fences the frontier after terminal collection. An
+ordinary receipt install does not select a root. Canonical prepare keeps
+publication exclusion through the existing selector and final seal, even
+after the write slot is released. Test both contention orders with one
+staged delta and the same bounded provider before integrating. No runtime
+change.
 
 Two Linux singleton runs (`tidefs/tidefs@d24d992d2` plus a scratch patch)
 released the mounted owner while a canonical prefix worker was held. An

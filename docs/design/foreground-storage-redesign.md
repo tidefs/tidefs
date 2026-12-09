@@ -1261,15 +1261,62 @@ resumed the existing selector and final seal without rewriting the prefix,
 and reopened the exact signed successor. Using the receipt-authority gate
 for the pending write instead had incorrectly required reopen.
 
-A live pending prefix needs its own admission state: park conflicting
-appends outside the owner, but fence an abandoned write after terminal
-collection until recovery resolves its frontier. Reuse the receipt append
-handoff's range and completion rules rather than start another provider.
-The scratch run rebuilt Store bookkeeping and compared a second encoded
-buffer on resume; it did not test a bounded shared lane or a mounted
-frontend. Before integrating, replace that duplicate work with one staged
-delta and exercise wait, drain, and resume through the real frontend. Keep
-ordinary Store sync and selector repair unchanged.
+#### Share the append frontier, not publication authority
+
+Use one Store reservation and one completion path for the ordinary
+locator/receipt pair and the canonical root/receipt pair. Both spend two
+consecutive record births and one zero tail header in the current window.
+Neither can move the frontier, repair a selector, or roll the window as a
+side effect of reserving it. Revalidate under the owner and reserve the
+range and lane credit together. Keep one encoded buffer and a private Store
+delta with the two locations, digests, accounting, and next frontier. The
+provider installs and verifies only the authorized range; it cannot choose
+which records become current.
+
+The ordinary receipt continuation installs the locator and receipt after
+exact terminal collection and the same-owner check. It still cannot select
+a filesystem root. The canonical continuation installs the prepared
+records but does not make the receipt current. It retains the frontier's
+publication exclusion through the existing selector and final seal. Release
+the write slot at terminal collection; the frontier reservation is not the
+slot. No ordinary append or broad barrier can take the reserved frontier
+between prepare and canonical selection. The authorized publication can
+finish without taking a second reservation on its own frontier.
+
+While a live ticket owns the frontier, conflict returns that ticket's
+wait handle without spending another lane slot. Park outside the owner,
+then revalidate on wake. A wake is a reason to check state, not permission
+to append. Reads and disjoint work with existing durable credit can still
+run; reclaim keeps its debt. After a possible post, loss of a requester
+does not release either the range or the provider's custody. Drain the
+original completion and fence the frontier if its owner cannot apply it.
+Only a proven unsent withdrawal can return the reservation without drain
+or recovery. Do not equate loss of the client handle with terminal I/O.
+The private receipt candidate uses a weak ticket and socket closure to
+detect loss and wake waiters. Keep that wake as a hint only; the lane must
+retain the original request's custody independently of the waiter and
+requester. If terminal evidence is unavailable, keep the credit charged
+and block reuse rather than interpreting closure as completion.
+
+[SharedAppendFrontier.v](../../proofs/local-root/SharedAppendFrontier.v)
+checks that the two kinds contend for the same reservation, stale or
+nonterminal results cannot release it, and canonical acknowledgment still
+requires selection and the final seal. It assumes exact ticket and terminal
+evidence. The ordinary receipt experiment and the canonical scratch run
+have not exercised both contenders together. The latter rebuilt Store
+bookkeeping and compared a second encoded buffer on resume. The next test
+must use one staged delta and the same bounded provider, in both contention
+orders. Hold progress, check an exact read and a waiting foreground append,
+then test successful resume and abandoned drain. Keep ordinary Store sync
+and selector repair unchanged.
+
+**Is this good enough?** This removes the prepare write's owner wait, not
+the serial frontier or the durability barriers. On inexpensive hosts, keep
+one small encoded buffer and avoid waking every waiter for every I/O phase.
+At wider scale, share execution across independent members and Pools, not
+a global append lock. Give ready foreground work priority over optional rebake
+reservation; a slow member can otherwise turn maintenance into foreground
+sync latency. This seam supplies no OpenZFS or Ceph performance result.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
