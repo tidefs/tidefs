@@ -1808,6 +1808,10 @@ singleton write path do not qualify it to land. The design separates physical
 placement, read verification and ordered durability; it does not claim their
 implementation or take over adjacent allocator/reclaim work.
 
+**Taken — adaptive storage, raw integrity prefix:** test sharing the
+identical BLAKE3 prefix of the two V2 record transcripts without removing
+any check or changing bytes on disk. No raw installer or allocator changes.
+
 **Taken — snajpagent, independent raw install and selection:** on a
 fresh file-backed raw member, the existing relocation encoder installed B
 at its exact range with A held before its install. After B's barrier and
