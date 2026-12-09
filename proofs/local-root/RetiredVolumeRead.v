@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool Strings.String.
+From Stdlib Require Import List Bool Arith.PeanoNat Strings.String.
 Require Import DatasetSelection.
 Import ListNotations.
 Section Admission.
@@ -32,6 +32,33 @@ Theorem paired_binding_keeps_both_checks complete ca ma grouped exact :
   if complete && ca && ma then fst grouped = true /\ snd grouped = true
   else fst exact = true /\ snd exact = true.
 Proof. unfold paired,gate_with. destruct (complete && ca && ma); apply andb_true_iff. Qed.
+(* Compare fixed-width encoded rows without collecting the expected leaf.
+   Every row still participates, including unrelated datasets. *)
+Section CatalogRows.
+Context {Byte : Type} (eq_byte : forall a b : Byte, {a = b} + {a <> b}).
+Variable width : nat.
+Fixpoint match_rows (rows : list (list Byte)) (payload : list Byte) :=
+  match rows with
+  | [] => match payload with [] => true | _ => false end
+  | row :: rest =>
+      if list_eq_dec eq_byte row (firstn width payload)
+      then match_rows rest (skipn width payload) else false
+  end.
+
+Theorem rowwise_catalog_exact rows payload :
+  Forall (fun row => List.length row = width) rows ->
+  match_rows rows payload = true <-> payload = List.concat rows.
+Proof.
+  intro Fixed. revert payload. induction Fixed as [|r rs R RS IH]; intro payload.
+  - destruct payload; cbn; intuition discriminate.
+  - cbn. destruct (list_eq_dec eq_byte r (firstn width payload)) as [E | N].
+    + rewrite IH. split.
+      * intro Rest. rewrite <- (firstn_skipn width payload) at 1. now rewrite <- E, Rest.
+      * intro Full. rewrite Full, <- R at 1. now rewrite skipn_app, skipn_all, Nat.sub_diag.
+    + split; [discriminate|]. intro Full. exfalso. apply N.
+      rewrite Full, <- R at 1. now rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r.
+Qed.
+End CatalogRows.
 Local Open Scope string_scope.
 Definition code:=gate_with (fun a b=>a++" && "++b) "catalog_matches" "v.verify_map(reader, offset, end, manifest)?".
 Set Printing Width 1000.

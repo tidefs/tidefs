@@ -53,10 +53,13 @@ pub(super) fn decode_using(
         frame: edge.frame,
     })
 }
-pub(super) fn push_ref(bytes: &mut Vec<u8>, p: &FramePlacement) {
-    bytes.extend_from_slice(&leaf_wire::encode_ref(&leaf_wire::Edge {
+pub(super) fn encode_ref(p: &FramePlacement) -> [u8; 64] {
+    leaf_wire::encode_ref(&leaf_wire::Edge {
         offset: p.offset,
         allocation_generation: p.allocation_generation,
         frame: p.frame,
-    }));
+    })
+}
+pub(super) fn push_ref(bytes: &mut Vec<u8>, p: &FramePlacement) {
+    bytes.extend_from_slice(&encode_ref(p));
 }

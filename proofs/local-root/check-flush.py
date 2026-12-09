@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory() as work:
     sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'NativeFileCustody', 'NativeGraphAdmission', 'InspectedGrants', 'HeldMirrors', 'HeldPoolView', 'AllocatorSuffix', 'PriorSlot', 'LogicalBinding', 'GenesisStamp', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'RootSector', 'RootLink', 'RetainedChain', 'PublishCopies', 'EmitPairEvidence', 'VolumeMap', 'IntentWindow', 'RedoSeal'], cwd=work, check=True)
     claims = ('RetiredRepair.receipt_same', 'RetiredRepair.status_matches_verified_repair',
               'RetiredVolumeRead.exact_reader', 'RetiredVolumeRead.hole_exact', 'RetiredVolumeRead.data_exact',
+              'RetiredVolumeRead.rowwise_catalog_exact',
               'RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
               'RetiredInventory.witness_exact', 'RetiredInventory.carry_exact', 'RetiredInventory.no_invented_origin',
               'LiveCatalog.unchanged_exact', 'LiveCatalog.reports_prior_id', 'LiveCatalog.oldest_unconstrained',
