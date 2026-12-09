@@ -2053,6 +2053,44 @@ mod tests {
     }
 
     #[test]
+    fn user_copy_stages_only_the_requested_prefix_of_bounded_scratch() {
+        let worker = DataQueueWorker::new(0, test_geometry());
+        let mut scratch = Vec::new();
+        let mut desc = UblkSrvIoDesc {
+            op_flags: u32::from(UBLK_IO_OP_WRITE),
+            count_or_zones: 16,
+            start_sector: 0,
+            addr: 0,
+        };
+        let limit = 8192;
+        transfer_scratch(&mut scratch, &worker, &desc, limit)
+            .unwrap()
+            .fill(0xa5);
+        let original = scratch.as_ptr();
+        desc.count_or_zones = 24;
+        assert_eq!(
+            transfer_scratch(&mut scratch, &worker, &desc, limit),
+            Err(DataQueueWorkerError::PayloadBufferTooShort)
+        );
+        desc.count_or_zones = 7;
+        assert_eq!(
+            transfer_scratch(&mut scratch, &worker, &desc, limit),
+            Err(DataQueueWorkerError::SectorRangeNotBlockAligned)
+        );
+        desc.count_or_zones = 0;
+        assert!(transfer_scratch(&mut scratch, &worker, &desc, limit)
+            .unwrap()
+            .is_empty());
+        desc.op_flags = u32::from(UBLK_IO_OP_READ);
+        desc.count_or_zones = 8;
+        let small = transfer_scratch(&mut scratch, &worker, &desc, limit).unwrap();
+        assert_eq!(small.len(), 4096);
+        assert_eq!(small.as_ptr(), original);
+        assert!(small.iter().all(|byte| *byte == 0xa5));
+        assert_eq!(scratch.len(), limit as usize);
+    }
+
+    #[test]
     fn completed_read_payload_uses_kernel_request_length() {
         let read_buf = vec![0x5a; 4096];
         let entry = completed_read_entry(512);
