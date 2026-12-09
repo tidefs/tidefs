@@ -8615,6 +8615,14 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, uneven filesystem voter capacity:**
+install `c2645bdb822ee96c79e2728c15a52283dee2e123` acknowledged overwrite eight through FUSE with
+room on the leader and no space on voter 2 (2.25 MiB). Voter 2 exited on
+live apply; cold replay of the same journal returned `NoSpace`. Control
+log SHA-256: `3819e3cfe446ffb0446af243529e7fbc5aa46063e9fa149e7d28866e570824e1`. The leader-only refusal below
+does not cover this case. Track the loss of the next majority and verify
+capacity handling without requiring every voter to be online for writes.
+
 **Installed clustered filesystem ENOSPC:** the leader quotes the verified
 member's append budget before proposing an edit. A refusal is committed
 for that exact operation, without advancing the filesystem cursor. A lost
