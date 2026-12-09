@@ -282,11 +282,24 @@ not recalculate the raw trailer's whole-record digests on a partial read.
 Untouched payload remains unverified. Never report a partial read as a
 whole-group scrub or use it to certify repair.
 
-Before a mounted trial, bind the selected geometry and frame interpretation
-to one exact live allocation under the Pool owner. A raw sequence and a
-quiescent member do not establish that custody. Keep production whole-record
-checks until that boundary exists. Charge the envelope reads, mapping,
-whole-group write and readback, and scrub when comparing costs.
+The Linux raw checkpoint regression holds the existing shared generation
+lease across a same-key append. A test-only partial verifier reads the old
+envelope and touched unit through the retained member handle. A checkpoint
+cannot advance while either pin remains and the captured source cannot
+acquire the successor generation. [LeasedRawRead.v](../../proofs/local-root/LeasedRawRead.v)
+checks the distinction between a disjoint append and reuse under a live pin.
+
+A live raw lease does not authorize a logical reply. A same-key append can
+leave the admitted bytes intact while the current index points somewhere
+else. Under the Pool owner, bind the exact raw location and pin to the
+selected root, view, and placement epoch. Do not look up the key again to
+finish that read. Before delivery, require that the original view still
+permits the reply or revalidate the exact mapping and dirty range. If a
+reader parks and releases custody, reuse its earlier physical reference only
+after reacquiring custody and checking those bindings again. Keep production
+whole-record checks until this admission and completion path exists. Charge
+envelope and mapping reads, whole-group writes and readback, and scrub when
+comparing costs.
 
 **Is this good enough?** Not if eight independent objects require eight
 placement decisions or eight durable publications per group. On a small

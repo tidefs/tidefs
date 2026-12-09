@@ -2052,9 +2052,16 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, partial read under a raw lease:** test touched-unit
-and envelope bytes under existing raw custody during same-key append and
-checkpoint. No production verifier, allocator, or mounted admission changes.
+**A held raw lease protects partial reads across a disjoint append.**
+The Linux [raw checkpoint regression](../crates/tidefs-local-object-store/src/store.rs)
+held the old 1 MiB record while the owner appended a same-key replacement
+at a different offset. Checkpoint did not advance while either shared pin
+remained. The last pin still read the old envelope and one exact 128 KiB
+unit. Damage in that unit or the envelope refused the partial read; damage
+in an untouched unit still refused the strict whole-record read. After the
+last pin dropped, checkpoint advanced and the captured source could no
+longer acquire a pin. This checks physical custody, not reply authority for
+a changed root. No production verifier, allocator, or mount changed.
 
 **One durable placement can carry independently verified plain units.**
 The [shared-placement fixture](../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)

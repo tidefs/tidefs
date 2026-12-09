@@ -14749,7 +14749,9 @@ mod block_device_open_tests {
         options.sync_on_write = false;
         let mut owner = LocalObjectStore::open_block_device_writable_existing(&image, options, id).unwrap();
         let key = ObjectKey::from_name(b"one exact physical unread birth");
-        owner.put(key, b"predecessor").unwrap();
+        const UNIT: usize = 128 * 1024;
+        let predecessor: Vec<_> = (0..8 * UNIT).map(|pos| (pos % 251) as u8).collect();
+        owner.put(key, &predecessor).unwrap();
         owner.sync_data().unwrap();
         let source = owner.raw_read_source().unwrap().unwrap();
         let exclusive = owner.lease_raw_read().unwrap().unwrap();
@@ -14758,6 +14760,26 @@ mod block_device_open_tests {
         let lease = source.pin_shared().unwrap();
         let other = source.pin_shared().unwrap();
         let held = source.record(key).unwrap();
+        let location = held.location;
+        let tail_offset = location.payload_offset + location.payload_len;
+        let read_envelope = |file: &File| {
+            let mut envelope = [0; RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
+            let (header, tail) = envelope.split_at_mut(RECORD_HEADER_LEN);
+            file.read_exact_at(header, location.record_offset).unwrap();
+            file.read_exact_at(tail, tail_offset).unwrap();
+            blake3::hash(&envelope)
+        };
+        let expected_envelope = read_envelope(&disk);
+        let expected_unit = blake3::hash(&predecessor[UNIT..2 * UNIT]);
+        let verify_one_unit = |lease: &RawReadLease| {
+            assert!(lease.held);
+            if read_envelope(&lease.current_file) != expected_envelope {
+                return None;
+            }
+            let mut unit = vec![0; UNIT];
+            lease.current_file.read_exact_at(&mut unit, location.payload_offset + UNIT as u64).unwrap();
+            (blake3::hash(&unit) == expected_unit).then_some(unit)
+        };
         assert!(owner.lease_raw_read().unwrap().is_none());
         assert!(source.pin_shared().is_none());
 
@@ -14770,10 +14792,21 @@ mod block_device_open_tests {
         drop(other);
         assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
-        assert_eq!(lease.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
-        disk.write_all_at(b"X", held.location.payload_offset).unwrap();
+        assert_eq!(lease.read(&held).unwrap().as_deref(), Some(predecessor.as_slice()));
+        assert_eq!(verify_one_unit(&lease).unwrap(), predecessor[UNIT..2 * UNIT]);
+        let outside = 2 * UNIT;
+        disk.write_all_at(&[predecessor[outside] ^ 1], location.payload_offset + outside as u64).unwrap();
+        assert_eq!(verify_one_unit(&lease).unwrap(), predecessor[UNIT..2 * UNIT]);
         assert!(lease.read(&held).is_err());
-        disk.write_all_at(b"p", held.location.payload_offset).unwrap();
+        disk.write_all_at(&[predecessor[outside]], location.payload_offset + outside as u64).unwrap();
+        disk.write_all_at(&[predecessor[UNIT] ^ 1], location.payload_offset + UNIT as u64).unwrap();
+        assert!(verify_one_unit(&lease).is_none());
+        disk.write_all_at(&[predecessor[UNIT]], location.payload_offset + UNIT as u64).unwrap();
+        let mut footer_byte = [0];
+        disk.read_exact_at(&mut footer_byte, tail_offset).unwrap();
+        disk.write_all_at(&[footer_byte[0] ^ 1], tail_offset).unwrap();
+        assert!(verify_one_unit(&lease).is_none());
+        disk.write_all_at(&footer_byte, tail_offset).unwrap();
         disk.sync_all().unwrap();
         drop(lease);
         let next = source.pin_shared().unwrap();
