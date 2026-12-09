@@ -242,6 +242,8 @@ class Lab:
     def __init__(self, opts, tmp, stack):
         self.opts, self.tmp, self.stack = opts, tmp, stack
         self.poll = stack.enter_context(selectors.DefaultSelector())
+        self.switch_trace = (stack.enter_context(opts.switch_trace.open('x'))
+                             if opts.switch_trace else None)
         self.vm, self.wire, self.logs, self.lines, self.partial = {}, {}, {}, {}, {}
         self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, opts.guests + 1)}
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
@@ -466,6 +468,14 @@ class Lab:
             self.fragment_pairs_dropped.add(flow)
         return flow in self.fragment_pairs_dropped
 
+    def trace_forward(self, slot, dest, segment, frame, result):
+        src, dst, flags, payload = segment
+        tcp = 14 + (frame[14] & 15) * 4
+        seq = int.from_bytes(frame[tcp+4:tcp+8], 'big')
+        ack = int.from_bytes(frame[tcp+8:tcp+12], 'big')
+        self.switch_trace.write(f'{time.monotonic_ns()} {slot}:{src} {dest}:{dst} '
+                                f'{seq} {ack} {flags:02x} {len(payload)} {result}\n')
+
     def wait(self, what, done, limit, holders=()):
         deadline = time.monotonic() + limit
         while not done():
@@ -486,6 +496,8 @@ class Lab:
                     if (self.opts.source_return or self.opts.minority_read) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
+                    trace = (self.switch_trace and segment and
+                             (19201 in segment[:2] or tcp))
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
                             continue
@@ -528,7 +540,9 @@ class Lab:
                             continue
                         try:
                             wire.send(frame)
-                        except (BlockingIOError, ConnectionRefusedError):
+                        except (BlockingIOError, ConnectionRefusedError) as e:
+                            if trace:
+                                self.trace_forward(slot, dest, segment, frame, e.errno)
                             continue
                         except OSError as e:
                             # A holder may close its QEMU socket before the
@@ -536,7 +550,11 @@ class Lab:
                             # the caller still checks the holder's final marker.
                             if e.errno != errno.ENOTCONN or dest not in holders:
                                 raise
+                            if trace:
+                                self.trace_forward(slot, dest, segment, frame, e.errno)
                             continue
+                        if trace:
+                            self.trace_forward(slot, dest, segment, frame, 'forwarded')
                         if roce:
                             self.roce[slot, dest] += 1
                         if tcp:
@@ -1433,6 +1451,8 @@ def main():
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
+    parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
+                        help='record TCP metadata on voter and holder ports after each uninjected switch send')
     opts = parser.parse_args()
     if opts.idle_reader_return:
         conflicting = {name for name, value in vars(opts).items()

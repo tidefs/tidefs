@@ -72,6 +72,14 @@ running or previously bound voter to start a new cluster.
 
 ## Read the recovered volume through RXE
 
+For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
+metadata on the voter and holder ports. The trace lists host monotonic
+nanoseconds, source and destination slot and port, TCP sequence and
+acknowledgment numbers, flags (hex), payload length, and the switch send
+result (`forwarded` or an errno). It records no payload and omits deliberate
+fault cuts. `forwarded` means the switch socket accepted the frame, not
+that the guest consumed it.
+
 Add `--rxe-root /path/to/private-rxe-guest-tree` to use the read-only CLI
 instead of a second writer grant for recovery readback. The guest tree must
 contain `bin/rdma`, `bin/ibv_devinfo`, their runtime libraries and RXE provider

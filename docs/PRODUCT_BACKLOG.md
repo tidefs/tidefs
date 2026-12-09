@@ -11573,6 +11573,15 @@ log SHA-256 `183cfaa66806bfa1a2d35f0bfb3108f92bf2fddec0faf7308a04acb412a467cd`;
 correlated guest log SHA-256
 `db0c621b887990ee78e8809cf283fb9636096cd82e3cace8c9836ed618ffe5c7`.
 
+The same installed binary passed the live writer cut and 1,024-block
+restart with switch tracing enabled. The writer read back all 1,024 blocks
+before restart and a cold reader read them after all voter kernels restarted
+(32,896 forward and 2,056 reverse RoCEv2 packets). Neither run had a switch
+send error on its traced TCP ports. A pass cannot explain the earlier EIO;
+the trace records switch socket sends, not delivery inside the guest.
+Carrier log SHA-256
+`efba447474a03489a0a4dea1aae3c6604a3990714c1ed3cebd3cd835b9ab8ffe`.
+
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's
 half-close to the sole live voter, and the CLI must refuse without serving
@@ -11608,6 +11617,20 @@ lost a fresh check after the successor was ready. The lost-grant row
 never reached its injected successor check because the source grant timed
 out. No timing or election-wait code was landed on this evidence. Guest
 log SHA-256 `bc85cde6d599c2d4de52bc54fc7745f9af0bde5cc893a68b3cb66d9c40ac20a9`.
+
+The controlled socket test recovered an exact committed receipt on a
+survivor, held its election, then let that same voter gain a fresh majority.
+The baseline closed the admitted read during the hold; the candidate kept
+it pending and returned exact bytes, without reopening or resubmitting the
+read. On Linux ublk the revised candidate passed only two of six rows. It
+still failed reads with a known leader (second block after leader cut and
+sector 17320 in the full row), cold reader recovery after reconnect, and
+the distinct writer's committed `Busy` check after the minority write
+(EOF instead of the expected decision). It did not attach the competing
+writer. Keep the candidate off `master`; the socket result isolates an
+election gap but does not explain failure with an already elected leader.
+Carrier log SHA-256
+`b1ea6cd88dc67c7a66b053e6d39e713eeae16a1118153d471603e0f608553fb4`.
 
 The clustered ublk handoff and lost-issuance rows now verify the old
 range, write and flush only the new block, then verify the entire range
