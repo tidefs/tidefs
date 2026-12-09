@@ -2677,6 +2677,11 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, damaged staged rebake root:** in the raw-singleton
+PoolRuntime fixture, damage the typed replacement after protected staging
+while its receipt is still selected. Verify refusal before root publication
+and exact predecessor recovery. No production verifier changes.
+
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
 payload. The admission plan includes bodies, receipts, and the generation
