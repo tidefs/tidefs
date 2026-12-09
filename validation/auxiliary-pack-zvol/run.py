@@ -42,10 +42,15 @@ def ublk_present():
 
 
 @contextlib.contextmanager
-def attach(args, log, packs=None):
+def attach(args, log, packs=None, trace=None):
     assert not ublk_present()
     if packs is not None:
         args = [*args, '--pack-copy-dir', packs, '--pack-bytes', '65536', '--pack-follow']
+    if trace is not None:
+        # Attaching to a live ublk process can interrupt its io_uring wait.
+        # Start tracing before launch; -D keeps the CLI our direct child.
+        args = ['strace', '-D', '-f', '-qq', '-ttt', '-yy', '-s', '0', '-e', 'trace=pread64',
+                '-e', 'signal=none', '-o', trace, '--', *args]
     with log.open('xb') as fd:
         child = sp.Popen(args, stdin=sp.DEVNULL, stdout=fd, stderr=sp.STDOUT)
     try:
@@ -55,7 +60,7 @@ def attach(args, log, packs=None):
             match = re.search(r'^tidefs ublk carrier: serving (/dev/ublkb\d+)$', log.read_text(), re.M)
             return Path(match[1]) if match and Path(match[1]).is_block_device() else None
 
-        yield wait_for(serving, log.read_text), child.pid
+        yield wait_for(serving, log.read_text)
         child.send_signal(signal.SIGTERM)
         assert child.wait(timeout=30) == 0, log.read_text()
         wait_for(lambda: not ublk_present(), log.read_text)
@@ -123,7 +128,7 @@ def fixture(cli, work):
     floor = json.loads(command(cli, 'volume', 'create', target, '--size', str(SIZE), '--json', *common))['generation']
     args = [cli, 'block', 'attach', target, '--minimum-generation', str(floor), '--queue-depth', '8', *common]
     data = random.Random(20261209).randbytes(SIZE)
-    with attach(args, work / 'seed.log') as (disk, _):
+    with attach(args, work / 'seed.log') as disk:
         seed(disk, data)
     return member, packs, args, data
 
@@ -163,8 +168,8 @@ def compare(cli, work):
             for arm in order:
                 log = work / f'{arm}-{trial}.log'
                 dest = packs if arm == 'pack' else None
-                device = contextlib.nullcontext((zvol, None)) if arm == 'zvol' else attach(args, log, dest)
-                with device as (disk, _):
+                device = contextlib.nullcontext(zvol) if arm == 'zvol' else attach(args, log, dest)
+                with device as disk:
                     if dest is not None:
                         wait_for_packs(packs, log)
                     for size in READ_SIZES:
@@ -192,27 +197,8 @@ def compare(cli, work):
         command('losetup', '--detach', loop)
 
 
-@contextlib.contextmanager
-def trace_reads(pid, trace, log):
-    with log.open('xb') as fd:
-        tracer = sp.Popen(['strace', '-f', '-qq', '-ttt', '-yy', '-s', '0', '-e', 'trace=pread64',
-                           '-o', trace, '-p', str(pid)], stdout=fd, stderr=sp.STDOUT)
-    try:
-        def all_traced():
-            if tracer.poll() is not None:
-                raise RuntimeError(log.read_text())
-            tasks = list(Path(f'/proc/{pid}/task').glob('*/status'))
-            return bool(tasks) and all(f'TracerPid:\t{tracer.pid}\n' in p.read_text() for p in tasks)
-
-        wait_for(all_traced, log.read_text)
-        yield
-    finally:
-        if tracer.poll() is None:
-            tracer.send_signal(signal.SIGINT)
-        assert tracer.wait(timeout=10) == 0, log.read_text()
-
-
-PREAD = re.compile(r'^\s*\d+\s+(\d+\.\d+) pread64\(\d+<([^>]+)>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
+TRACE_EVENT = re.compile(r'^\s*\d+\s+(\d+)\.(\d+) (.+)$')
+PREAD = re.compile(r'^pread64\(\d+<([^>]+)>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
 
 
 def backing_counts(member, packs, trace, intervals):
@@ -222,18 +208,19 @@ def backing_counts(member, packs, trace, intervals):
     roots = {(3 + 51 * slot) * BLOCK + base for slot in range(3) for base in (0, backup)}
     results = [Counter() for _ in intervals]
     for line in trace.read_text().splitlines():
-        match = PREAD.fullmatch(line)
-        if not match:
-            raise RuntimeError(f'unparsed in-flight read: {line}')
-        time_s, path, requested, offset, result = match.groups()
-        seconds, fraction = time_s.split('.')
+        event = TRACE_EVENT.fullmatch(line)
+        assert event, line
+        seconds, fraction, syscall = event.groups()
         stamp = int(seconds) * 10**9 + int(fraction.ljust(9, '0'))
-        at = int(offset)
-        file = Path(path)
         for counts, (start, end) in zip(results, intervals):
             if not start <= stamp <= end:
                 continue
+            match = PREAD.fullmatch(syscall)
+            assert match, f'unparsed in-flight read: {line}'
+            path, requested, offset, result = match.groups()
             assert requested == result == str(BLOCK), line
+            at = int(offset)
+            file = Path(path)
             if file == member:
                 if at in roots:
                     counts['root'] += 1
@@ -256,20 +243,19 @@ def profile(cli, work):
         dest = packs if tag == 'pack' else None
         requests = [(size, at) for size in READ_SIZES for at in (0, size, size * 2)]
         intervals = []
-        with attach(args, log, dest) as (disk, pid):
+        with attach(args, log, dest, trace) as disk:
             if dest is not None:
                 wait_for_packs(packs, log)
             with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, max(READ_SIZES)) as page:
                 for size, at in requests:
                     with memoryview(page)[:size] as buf:
                         assert os.preadv(fd, [buf], at) == size and buf == data[at:at + size]
-                with trace_reads(pid, trace, work / f'{tag}-strace.log'):
-                    for size, at in requests:
-                        with memoryview(page)[:size] as buf:
-                            start = time.time_ns()
-                            assert os.preadv(fd, [buf], at) == size
-                            intervals.append((start, time.time_ns()))
-                            assert buf == data[at:at + size]
+                for size, at in requests:
+                    with memoryview(page)[:size] as buf:
+                        start = time.time_ns()
+                        assert os.preadv(fd, [buf], at) == size
+                        intervals.append((start, time.time_ns()))
+                        assert buf == data[at:at + size]
         if dest:
             hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
             assert f'auxiliary pack reads={hits} fallbacks=0 ' in log.read_text(), log.read_text()
