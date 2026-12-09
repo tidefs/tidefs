@@ -7509,6 +7509,25 @@ runner in both profiles. Do not paper over those failures by changing the
 runner or raising reserves. Align the reclaim quote with the actual
 filesystem metadata and selecting root, not just its payload manifest.
 
+The private joint-publication test (`45c8a052`) staged the real filesystem
+transaction metadata with its typed root, paged reclaim changes and selecting
+Pool root. On the existing geometry both 256 MiB loop profiles still wrote
+zero bytes on copy two. The split companion (`1e44b198`) reproduced all 61
+complete files on copy two, then left four strict and five writeback files
+short on copy three. In one strict failure the selected runs held 2 and 27
+complete chunk frames, fewer than the 32 required for a 4 MiB replacement.
+The 30th chunk was refused before its payload append with 381,387 control
+bytes and only 956 body bytes left. This is a separate raw-capacity limit:
+combining selection metadata after payload admission cannot supply that slot.
+
+Scoring legal alternate checkpoint workspaces by complete body frames
+(`9d17a9d8`) did not move the workspace in either run; copy three still left
+two strict and five writeback files short. Keep both candidates off `master`.
+Before handing off a release, the allocator must account for the workspace
+and actual framed placements together. A verified short handoff is not a
+reservation for the replacement. The unchanged six-pass check still requires
+exact mounted and cold readback, not just an earlier successful copy.
+
 Separately, `e8f7ff84a` makes an online raw checkpoint retryable if a detached
 reader pins the predecessor after planning and installation declines before
 I/O. A deterministic Linux regression failed before the fix. On a 64 MiB
