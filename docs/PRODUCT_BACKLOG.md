@@ -1238,7 +1238,8 @@ The bound append-only Store member keeps its initial barrier, anchor append
 and selector order. The trailing member `fsync` can reuse the anchor's own
 successful `fdatasync` only with the same frontier, settled selectors, no
 replicas or sidecars, and no intervening accounting work. Buffered appends,
-accounting writes and accounting errors still take the full barrier.
+accounting errors still take the full barrier. The next entry describes
+the separate single-record accounting case.
 
 On installed builds from the same parent with the 128-file Linux source
 slice, member `fsync` fell from 933 to 798; 2,247 `fdatasync` calls and the
@@ -1261,12 +1262,34 @@ Trace summary SHA-256 before/after:
 `ecedf98f4a233f99d440defda301b812103b5a0d2be5859e972ac67eefe1a4f9` /
 `b77cbee650afb968649e108d63122d367bc494cc89eaf662013a2bd9fc0c185e`.
 
-**Taken — session eight, final raw Store accounting barrier:** check whether a
-successful synchronous accounting append also covers the trailing member sync
-after the raw commit anchor. Keep the existing accounting writer, manifest and
-retry behavior. Scope is the final barrier in Store full sync on a bound raw
-member with no Store-level replicas or sidecars, not Pool selector or raw
-inventory staging, filesystem reclaim, or changes to accounting admission.
+**Reuse one synchronous raw accounting append.**
+After the raw commit anchor, one successful accounting record can cover the
+trailing member `fsync`. Reuse requires the exact next append sequence on the
+same bound member, with synchronous appends, settled selectors, and no
+Store replicas or sidecars. A manifest append, accounting failure, or other
+unsettled work keeps the original barrier. The accounting writer, retry
+behavior, and next in-memory commit group are unchanged.
+
+On the 128-file Linux source slice, member `fsync` calls fell from 798 to
+671. The 2,247 `fdatasync` calls and all member write counts and bytes were
+unchanged. Both traced runs and all six untraced runs recovered the exact
+135 paths and 631,857 bytes on both passes after immediate owner kill.
+Untraced times through file and directory fsync were 3.68/3.38/3.64 s
+before and 3.63/3.55/4.25 s after. This is a reduction in barriers, not a
+repeatable wall-time gain or OpenZFS parity.
+
+The mounted fault forced `EIO` at the exact accounting record's `fdatasync`
+and at the retained fallback. File `fsync` still returned `EIO`; both
+fresh read passes recovered the previously acknowledged file after the
+owner was killed. The integrated build repeated the fault and recovered
+all 1,064 paths, 6,195,882 bytes and the symlink from the 1,024-file slice
+after the acknowledged file and directory fsyncs. These are owner-loss
+checks, not a power cut or whole-archive result.
+[RawCommitAnchorSync.v](../proofs/local-root/RawCommitAnchorSync.v) checks
+reuse under the exact sealed-prefix premise, not the Rust or member I/O.
+Trace summary SHA-256 before/after:
+`bfcbbfc81f90f1a009a796c1649e0d1ca61e7256e8f080cb0f8e042c6666a679` /
+`7c5044efb6a4f686125a4ec8c020c9d4566045987ae4f339e5e8e779d0d67a06`.
 
 **Do not use the bounded shared prepare for this mounted path yet.** An
 unshipped draft called the existing raw-singleton shared prepare on all

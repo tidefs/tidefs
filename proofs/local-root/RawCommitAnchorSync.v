@@ -41,3 +41,33 @@ Proof. reflexivity. Qed.
 Theorem accounting_work_keeps_full_sync raw observed frontier work :
   work <> Quiet -> finish raw observed work (Sealed frontier) = FullSync.
 Proof. destruct work; simpl; congruence. Qed.
+
+(* The final sync is a bare member barrier, not another Store sync. For the
+   accounted case, one successful, synchronous, append-only accounting record
+   seals the successor frontier on the same descriptor. No manifest append
+   fits this case. Pending in-memory work for the next Store commit does not
+   change the bytes protected by this bare member barrier. *)
+Inductive accounting_tail := NoWrite | OneSyncedRecord | OtherWork.
+
+Definition reuse_accounting_tail raw observed anchor work :=
+  match anchor, work with
+  | Sealed frontier, OneSyncedRecord => raw && Nat.eqb observed (S frontier)
+  | _, _ => false
+  end.
+
+Theorem reuse_requires_one_exact_synced_accounting_record raw observed anchor work :
+  reuse_accounting_tail raw observed anchor work = true <->
+    raw = true /\ work = OneSyncedRecord /\ anchor = Sealed (Nat.pred observed) /\ observed <> 0.
+Proof.
+  destruct anchor as [| |frontier], work, raw, observed as [|observed]; simpl;
+    try (split; [discriminate | intros (? & ? & ? & ?); congruence]).
+  rewrite Nat.eqb_eq. split.
+  - intros ->. auto.
+  - intros (_ & _ & same & _). now inversion same.
+Qed.
+
+Theorem failed_or_unsealed_tail_keeps_full_sync raw observed frontier :
+  reuse_accounting_tail raw observed (Sealed frontier) OtherWork = false /\
+  reuse_accounting_tail raw observed Buffered OneSyncedRecord = false /\
+  reuse_accounting_tail raw observed Failed OneSyncedRecord = false.
+Proof. repeat split. Qed.

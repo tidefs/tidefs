@@ -9086,15 +9086,22 @@ impl LocalObjectStore {
                     Err(e) => tracing::warn!("checksum index write failed: {e}"),
                 }
 
-                // The exact raw anchor append already synced the record and scan
-                // terminator. Reuse it only on the same bound member/frontier,
-                // with no intervening accounting or other authority work.
-                if !matches!(accounting, Ok(0))
-                    || !anchor_frontier.is_some_and(|frontier| {
-                        self.can_reuse_dependency_barrier(frontier)
-                            && self.raw_selectors_need_no_barrier_work()
-                    })
-                {
+                // A bare member sync does not commit the next in-memory group
+                // opened by accounting. One successful synchronous accounting
+                // append seals the anchor and successor on the same descriptor.
+                // An extra manifest, a failed append or an unsettled selector
+                // keeps the original member sync.
+                let already_sealed = anchor_frontier.is_some_and(|frontier| {
+                    self.raw_selectors_need_no_barrier_work()
+                        && match accounting {
+                            Ok(0) => self.can_reuse_dependency_barrier(frontier),
+                            Ok(1) if self.has_synchronous_record_appends() => frontier
+                                .checked_add(1)
+                                .is_some_and(|next| self.can_use_raw_prefix_barrier(next)),
+                            _ => false,
+                        }
+                });
+                if !already_sealed {
                     let seg_path = segment_path(&self.segments_dir, self.current_segment_id);
                     self.current_file.sync_all().map_err(|source| {
                         io_error("sync_all after put_direct", &seg_path, source)
@@ -15142,8 +15149,14 @@ mod block_device_open_tests {
     }
 
     #[test]
-    fn raw_commit_anchor_sync_reuses_only_a_synchronous_append_without_accounting() {
-        for (sync_on_write, accounting) in [(true, false), (false, false), (true, true)] {
+    fn raw_commit_anchor_sync_reuses_one_synchronous_append_at_the_tail() {
+        for (sync_on_write, accounting, listed) in [
+            (true, false, false),
+            (false, false, false),
+            (false, true, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
             let dir = tempdir().unwrap();
             let image = create_block_image(&dir);
             let id = block_test_identity();
@@ -15157,6 +15170,14 @@ mod block_device_open_tests {
             let key = ObjectKey::from_name(b"raw commit anchor payload");
             let payload = b"payload committed through the normal full Store sync";
             let dataset = [0x52; 16];
+            if listed {
+                // Persist a previous usage/manifest before the measured sync.
+                store.sync_dataset_counters(dataset, 21, 0);
+                assert_eq!(store.persist_space_accounting().unwrap(), 1);
+                store.sync_all().unwrap();
+                store.full_sync_calls = 0;
+                store.trailing_anchor_sync_calls = 0;
+            }
             store.put(key, payload).unwrap();
             if accounting {
                 store.sync_dataset_counters(dataset, payload.len() as u64, 0);
@@ -15165,8 +15186,14 @@ mod block_device_open_tests {
             assert_eq!(store.full_sync_calls, 1);
             assert_eq!(
                 store.trailing_anchor_sync_calls,
-                u64::from(!sync_on_write || accounting)
+                u64::from(!sync_on_write || accounting && !listed)
             );
+            if accounting {
+                assert!(!store.space_accounting_dirty());
+                // The ordinary accounting path still starts the next group.
+                assert!(!store.commit_group.current_is_empty());
+                assert!(store.intent_log_tx_open);
+            }
             let anchor = store.get(committed_root_key()).unwrap().unwrap();
             assert!(CommitGroupManager::decode_root_with_digest(&anchor).is_some());
             drop(store);
