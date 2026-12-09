@@ -7536,11 +7536,16 @@ auxiliary admission policy behind the performance gate. The pack path
 still verifies the member catalog and map before reading cached frames;
 separate that cost from pack I/O before extending it. No runtime change.
 
-**Taken — Pool cache delivery, matched redo-header decode:** read both
-replayable root header copies as before, but decode byte-identical copies
-only once per scan. Check damaged/different copies, exact packed reads on
-canonical ublk, and compare the warm read path against its unchanged build.
-No reuse across scans or change to root selection, recovery or pack policy.
+Keep the matched redo-header decode experiment unmerged. It freshly
+read both sectors and reused the decode only for byte-identical copies.
+The proof and four Linux redo tests passed, including refusal of different
+valid headers for one generation. Both builds completed the warm canonical
+ublk comparison with exact bytes and zero pack fallbacks. Median pack
+throughput and p95 moved from 747 IOPS / 3.99 ms to 495 / 10.37 ms at 4 KiB,
+and from 413 / 6.24 ms to 521 / 4.40 ms at 128 KiB. The control ran first;
+guest CPU steal and reference zvol rates varied. This does not isolate a
+latency effect or qualify the change. Candidate `0501f9923` is on
+`experiment/mirrored-redo-decode`; no runtime change on master.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
