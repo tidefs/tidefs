@@ -1686,7 +1686,7 @@ fn start_mount(
     } else if let Some(owner) = import_owner.as_deref() {
         tidefs_local_object_store::host_foreground_io::Client::discover(
             std::path::Path::new("/run/tidefs/foreground-io"),
-            || owner.retain_member_io().map_err(std::io::Error::other),
+            || owner.retain_member_io().map_err(|error| std::io::Error::other(error.to_string())),
         ).map_err(|error| format!("host foreground I/O: {error}"))?
     } else {
         None
