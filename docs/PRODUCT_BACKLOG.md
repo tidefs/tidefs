@@ -2148,11 +2148,31 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
-**Taken — release integration (b851), incremental snapshot send base
-selection.** Reproduce the installed live-owner command with a base retained
-from a real FUSE mount. Check whether the detached raw-slot audit hides the
-Pool-selected base. Scope: incremental sender admission for the root dataset;
-not stream receive, rollback or any change to the mount recovery authority.
+**Incremental snapshot send now uses the open Pool.** Installed
+`4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
+snapshot list still showed. Both send callers now resolve the exact root
+identity against the Pool-selected root and data-retaining snapshots, not
+raw recovery slots. The export still validates the chosen root's objects;
+no change to mount recovery or detached repair diagnostics.
+
+The [installed Linux fixture](../validation/incremental-send-base/README.md)
+passed from the sandboxed default package of
+`c531bc4f657eef64cf9e54c9112a3b5752f6d69a` on `7.0.0-44-generic`. Live and
+offline VFSSEND1 deltas matched byte for byte; live VFSSEND2 encoded the same
+base identity and changed bytes. A malformed key, a one-byte checksum
+mismatch, and the exact key after destroying its last retaining snapshot
+all refused without producing a stream. The file stayed exact through a
+fresh read-only mount. Rocq checked exact admission, missing or ambiguous
+refusal, and no fallback when verification fails. This covers the local
+root dataset sender, not receiving, network transport, or power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `dbfeacce2a8d53afd64399877a868a7959827f246627290c6cd09d9be54cd5b7` |
+| Installed carrier log | `9d8afd3c1ee6763a9bfd1abb1fedd96b26ed020a672c952393bbc08f6b82fdc3` |
+| Baseline refusal log | `7436645dbe46a339e49fed09c42a7f4d4ced0ddbef9044e0b408f3f704101a9d` |
+| Media and stream digest manifest | `de83fd1638604378c894addac9f80ff15cb255d36fef57e131ee8b58dbdf9e9f` |
+| `IncrementalSendBase.v` compile and check log | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
