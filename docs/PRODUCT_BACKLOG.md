@@ -11711,6 +11711,15 @@ is not an equivalent OpenZFS comparison or physical power-loss evidence.
 | Trace attribution | `66cfa2752cf172c832e3d02f321ed4fb244a46050ef34c7753b4b2ff8057d040` |
 | Traced syscalls | `9caf9a06da8150d8a177e0ae2bd5453bf79acae9159bc01ae25068e6aa904140` |
 
+**Taken — release integration (b851), clustered filesystem edit transport:**
+remove redundant TLS handshakes for consecutive mounted FUSE edits. Reuse a
+bounded per-peer edit stream only after an exact authenticated reply, preserve
+fresh per-edit quorum/authority and exact pending-operand replay, and never
+retry an unknown edit inside the transport. Verify warm reuse, transport loss
+with an edit still pending, cold recovery and handback through Linux FUSE, then
+compare paired overwrite + sync runs. Own filesystem edit RPC and its mounted
+validation only, not the voter journal, observation RPC, or block transport.
+
 Clustered file overwrite and truncate now stage all six immutable frames
 under one reserved batch before the mirrored root publication. Rename uses
 the same publication routine. The journal and media format did not change.
