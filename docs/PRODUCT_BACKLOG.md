@@ -6775,6 +6775,14 @@ cut during an ambiguous request. It does not show that an already faulted
 holder's unresolved grant can be recovered. The package source predates the
 runner and is not cumulative M1–M7 evidence.
 
+### M5: installed snapshot-admission candidate on clustered guest block
+
+**Taken — release integration agent:** replay the leader-cut lost-reply
+and guest/host ublk handback, and the separate minority refusal on the
+installed `b9788312d` candidate. Use the existing independent-voter VM
+fixture with the restored certificate helper. This is separate from the
+clustered ublk load and transport diagnostic.
+
 ### M5: clustered guest block and host ublk handoff
 
 The locked Nix package at `3deb3c5895418bd8cd444bdca9d01c9ef92d3c72`
