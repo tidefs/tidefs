@@ -2105,7 +2105,8 @@ fn start_mount(
     #[cfg(target_os = "linux")]
     if host_foreground_io.is_some() {
         adapter.enable_host_foreground_reads();
-        adapter.enable_busy_file_barrier_deferral_for_test();
+        adapter.configure_detached_file_ingress(!effective_mode.read_only
+            && shared_pool_owner.borrow().pool_runtime().pool().admits_detached_bodies());
     }
     if effective_mode.read_only {
         adapter = adapter.with_read_only();

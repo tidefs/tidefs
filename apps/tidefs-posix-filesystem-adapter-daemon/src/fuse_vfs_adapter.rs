@@ -3127,6 +3127,7 @@ struct DeferredFileBarrier {
     started: std::time::Instant,
     reply: ReplyEmpty,
     wait: Box<dyn tidefs_vfs_engine::FileBarrierWait>,
+    _reply_credit: Box<dyn tidefs_vfs_engine::FileBarrierGuard>,
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -3141,6 +3142,8 @@ pub struct FuseVfsAdapter {
     defer_busy_file_barriers: bool,
     #[cfg(target_os = "linux")]
     host_foreground_reads: bool,
+    #[cfg(target_os = "linux")]
+    detached_file_writes: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
@@ -3282,6 +3285,8 @@ impl FuseVfsAdapter {
             defer_busy_file_barriers: false,
             #[cfg(target_os = "linux")]
             host_foreground_reads: false,
+            #[cfg(target_os = "linux")]
+            detached_file_writes: false,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
@@ -5749,15 +5754,17 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn enable_busy_file_barrier_deferral_for_test(&mut self) {
-        self.defer_busy_file_barriers = std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some();
+    pub(crate) fn configure_detached_file_ingress(&mut self, admitted: bool) {
+        self.detached_file_writes = admitted;
+        self.defer_busy_file_barriers = admitted
+            && std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some();
     }
 
     #[cfg(target_os = "linux")]
     fn begin_host_write(&self, ctx: &RequestCtx, ino: u64, fh: u64, offset: i64,
         data: &[u8], flags: WriteDispatchFlags,
     ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno> {
-        if !self.host_foreground_reads || self.read_only || offset != 0 || flags.write & !FUSE_WRITE_LOCKOWNER != 0
+        if !self.detached_file_writes || self.read_only || offset != 0 || flags.write & !FUSE_WRITE_LOCKOWNER != 0
             || data.is_empty() || self.deferred_writes.len() >= 2
             || self.deferred_writes.iter().any(|entry| entry.ino == ino)
             || self.block_volume.lock().unwrap().is_some()
@@ -7278,17 +7285,18 @@ impl FuseVfsAdapter {
                 match decision {
                     Ok(FileBarrierAdmission::Legacy) => None,
                     Ok(FileBarrierAdmission::Run(guard)) => Some(guard),
-                    Ok(FileBarrierAdmission::Wait(wait)) if self.deferred_file_barriers.len() < 8 => {
+                    Ok(FileBarrierAdmission::Wait(wait)) => {
+                        let Some(credit) = wait.try_reserve_reply() else {
+                            operation.finish(ino, started, Err(Errno::EAGAIN), reply);
+                            return;
+                        };
                         if std::env::var_os("TIDEFS_FUSE_OP_DIAGNOSTICS").is_some() {
                             eprintln!("tidefs-diagnostic: fuse file barrier parked unique={} ino={ino} fh={fh}", req.unique());
                         }
                         self.deferred_file_barriers.push(DeferredFileBarrier {
                             unique: req.unique(), inode: ino, fh, handle, operation, ctx, started, reply, wait,
+                            _reply_credit: credit,
                         });
-                        return;
-                    }
-                    Ok(FileBarrierAdmission::Wait(_)) => {
-                        operation.finish(ino, started, Err(Errno::EAGAIN), reply);
                         return;
                     }
                     Err(error) => {
@@ -7334,7 +7342,7 @@ impl FuseVfsAdapter {
                 i += 1;
                 continue;
             }
-            let DeferredFileBarrier { inode, fh, operation, ctx, started, reply, .. } = self.deferred_file_barriers.remove(i);
+            let DeferredFileBarrier { inode, fh, operation, ctx, started, reply, _reply_credit, .. } = self.deferred_file_barriers.remove(i);
             let result = match decision {
                 Err(error) => Err(error),
                 Ok(admission) => {
@@ -9873,7 +9881,7 @@ impl Filesystem for FuseVfsAdapter {
         let Some(i) = self.deferred_file_barriers.iter().position(|wait| wait.unique == unique) else {
             return false;
         };
-        let DeferredFileBarrier { inode, operation, started, reply, .. } = self.deferred_file_barriers.remove(i);
+        let DeferredFileBarrier { inode, operation, started, reply, _reply_credit, .. } = self.deferred_file_barriers.remove(i);
         operation.finish(inode, started, Err(Errno::EINTR), reply);
         true
     }

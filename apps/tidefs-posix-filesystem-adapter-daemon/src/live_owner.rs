@@ -519,9 +519,8 @@ impl SecondaryFilesystemMount {
             if read_only {
                 adapter = adapter.with_read_only();
             }
-            if !read_only {
-                adapter.enable_busy_file_barrier_deferral_for_test();
-            }
+            adapter.configure_detached_file_ingress(!read_only
+                && secondary.borrow().pool_runtime().pool().admits_detached_bodies());
             let options = [
                 if read_only {
                     fuser::MountOption::RO

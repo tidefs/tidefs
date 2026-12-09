@@ -1904,6 +1904,9 @@ pub trait FileBarrierGuard: Send {}
 #[cfg(target_os = "linux")]
 pub trait FileBarrierWait: Send {
     fn completion_fd(&self) -> i32;
+    /// Charge a new owned reply once. Keep the guard across re-admission
+    /// on a different dependency, and drop it after the reply or cancel.
+    fn try_reserve_reply(&self) -> Option<alloc::boxed::Box<dyn FileBarrierGuard>>;
 }
 
 #[cfg(target_os = "linux")]

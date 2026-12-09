@@ -9732,11 +9732,8 @@ impl LocalObjectStore {
             return Ok(MountedFileBarrierAdmission::Legacy);
         }
         if let Some(ticket) = self.live_append_exclusion() {
-            // Pool-wide: attached mounts share this ticket and reader FD.
-            // The body/receipt waiter still owns its existing range credit.
-            if Arc::strong_count(&ticket.wait) >= 9 {
-                return Ok(MountedFileBarrierAdmission::Full);
-            }
+            // The notifier does not own the waiter's reply credit. A
+            // parked reply can outlive this particular ticket.
             return Ok(MountedFileBarrierAdmission::Wait(Arc::clone(&ticket.wait)));
         }
         let ticket = DetachedAppendTicket::new(&self.root)?;
@@ -12990,7 +12987,6 @@ pub enum MountedFileBarrierAdmission {
     Legacy,
     Run(MountedFileBarrier),
     Wait(Arc<std::os::unix::net::UnixStream>),
-    Full,
 }
 
 /// The only in-flight owner of this raw append frontier. Losing a ticket

@@ -2674,6 +2674,8 @@ pub struct SharedPoolDatasetOwner {
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     file_preparation: Arc<[PreparationCredits; 2]>,
     volume_preparation: Arc<PreparationCredits>,
+    #[cfg(target_os = "linux")]
+    mounted_barrier_replies: Arc<AtomicU64>,
     attached: bool,
 }
 
@@ -2710,6 +2712,8 @@ impl SharedPoolDatasetOwner {
             open_file_reads: Arc::default(),
             file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
             volume_preparation: Arc::new(PreparationCredits::new(2)),
+            #[cfg(target_os = "linux")]
+            mounted_barrier_replies: Arc::default(),
             attached: false,
             dataset,
         }
@@ -3170,6 +3174,8 @@ impl SharedPoolDatasetOwner {
             open_file_reads: Arc::clone(&self.open_file_reads),
             file_preparation: Arc::clone(&self.file_preparation),
             volume_preparation: Arc::clone(&self.volume_preparation),
+            #[cfg(target_os = "linux")]
+            mounted_barrier_replies: Arc::clone(&self.mounted_barrier_replies),
             attached: true,
             dataset,
         })

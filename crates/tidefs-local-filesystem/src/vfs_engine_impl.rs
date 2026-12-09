@@ -8422,13 +8422,38 @@ struct FileBarrierExclusion(#[allow(dead_code)] tidefs_local_object_store::Mount
 impl tidefs_vfs_engine::FileBarrierGuard for FileBarrierExclusion {}
 
 #[cfg(target_os = "linux")]
-struct FileBarrierCompletion(std::sync::Arc<std::os::unix::net::UnixStream>);
+struct FileBarrierReplyCredit(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+#[cfg(target_os = "linux")]
+impl Drop for FileBarrierReplyCredit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::FileBarrierGuard for FileBarrierReplyCredit {}
+
+#[cfg(target_os = "linux")]
+struct FileBarrierCompletion {
+    notify: std::sync::Arc<std::os::unix::net::UnixStream>,
+    replies: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
 
 #[cfg(target_os = "linux")]
 impl tidefs_vfs_engine::FileBarrierWait for FileBarrierCompletion {
     fn completion_fd(&self) -> i32 {
         use std::os::fd::AsRawFd;
-        self.0.as_raw_fd()
+        self.notify.as_raw_fd()
+    }
+
+    fn try_reserve_reply(&self) -> Option<Box<dyn tidefs_vfs_engine::FileBarrierGuard>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        const MAX_PARKED_FILE_BARRIERS: u64 = 8;
+        self.replies.fetch_update(Relaxed, Relaxed, |count| {
+            (count < MAX_PARKED_FILE_BARRIERS).then_some(count + 1)
+        }).ok()?;
+        Some(Box::new(FileBarrierReplyCredit(self.replies.clone())))
     }
 }
 
@@ -8484,8 +8509,10 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         match decision {
             Raw::Legacy => Ok(Fuse::Legacy),
             Raw::Run(guard) => Ok(Fuse::Run(Box::new(FileBarrierExclusion(guard)))),
-            Raw::Wait(wait) => Ok(Fuse::Wait(Box::new(FileBarrierCompletion(wait)))),
-            Raw::Full => Err(Errno::EAGAIN),
+            Raw::Wait(notify) => Ok(Fuse::Wait(Box::new(FileBarrierCompletion {
+                notify,
+                replies: self.fs.mounted_barrier_replies.clone(),
+            }))),
         }
     }
 
