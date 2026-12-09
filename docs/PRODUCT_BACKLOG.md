@@ -10791,6 +10791,12 @@ No on-media layout, standalone carrier custody or durable-write barrier
 changed. Output manifest SHA-256:
 `5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
+**Taken — session 926a, mounted receipt-reservation rollover refusal.**
+Check the ordinary named ublk and FUSE write handles after an unsuccessful
+reservation extension, distinct from a ceiling read failure and from any
+explicit topology recovery path. Preserve the existing receipt and flush
+protocol; do not make a failed reservation a successful acknowledgement.
+
 The mounted Pool now refuses buffered edits when its lower receipt-generation
 gate closes (`8c34f5f50`, regression and checked model `a2d8feccd`). Before
 this fix, an injected receipt-ceiling read error during a clean ublk FLUSH
