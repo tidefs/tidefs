@@ -4182,6 +4182,17 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+### M3: durable mutations through the canonical native VFS
+
+**Taken — release integration agent:** qualify a native overwrite of an
+existing canonical file as the first writable VFS operation. Reopen the
+same FUSE-created inode natively, hold linked aliases across the write,
+check the lower-file writer fence, and reopen through FUSE after a Linux
+VM cut. Native must use the shared canonical graph, append preparation,
+and mirrored root receipt rather than legacy VFS write dispatch. Keep
+existing read-only mount admission and corruption checks. A flat bounded
+overwrite fixture will not qualify the rest of the native POSIX profile.
+
 ### M3: FUSE-to-native VFS on the same canonical member
 
 **Taken — release integration agent:** deliver the bounded canonical
