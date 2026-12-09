@@ -9732,6 +9732,13 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
+**Taken — session three, frame-sized gaps at the raw handoff.** Test
+relocating small unheld raw records between exact predecessor-free gaps,
+then recheck complete body frames and control publication under the same
+staged inventory. Limit relocation by bytes and records and preserve the
+predecessor until selection. This is placement only, not a new reclaim
+authority or change to the mounted retry.
+
 **Not shipped — bounded inventory overlay.** The private `40ee1259`
 build reserved 72 KiB for one digest-bound patch and its selector metadata,
 with occasional rebases onto new base pages. It proposed 51 strict and 99
