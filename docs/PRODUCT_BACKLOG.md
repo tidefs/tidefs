@@ -21,7 +21,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. A separate VM cut recovered acknowledged data after interrupted takeover. | Verify sustained reclaim and forward progress through the same open device. Demonstrate equivalent-durability OpenZFS throughput and p95 on the installed carrier. Native and guest handoff results do not qualify ublk performance. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. A separate VM cut recovered acknowledged data after interrupted takeover. | Verify sustained reclaim and forward progress through the same open device. The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 41.1% of OpenZFS throughput and 2.09× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery, minority refusal, and exact readback on fresh voters. Guest and host handoff has separate evidence. | Resolve the intermittent healthy ublk `EIO` and independently replay sustained I/O and leader/route loss on the combined build. The existing loopback/zvol comparison is not equivalent to physical failure domains and misses performance on both measures. |
 
@@ -8009,6 +8009,27 @@ initialized filesystem root; the selector change does not remove that dependency
 | #2777 | Receipt-backed mounted reclaim landed in `fce0ae59`/`ad008cbc`. The landed tests removed an obsolete receipt while preserving the live and retained off-primary data; ordinary two-member FUSE also preserved live and snapshot bytes across export and read-only reopen. Keep both checks in the local filesystem journey. |
 
 ### Local block volume and shared transaction owner
+
+**Named ublk: exact reopen, below the OpenZFS performance target.** The
+installed default package from `35b69f59ef529a5dd39784ced50ea682a6835280`
+ran three interleaved pairs on Linux `7.0.0-44-generic` against a thin
+OpenZFS zvol (`sync=standard`, 4 KiB blocks, no compression or dedup).
+Each trial used a fresh 1 GiB loop member, a 64 MiB volume, and 160
+aligned 4 KiB direct writes at queue depth one with `fdatasync` after each
+write. All six trials verified the entire volume after clean export and
+fresh attach, including an unrelated guard and unwritten zeroes.
+
+| Carrier | Median durable writes/s | Median trial p95 | Backing flushes/trial |
+| --- | ---: | ---: | ---: |
+| Named TideFS ublk | 65.51 | 24.24 ms | 480 |
+| OpenZFS zvol | 159.31 | 11.59 ms | 162 |
+
+Every TideFS trial was slower than every OpenZFS trial on both measures.
+Timing varied across runs; guest CPU steal averaged 4.7–14.0% over the
+full trials, including setup and readback. The flush counts cover only
+the timed writes, not deferred work. This is a bounded block diagnostic,
+not a durability-cut or acceptance pass. Comparison log SHA-256:
+`8632688dbc797c33a453e827000841c9027a145d04a51bae8a0bacf248eb2a62`.
 
 **Retain a detached secondary FUSE close failure across export retries.**
 `f25ed83bd` records a failed final close after the secondary carrier has
