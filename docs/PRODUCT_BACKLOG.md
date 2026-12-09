@@ -5931,6 +5931,11 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
+**Taken — release integration (b851), host handoff on the guest-carrier package.**
+Resolve the native module and kernel derivations from the installed
+`598684abd` source. On those exact outputs, rerun native VFS rename and
+FUSE readback, native block and ublk handoff, and the host owner loss gate.
+
 ### M5: clustered FUSE minority and cold recovery on the ARM64 virtiofs package
 
 The installed `tidefsctl` from `598684abd0773b4a650c16e15181009df7646042`
