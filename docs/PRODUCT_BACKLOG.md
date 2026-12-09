@@ -8275,6 +8275,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, filesystem voter committed replay:**
+reuse the already verified startup projection when attaching its member;
+replay only the remaining committed entries and check live result deduplication.
+This does not change Raft retention, journal format, or clustered block apply.
+
 An enrolled replacement mount now reports the old holder ID, incarnation,
 grant serial, mode and recall flag at a fresh applied index. The query accepts
 only the caller's exact recorded `Busy` write attempt and requires a leader
