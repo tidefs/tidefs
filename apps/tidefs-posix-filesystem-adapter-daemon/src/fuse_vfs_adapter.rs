@@ -3107,16 +3107,19 @@ fn directory_dot_entries(ino: u64, offset: u64, parent: Option<InodeId>) -> Vec<
     entries
 }
 
+fn directory_child_cookie(cookie: u64) -> Result<u64, Errno> {
+    cookie
+        .checked_add(DIRECTORY_DOT_COUNT)
+        .ok_or(Errno::EOVERFLOW)
+}
+
 fn merge_directory_page(
     mut prefix: Vec<DirEntry>,
     children: DirectoryPage,
 ) -> Result<DirectoryPage, Errno> {
     let (mut entries, has_more) = children;
     for entry in &mut entries {
-        entry.cookie = entry
-            .cookie
-            .checked_add(DIRECTORY_DOT_COUNT)
-            .ok_or(Errno::EOVERFLOW)?;
+        entry.cookie = directory_child_cookie(entry.cookie)?;
     }
     if prefix.is_empty() {
         Ok((entries, has_more))
@@ -8545,19 +8548,6 @@ impl FuseVfsAdapter {
         }
     }
 
-    /// PLUS resolves attributes and publishes kernel references inline.
-    fn enumerate_directory_page(
-        &self,
-        engine: &(dyn VfsEngineStatFs + Send),
-        ctx: &RequestCtx,
-        ino: u64,
-        fh: u64,
-        offset: u64,
-    ) -> Result<(Vec<DirEntry>, bool), Errno> {
-        let handle = self.resolve_dir_handle(ino, fh, ctx, engine)?;
-        Self::read_inline_directory_page(engine, ctx, handle, ino, offset)
-    }
-
     fn read_inline_directory_page(
         engine: &(dyn VfsEngineStatFs + Send),
         ctx: &RequestCtx,
@@ -8565,13 +8555,24 @@ impl FuseVfsAdapter {
         ino: u64,
         offset: u64,
     ) -> Result<DirectoryPage, Errno> {
+        let (dots, children) = Self::read_inline_directory_rows(engine, ctx, handle, ino, offset)?;
+        merge_directory_page(dots, children)
+    }
+
+    fn read_inline_directory_rows(
+        engine: &(dyn VfsEngineStatFs + Send),
+        ctx: &RequestCtx,
+        handle: EngineDirHandle,
+        ino: u64,
+        offset: u64,
+    ) -> Result<(Vec<DirEntry>, DirectoryPage), Errno> {
         let parent = if offset <= 1 {
             engine.readdir_parent(InodeId::new(ino), ctx).ok()
         } else {
             None
         };
         let children = engine.readdir(&handle, offset.saturating_sub(DIRECTORY_DOT_COUNT), ctx)?;
-        merge_directory_page(directory_dot_entries(ino, offset, parent), children)
+        Ok((directory_dot_entries(ino, offset, parent), children))
     }
 
     /// Dispatch `readdirplus` through the mounted engine.
@@ -8580,7 +8581,8 @@ impl FuseVfsAdapter {
     /// [`InodeAttr`] for each returned entry so the FUSE `readdirplus`
     /// reply can carry full attributes without a per-entry `lookup`.
     /// An attribute failure refuses the page rather than hiding an entry.
-    pub fn dispatch_readdirplus(
+    #[cfg(test)]
+    fn dispatch_readdirplus(
         &self,
         ctx: &RequestCtx,
         ino: u64,
@@ -8590,8 +8592,9 @@ impl FuseVfsAdapter {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
         let (pairs, has_more) = {
             let engine = self.engine.lock().unwrap();
+            let handle = self.resolve_dir_handle(ino, fh, ctx, &**engine)?;
             let (entries, has_more) =
-                self.enumerate_directory_page(&**engine, ctx, ino, fh, offset)?;
+                Self::read_inline_directory_page(&**engine, ctx, handle, ino, offset)?;
             let mut pairs = Vec::with_capacity(entries.len());
             for entry in entries {
                 let attr = engine.getattr(entry.inode_id, None, ctx)?;
@@ -8599,7 +8602,6 @@ impl FuseVfsAdapter {
             }
             (pairs, has_more)
         };
-        self.observe_directory_page(ctx, ino, pairs.iter().map(|(entry, _)| entry));
         Ok((pairs, has_more))
     }
 
@@ -9157,52 +9159,103 @@ impl FuseVfsAdapter {
 
     fn reply_readdirplus(
         &self,
-        requested_offset: u64,
-        pairs: &[(DirEntry, InodeAttr)],
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        offset: u64,
         mut reply: ReplyDirectoryPlus,
     ) {
-        let entry_ttl = self.dentry_policy.positive_entry_ttl;
-        let attr_ttl = self.dentry_policy.positive_attr_ttl;
-        let mut emitted = 0;
-        for (i, (entry, attr)) in pairs.iter().enumerate() {
-            let cookie = match fuse_dir_offset(entry.cookie, requested_offset, i) {
-                Ok(cookie) => cookie,
-                Err(errno) => {
-                    reply.reply_errno(errno);
-                    return;
-                }
+        let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
+        let packed = (|| {
+            let engine = self.engine.lock().unwrap();
+            let handle = self.resolve_dir_handle(ino, fh, ctx, &**engine)?;
+            let (mut entries, (mut children, _)) =
+                Self::read_inline_directory_rows(&**engine, ctx, handle, ino, offset)?;
+            let dots = entries.len();
+            // Avoid copying the engine page on continuation requests, which
+            // have no synthetic dot entries.
+            if dots == 0 {
+                entries = children;
+            } else {
+                entries.append(&mut children);
+            }
+            let emitted = self.pack_readdirplus(offset, &entries, dots, &mut reply, |id| {
+                engine.getattr(id, None, ctx)
+            })?;
+            entries.truncate(emitted);
+            Ok::<_, Errno>(entries)
+        })();
+        let entries = match packed {
+            Ok(entries) => entries,
+            Err(errno) => return reply.reply_errno(errno),
+        };
+        self.finish_readdirplus_reply(ctx, ino, &entries, reply);
+    }
+
+    fn pack_readdirplus(
+        &self,
+        requested_offset: u64,
+        entries: &[DirEntry],
+        dots: usize,
+        reply: &mut ReplyDirectoryPlus,
+        mut getattr: impl FnMut(InodeId) -> Result<InodeAttr, Errno>,
+    ) -> Result<usize, Errno> {
+        let ttls = fuser::DirectoryEntryTtls::new(
+            self.dentry_policy.positive_entry_ttl,
+            self.dentry_policy.positive_attr_ttl,
+        );
+        for (i, entry) in entries.iter().enumerate() {
+            let name = OsStr::from_bytes(&entry.name);
+            // No cookie or attribute work for a row that won't reach this
+            // reply. The next request resumes from the last emitted cookie.
+            if !reply.can_fit(name) {
+                return Ok(i);
+            }
+            let cookie = if i < dots {
+                entry.cookie
+            } else {
+                directory_child_cookie(entry.cookie)?
             };
-            let fa = file_attr_from_inode_attr(attr);
+            let cookie = fuse_dir_offset(cookie, requested_offset, i)?;
+            let attr = getattr(entry.inode_id)?;
             if reply.add_with_ttls(
                 entry.inode_id.get(),
                 cookie,
-                OsStr::from_bytes(&entry.name),
-                fuser::DirectoryEntryTtls::new(entry_ttl, attr_ttl),
-                &fa,
+                name,
+                ttls,
+                &file_attr_from_inode_attr(&attr),
                 entry.generation.get(),
             ) {
-                break;
+                return Err(Errno::EIO);
             }
-            emitted += 1;
         }
+        Ok(entries.len())
+    }
+
+    fn finish_readdirplus_reply(
+        &self,
+        ctx: &RequestCtx,
+        ino: u64,
+        entries: &[DirEntry],
+        reply: ReplyDirectoryPlus,
+    ) {
         if let Err(error) = reply.try_ok() {
             tracing::error!(%error, "Failed to send FUSE reply");
             return;
         }
-        if emitted == 0 {
-            return;
-        }
-        // The session dispatches FORGET and namespace operations only
-        // after this callback. Account for the delivered prefix, not
-        // all resolved rows, and never take references for dots.
-        let mut refs = self.forget_refcounts.lock().unwrap();
-        for (entry, _) in &pairs[..emitted] {
-            let ino = entry.inode_id.get();
-            if ino > 1 && entry.name != b"." && entry.name != b".." {
-                let count = refs.entry(ino).or_insert(0);
-                *count = count.saturating_add(1);
+        // FORGET and namespace operations cannot overtake the callback.
+        // Only delivered non-dot children contribute kernel references.
+        {
+            let mut refs = self.forget_refcounts.lock().unwrap();
+            for entry in entries {
+                let ino = entry.inode_id.get();
+                if ino > 1 && entry.name != b"." && entry.name != b".." {
+                    let count = refs.entry(ino).or_insert(0);
+                    *count = count.saturating_add(1);
+                }
             }
         }
+        self.observe_directory_page(ctx, ino, entries.iter());
     }
 
     fn record_dentry_child_mutation(&self, parent: u64, name: &[u8]) {
@@ -10297,11 +10350,7 @@ impl Filesystem for FuseVfsAdapter {
             offset as u64,
             0, // size_hint not exposed by fuser::Request; P5-02 uses 0
         );
-        let offset = offset as u64;
-        match self.dispatch_readdirplus(&ctx, ino, fh, offset) {
-            Ok((pairs, _more)) => self.reply_readdirplus(offset, &pairs, reply),
-            Err(errno) => reply.reply_errno(errno),
-        }
+        self.reply_readdirplus(&ctx, ino, fh, offset as u64, reply);
     }
 
     fn releasedir(&mut self, req: &Request<'_>, ino: u64, fh: u64, _flags: i32, reply: ReplyEmpty) {
@@ -31047,7 +31096,32 @@ mod tests {
                 error: error.clone(),
                 fail,
             };
-            adapter.reply_readdirplus(0, pairs, ReplyDirectoryPlus::new(1, sender, budget));
+            let mut entries: Vec<_> = pairs.iter().map(|(entry, _)| entry.clone()).collect();
+            for entry in &mut entries[2..] {
+                if entry.cookie != u64::MAX {
+                    entry.cookie -= DIRECTORY_DOT_COUNT;
+                }
+            }
+            let mut attrs = pairs.iter().map(|(_, attr)| *attr);
+            let mut reply = ReplyDirectoryPlus::new(1, sender, budget);
+            let result = adapter.pack_readdirplus(0, &entries, 2, &mut reply, |id| {
+                let attr = attrs.next().expect("attribute belongs to a packed entry");
+                assert_eq!(id, attr.inode_id);
+                Ok(attr)
+            });
+            let resolved = pairs.len() - attrs.len();
+            match result {
+                Ok(emitted) => {
+                    assert_eq!(resolved, emitted);
+                    adapter.finish_readdirplus_reply(
+                        &ctx,
+                        dir.inode_id.get(),
+                        &entries[..emitted],
+                        reply,
+                    );
+                }
+                Err(errno) => reply.reply_errno(errno),
+            }
             (len.load(Ordering::Relaxed), error.load(Ordering::Relaxed))
         };
         let mut invalid = pairs.clone();
@@ -31067,18 +31141,19 @@ mod tests {
         assert_eq!(error, 0);
         assert!(len > 16);
         assert_eq!(send(&pairs, len - 16, false), (len, 0));
+        assert_eq!(send(&invalid, len - 16, false), (len, 0));
         assert_eq!(
             adapter
                 .forget_refcounts
                 .lock()
                 .unwrap()
                 .get(&child.inode_id.get()),
-            Some(&2)
+            Some(&3)
         );
         assert!(!adapter.has_forget_refcount(last.inode_id.get()));
         assert!(!adapter.has_forget_refcount(dir.inode_id.get()));
         assert!(!adapter.has_forget_refcount(root.get()));
-        assert!(!adapter.dispatch_forget(child.inode_id.get(), 1));
+        assert!(!adapter.dispatch_forget(child.inode_id.get(), 2));
         adapter
             .dispatch_rmdir(&ctx, dir.inode_id.get(), b"first")
             .unwrap();
@@ -31246,6 +31321,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_readdirplus_does_not_resolve_attributes_past_first_reply() {
+        use std::os::fd::AsRawFd;
+
+        let scratch = tempfile::tempdir().expect("temporary mountpoint");
+        let mut engine = AclMockEngine::new().with_root(1).with_attr_kind(
+            0,
+            0,
+            libc::S_IFDIR | 0o755,
+            NodeKind::Dir,
+        );
+        // One Linux FUSE reply cannot contain these names; the
+        // controlled engine supplies them all even when the kernel asks
+        // for the first page. Refuse an attribute well after that page.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        assert!(page_size > 0);
+        let denied = (page_size as u64 / 180).max(70) * 2;
+        let name = |i| format!("entry-{i:03}-{}", "x".repeat(180));
+        engine.dir_entries = Some((
+            (0..=denied)
+                .map(|i| {
+                    DirEntry::new(
+                        name(i).into_bytes(),
+                        InodeId::new(100 + i),
+                        NodeKind::File,
+                        Generation::new(1),
+                        i + 1,
+                    )
+                })
+                .collect(),
+            false,
+        ));
+        engine.attr_refusal = Some((InodeId::new(100 + denied), Errno::EIO));
+        let refusals = Arc::clone(&engine.attr_refusals_seen);
+        let adapter = make_adapter(engine).with_suppress_dir_atime(true);
+        let session = fuser::spawn_mount2(adapter, scratch.path(), &[fuser::MountOption::RO])
+            .expect("mount production FUSE adapter over controlled engine");
+        assert!(session
+            .wait_until_initialized(Duration::from_secs(5))
+            .unwrap());
+        let directory = std::fs::File::open(scratch.path()).unwrap();
+        let mut bytes = [0u8; 512];
+        let read = |file: &std::fs::File, bytes: &mut [u8]| {
+            let n = unsafe {
+                libc::syscall(
+                    libc::SYS_getdents64,
+                    file.as_raw_fd(),
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                )
+            };
+            if n < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        };
+        let first = read(&directory, &mut bytes).unwrap();
+        assert!(first > 0);
+        assert_eq!(refusals.load(Ordering::Relaxed), 0);
+        // A small user buffer gets the first entries while still requiring
+        // Linux to request a whole FUSE page. The old eager path fails that
+        // first call with EIO. Later calls may use plain READDIR because
+        // the mount negotiates adaptive PLUS.
+        assert!(bytes[..first]
+            .windows(10)
+            .any(|window| window == b"entry-000-"));
+        drop(directory);
+        session.join();
     }
 
     #[test]

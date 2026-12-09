@@ -802,6 +802,13 @@ impl ReplyDirectoryPlus {
         )
     }
 
+    /// Whether a name fits with its complete aligned directory-plus record.
+    #[must_use]
+    pub fn can_fit(&self, name: &OsStr) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        self.buf.can_fit(name.as_bytes().len())
+    }
+
     /// Add a directory-plus entry with separate dentry and attribute TTLs.
     pub fn add_with_ttls<T: AsRef<OsStr>>(
         &mut self,

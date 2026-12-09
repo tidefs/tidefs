@@ -382,19 +382,23 @@ impl EntListBuf {
         }
     }
 
+    fn entry_padding(&self, header_len: usize, name_len: usize) -> Option<usize> {
+        let len = header_len.checked_add(name_len)?;
+        let mask = size_of::<u64>() - 1;
+        let aligned = len.checked_add(mask)? & !mask;
+        (aligned <= self.max_size - self.buf.len()).then_some(aligned - len)
+    }
+
     /// Add an entry to the directory reply buffer. Returns true if the buffer is full.
     /// A transparent offset value can be provided for each entry. The kernel uses these
     /// value to request the next entries in further readdir calls
     #[must_use]
     fn push(&mut self, ent: [&[u8]; 2]) -> bool {
-        let entlen = ent[0].len() + ent[1].len();
-        let entsize = (entlen + size_of::<u64>() - 1) & !(size_of::<u64>() - 1); // 64bit align
-        if self.buf.len() + entsize > self.max_size {
+        let Some(padlen) = self.entry_padding(ent[0].len(), ent[1].len()) else {
             return true;
-        }
+        };
         self.buf.extend_from_slice(ent[0]);
         self.buf.extend_from_slice(ent[1]);
-        let padlen = entsize - entlen;
         self.buf.extend_from_slice(&[0u8; 8][..padlen]);
         false
     }
@@ -506,6 +510,12 @@ impl DirEntPlusList {
     pub(crate) fn new(max_size: usize) -> Self {
         Self(EntListBuf::new(max_size))
     }
+    pub(crate) fn can_fit(&self, name_len: usize) -> bool {
+        self.0
+            .entry_padding(size_of::<abi::fuse_direntplus>(), name_len)
+            .is_some()
+    }
+
     /// Add an entry to the directory reply buffer. Returns true if the buffer is full.
     /// A transparent offset value can be provided for each entry. The kernel uses these
     /// value to request the next entries in further readdir calls
