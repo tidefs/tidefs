@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use tidefs_pool_runtime::filesystem_reclaim_index::{
+    MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES, page_key, rows as index_rows,
+};
 use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, PoolRuntime};
 
 use crate::{
@@ -6,53 +9,24 @@ use crate::{
     FilesystemObjectKeyspace, ObjectKey, ReclaimQueueEntry, Result,
 };
 
-const INDEX_MAGIC: &[u8; 8] = b"VLFSRQI1";
 const ENTRY_BYTES: usize = ReclaimQueueEntry::ENCODED_SIZE;
-const PAGE_ENTRIES: usize = 1024;
-const INDEX_ROW_BYTES: usize = 34;
 pub(crate) const INLINE_BYTES: usize = 1024 * 1024;
 
 fn corrupt(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
 }
 
-fn page_key(keyspace: FilesystemObjectKeyspace, digest: &[u8]) -> ObjectKey {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"tidefs:fs-reclaim-page:v1\0");
-    hasher.update(digest);
-    keyspace.scope(ObjectKey::from_bytes32(*hasher.finalize().as_bytes()))
-}
-
-fn index_rows(bytes: &[u8]) -> Result<impl Iterator<Item = (usize, &[u8])>> {
-    let rows = bytes
-        .strip_prefix(INDEX_MAGIC)
-        .ok_or_else(|| corrupt("invalid mounted reclaim index magic"))?;
-    if rows.len() % INDEX_ROW_BYTES != 0 {
-        return Err(corrupt("invalid mounted reclaim index length"));
-    }
-    let rows = rows
-        .chunks_exact(INDEX_ROW_BYTES)
-        .map(|row| (usize::from(u16::from_le_bytes([row[0], row[1]])), &row[2..]));
-    if rows
-        .clone()
-        .any(|(count, _)| !(1..=PAGE_ENTRIES).contains(&count))
-    {
-        return Err(corrupt("invalid mounted reclaim page entry count"));
-    }
-    Ok(rows)
-}
-
 fn read_page(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
     count: usize,
-    digest: &[u8],
+    digest: &[u8; 32],
 ) -> Result<Vec<u8>> {
     let (page, receipt) = runtime
         .pool()
-        .get_with_current_receipt(DeviceIoClass::Data, page_key(keyspace, digest))?
+        .get_with_current_receipt(DeviceIoClass::Data, page_key(keyspace.dataset_id(), digest))?
         .ok_or_else(|| corrupt("selected mounted reclaim page is missing"))?;
-    if page.len() != count * ENTRY_BYTES || receipt.payload_digest != digest {
+    if page.len() != count * ENTRY_BYTES || receipt.payload_digest != *digest {
         return Err(corrupt(
             "selected mounted reclaim page differs from its index",
         ));
@@ -105,7 +79,7 @@ pub(crate) fn protect_pages(
     if let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? {
         for (count, digest) in index_rows(&index)? {
             read_page(runtime, keyspace, count, digest)?;
-            keys.insert(page_key(keyspace, digest));
+            keys.insert(page_key(keyspace.dataset_id(), digest));
         }
     } else {
         keys.insert(keyspace.scope(filesystem_reclaim_queue_object_key()));
@@ -179,7 +153,7 @@ fn encode_paged(
         // replaced. A selected page can be reused only after strict readback.
         for (count, digest) in rows {
             read_page(runtime, keyspace, count, digest)?;
-            if !previous.insert(digest) {
+            if !previous.insert(*digest) {
                 return Err(corrupt("duplicate page in selected mounted reclaim index"));
             }
         }
@@ -197,9 +171,9 @@ fn encode_paged(
         let count = page.len() / ENTRY_BYTES;
         index.extend_from_slice(&(count as u16).to_le_bytes());
         index.extend_from_slice(digest.as_bytes());
-        if !previous.contains(digest.as_bytes().as_slice()) {
+        if !previous.contains(digest.as_bytes()) {
             let payload = std::mem::replace(page, Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES));
-            pages.push((page_key(keyspace, digest.as_bytes()), payload));
+            pages.push((page_key(keyspace.dataset_id(), digest.as_bytes()), payload));
         } else {
             page.clear();
         }

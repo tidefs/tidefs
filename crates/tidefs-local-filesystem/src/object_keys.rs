@@ -5,9 +5,6 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::constants::*;
 
-const FILESYSTEM_DATASET_OBJECT_KEY_DOMAIN: &[u8] =
-    b"tidefs.local-filesystem.dataset-object-key.v1";
-
 /// Dataset-scoped key authority for one filesystem engine.
 ///
 /// The all-zero root dataset retains the unreleased pre-dataset key layout.
@@ -32,14 +29,7 @@ impl FilesystemObjectKeyspace {
 
     #[must_use]
     pub(crate) fn scope(self, key: ObjectKey) -> ObjectKey {
-        if self.dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID {
-            return key;
-        }
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(FILESYSTEM_DATASET_OBJECT_KEY_DOMAIN);
-        hasher.update(self.dataset_id.as_bytes());
-        hasher.update(key.as_bytes());
-        ObjectKey::from_bytes32(*hasher.finalize().as_bytes())
+        tidefs_pool_runtime::filesystem_object_key(self.dataset_id, key)
     }
 
     #[must_use]

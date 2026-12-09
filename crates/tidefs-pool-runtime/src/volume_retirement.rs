@@ -137,6 +137,17 @@ impl DatasetRetirementGraph {
     }
 
     fn add_roots(&mut self, pool: &Pool, root: &CanonicalPoolRoot, historical: bool) -> RetirementScanResult<()> {
+        for (&id, &digest) in &root.filesystem_reclaim_indexes {
+            let key = filesystem_reclaim_index_key(id, &digest);
+            let Some(index) = self.metadata(pool, key, digest, historical)? else {
+                continue;
+            };
+            // A selected index marks every page, even a page shared across
+            // many publications. Only exact receipt-backed pairs can be omitted.
+            for (_, digest) in filesystem_reclaim_index::rows(&index)? {
+                self.nominate(filesystem_reclaim_index::page_key(id, digest))?;
+            }
+        }
         for r in root.dataset_roots.values().copied() {
             match r.kind {
                 DatasetRootKind::Filesystem => {

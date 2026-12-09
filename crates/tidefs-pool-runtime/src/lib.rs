@@ -9,6 +9,7 @@
 //! reopen selects either the previous complete composition or its complete
 //! successor.
 
+pub mod filesystem_reclaim_index;
 mod pending_payload;
 pub use pending_payload::PayloadClaim;
 use pending_payload::PendingPayload;
@@ -62,6 +63,18 @@ const MAX_PENDING_VOLUME_RECLAIM_PLANS: usize = 4096;
 
 /// Stable root-filesystem identity shared by all product compositions.
 pub const ROOT_DATASET_ID: DatasetId = DatasetId::from_bytes([0_u8; 16]);
+
+/// Apply the durable per-filesystem key domain used by the Pool and the filesystem.
+pub fn filesystem_object_key(id: DatasetId, key: ObjectKey) -> ObjectKey {
+    if id == ROOT_DATASET_ID {
+        return key;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"tidefs.local-filesystem.dataset-object-key.v1");
+    hasher.update(id.as_bytes());
+    hasher.update(key.as_bytes());
+    ObjectKey::from_bytes32(*hasher.finalize().as_bytes())
+}
 
 /// Errors from the shared Pool runtime.
 #[derive(Debug)]
@@ -2348,7 +2361,7 @@ impl PoolRuntime {
             .sum()
     }
 
-    /// Nominate obsolete named-volume objects from verified superseded Pool
+    /// Nominate obsolete Pool-owned graph objects from verified superseded
     /// roots and select the existing raw inventory under this same owner.
     /// A complete scan is required before spending its nomination history.
     pub fn checkpoint_mounted_raw_retirement(
