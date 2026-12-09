@@ -52,6 +52,23 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
+    if kind in ('read-cross-leaf', 'read-cross-leaf-gap', 'read-cross-leaf-dirty'):
+        dirty = kind == 'read-cross-leaf-dirty'
+        gap = bytes(BLOCK) if kind == 'read-cross-leaf-gap' else b''
+        fd = os.open(path, (os.O_RDWR if dirty else os.O_RDONLY) | os.O_DIRECT)
+        try:
+            if dirty:
+                block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            suffix = DIRTY_BLOCK + SPAN[BLOCK:2 * BLOCK] if dirty else SPAN[:2 * BLOCK]
+            block_io(fd, BOUNDARY - 2 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + gap + suffix)
+            print('done', flush=True)
+            if dirty:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        return
     if kind in ('read-pair', 'read-gap', 'read-wide-gap'):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         try:
@@ -147,11 +164,14 @@ def scenario(cli, work, mode):
     zero_read = mode == 'block-read-zero'
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
+    leaf_read = mode.startswith('block-read-leaves-')
+    leaf_gap = bytes(BLOCK) if mode == 'block-read-leaves-gap' else b''
+    leaf_dirty = mode == 'block-read-leaves-dirty'
     gap = bytes(BLOCK * (2 if mode == 'block-read-pair-wide-gap'
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
     leaves = (5 if mode == 'leaves-guarded' else 4) if mode.startswith('leaves-') else 0
-    gated = mode not in ('plain', 'leaves-plain', 'block-read-pair-gap-plain')
+    gated = mode not in ('plain', 'leaves-plain', 'block-read-pair-gap-plain', 'block-read-leaves-plain')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
     large_scan = mode == 'scan-guarded'
@@ -310,6 +330,9 @@ def scenario(cli, work, mode):
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX, write=True)
                         os.fsync(fd)
                         block_io(fd, 6 * BLOCK + len(gap), SPAN, write=True)
+                    elif leaf_read:
+                        block_io(fd, BOUNDARY - len(PAIR_PREFIX), PAIR_PREFIX, write=True)
+                        block_io(fd, BOUNDARY + len(leaf_gap), SPAN, write=True)
                     elif block_read:
                         block_io(fd, 2 * BLOCK, SPAN, write=True)
                     if scan:
@@ -324,6 +347,9 @@ def scenario(cli, work, mode):
                 second = start('sibling', disks['sibling'])
             if pair_read:
                 kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
+                block = start(kind, disks['volume'])
+            elif leaf_read:
+                kind = 'read-cross-leaf-gap' if leaf_gap else 'read-cross-leaf-dirty' if leaf_dirty else 'read-cross-leaf'
                 block = start(kind, disks['volume'])
             elif block_read:
                 kind = 'read-dirty-volume' if dirty_read else 'read-volume'
@@ -424,6 +450,11 @@ def scenario(cli, work, mode):
                         data = CROSS_PAYLOAD + DIRTY_BLOCK if mode == 'cross-guarded' else CROSS_PAYLOAD
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+                    elif leaf_read:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        right = DIRTY_BLOCK + SPAN[BLOCK:] if leaf_dirty else SPAN
+                        block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
+                                 bytes(BLOCK) + PAIR_PREFIX + leaf_gap + right + bytes(BLOCK))
                     elif leaves:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         for offset, data in leaf_writes(leaves):
@@ -475,6 +506,9 @@ if __name__ == '__main__':
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',
                                              'block-read-pair-wide-gap', 'block-read-pair-gap-plain',
+                                             'block-read-leaves-serial', 'block-read-leaves-overlap',
+                                             'block-read-leaves-gap', 'block-read-leaves-dirty',
+                                             'block-read-leaves-plain',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'leaves-serial', 'leaves-overlap', 'leaves-guarded', 'leaves-plain',

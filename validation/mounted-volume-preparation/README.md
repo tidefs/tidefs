@@ -69,6 +69,14 @@ both allocations and the exact zero gap in the direct read and after
 reopen. `block-read-pair-gap-plain` repeats the one-block case without the
 interposer.
 
+Run `block-read-leaves-serial` on the baseline and `block-read-leaves-overlap`
+on the candidate. A direct read spans two allocations across a 1 MiB leaf
+boundary. Hold the second payload read; FUSE must sync before release only
+on the candidate. `block-read-leaves-gap` leaves the first block of the
+second leaf unallocated, and `block-read-leaves-dirty` overwrites it before
+the read. Both stay guarded. `block-read-leaves-plain` repeats the adjacent
+case without the interposer. Check exact reads and reopen for each row.
+
 Run `cold-clean-serial` on the baseline and `cold-clean-overlap` on the
 candidate. A block client flushes a volume with no pending edits; the child
 must return its exact range while the actual member barrier is held on the

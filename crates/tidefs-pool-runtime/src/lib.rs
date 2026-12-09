@@ -3211,6 +3211,13 @@ struct VolumeReadPlan {
     second: Option<(usize, std::ops::Range<usize>)>,
 }
 
+fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u8; 32], u64)> {
+    use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+    let len = usize::from(span.object_blocks) * BLOCK;
+    (len <= PAYLOAD_BLOCKS * BLOCK)
+        .then_some((span.reference.object_key, span.reference.digest, len as u64))
+}
+
 impl PreparedLocalVolumeRead<'_> {
     pub fn read(self) -> Result<Option<Vec<u8>>> {
         self.read.read()
@@ -3322,8 +3329,8 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Select up to two committed payloads in one unedited leaf range, with
-    /// at most one hole block between them.
+    /// Select up to two committed payloads in an unedited range. A read may
+    /// cross one leaf boundary if each side is covered by one allocation.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -3380,32 +3387,72 @@ impl PoolVolume {
     ) -> Result<Option<VolumeReadPlan>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let within = offset % VOLUME_CHUNK_SIZE;
-        if len == 0
-            || len > PAYLOAD_BLOCKS * BLOCK
-            || within + len > VOLUME_CHUNK_SIZE
-        {
+        if len == 0 || len > PAYLOAD_BLOCKS * BLOCK {
             return Ok(None);
         }
         let pool = runtime.pool();
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
-        let committed;
-        let spans = if let Some(dirty) = self.dirty_ranges.get(&chunk) {
-            let start = (within / BLOCK) as u16;
-            let end = ((within + len) / BLOCK) as u16;
-            if dirty.edits.range(start..end).next().is_some() {
+        let first_len = len.min(VOLUME_CHUNK_SIZE - within);
+        let Some(spans) = self.unedited_read_spans(pool, chunk, within, first_len)? else {
+            return Ok(None);
+        };
+        if first_len == len {
+            return Self::prepare_read_spans(pool, &spans, within, len);
+        }
+
+        let Some(left) = spans.last() else { return Ok(None); };
+        if left.end() != volume_ranges::BLOCKS || usize::from(left.start) * BLOCK > within {
+            return Ok(None);
+        }
+        let right_len = len - first_len;
+        let Some(next) = self.unedited_read_spans(pool, chunk + 1, 0, right_len)? else {
+            return Ok(None);
+        };
+        let Some(right) = next.first() else { return Ok(None); };
+        if right.start != 0 || usize::from(right.count) * BLOCK < right_len
+            || left.reference.object_key == right.reference.object_key
+        {
+            return Ok(None);
+        }
+        let (Some(left_key), Some(right_key)) =
+            (volume_span_read_binding(left), volume_span_read_binding(right))
+        else {
+            return Ok(None);
+        };
+        let Some(plan) = pool.prepare_member_reads_by_digest(&[left_key, right_key])? else {
+            return Ok(None);
+        };
+        let first = usize::from(left.offset) * BLOCK + within - usize::from(left.start) * BLOCK;
+        let second = usize::from(right.offset) * BLOCK;
+        Ok(Some(VolumeReadPlan {
+            plan,
+            first: first..first + first_len,
+            second: Some((0, second..second + right_len)),
+        }))
+    }
+
+    fn unedited_read_spans(
+        &self,
+        pool: &Pool,
+        chunk: u64,
+        start: usize,
+        len: usize,
+    ) -> Result<Option<std::borrow::Cow<'_, [volume_ranges::Span]>>> {
+        use std::borrow::Cow;
+        use volume_ranges::BLOCK;
+        if let Some(dirty) = self.dirty_ranges.get(&chunk) {
+            let blocks = (start / BLOCK) as u16..((start + len) / BLOCK) as u16;
+            if dirty.edits.range(blocks).next().is_some() {
                 return Ok(None);
             }
             // The guarded reader already uses this authenticated base. The
             // export borrow keeps its overlay fixed while the payload is read.
-            dirty.base.as_slice()
-        } else {
-            let Some(leaf) = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), chunk)? else {
-                return Ok(None);
-            };
-            committed = volume_leaf_spans(pool, leaf)?;
-            committed.as_slice()
+            return Ok(Some(Cow::Borrowed(&dirty.base)));
+        }
+        let Some(leaf) = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), chunk)? else {
+            return Ok(None);
         };
-        Self::prepare_read_spans(pool, spans, within, len)
+        Ok(Some(Cow::Owned(volume_leaf_spans(pool, leaf)?)))
     }
 
     fn prepare_read_spans(
@@ -3414,7 +3461,7 @@ impl PoolVolume {
         within: usize,
         len: usize,
     ) -> Result<Option<VolumeReadPlan>> {
-        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        use volume_ranges::BLOCK;
         let end = within + len;
         let index = spans.partition_point(|span| usize::from(span.end()) * BLOCK <= within);
         let Some(span) = spans.get(index) else {
@@ -3422,12 +3469,7 @@ impl PoolVolume {
         };
         let span_start = usize::from(span.start) * BLOCK;
         let span_end = usize::from(span.end()) * BLOCK;
-        let binding = |span: &volume_ranges::Span| {
-            let len = usize::from(span.object_blocks) * BLOCK;
-            (len <= PAYLOAD_BLOCKS * BLOCK)
-                .then_some((span.reference.object_key, span.reference.digest, len as u64))
-        };
-        let Some(first_key) = binding(span) else {
+        let Some(first_key) = volume_span_read_binding(span) else {
             return Ok(None);
         };
         if span_start > within {
@@ -3450,7 +3492,7 @@ impl PoolVolume {
             {
                 return Ok(None);
             }
-            let Some(key) = binding(span) else {
+            let Some(key) = volume_span_read_binding(span) else {
                 return Ok(None);
             };
             keys[1] = key;
@@ -7749,6 +7791,25 @@ mod tests {
         let read = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[5; BLOCK], [0; BLOCK], [6; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 6, 4).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_across_leaves_checks_both_dirty_ranges() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        let bytes = [[1; BLOCK], [2; BLOCK], [3; BLOCK], [4; BLOCK]].concat();
+        volume.write_blocks(&pool, boundary - 2, &bytes).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, boundary + 1, &[5; BLOCK]).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[2; BLOCK], [3; BLOCK]].concat());
+        assert!(volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().is_none());
+        volume.write_blocks(&pool, boundary - 1, &[6; BLOCK]).unwrap();
+        assert!(volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().is_none());
     }
 
     #[test]
