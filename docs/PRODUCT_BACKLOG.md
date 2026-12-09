@@ -21,7 +21,7 @@ not to a newer build or another carrier. No row qualifies a release yet.
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on `6aa7d8735`. | Repeat sustained reuse and recovery on the combined build. The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the combined `e2726bf7e` build. | The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery and minority refusal. An independent installed run on `0ddaf677` read back all 1,024 blocks before an all-voter VM cut and after recovery over software RoCE. | Repeat sustained I/O and leader/route-loss tests on the combined build. The passing run does not explain every earlier healthy `EIO`. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
 
@@ -11266,8 +11266,14 @@ fresh boot verified the acknowledged bytes, guard, and earlier snapshot.
 Separate cuts before, between and after the raw inventory selector writes
 recovered all 750 acknowledged operations and the same snapshot in every
 arm. The landed change uses the same standalone retirement path; intervening
-edits concern other carriers and debug-only capacity checks. This is not
-native or clustered reuse, S3 tiering, or durable-write parity.
+edits concern other carriers and debug-only capacity checks. The exact
+installed `e2726bf7ee7f2dac7ebd02be12381ebfdf64eb3e` build repeated the
+same 4,096-overwrite test on Linux `7.0.0-44-generic`. It wrote the new
+block through the original descriptor and recovered live and snapshot data
+exactly after VM loss. CLI SHA-256:
+`4d11a504eab20a373bb474b83d7464de2b0b7ece86f75efabfea50cbe8fbbc1d`;
+log SHA-256: `84175b5d645685d5cc03e32559b079aefefbf90418c6eeec20986c79c39d0e9a`.
+This is not native or clustered reuse, S3 tiering, or durable-write parity.
 
 **Shipped — named volume retirement on one ordinary local raw member.**
 `20716298f` through `fe3ed29e0` let the mounted Pool owner retire obsolete
