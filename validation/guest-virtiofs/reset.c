@@ -6,7 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static int successor(void)
+static int successor(int committed)
 {
     unsigned char first[812], second[733];
     int fd = open("/mnt/fresh", O_RDONLY);
@@ -15,7 +15,7 @@ static int successor(void)
         return 1;
     }
     for (unsigned int i = 0; i < 811; ++i) {
-        if (first[i] != (i < 64 ? 0xcb : (unsigned char)(i * 29 + 17))) {
+        if (first[i] != (committed && i < 64 ? 0xcb : (unsigned char)(i * 29 + 17))) {
             fputs("successor: wrong predecessor bytes\n", stderr);
             return 1;
         }
@@ -39,7 +39,9 @@ static int successor(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "successor") == 0)
-        return successor();
+        return successor(1);
+    if (argc == 2 && strcmp(argv[1], "successor-original") == 0)
+        return successor(0);
     if (argc == 2 && strcmp(argv[1], "inflight") == 0) {
         unsigned char pending[64];
         memset(pending, 0xcb, sizeof(pending));

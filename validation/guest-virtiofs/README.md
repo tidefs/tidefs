@@ -258,3 +258,16 @@ file and syncs it and its parent. A fresh read-only guest and the pinned
 host FUSE mount check the exact two-file namespace and both payloads.
 This tests reuse after drain and process exit, not migration, concurrent
 access, or a late callback injected after stop.
+
+Use `--worker-loss payload --successor` or `--worker-loss committed
+--successor` instead of `--inflight` to test abrupt loss of the worker.
+The test holds a second guest write either before the first payload write
+or after the primary root's `fsync` completes. It kills the worker without
+releasing the gate, then waits for the old QEMU to exit before scrubbing and
+reusing its RAM. Neither case may return a successful second write to the
+old guest. In the first case, the entire member must be unchanged. In the
+second, both root copies must name the exact successor and only its new
+frames may change besides the descriptor pair. The new writable guest
+checks the selected bytes and syncs a new file. Fresh read-only virtiofs
+and pinned FUSE must both return the exact two-file namespace. This is a
+local process-loss test, not a physical power cut or a DMA test.

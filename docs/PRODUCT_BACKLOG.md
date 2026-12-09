@@ -5995,12 +5995,32 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
-**Taken — release integration (b851), abrupt virtiofs worker loss.**
-Kill the installed worker while a Linux guest write has no result: before
-its first payload write and after both root copies are durable. After both
-old processes exit, reuse the scrubbed guest RAM with a new writer, then
-verify the exact original or successor payload through fresh virtiofs and
-FUSE. This is local process loss, not reset drain, cluster fencing or DMA.
+### M4: abrupt virtiofs worker loss before the write reply
+
+On installed `4c37c22ac8168f8228eafe6b91cc181d6275d349`, QEMU 8.2.2 and
+ARM64 Linux 6.8.0-31, the [worker-loss rows](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
+killed the worker while a second write was pending. Neither old guest
+reported a result. The pre-payload cut preserved every member byte. The
+post-sync cut preserved both copies of the exact successor and its new
+frames; it did not replay the write. After both old processes exited, the
+runner scrubbed and reused the same RAM. Each replacement guest verified
+its expected 811-byte file, then created a 733-byte file and synced it and
+its parent. Fresh virtiofs and pinned Linux 7.0.0 FUSE checked both names
+and payloads. The read-only checks did not change the member.
+
+The three virtiofs reset controls and the guest block reset with ublk
+handback also passed. A fresh virtiofs verifier set to expect the old bytes
+rejected the committed cut on payload hash. This is local process loss, not
+physical power loss, clustered fencing or DMA quiescence. The test uses
+an ordinary write: a separate probe hit `EOPNOTSUPP` for `O_SYNC` on this
+installed guest carrier; synchronous-open semantics remain unqualified.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Five-row virtiofs log | `df858a6b8c0e331f572bdb2c2cf39d0fe7c3f7609214467d208766fb558198b1` |
+| Installed binaries and fixture input manifest | `2bcc12907fced198a828e1116e998c840e23220363a04729a303f5c27fa9b6ce` |
+| Raw member and console manifest index | `d692cd09b8105e3f23ba13e27b571abb22ee78432ce20878c74a3bbc7f8bd318` |
+| Wrong-payload and guest block controls | `36179405f8990399db2319a415e2ffbe7e9a64c558492c0a9acbee4da7f09b30` |
 
 ### M4: writable virtiofs reattachment after a held write
 
