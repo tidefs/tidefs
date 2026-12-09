@@ -9663,12 +9663,20 @@ No on-media layout, standalone carrier custody or durable-write barrier
 changed. Output manifest SHA-256:
 `5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
-**Taken — session 926a, mounted selector-error fence across carriers.**
-After the first fixed receipt selector persists and the second sync fails,
-exercise the already-open FUSE directory and a second already-open named
-ublk volume under the same Pool owner. Check refusal of further mutation,
-exact sibling data, and a fresh-guest recovery. This is separate from
-cluster fencing, standalone recovery, and raw span selection.
+The installed `6db4b2747` release also passed a mixed-carrier selector
+error test on Linux `7.0.0-44-generic`. With two named ublk volumes and a
+FUSE file open under one Pool owner, the first selector persisted and the
+second was deliberately torn before returning `EIO` from its sync. The
+first volume refused a sync retry and a new write. The sibling volume and
+FUSE file had buffered writes, but their syncs returned `EIO`; so did the
+sibling's new write, a clean FUSE directory sync, and `mkdir` through the
+original directory handle. Guard reads still returned exact bytes. After
+a VM kill, a fresh guest recovered the selected first-volume overwrite,
+the prior sibling and FUSE bytes, and the exact first-volume snapshot. A
+healthy twin acknowledged and recovered all three overwrites. This checks
+the existing Pool-wide fence, not physical power loss or a performance
+change. Output manifest SHA-256:
+`b05524ca1a556a378daf78aa68bf97cb06745c523cc3586e5c4a908d6a0082b7`.
 
 The ordinary mounted Linux ublk trace at `3c5d08e11` recorded 36 backing
 flushes in 12 direct 4 KiB write-and-sync operations: one shared prepare
