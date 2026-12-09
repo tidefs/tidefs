@@ -32,6 +32,16 @@ fresh reopen. Fix the owning receive boundary or make unsupported input and
 configurations explicit; do not fall back to writing behind a mounted owner.
 This does not change documented offline snapshot rollback or remote transport.
 
+Installed `21f0e501` on Linux `7.0.0-44-generic` produced a 264,301-byte
+VFSSEND1 stream from a sparse file on a real FUSE mount. The installed
+`receive` command rejected it before contacting the live owner of the
+separate mounted target: the CLI has no live-owner receive request to
+send. It did not fall back to direct device access. The destination
+member's hash did not change; the target was still empty and passed live
+scrub after export and read-only reopen. This verifies safe refusal, not
+mounted backup/restore. Carrier log SHA-256:
+`a908ce6c619d16200ab2d940d3253d09702d41251a28a2d8400f4dbede8083a9`.
+
 **Sparse seek after FUSE owner loss.** On Linux `7.0.0-44-generic`,
 24 live files with 128 KiB chunks reported the expected `SEEK_DATA` and
 `SEEK_HOLE` offsets before and after filling a hole, after owner `SIGKILL`,
