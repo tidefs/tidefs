@@ -91,3 +91,21 @@ Proof.
   apply Forall_forall. intros id InSlot.
   apply forallb_forall with (x := id) in S; [now apply Nat.eqb_eq in S | exact InSlot].
 Qed.
+
+(* The parent descriptor also fixes the mount of the policy directory.
+   A complete alternate policy mounted at the same name must not create
+   a second interpretation of the host's slot roster. *)
+Definition usable_policy parent policy limit slots :=
+  andb (parent =? policy) (usable_roster policy (limit :: slots)).
+
+Theorem accepted_policy_stays_on_parent_mount parent policy limit slots :
+  usable_policy parent policy limit slots = true ->
+  policy = parent /\ limit = policy /\ Forall (eq policy) slots.
+Proof.
+  unfold usable_policy. rewrite Bool.andb_true_iff, Nat.eqb_eq.
+  intros [Parent Roster].
+  destruct (accepted_roster_stays_on_policy_mount _ _ _ Roster) as [Limit Slots].
+  split.
+  - symmetry; exact Parent.
+  - split; assumption.
+Qed.
