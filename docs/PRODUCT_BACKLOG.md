@@ -8959,6 +8959,24 @@ full inventory banks still withheld. The next design test should spend
 reservation space on bounded changed allocation/mapping pages rather
 than adjust the two-bank geometry again.
 
+A 64 MiB Linux loop test verified the existing Pool batch checks the
+combined immutable dependency and canonical-root footprint before appending.
+With room for a 64 KiB dependency but not that dependency plus a 64 KiB
+root, the coupled call left the append frontier, next receipt generation,
+and media-visible selection unchanged. The serial control wrote the
+Metadata dependency and its receipt before the root refused. The cold
+read after the coupled refusal retained the exact old receipt and saw no
+new dependency. The test does not model a selecting I/O failure.
+
+A separate prototype (`ae2ca33e4`) submitted mounted transaction metadata,
+paged reclaim changes, and typed roots together to that Pool batch. It
+left file data admission and raw geometry unchanged. On the 256 MiB loop
+companion, both FUSE profiles wrote zero bytes on copy two, as did their
+serial controls. Keep the mounted prototype private. The result isolates
+pre-append refusal from successful readmission: the projected layout
+still has to fund the next data and publication together and keep space
+for the next checkpoint. It did not reach cold copy recovery.
+
 A copy-on-write raw inventory comparison (`b0e35239a`) selected an
 exact page directory with the existing raw span selector. A 64 MiB Linux
 loop test changed one of 16 inventory pages. Before selection, reopen
