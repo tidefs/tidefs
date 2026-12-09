@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Hold one standalone volume payload read and probe a sibling volume."""
+
+import argparse
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+from select import select
+import secrets
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+
+BLOCK = 4096
+ALLOCATION = 64 << 10
+OFFSET = 2 * BLOCK
+VOLUME_BYTES = 64 << 20
+
+
+def payload(label):
+    return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
+
+
+def actor(label, path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        print("open", flush=True)
+        assert sys.stdin.buffer.read(1) == b"g"
+        with mmap.mmap(-1, BLOCK) as buf:
+            assert os.preadv(fd, [buf], OFFSET) == BLOCK
+            assert buf[:] == payload(label)[OFFSET:OFFSET + BLOCK]
+        print("verified", flush=True)
+    finally:
+        os.close(fd)
+
+
+def direct_write(path, data):
+    fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        with mmap.mmap(-1, len(data)) as buf:
+            buf[:] = data
+            assert os.pwritev(fd, [buf], 0) == len(data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def direct_check(path, data):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        with mmap.mmap(-1, len(data)) as buf:
+            assert os.preadv(fd, [buf], 0) == len(data)
+            assert buf[:] == data
+    finally:
+        os.close(fd)
+
+
+def run(cli, scratch, require_overlap):
+    if os.geteuid() != 0:
+        raise ValueError("run as root in a disposable Linux guest")
+    if list(Path("/sys/class/block").glob("ublkb*")):
+        raise ValueError("another ublk device is active")
+    clean_env = dict(os.environ)
+    clean_env.pop("LD_PRELOAD", None)
+    env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="53" * 32)
+    row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
+    member = row / "member"
+    with member.open("xb") as f:
+        f.truncate(256 << 20)
+    pool = "qastand" + secrets.token_hex(4)
+    volumes = ("primary", "sibling")
+    targets = {volume: f"{pool}/{volume}" for volume in volumes}
+    arm, held, release = (row / name for name in ("arm", "held", "release"))
+    os.mkfifo(release, 0o600)
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    interposer = row / "stall.so"
+    sp.run([
+        "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+        "-o", interposer, Path(__file__).parents[1] / "local-read-progress/stall.c", "-ldl",
+    ], check=True, timeout=30, env=clean_env)
+    owner = sibling = first = second = None
+
+    def ctl(*args):
+        return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
+
+    def ok(*args):
+        result = ctl(*args)
+        assert result.returncode == 0, (args, result.stderr, result.stdout)
+        return result
+
+    def attachments():
+        result = ctl("pool", "status", pool, "--json")
+        if result.returncode != 0:
+            return {}
+        status = json.loads(result.stdout)
+        return {
+            attachment["volume"]: Path(attachment["device"])
+            for attachment in status.get("block_attachments", [])
+            if attachment.get("device")
+        }
+
+    def wait_attached(processes):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            assert all(process.poll() is None for process in processes), [
+                process.poll() for process in processes
+            ]
+            found = attachments()
+            if set(found) == set(volumes) and all(path.is_block_device() for path in found.values()):
+                return found
+            time.sleep(.025)
+        raise AssertionError("standalone sibling attachment deadline expired")
+
+    def attach(owner_env, phase):
+        nonlocal owner, sibling
+        with (row / f"{phase}.owner.log").open("xb") as log:
+            owner = sp.Popen([
+                cli, "block", "attach", targets["primary"], "--devices", member,
+                "--queue-depth", "8",
+            ], env=owner_env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            assert owner.poll() is None, (row / f"{phase}.owner.log").read_text()
+            found = attachments()
+            if found.get("primary", Path()).is_block_device():
+                break
+            time.sleep(.025)
+        else:
+            raise AssertionError("primary attachment deadline expired")
+        with (row / f"{phase}.sibling.log").open("xb") as log:
+            sibling = sp.Popen([
+                cli, "block", "attach", targets["sibling"], "--queue-depth", "8",
+            ], env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+        return wait_attached((owner, sibling))
+
+    def stop(devices):
+        nonlocal owner, sibling
+        owner.send_signal(signal.SIGTERM)
+        assert sibling.wait(timeout=60) == 0
+        assert owner.wait(timeout=60) == 0
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and any(path.exists() for path in devices.values()):
+            time.sleep(.025)
+        assert not any(path.exists() for path in devices.values())
+        owner = sibling = None
+
+    def start_actor(label, path):
+        process = sp.Popen([
+            sys.executable, __file__, "actor", label, path,
+        ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+        assert select([process.stdout], [], [], 5)[0]
+        assert process.stdout.readline() == b"open\n"
+        return process
+
+    try:
+        ok("pool", "create", pool, "--file-devices", "--no-mount", "--devices", member)
+        for volume in volumes:
+            ok("volume", "create", targets[volume], "--size", str(VOLUME_BYTES), "--devices", member)
+        devices = attach(env, "seed")
+        for volume in volumes:
+            direct_write(devices[volume], payload(volume))
+            direct_check(devices[volume], payload(volume))
+        stop(devices)
+
+        probed_env = dict(
+            env,
+            LD_PRELOAD=str(interposer),
+            TIDEFS_TEST_STALL_MEMBER=str(member),
+            TIDEFS_TEST_STALL_ARM=str(arm),
+            TIDEFS_TEST_STALL_READY=str(held),
+            TIDEFS_TEST_STALL_RELEASE=str(release),
+            TIDEFS_TEST_STALL_READ="1",
+            TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
+        )
+        devices = attach(probed_env, "probe")
+        first = start_actor("primary", devices["primary"])
+        second = start_actor("sibling", devices["sibling"])
+        arm.touch(exist_ok=False)
+        first.stdin.write(b"g")
+        first.stdin.flush()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not held.exists() and first.poll() is None:
+            time.sleep(.01)
+        assert held.exists() and first.poll() is None, "no held standalone member read"
+        second.stdin.write(b"g")
+        second.stdin.flush()
+        overlap = bool(select([second.stdout], [], [], 1.5)[0])
+        if overlap:
+            assert second.stdout.readline() == b"verified\n"
+        assert overlap == require_overlap, (
+            "sibling read completed during held payload" if overlap
+            else "sibling read waited behind the Pool owner"
+        )
+        assert first.poll() is None, "held read returned before release"
+        os.write(gate, b"g")
+        assert select([first.stdout], [], [], 15)[0]
+        assert first.stdout.readline() == b"verified\n"
+        if not overlap:
+            assert select([second.stdout], [], [], 15)[0]
+            assert second.stdout.readline() == b"verified\n"
+        assert first.wait(timeout=15) == second.wait(timeout=15) == 0
+        first = second = None
+        stop(devices)
+
+        devices = attach(env, "reopen")
+        for volume in volumes:
+            direct_check(devices[volume], payload(volume))
+        stop(devices)
+        print(
+            "standalone sibling read completed during held payload"
+            if overlap else "standalone sibling read waited behind the Pool owner",
+            flush=True,
+        )
+        print("exact direct bytes after clean reopen", flush=True)
+    finally:
+        try:
+            os.write(gate, b"g")
+        except OSError:
+            pass
+        for process in (first, second, sibling, owner):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+        os.close(gate)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "actor":
+        actor(sys.argv[2], sys.argv[3])
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("cli", type=Path)
+        parser.add_argument("scratch", type=Path)
+        parser.add_argument("--require-overlap", action="store_true")
+        args = parser.parse_args()
+        run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.require_overlap)
