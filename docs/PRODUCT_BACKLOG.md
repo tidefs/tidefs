@@ -835,6 +835,11 @@ pending edit in the same allocation. On `3c5d08e11` it waited. Overlapping
 overwrites and zeroes still use the guarded reader and return the pending
 bytes. The file and volume reopened byte-for-byte.
 
+**Taken — mounted ublk read with one staged leading block (snajpagent):**
+use the export's private edit for a leading dirty block, including a zero,
+and read the rest from one authenticated allocation in that leaf outside
+the Pool owner. Keep other dirty overlap shapes guarded.
+
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
