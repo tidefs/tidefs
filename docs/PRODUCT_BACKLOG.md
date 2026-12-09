@@ -547,6 +547,12 @@ guarded flush. The file and volume reopened byte-for-byte. The general
 fallback and failures still withdraw views; placement, receipt selection,
 and standalone ublk are unchanged.
 
+**Taken — cold FUSE reads during scoped mounted hole punch (snajpagent):**
+keep unrelated attached read views during ordinary local `PUNCH_HOLE`.
+Withdraw the selected dataset before editing its file; verify that its old
+handle sees the punched bytes and the unrelated read survives a real barrier.
+Other fallocate modes keep their existing path.
+
 **Clean directory sync preserves cold FUSE reads:** after syncing the
 reader's clean directory, the [Linux FUSE regression](../validation/local-read-progress/README.md)
 returned exact bytes at offset 1 MiB during an unrelated member sync.
