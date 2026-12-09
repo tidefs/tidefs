@@ -133,6 +133,9 @@ impl Canonical {
             tidefs_pool_runtime::CommittedVolumeBlockRead::Detached(read) => {
                 Ok(crate::volume::PreparedRead::Detached(read))
             }
+            tidefs_pool_runtime::CommittedVolumeBlockRead::Complete(bytes) => {
+                Ok(crate::volume::PreparedRead::Complete(bytes))
+            }
             tidefs_pool_runtime::CommittedVolumeBlockRead::Locked(volume) => volume
                 .read_blocks(&self.owner, at / 4096, 1)
                 .map(crate::volume::PreparedRead::Complete)

@@ -3136,6 +3136,7 @@ pub struct PreparedCommittedVolumeRead {
 
 pub enum CommittedVolumeBlockRead {
     Detached(PreparedCommittedVolumeRead),
+    Complete(Vec<u8>),
     Locked(PoolVolume),
 }
 
@@ -3273,6 +3274,8 @@ impl PoolVolume {
     }
 
     /// Keep a detached, clean one-block read and its exact root pin together.
+    /// If it cannot detach, finish from the same authenticated span selection
+    /// before releasing the owner. Never retain the spans across requests.
     pub fn prepare_committed_block_read(
         self,
         runtime: &PoolRuntime,
@@ -3280,15 +3283,26 @@ impl PoolVolume {
     ) -> Result<CommittedVolumeBlockRead> {
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(block, 1)?;
-        if self.export_pin.is_none() && self.dirty_ranges.is_empty() {
-            if let Some(read) = self.prepare_read_plan(runtime, offset, len)? {
-                return Ok(CommittedVolumeBlockRead::Detached(PreparedCommittedVolumeRead {
-                    _volume: self,
-                    read,
-                }));
-            }
+        if self.export_pin.is_some() || !self.dirty_ranges.is_empty() || len != volume_ranges::BLOCK {
+            return Ok(CommittedVolumeBlockRead::Locked(self));
         }
-        Ok(CommittedVolumeBlockRead::Locked(self))
+        let pool = runtime.pool();
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        let within = offset % VOLUME_CHUNK_SIZE;
+        let leaf = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), chunk)?;
+        let Some(leaf) = leaf else {
+            return Ok(CommittedVolumeBlockRead::Complete(vec![0; len]));
+        };
+        let spans = volume_leaf_spans(pool, leaf)?;
+        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, len)? {
+            return Ok(CommittedVolumeBlockRead::Detached(PreparedCommittedVolumeRead {
+                _volume: self,
+                read,
+            }));
+        }
+        let mut bytes = vec![0; len];
+        read_volume_spans(pool, &spans, within, &mut bytes)?;
+        Ok(CommittedVolumeBlockRead::Complete(bytes))
     }
 
     fn prepare_read_plan(
@@ -3324,6 +3338,16 @@ impl PoolVolume {
             committed = volume_leaf_spans(pool, leaf)?;
             committed.as_slice()
         };
+        Self::prepare_read_spans(pool, spans, within, len)
+    }
+
+    fn prepare_read_spans(
+        pool: &Pool,
+        spans: &[volume_ranges::Span],
+        within: usize,
+        len: usize,
+    ) -> Result<Option<VolumeReadPlan>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let end = within + len;
         let index = spans.partition_point(|span| usize::from(span.end()) * BLOCK <= within);
         let Some(span) = spans.get(index) else {
@@ -7609,17 +7633,16 @@ mod tests {
         };
         let detached = |pool: &PoolRuntime| match prepare(pool) {
             CommittedVolumeBlockRead::Detached(read) => read,
-            CommittedVolumeBlockRead::Locked(_) => {
+            CommittedVolumeBlockRead::Locked(_) | CommittedVolumeBlockRead::Complete(_) => {
                 panic!("singleton committed read was not detachable with a free pin")
             }
         };
         let a = detached(&pool);
         let b = detached(&pool);
-        let CommittedVolumeBlockRead::Locked(fallback) = prepare(&pool) else {
+        let CommittedVolumeBlockRead::Complete(fallback) = prepare(&pool) else {
             panic!("third committed read exceeded the shared member pin limit");
         };
-        assert_eq!(fallback.read_blocks(&pool, 0, 1).unwrap(), [0x31; BLOCK]);
-        drop(fallback);
+        assert_eq!(fallback, [0x31; BLOCK]);
 
         let mut next = pool.open_volume_export("vol").unwrap();
         next.write_blocks(&pool, 0, &[0x52; BLOCK]).unwrap();
@@ -7629,6 +7652,42 @@ mod tests {
         assert_eq!(a.read().unwrap().unwrap(), [0x31; BLOCK]);
         assert_eq!(detached(&pool).read().unwrap().unwrap(), [0x52; BLOCK]);
         assert_eq!(b.read().unwrap().unwrap(), [0x31; BLOCK]);
+    }
+
+    #[test]
+    fn prepared_committed_holes_complete_without_a_payload_pin() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut writer = pool.open_volume_export("vol").unwrap();
+        writer.write_blocks(&pool, 0, &[0x31; BLOCK]).unwrap();
+        writer.flush(&mut pool).unwrap();
+        drop(writer);
+
+        for block in [1, u64::from(BLOCKS)] {
+            let volume = pool.open_volume("vol").unwrap();
+            let reads = || pool.pool().stats().total_read_ops;
+            let before = reads();
+            let ordinary = volume.read_blocks(&pool, block, 1).unwrap();
+            let ordinary_reads = reads() - before;
+            assert!(ordinary_reads > 0);
+            let before = reads();
+            let (offset, len) = volume.read_bounds(block, 1).unwrap();
+            assert!(volume.prepare_read_plan(&pool, offset, len).unwrap().is_none());
+            // The old immediate fallback paid for this selection and then
+            // called read_blocks, which read the same map a second time.
+            assert_eq!(reads() - before, ordinary_reads);
+            let before = reads();
+            let CommittedVolumeBlockRead::Complete(bytes) =
+                volume.prepare_committed_block_read(&pool, block).unwrap()
+            else {
+                panic!("authenticated hole must complete under the same owner");
+            };
+            assert_eq!(bytes, ordinary);
+            assert_eq!(bytes, [0; BLOCK]);
+            assert_eq!(reads() - before, ordinary_reads);
+        }
     }
 
     #[test]
