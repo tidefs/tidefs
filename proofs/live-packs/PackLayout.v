@@ -40,6 +40,17 @@ Proof.
   rewrite !andb_true_iff, !Nat.eqb_eq, Nat.ltb_lt in H.
   intro R. apply copy_read_sound in R. tauto.
 Qed.
+
+(* The create descriptor holds the inode live. Reopening its name is only
+   admissible if the descriptor names that same device and inode. *)
+Definition reopen_exact (held observed : nat * nat) :=
+  (fst held =? fst observed) && (snd held =? snd observed).
+Theorem reopened_pack_has_exact_inode held observed :
+  reopen_exact held observed = true -> held = observed.
+Proof.
+  destruct held, observed; unfold reopen_exact; simpl.
+  rewrite andb_true_iff, !Nat.eqb_eq. intros [-> ->]. reflexivity.
+Qed.
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

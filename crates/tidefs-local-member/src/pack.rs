@@ -6,7 +6,7 @@ use rustix::fs::{openat, Mode, OFlags};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{FileExt, OpenOptionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
 use tidefs_canonical_frame::verify;
@@ -93,10 +93,7 @@ impl<'a> PackRead<'a> {
             .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
         {
             self.opened = None;
-            if !self.dir.owns_pin(&p.pin) {
-                return Err(Error::WriterFenced);
-            }
-            let (file, count) = self.dir.checked(p.id)?;
+            let (file, count) = self.dir.checked(p.id, &p.pin)?;
             self.opened = Some(CheckedPack {
                 pin: &p.pin,
                 id: p.id,
@@ -125,7 +122,6 @@ impl PackDirectory {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)?;
         import::local_backing(&f)?;
-        use std::os::unix::fs::MetadataExt;
         let meta = f.metadata()?;
         if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
             return Err(io::Error::new(
@@ -145,11 +141,7 @@ impl PackDirectory {
             Mode::from_raw_mode(0o600),
         )
         .map_err(io::Error::from)?;
-        let f = File::from(fd);
-        if !f.metadata()?.is_file() {
-            return Err(Error::NotRegularFile);
-        }
-        Ok(f)
+        Ok(File::from(fd))
     }
     pub(crate) fn seal(
         &self,
@@ -182,6 +174,8 @@ impl PackDirectory {
         );
         #[cfg(not(target_os = "linux"))]
         let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;
+        let meta = f.metadata()?;
+        let identity = (meta.dev(), meta.ino());
         enum Part {
             Body,
             Header,
@@ -220,15 +214,12 @@ impl PackDirectory {
         // The name is now ours, even if directory sync or readback fails.
         // Keep the create-time inode for exact retirement before any more
         // fallible operations. This is custody, not a verified receipt.
-        let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK);
+        let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK, identity);
         self.dir.sync_all()?;
         // Reopen the object by its final identity. A successful write is not a
         // verified copy. No receipt is returned on partial or uncertain I/O.
-        let (f, actual) = self.checked(id)?;
+        let (f, actual) = self.checked(id, &pin)?;
         if count != actual {
-            return Err(Error::InvalidPack);
-        }
-        if !pin.same_file(&f)? {
             return Err(Error::InvalidPack);
         }
         let mut receipts = Vec::with_capacity(frames.len());
@@ -256,7 +247,7 @@ impl PackDirectory {
         places: &[PackedFrame],
     ) -> Result<u64, Error> {
         let first = places.first().ok_or(Error::InvalidPack)?;
-        let (f, count) = self.checked(first.id)?;
+        let (f, count) = self.checked(first.id, &first.pin)?;
         if count as usize != places.len() {
             return Err(Error::InvalidPack);
         }
@@ -267,7 +258,7 @@ impl PackDirectory {
             return Err(Error::InvalidPack);
         }
         for (i, p) in places.iter().enumerate() {
-            if !self.owns_pin(&p.pin) || p.id != first.id || p.slot as usize != i {
+            if !Arc::ptr_eq(&p.pin, &first.pin) || p.id != first.id || p.slot as usize != i {
                 return Err(Error::InvalidPack);
             }
             verify(
@@ -278,14 +269,24 @@ impl PackDirectory {
         remote.mirror(first.id, f, &expected)?;
         Ok(len as u64)
     }
-    fn checked(&self, id: PackId) -> Result<(File, u32), Error> {
+    fn checked(&self, id: PackId, pin: &PackPin) -> Result<(File, u32), Error> {
+        if !self.owns_pin(pin) {
+            return Err(Error::WriterFenced);
+        }
         let f = self.object(id, OFlags::RDONLY)?;
+        let meta = f.metadata()?;
+        if !meta.is_file() {
+            return Err(Error::NotRegularFile);
+        }
+        if !pin.same_inode(&meta) {
+            return Err(Error::InvalidPack);
+        }
         let mut h = [0; FRAME_BYTES];
         f.read_exact_at(&mut h, 0)?;
         if blake3::hash(&h).as_bytes() != &id.0 {
             return Err(Error::InvalidPack);
         }
-        let len = f.metadata()?.len();
+        let len = meta.len();
         let target = PackTarget::from_bytes(len)?;
         let count =
             crate::pack_header::count(&h, len, target.frames()).ok_or(Error::InvalidPack)? as u32;
@@ -301,10 +302,7 @@ impl PackDirectory {
         Ok(b)
     }
     pub(crate) fn read_raw(&self, p: &PackedFrame) -> Result<[u8; FRAME_BYTES], Error> {
-        if !self.owns_pin(&p.pin) {
-            return Err(Error::WriterFenced);
-        }
-        let (f, count) = self.checked(p.id)?;
+        let (f, count) = self.checked(p.id, &p.pin)?;
         Self::raw(&f, count, p)
     }
     pub(super) fn reader(&self) -> PackRead<'_> {
