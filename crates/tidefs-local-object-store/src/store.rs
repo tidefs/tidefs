@@ -15408,6 +15408,66 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_retries_after_closing_a_batch_without_appends() {
+        let dir = tempdir().unwrap();
+        let mut image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CHECKPOINT_UNSEALED_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            image = PathBuf::from(path);
+            assert!(image.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(48 << 20);
+        let mut store =
+            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                .unwrap();
+        let retired = ObjectKey::from_name(b"released raw prefix");
+        let guard = ObjectKey::from_name(b"raw prefix guard");
+        store.put_direct(retired, &vec![0xb2; 40 << 20]).unwrap();
+        store.put_direct(guard, b"retained guard").unwrap();
+        assert!(store.delete_and_retire_raw_current(retired).unwrap());
+        store.sync_strict_pool_authority().unwrap();
+        let before = store.pool_member_append_capacity().unwrap().1;
+        let frontier = (store.current_offset, store.next_sequence);
+        let epoch = store.raw_span.unwrap().epoch();
+        assert!(store.raw_online_checkpoint_due());
+        store.begin_prepublication_append_batch();
+        assert_eq!(store.checkpoint_raw_online().unwrap(), 0);
+        assert_eq!(store.raw_span.unwrap().epoch(), epoch);
+        let retirement_attempts = (0..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER)
+            .filter(|&n| store.begin_raw_online_checkpoint(Some([n as u8; 32])))
+            .count();
+        store.finish_prepublication_append_batch().unwrap();
+        assert_eq!((store.current_offset, store.next_sequence), frontier);
+        assert!(
+            store.checkpoint_raw_online().unwrap() > 0,
+            "settled frontier must retry"
+        );
+        assert_eq!(
+            retirement_attempts, 0,
+            "deferral cannot spend a retirement attempt"
+        );
+        let selected_epoch = store.raw_span.unwrap().epoch();
+        assert!(selected_epoch > epoch);
+        assert_eq!(store.next_sequence, frontier.1);
+        assert!(store.pool_member_append_capacity().unwrap().1 > before);
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            options,
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        assert_eq!(cold.raw_span.unwrap().epoch(), selected_epoch);
+        assert_eq!(cold.get(guard).unwrap().unwrap(), b"retained guard");
+        assert!(cold.version_locations_of(retired).is_empty());
+    }
+
+    #[test]
     fn raw_checkpoint_stages_metadata_outside_the_widest_reusable_gap() {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();
