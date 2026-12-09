@@ -854,6 +854,11 @@ FUSE synced while the second member read was held; on `ebeadc588` it waited.
 Cross-leaf holes and dirty overlaps still waited. Direct reads and reopen
 verified exact bytes. Receipt checks and pin lifetime are unchanged.
 
+**Taken — mounted ublk read across one sparse block at a leaf boundary (snajpagent):**
+detach reads spanning two verified allocations with a one-block gap across
+adjacent leaves. Keep wider gaps and dirty overlaps guarded, with no change
+to the shared raw pin or receipt checks.
+
 **Cold FUSE reads during a clean mounted ublk flush:** retain read views
 when the singleton raw member has no Store work beyond the barrier. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
