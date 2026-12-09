@@ -692,6 +692,17 @@ observation. Checking its length, then issuing an independent strict get,
 would not bind the charged length to the record the get actually reads.
 Charging the returned bytes would be too late.
 
+The existing exact-record planner can read a staged typed root when the
+stager supplies its digest and encoded length. The same planner refused a
+retained chunk's 131,072-byte decoded length in the signed rebake fixture;
+with the 131,116-byte encoded length it read the exact body. The fixture
+obtained that length from an ordinary read, which cannot be the admission
+step. A manifest entry provides a key, role, and checksum, not a length.
+Keep the existing known-length read API for its callers. For signed rebake,
+derive the encoded object length from the strict receipt inside the Pool
+and check it against the same indexed record before issuing the read.
+Do not add lengths to the signed format just to satisfy the planner.
+
 For the trial, use only a complete, online raw singleton with a plain
 record and one receipt slot. Use the same receipt and indexed record for
 admission and the read. Check the receipt's exact target against the member
@@ -699,8 +710,11 @@ and bind the I/O to the indexed record's location and birth. Require that
 the body precedes the receipt and that its indexed stored length matches
 the receipt's logical length. Bound the receipt record before reading it;
 charge its bytes and framing separately. At the raw reader, check the header
-against the admitted record and size before reading the body. A combined
-header and body read is not a preflight. Refuse unsupported transforms,
+against the admitted record and size before reading the body. The existing
+reader can combine the header and body for a small record; that path also
+checks the compression tag only after reading the stored body. Do not use
+it where the trial must refuse a bad header or transform before body I/O.
+Refuse unsupported transforms,
 newer unreceipted bodies, or any case requiring a history search. The ordinary
 strict reader can attempt recovery in those cases; the optional bounded
 path must not fall through to it. Do not expose a bare length as a permit

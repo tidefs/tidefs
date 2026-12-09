@@ -2892,9 +2892,14 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, signed rebake exact-record reader:** test the
-existing member read planner on the staged typed root and a signed
-content dependency. No loader, selector, or production API change.
+In two Linux raw-singleton runs (`tidefs/tidefs@5e38f8f0c`), the exact
+member reader returned the staged typed root (192 bytes) and its receipt.
+For a retained chunk it refused the 131,072-byte decoded length and
+accepted the 131,116-byte encoded length. The fixture obtained the encoded
+length by an ordinary read and separately ran the existing signed loader
+and selector. This verifies the planner on two real dependencies, not
+whole-attempt admission. No production change. Log SHA-256:
+`e75edf5032d8e948a4000a9c250cbe1471ee1b56c1254c130d68b904e2b26335`.
 
 In two Linux raw-singleton runs (`tidefs/tidefs@471cd97d0`), the signed
 rebake successor inherited a chunk from an unrelated, unchanged file.
