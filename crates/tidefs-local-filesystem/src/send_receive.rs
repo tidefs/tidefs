@@ -3175,8 +3175,11 @@ mod tests {
         let chunk = u64::from(content_chunk_size());
         let export = {
             let mut source = LocalFileSystem::open_with_root_authentication_key(
-                &source_root, options.clone(), source_key,
-            ).unwrap();
+                &source_root,
+                options.clone(),
+                source_key,
+            )
+            .unwrap();
             source.create_file("/f", 0o600).unwrap();
             source.write_file("/f", 0, &[0xA7; 4096]).unwrap();
             source.fallocate_keep_size("/f", 2 * chunk, chunk).unwrap();
@@ -3191,21 +3194,32 @@ mod tests {
             Some(ROOT_AUTHENTICATION_POLICY_EPOCH)
         );
         LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
-            &target_root, options.clone(), &export, target_key, [0; 16], [0; 16], None,
-        ).unwrap();
+            &target_root,
+            options.clone(),
+            &export,
+            target_key,
+            [0; 16],
+            [0; 16],
+            None,
+        )
+        .unwrap();
 
-        // Changed-record receive publishes its own authenticated raw root
-        // ring. Inspect that authority rather than creating a canonical Pool
-        // dataset root by opening an ordinary owner on the receive target.
-        let mut pool = LocalFileSystem::default_development_pool(&target_root, &options, None, None).unwrap();
-        let audit = crate::recovery::audit_recovery_pool(&mut pool, target_key).unwrap();
-        let selected = audit.selected_root.unwrap();
-        assert!(committed_root_incremental_base_identity_matches(&selected, source));
+        let mut received =
+            LocalFileSystem::open_with_root_authentication_key(&target_root, options, target_key)
+                .unwrap();
+        let selected = received.selected_current_root_summary().unwrap();
+        assert!(committed_root_incremental_base_identity_matches(
+            &selected, source
+        ));
         let root = root_commit_from_summary(&selected);
         assert!(validate_root_authentication_record(&root, source_key).is_err());
-        let state = crate::recovery::load_state_from_transaction(
-            pool.raw_primary_store(), &root, target_key,
-        ).unwrap();
+        assert_eq!(
+            received
+                .store
+                .filesystem_reserved_bytes(tidefs_pool_runtime::ROOT_DATASET_ID),
+            chunk
+        );
+        let state = &received.state;
         let maps = state.extent_maps.lock().unwrap();
         assert_eq!(maps.len(), 1);
         let (&inode, map) = maps.first_key_value().unwrap();
@@ -3215,7 +3229,7 @@ mod tests {
         assert_eq!(reserved.len(), 1);
         assert!(reserved[0].is_unwritten());
         drop(maps);
-        drop(pool);
+        drop(received);
         std::fs::remove_dir_all(&source_root).unwrap();
         std::fs::remove_dir_all(&target_root).unwrap();
     }

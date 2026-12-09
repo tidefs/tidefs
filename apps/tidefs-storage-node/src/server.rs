@@ -6931,6 +6931,16 @@ mod cluster_pool_handler_tests {
             report.staging_validated_before_publish,
             "receive should preserve staging validation evidence: {report:?}"
         );
+        let received = vfs::LocalFileSystem::open_with_root_authentication_key(
+            ctx.config.fs_root.as_ref().unwrap(),
+            StoreOptions::default(),
+            auth_key,
+        )
+        .expect("reopen acknowledged VFSSEND2 destination");
+        assert_eq!(
+            received.read_file("/data/payload.bin").unwrap(),
+            b"storage-node-vfssend2-receive"
+        );
     }
 
     #[test]

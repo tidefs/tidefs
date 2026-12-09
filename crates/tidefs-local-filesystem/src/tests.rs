@@ -4638,6 +4638,8 @@ fn changed_record_send_receive_excludes_unlinked_extent_maps() {
     let snapshots = received.list_snapshots();
     assert_eq!(snapshots.len(), 1);
     assert_eq!(snapshots[0].name, "after-unlink");
+    drop(received);
+    drop(source);
 
     cleanup(&source_root);
     cleanup(&target_root);
@@ -10181,6 +10183,99 @@ fn incremental_receive_rejects_missing_from_root_without_selecting_new_root() {
 
     cleanup(&fixture.source_root);
     cleanup(&fixture.target_root);
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
+fn incremental_receive_process_exit_at_pool_selection() {
+    use crate::crash_hooks::{arm_crash_hooks, CrashMode, CrashTestConfig};
+    use tidefs_local_object_store::CrashInjectionPoint::{
+        CommitGroupAfterCommit, CommitGroupBeforeCommit,
+    };
+    const CHILD: &str = "TIDEFS_TEST_RECEIVE_SELECTION_CHILD";
+    if let Some(target_root) = std::env::var_os(CHILD) {
+        let export = ChangedRecordExport::decode(
+            &fs::read(std::env::var_os("TIDEFS_TEST_RECEIVE_STREAM").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = if std::env::var("TIDEFS_TEST_RECEIVE_CUT").unwrap() == "after" {
+            CommitGroupAfterCommit
+        } else {
+            CommitGroupBeforeCommit
+        };
+        arm_crash_hooks(CrashTestConfig {
+            armed_hooks: BTreeMap::from([(point, 1)]),
+            crash_mode: CrashMode::PowerLoss,
+        });
+        let result =
+            LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+                PathBuf::from(target_root),
+                options(),
+                &export,
+                RootAuthenticationKey::from_bytes32([0xdd; ROOT_AUTHENTICATION_KEY_LEN]),
+                [0; 16],
+                [0; 16],
+                None,
+                None,
+            );
+        panic!("expected process exit at receive selection, got {result:?}");
+    }
+    let fix = make_incremental_receive_fixture("receive-selection-cut", true, None);
+    let stream = temp_root("receive-selection-stream");
+    fs::write(&stream, fix.incremental_export.encode()).unwrap();
+    for cut in ["before", "after"] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::incremental_receive_process_exit_at_pool_selection",
+                "--nocapture",
+            ])
+            .env(CHILD, &fix.target_root)
+            .env("TIDEFS_TEST_RECEIVE_STREAM", &stream)
+            .env("TIDEFS_TEST_RECEIVE_CUT", cut)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(99), "{cut} selection");
+        let mut target = LocalFileSystem::open_with_root_authentication_key(
+            &fix.target_root,
+            options(),
+            fix.target_key,
+        )
+        .unwrap();
+        assert_eq!(
+            target.read_file("/data/unchanged.bin").unwrap(),
+            fix.unchanged_data
+        );
+        if cut == "before" {
+            assert_eq!(
+                target.read_file("/data/modified.bin").unwrap(),
+                vec![0x22; 4096]
+            );
+            assert!(matches!(
+                target.lookup("/data/new.bin"),
+                Err(FileSystemError::NotFound { .. })
+            ));
+        } else {
+            assert_eq!(
+                target.read_file("/data/modified.bin").unwrap(),
+                fix.modified_data
+            );
+            assert_eq!(target.read_file("/data/new.bin").unwrap(), fix.new_data);
+            target.rollback_to_snapshot("baseline").unwrap();
+            assert_eq!(
+                target.read_file("/data/modified.bin").unwrap(),
+                vec![0x22; 4096]
+            );
+            assert!(matches!(
+                target.lookup("/data/new.bin"),
+                Err(FileSystemError::NotFound { .. })
+            ));
+        }
+        target.close_mounted().unwrap();
+    }
+    fs::remove_file(stream).unwrap();
+    cleanup(&fix.source_root);
+    cleanup(&fix.target_root);
 }
 
 #[cfg(feature = "replication-io")]
