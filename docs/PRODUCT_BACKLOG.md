@@ -14,6 +14,23 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+The table tracks evidence and remaining work for the four README modes. A
+result applies to the installed revision and carrier named in its evidence,
+not to a newer build or another carrier. No row qualifies a release yet.
+
+| Operator journey | Installed evidence | What still blocks acceptance |
+| --- | --- | --- |
+| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. A separate VM cut recovered acknowledged data after interrupted takeover. | Verify sustained reclaim and forward progress through the same open device. Demonstrate equivalent-durability OpenZFS throughput and p95 on the installed carrier. Native and guest handoff results do not qualify ublk performance. |
+| Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
+| Clustered block volume | A real Linux ublk holder verified lost-reply recovery, minority refusal, and exact readback on fresh voters. Guest and host handoff has separate evidence. | Resolve the intermittent healthy ublk `EIO` and independently replay sustained I/O and leader/route loss on the combined build. The existing loopback/zvol comparison is not equivalent to physical failure domains and misses performance on both measures. |
+
+Across all rows, record installation, administration, data and error behavior,
+recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
+for the final shipped revision. Name the cut: owner termination, VM loss, and
+physical power loss are distinct. A refusal test does not qualify support for
+the refused operation. The detailed runs below identify the tested revisions.
+
 **Receive and reopen a filesystem.** Both full and incremental changed-record
 receives publish through the root selected by the Pool. On a regular-file
 member, ordinary reopen returned the transferred live file, excluded the
