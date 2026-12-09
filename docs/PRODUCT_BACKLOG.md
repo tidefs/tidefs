@@ -1985,6 +1985,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, one placement for independent plain units:** test
+partial verification in one selected raw-singleton object after reopen.
+Use a quiescent disposable carrier; no live raw custody or format changes.
+
 **A selected logical group can verify only the units a read touches.**
 The [partial-read fixture](../crates/tidefs-local-object-store/tests/selected_partial_units.rs)
 selected eight separately receipted 128 KiB objects as one 1 MiB logical
