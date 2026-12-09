@@ -2995,9 +2995,16 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
-**Taken — snajpagent, EC survivor drain guard:** verify that the raw
-receipt-bound queue cannot acknowledge still-current shard births in a
-one-shard refill diagnostic. No production repair or reclaim change.
+In two Linux raw `2+1` runs (`tidefs/tidefs@ffbea035d`), a diagnostic
+deliberately queued all three old shard records, then rewrote one and
+published a higher-generation receipt for the same targets. With the
+stable generation below that receipt, drain examined no rows. At the
+receipt generation it examined all three but acknowledged only the
+superseded record. The two still-current records and their queue rows
+survived reopen, and strict reads returned the exact data and receipt.
+Drain freed no blocks. This tests the raw queue guard, not compaction,
+physical reuse, or a partial repair entry point. Log SHA-256:
+`c0c29b0b82144b6b445d352efaff1f52967d9d40d34c9e1a6f7414160957ea08`.
 
 A Linux file-backed `2+1` diagnostic (`tidefs/tidefs@848642cf0`)
 removed one shard body without changing the receipt. The strict reader

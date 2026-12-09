@@ -901,7 +901,13 @@ is not that proof. A change of member or placement needs a valid successor
 receipt and a selection that binds the retained and new records. Compute
 retirement from exact births no longer protected. The full-rewrite path
 queues old shard lifetimes across the stripe; reusing that handoff unchanged
-would also queue the survivor births. Test interrupted installation,
+would also queue the survivor births. In the raw `2+1` diagnostic, drain
+acknowledged only the superseded birth and left both current births queued.
+This guard consults the member's current record index and snapshot pins;
+it does not revalidate the Pool's selected target list. Drain only made
+the acknowledged birth eligible for later omission, not physical reuse.
+Keep the guard, but do not spend queue capacity on retained records.
+Test interrupted installation,
 strict reopen, and reclaim with both survivor births still selected before
 claiming any write saving or restored protection. Measure against the full
 rewrite through repair and drain at the same guarantees.
