@@ -11154,6 +11154,13 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, installed clustered filesystem prerequisites.**
+Check the raw reclaimable double cut and the mounted directory/read
+minority refusal on the `b9788312d` installation. Check the owning
+cluster model at the same source. Identify the existing filesystem
+operations a future clustered virtiofs attachment can actually use;
+no parallel storage authority or new feature before its prerequisite gate.
+
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
 below the previous allocator frontier before the first SIGKILL of the
