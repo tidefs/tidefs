@@ -8444,6 +8444,13 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — release integration agent, full raw filesystem voter recovery:**
+a raw follower cut after the backup root is durable reports `NoSpace` on
+cold start when its sealed append limit already reaches the arena end.
+Complete the exact committed root pair with no append and verify the whole
+member changes only at the destination root sector. Do not admit new work
+past the sealed limit or waive journal verification.
+
 Filesystem voter startup now keeps the same projection used to verify the
 on-member cursor. The projection preserves the original operation receipts,
 reservation table, and membership; only the remaining committed entries
