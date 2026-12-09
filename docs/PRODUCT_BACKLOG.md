@@ -2995,6 +2995,10 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
+**Taken — snajpagent, exact EC repair retirement:** model the old physical
+records that can be retired after partial repair, protecting the selected
+stripe and retained views. Rocq and design only; no runtime change.
+
 In two Linux raw `2+1` runs (`tidefs/tidefs@ffbea035d`), a diagnostic
 deliberately queued all three old shard records, then rewrote one and
 published a higher-generation receipt for the same targets. With the
