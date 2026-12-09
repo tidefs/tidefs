@@ -872,6 +872,11 @@ leaf it waited. The write did not reply early. Exact bytes were verified
 before flush and after reopen. One live admission covers both leaves;
 capacity refusal preserves the old edits and sibling reservations.
 
+**Taken — mounted ublk discard and zero planning (snajpagent):**
+move the private-map scan for bounded discard and write-zeroes requests
+before Pool entry when every touched leaf is already dirty. Preserve live
+fencing, capacity admission, and the guarded path for fresh leaves.
+
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
 FUSE synced during a held member read that stopped immediately before a
