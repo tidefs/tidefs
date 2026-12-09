@@ -3322,6 +3322,30 @@ local cuts `f80dbea506f2fac2095014f5c2b0e302e68b2936204b11277c72bc965dd70f3c`,
 row `e2d319e6979a601fa6a96dee2ad7c90be2ac80103081b9858f294e0ed216d3e9`,
 archive `d4e5df0edcd488befef00dddc491d0cf124daff0dd7ebec2748f7fa6170fced2`.
 
+**The installed two-member archive slice still misses OpenZFS.** On Linux
+`7.0.0-44-generic`, the default package from `tidefs/tidefs@6ad64bc1`
+ran on two freshly allocated 1 GiB loop members per arm. Three alternating
+pairs used the same 5,198-path selftests slice, no atime updates, and explicit
+`fsync` on each file and directory. OpenZFS used a mirror with `sync=standard`
+and compression off (userspace 2.2.2, kernel module 2.4.1). Twice after
+clean reopen, every run verified names, metadata and 25,128,021 file bytes.
+
+| Extract plus explicit sync | Seconds in run order | Median seconds | Median MiB/s |
+| --- | ---: | ---: | ---: |
+| TideFS FUSE | 43.864 / 91.395 / 64.159 | 64.159 | 0.374 |
+| OpenZFS mirror | 2.211 / 1.759 / 2.996 | 2.211 | 10.839 |
+
+TideFS took **29.02×** as long by the medians. Most of the time was
+already spent in extraction: the TideFS median was 59.905 s there and
+4.254 s in explicit sync. Timing spread does not isolate a speedup over
+the older run. This diagnostic is not p95, full-archive or physical
+power-loss evidence. The slice does not justify retrying the full unpack.
+Session eight owns buffered-close placement work; session four will
+recheck the installed two-member slice with that work integrated.
+
+CLI SHA-256: `b7fb43a2924005b6731073796f4a2182bc23b53a819efb98cb69679b847c5a00`.
+Comparison log SHA-256: `24341f1dc41363ff147f792b38fe6c91362552e43045f496f892a78317041bc0`.
+
 **Avoid republishing unchanged mirrored tables.** `a06e1f0e8` retains
 quota and feature-root tables only when the current receipt verifies both
 indexed mirror copies and the bytes match. Changed tables still take the
