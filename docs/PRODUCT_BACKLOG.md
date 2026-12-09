@@ -895,10 +895,13 @@ on `aca18f8c3` and with a fresh leaf it waited. The requests did not reply
 early. Exact cleared ranges and adjacent data were verified before flush
 and after reopen. Live fences and capacity admission remain guarded.
 
-**Taken — mixed-leaf mounted ublk discard and write-zeroes (snajpagent):**
-move the already-dirty leaf scan before Pool entry when a bounded zero or
-discard also touches a fresh leaf. Keep fresh-map authentication and the
-combined reservation under the lock.
+**Mixed-leaf mounted ublk discard and write-zeroes:** a request of up to
+64 KiB can plan its dirty portion before taking the Pool lock even when it
+also touches a fresh leaf. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held dirty-leaf scan for both commands, without an
+early block reply. On `b8ddd25fe` and with no dirty leaf it waited. The test
+confirmed the full cross-leaf callback and exact cleared and adjacent bytes.
+Fresh-map authentication and the combined reservation remain guarded.
 
 **Mounted ublk reads disjoint from pending edits:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
