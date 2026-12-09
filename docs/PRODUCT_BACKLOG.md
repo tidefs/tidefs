@@ -2515,6 +2515,11 @@ was not an OpenZFS comparison or a measurement of the isolated comparison.
 Keep the change off `master`. Log SHA-256:
 `40c378055c18b1f818439daf119f70de64314399db664d7ab7a1a78178566264`.
 
+**Taken — snajpagent, raw replay footer and successor read:** reduce
+positioned reads of the existing contiguous bound-Pool replay stream. Keep
+payload authentication, prefix and tail refusal, checkpoints and publication
+unchanged. Measure member reads and verify a cold ordinary FUSE reopen.
+
 **Ordinary mounted physical placement still serializes.** The
 [placement probe](../validation/local-read-progress/README.md#independent-member-placement)
 held A before a member write containing its payload marker. On Linux
