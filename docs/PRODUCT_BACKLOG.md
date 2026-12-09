@@ -1041,13 +1041,21 @@ EOF and seek. Before the fix a nested `..` named the directory itself.
 The held-reply test forced plain `READDIR` at negotiation; it is not a
 `READDIRPLUS` performance or namespace mutation concurrency result.
 
-**Taken — session three, mounted manifest construction:** remove the
-per-inode content map and duplicate clean inode encoding inside filesystem
-transaction staging. Keep the same canonical manifest bytes, predecessor
-and receipt checks, and refusal to select incomplete metadata. No changes
-to the prepared-successor interface, Runtime/Pool publication, or the disk
-format. Compare mounted `fsyncdir` and exact owner-cut recovery on the
-same 150,000 + 8,192 name and 1 GiB loop workload.
+Mounted filesystem transaction staging now assembles ordered content and
+inode metadata together. It no longer allocates a separate entry map for
+every file or encodes each clean file inode twice. Clean nonempty files
+retain their exact authenticated content span; changed content still needs
+current Pool receipts. The manifest encoding and publication are unchanged.
+
+Two sequential uninstrumented Linux raw-loop runs of 150,000 wide names,
+8,192 side names, and 1 GiB compared the parent implementation and this
+change: create plus explicit directory sync took 79.9 s and 68.2 s,
+respectively. Both reopened read-only after immediate owner `SIGKILL` and
+matched every name and byte. No matched power cut or new OpenZFS result.
+The focused persistence suite also refused a changed inode with no current
+receipt without changing the selected root or the raw append frontier.
+Rocq checks the abstract ordering, refusal, and clean-evidence reuse;
+it does not verify the Rust implementation or Pool I/O.
 
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
