@@ -2919,9 +2919,17 @@ impl SharedPoolDatasetOwner {
 
     /// Idle services must yield rather than queue behind foreground I/O.
     pub fn try_borrow_mut(&self) -> Option<SharedPoolOwnerGuard<'_>> {
-        let mut owner = self.owner.try_lock().ok()?;
+        self.try_borrow_checked().ok()
+    }
+
+    fn try_borrow_checked(&self) -> std::result::Result<SharedPoolOwnerGuard<'_>, tidefs_types_vfs_core::Errno> {
+        use tidefs_types_vfs_core::Errno;
+        let mut owner = self.owner.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Errno::EBUSY,
+            std::sync::TryLockError::Poisoned(_) => Errno::EIO,
+        })?;
         owner.select_attached_filesystem(self.dataset);
-        Some(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
+        Ok(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
     }
 
     pub fn borrow_mut(&self) -> SharedPoolOwnerGuard<'_> {

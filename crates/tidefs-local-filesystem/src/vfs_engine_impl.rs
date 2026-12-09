@@ -1832,7 +1832,13 @@ impl VfsLocalFileSystem {
             Ok(value) => value,
             Err(err) => return live_admin_error(1, err),
         };
-        let mut fs = self.fs.borrow_mut();
+        let mut fs = match self.fs.try_borrow_checked() {
+            Ok(fs) => fs,
+            Err(Errno::EBUSY) => {
+                return live_admin_typed_error(LivePoolAdminError::owner_busy("dataset", "list"));
+            }
+            Err(_) => return live_admin_error(1, "live owner Pool lock poisoned"),
+        };
         let mounted_dataset_id = fs.mounted_dataset_id();
         let live_mountpoint = self.live_mountpoint.as_deref();
         let entries: Vec<_> = fs.dataset_catalog()
@@ -8673,6 +8679,27 @@ mod tests {
             "list": true,
         }));
         assert!(engine.live_pool_admin_request(&strategy).is_ok());
+    }
+
+    #[test]
+    fn live_dataset_list_refuses_a_held_pool_and_retries_current() {
+        let (engine, _td) = temp_fs();
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "tank");
+        request.output = LivePoolAdminOutput::MachineJson;
+        let guard = engine.fs.borrow();
+        let response = engine.live_pool_admin_request(&request).unwrap();
+        assert_eq!(response.exit_code, 1);
+        let LivePoolAdminResponseBody::Error { machine_json: Some(detail), .. } = response.body else {
+            panic!("expected a structured refusal without catalog rows");
+        };
+        let detail: Value = serde_json::from_str(&detail).unwrap();
+        assert_eq!(detail["kind"], "owner_busy");
+        assert_eq!(detail["retryable"], true);
+        assert!(detail.get("items").is_none());
+        drop(guard);
+        let response = engine.live_pool_admin_request(&request).unwrap();
+        assert_eq!(response.exit_code, 0);
+        assert!(matches!(response.body, LivePoolAdminResponseBody::MachineJson(_)));
     }
 
     #[test]

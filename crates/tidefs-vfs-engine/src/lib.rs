@@ -2244,6 +2244,18 @@ pub struct LivePoolAdminError {
 }
 
 impl LivePoolAdminError {
+    pub fn owner_busy(command: &str, operation: &str) -> Self {
+        Self {
+            exit_code: 1,
+            kind: LivePoolAdminErrorKind::OwnerBusy {
+                command: command.into(),
+                operation: operation.into(),
+                retryable: true,
+            },
+            message: alloc::format!("live Pool owner busy; retry {command} {operation}"),
+        }
+    }
+
     pub fn malformed(message: impl Into<String>) -> Self {
         Self {
             exit_code: 2,
@@ -2292,6 +2304,7 @@ pub enum LivePoolAdminErrorKind {
     Malformed,
     UnsupportedVersion { version: u16 },
     UnsupportedCommand { command: String, operation: String },
+    OwnerBusy { command: String, operation: String, retryable: bool },
 }
 
 /// O_EXCL: fail if the file already exists (used with O_CREAT).

@@ -59,7 +59,7 @@ def actor(kind, path, offset):
 
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
-             directory_sync, file_sync, expect_wait):
+             directory_sync, file_sync, expect_wait, catalog_mode):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -216,24 +216,31 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         while not ready.exists() and time.monotonic() < deadline and first.poll() is None:
             time.sleep(.01)
         assert ready.exists() and first.poll() is None, "no held member operation"
-        if status_mode:
+        if status_mode or catalog_mode:
+            query = ["dataset", "list", "--pool", name] if catalog_mode else ["pool", "status", name]
+            expected = catalog_mode or status_mode
             for arguments in ([], ["--json"]):
-                process = sp.Popen([cli, "pool", "status", name, *arguments], env=env,
+                process = sp.Popen([cli, *query, *arguments], env=env,
                                    stdout=sp.PIPE, stderr=sp.PIPE, text=True)
                 pending_status.append(process)
                 try:
                     stdout, stderr = process.communicate(timeout=1.5)
                 except sp.TimeoutExpired:
-                    assert status_mode == "blocked", "mounted status waited behind the barrier"
+                    assert expected == "blocked", "live query waited behind the barrier"
                 else:
-                    assert status_mode == "busy" and process.returncode == 1, (stdout, stderr)
+                    assert expected == "busy" and process.returncode == 1, (stdout, stderr)
                     if arguments:
                         reply = json.loads(stdout)
                         assert reply["kind"] == "owner_busy" and reply["retryable"] is True, reply
-                        assert reply["owner_response"] == "refused" and reply["status_facts_accepted"] is False, reply
-                        assert not ({"physical_capacity", "carrier_statfs", "members"} & reply.keys()), reply
+                        if catalog_mode:
+                            assert (reply["command"], reply["operation"]) == ("dataset", "list"), reply
+                            assert reply["owner_required"] and "items" not in reply, reply
+                        else:
+                            assert reply["owner_response"] == "refused" and reply["status_facts_accepted"] is False, reply
+                            assert not ({"physical_capacity", "carrier_statfs", "members"} & reply.keys()), reply
                     else:
-                        assert not stdout and "retry pool status" in stderr, (stdout, stderr)
+                        operation = "dataset list" if catalog_mode else "pool status"
+                        assert not stdout and f"retry {operation}" in stderr, (stdout, stderr)
                     pending_status.remove(process)
         if dual_cut:
             sync_arm.touch(exist_ok=False)
@@ -275,16 +282,24 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if directory_sync == "dirty":
             expected_write = b"old"
         assert writer_path.read_bytes() == expected_write
-        if status_mode:
+        if status_mode or catalog_mode:
             for process in pending_status:
                 stdout, stderr = process.communicate(timeout=15)
                 assert process.returncode == 0, (stdout, stderr)
-            result = ctl("pool", "status", name, "--json")
+            result = ctl(*query, "--json")
             assert result.returncode == 0, (result.stdout, result.stderr)
             reply = json.loads(result.stdout)
-            assert reply["owner_kind"] == "fuse" and reply["members_present"] == 1, reply
-            assert reply["physical_capacity"]["total_bytes"] > 0 and reply["carrier_statfs"]["total_blocks"] > 0, reply
-            print(f"mounted text and JSON status: {status_mode} during barrier, current after release")
+            if catalog_mode:
+                assert reply["ok"] and reply["pool"] == name, reply
+                rows = {item["name"]: item for item in reply["items"]}
+                for dataset, mountpoint in ((name, mnt), (name + "/child", read_dir)):
+                    item = rows[dataset]
+                    assert item["type"] == "filesystem" and item["mountpoint"] == str(mountpoint), item
+                    assert item["used"] > 0 and item["available"] > 0, item
+            else:
+                assert reply["owner_kind"] == "fuse" and reply["members_present"] == 1, reply
+                assert reply["physical_capacity"]["total_bytes"] > 0 and reply["carrier_statfs"]["total_blocks"] > 0, reply
+            print(f"mounted text and JSON query: {expected} during barrier, current after release")
         if active_worker_limit is not None:
             with (mnt / "second").open("xb") as f:
                 f.write(UPDATE)
@@ -310,11 +325,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not completed, "a rewritten child must not use its withdrawn view"
         if directory_sync == "dirty":
             assert not completed, "a dirty directory commit must withdraw the view"
-        if append_writer or directory_sync or file_sync or replace_child:
+        if append_writer or directory_sync or file_sync or replace_child or catalog_mode:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
             assert writer_path.read_bytes() == expected_write
-            if directory_sync or file_sync or replace_child:
+            if directory_sync or file_sync or replace_child or catalog_mode:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
                 assert (read_dir / "readable").read_bytes() == expected_read
                 if directory_sync == "dirty":
@@ -359,6 +374,8 @@ if __name__ == "__main__":
                             help="use a separate attached mount for the writer")
         parser.add_argument("--status-during-barrier", choices=("blocked", "busy"),
                             help="check live status while the mounted writer still holds the member")
+        parser.add_argument("--catalog-during-barrier", choices=("blocked", "busy"),
+                            help="check live catalog listing while the writer still holds the member")
         parser.add_argument("--observe-capacity", choices=("pool-status", "statvfs"),
                             help="query capacity between opening the reader and arming the writer")
         parser.add_argument("--second-child", action="store_true",
@@ -377,6 +394,8 @@ if __name__ == "__main__":
             parser.error("--nonzero-offset and --sibling-writer require child")
         if args.status_during_barrier and (args.mode != "same" or args.read_first):
             parser.error("--status-during-barrier requires same write-first")
+        if args.catalog_during_barrier and (args.mode != "child" or not args.nonzero_offset or args.read_first):
+            parser.error("--catalog-during-barrier requires child write-first --nonzero-offset")
         if args.observe_capacity and (args.mode != "child" or args.read_first or args.replace_child_before_write):
             parser.error("--observe-capacity requires child write-first without --replace-child-before-write")
         if args.second_child and (args.mode != "child" or not args.nonzero_offset or args.active_worker_limit is not None):
@@ -401,4 +420,5 @@ if __name__ == "__main__":
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
-                 args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait)
+                 args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
+                 args.catalog_during_barrier)

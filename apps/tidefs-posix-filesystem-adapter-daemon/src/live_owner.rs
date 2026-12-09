@@ -1990,7 +1990,18 @@ fn dispatch_to_filesystem_engine(
     engine: &LiveOwnerEngine,
     request: &LivePoolAdminRequest,
 ) -> LivePoolAdminResponse {
-    match engine.lock() {
+    let guard = if request.command == LivePoolAdminCommand::DatasetList {
+        match engine.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return live_admin_typed_error(LivePoolAdminError::owner_busy("dataset", "list"));
+            }
+            Err(std::sync::TryLockError::Poisoned(err)) => Err(err),
+            Ok(engine) => Ok(engine),
+        }
+    } else {
+        engine.lock()
+    };
+    match guard {
         Ok(engine) => match engine.live_pool_admin_request(request) {
             Ok(response) => response,
             Err(_) => unsupported_admin_command_response(request),

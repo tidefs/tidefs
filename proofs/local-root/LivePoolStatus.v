@@ -79,6 +79,23 @@ Section Admission.
   Theorem poisoned_runtime_is_not_retryable physical carrier :
     observe_runtime Poisoned physical carrier = None.
   Proof. reflexivity. Qed.
+
+  (* Catalog inventory first takes its mounted engine, then samples the
+     Pool owner. A held gate cannot yield rows from a cached catalog. *)
+  Definition observe_catalog (engine owner : RuntimeLock) physical carrier :=
+    match engine with
+    | Acquired _ => observe_runtime owner physical carrier
+    | Held => Some Busy
+    | Poisoned => None
+    end.
+
+  Theorem catalog_needs_both_live_gates current physical carrier :
+    observe_catalog Held (Acquired current) physical carrier = Some Busy /\
+    observe_catalog (Acquired current) Held physical carrier = Some Busy /\
+    observe_catalog (Acquired current) Poisoned physical carrier = None /\
+    observe_catalog (Acquired current) (Acquired current) physical carrier =
+      Some (Report (Some (current, physical, carrier))).
+  Proof. repeat split. Qed.
 End Admission.
 
 Print Assumptions unavailable_carrier_keeps_authority_and_physical.

@@ -96,6 +96,13 @@ retryable refusal, not cached or offline capacity. The fixture checks current
 capacity, topology, and FUSE counters after releasing the barrier. Use
 `same --status-during-barrier blocked` with the baseline to reproduce the wait.
 
+Run `child --nonzero-offset --catalog-during-barrier busy --require-overlap`
+to check that `dataset list` returns a retryable refusal, with no catalog
+rows, in text and JSON while the writer holds the member barrier. After
+release, the retry must report both mounted datasets and their capacity.
+Use `--catalog-during-barrier blocked` on the baseline. Both cases check
+file contents after reopen.
+
 ### Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:
