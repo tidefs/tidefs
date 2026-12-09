@@ -1044,6 +1044,8 @@ pub struct LocalObjectStore {
     raw_body_holds: Vec<Weak<Range<u64>>>,
     #[cfg(target_os = "linux")]
     detached_append: Option<Weak<DetachedAppendTicket>>,
+    #[cfg(target_os = "linux")]
+    mounted_file_barrier: Weak<DetachedAppendTicket>,
     raw_body_arena: Option<Range<u64>>,
     raw_body_next: Option<u64>,
     #[cfg(test)]
@@ -3036,6 +3038,8 @@ impl LocalObjectStore {
             raw_body_holds: Vec::new(),
             #[cfg(target_os = "linux")]
             detached_append: None,
+            #[cfg(target_os = "linux")]
+            mounted_file_barrier: Weak::new(),
             raw_body_arena,
             raw_body_next: None,
             #[cfg(test)]
@@ -3407,6 +3411,8 @@ impl LocalObjectStore {
             raw_body_holds: Vec::new(),
             #[cfg(target_os = "linux")]
             detached_append: None,
+            #[cfg(target_os = "linux")]
+            mounted_file_barrier: Weak::new(),
             raw_body_arena: None,
             raw_body_next: None,
             #[cfg(test)]
@@ -9710,9 +9716,32 @@ impl LocalObjectStore {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn detached_append_completion(&self) -> Result<Option<std::os::unix::net::UnixStream>> {
-        self.detached_append.as_ref().and_then(Weak::upgrade).map(|ticket| {
-            ticket.wait.try_clone().map_err(|source| io_error("retain receipt completion", &self.root, source))
-        }).transpose()
+        self.live_append_exclusion().map(|ticket| ticket.wait.try_clone()
+            .map_err(|source| io_error("retain receipt completion", &self.root, source))).transpose()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn live_append_exclusion(&self) -> Option<Arc<DetachedAppendTicket>> {
+        self.detached_append.as_ref().and_then(Weak::upgrade)
+            .or_else(|| self.mounted_file_barrier.upgrade())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn admit_mounted_file_barrier(&mut self) -> Result<MountedFileBarrierAdmission> {
+        if self.raw_body_next.is_none() {
+            return Ok(MountedFileBarrierAdmission::Legacy);
+        }
+        if let Some(ticket) = self.live_append_exclusion() {
+            // Pool-wide: attached mounts share this ticket and reader FD.
+            // The body/receipt waiter still owns its existing range credit.
+            if Arc::strong_count(&ticket.wait) >= 9 {
+                return Ok(MountedFileBarrierAdmission::Full);
+            }
+            return Ok(MountedFileBarrierAdmission::Wait(Arc::clone(&ticket.wait)));
+        }
+        let ticket = DetachedAppendTicket::new(&self.root)?;
+        self.mounted_file_barrier = Arc::downgrade(&ticket);
+        Ok(MountedFileBarrierAdmission::Run(MountedFileBarrier { _ticket: ticket }))
     }
 
     #[cfg(target_os = "linux")]
@@ -9729,6 +9758,9 @@ impl LocalObjectStore {
     ) -> Result<DetachedReceiptAppend> {
         self.ensure_writable("reserve detached receipt append")?;
         self.ensure_pool_raw_mutation_allowed()?;
+        if self.mounted_file_barrier.strong_count() != 0 {
+            return Err(StoreError::InvalidOptions { reason: "mounted file barrier owns the append exclusion" });
+        }
         let invalid = || StoreError::InvalidOptions { reason: "detached receipt append requires a clean raw window" };
         let active = self.raw_span.ok_or_else(invalid)?;
         let host = self.host_io().ok_or_else(invalid)?;
@@ -9784,9 +9816,7 @@ impl LocalObjectStore {
         let file = self.current_file.try_clone().map_err(|source| io_error("retain receipt member", &self.root, source))?;
         bytes.extend_from_slice(&encoded_receipt);
         bytes.extend_from_slice(&[0; RECORD_HEADER_LEN]);
-        let (wait, release) = std::os::unix::net::UnixStream::pair()
-            .map_err(|source| io_error("reserve receipt completion", &self.root, source))?;
-        let ticket = Arc::new(DetachedAppendTicket { wait, _release: release });
+        let ticket = DetachedAppendTicket::new(&self.root)?;
         self.detached_append = Some(Arc::downgrade(&ticket));
         Ok(DetachedReceiptAppend {
             end, next, epoch, ticket, file, path: self.root.clone(), host, bytes,
@@ -12935,8 +12965,32 @@ impl RawBodyRef {
 /// without a blocking write, including refusal or terminal transport loss.
 #[cfg(target_os = "linux")]
 struct DetachedAppendTicket {
-    wait: std::os::unix::net::UnixStream,
+    wait: Arc<std::os::unix::net::UnixStream>,
     _release: std::os::unix::net::UnixStream,
+}
+
+#[cfg(target_os = "linux")]
+impl DetachedAppendTicket {
+    fn new(path: &Path) -> Result<Arc<Self>> {
+        let (wait, release) = std::os::unix::net::UnixStream::pair()
+            .map_err(|source| io_error("reserve append completion", path, source))?;
+        Ok(Arc::new(Self { wait: Arc::new(wait), _release: release }))
+    }
+}
+
+/// Excludes a new detached receipt while the existing mounted barrier runs.
+#[cfg(target_os = "linux")]
+pub struct MountedFileBarrier {
+    _ticket: Arc<DetachedAppendTicket>,
+}
+
+/// Disposition before mounted file flush touches dirty state or media.
+#[cfg(target_os = "linux")]
+pub enum MountedFileBarrierAdmission {
+    Legacy,
+    Run(MountedFileBarrier),
+    Wait(Arc<std::os::unix::net::UnixStream>),
+    Full,
 }
 
 /// The only in-flight owner of this raw append frontier. Losing a ticket

@@ -3089,12 +3089,56 @@ struct DeferredFuseWrite {
     reply: ReplyWrite,
 }
 
+#[derive(Clone, Copy)]
+enum FileBarrierOp {
+    Flush { lock_owner: u64 },
+    Sync { datasync: bool },
+}
+
+impl FileBarrierOp {
+    #[cfg(target_os = "linux")]
+    fn lock_owner(self) -> u64 {
+        match self { Self::Flush { lock_owner } => lock_owner, Self::Sync { .. } => 0 }
+    }
+
+    fn finish(self, ino: u64, started: std::time::Instant, result: Result<(), Errno>, reply: ReplyEmpty) {
+        use crate::observability::{HIST_FDATASYNC, HIST_FLUSH, HIST_FSYNC};
+        let (op, histogram) = match self {
+            Self::Flush { .. } => ("flush", &HIST_FLUSH),
+            Self::Sync { datasync: true } => ("fdatasync", &HIST_FDATASYNC),
+            Self::Sync { datasync: false } => ("fsync", &HIST_FSYNC),
+        };
+        histogram.record(started.elapsed());
+        if let Err(errno) = result {
+            crate::observability::FuseErrorCode::from_errno(errno, op, ino).emit();
+        }
+        reply_empty_ok_or_errno(reply, result);
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct DeferredFileBarrier {
+    unique: u64,
+    inode: u64,
+    fh: u64,
+    handle: EngineFileHandle,
+    operation: FileBarrierOp,
+    ctx: RequestCtx,
+    started: std::time::Instant,
+    reply: ReplyEmpty,
+    wait: Box<dyn tidefs_vfs_engine::FileBarrierWait>,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     deferred_reads: Vec<DeferredFuseRead>,
     #[cfg(target_os = "linux")]
     deferred_writes: Vec<DeferredFuseWrite>,
+    #[cfg(target_os = "linux")]
+    deferred_file_barriers: Vec<DeferredFileBarrier>,
+    #[cfg(target_os = "linux")]
+    defer_busy_file_barriers: bool,
     #[cfg(target_os = "linux")]
     host_foreground_reads: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3232,6 +3276,10 @@ impl FuseVfsAdapter {
             deferred_reads: Vec::new(),
             #[cfg(target_os = "linux")]
             deferred_writes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            deferred_file_barriers: Vec::new(),
+            #[cfg(target_os = "linux")]
+            defer_busy_file_barriers: false,
             #[cfg(target_os = "linux")]
             host_foreground_reads: false,
             engine: Arc::clone(&engine),
@@ -5698,6 +5746,7 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn enable_host_foreground_reads(&mut self) {
         self.host_foreground_reads = true;
+        self.defer_busy_file_barriers = std::env::var_os("TIDEFS_TEST_DEFER_FILE_BARRIERS").is_some();
     }
 
     #[cfg(target_os = "linux")]
@@ -7201,6 +7250,98 @@ impl FuseVfsAdapter {
     fn reconcile_writeback_inode_cache(&self, ino: u64) {
         if !self.inode_has_dirty_owners(ino) {
             self.writeback_cache.lock().unwrap().mark_clean(ino);
+        }
+    }
+
+    fn dispatch_file_barrier(&mut self, ctx: &RequestCtx, ino: u64, fh: u64, operation: FileBarrierOp) -> Result<(), Errno> {
+        match operation {
+            FileBarrierOp::Flush { lock_owner } => self.dispatch_flush(ctx, ino, fh, lock_owner),
+            FileBarrierOp::Sync { datasync: true } => self.dispatch_fdatasync(ctx, ino, fh),
+            FileBarrierOp::Sync { datasync: false } => self.dispatch_fsync(ctx, ino, fh),
+        }
+    }
+
+    fn serve_file_barrier(&mut self, req: &Request<'_>, ino: u64, fh: u64, operation: FileBarrierOp, reply: ReplyEmpty) {
+        let started = std::time::Instant::now();
+        let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        let _exclusion = if self.defer_busy_file_barriers && !self.read_only {
+            use tidefs_vfs_engine::FileBarrierAdmission;
+            if let Ok(handle) = self.resolve_file_handle(ino, fh, operation.lock_owner()) {
+                // The probe owns no dirty snapshot. No wait occurs with an
+                // engine, owner or adapter cache guard held.
+                let decision = self.engine.lock().unwrap().admit_file_barrier(&handle);
+                match decision {
+                    Ok(FileBarrierAdmission::Legacy) => None,
+                    Ok(FileBarrierAdmission::Run(guard)) => Some(guard),
+                    Ok(FileBarrierAdmission::Wait(wait)) if self.deferred_file_barriers.len() < 8 => {
+                        self.deferred_file_barriers.push(DeferredFileBarrier {
+                            unique: req.unique(), inode: ino, fh, handle, operation, ctx, started, reply, wait,
+                        });
+                        return;
+                    }
+                    Ok(FileBarrierAdmission::Wait(_)) => {
+                        operation.finish(ino, started, Err(Errno::EAGAIN), reply);
+                        return;
+                    }
+                    Err(error) => {
+                        operation.finish(ino, started, Err(error), reply);
+                        return;
+                    }
+                }
+            } else {
+                // Retain legacy handle error and writeback-fallback rules.
+                None
+            }
+        } else { None };
+        let result = self.dispatch_file_barrier(&ctx, ino, fh, operation);
+        operation.finish(ino, started, result, reply);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn poll_file_barriers(&mut self, descriptors: &mut Vec<i32>) {
+        use tidefs_vfs_engine::FileBarrierAdmission;
+        let mut i = 0;
+        while i < self.deferred_file_barriers.len() {
+            let waiting = &self.deferred_file_barriers[i];
+            let fd = waiting.wait.completion_fd();
+            let mut probe = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: the stored waiter owns fd; the probe is one writable
+            // pollfd and a zero timeout cannot queue behind the provider.
+            if unsafe { libc::poll(&mut probe, 1, 0) } <= 0 {
+                if !descriptors.contains(&fd) { descriptors.push(fd); }
+                i += 1;
+                continue;
+            }
+            let matched = self.resolve_file_handle(waiting.inode, waiting.fh, waiting.operation.lock_owner())
+                .is_ok_and(|handle| handle == waiting.handle);
+            let decision = if matched {
+                self.engine.lock().unwrap().admit_file_barrier(&waiting.handle)
+            } else {
+                Err(Errno::EBADF)
+            };
+            if let Ok(FileBarrierAdmission::Wait(wait)) = decision {
+                let fd = wait.completion_fd();
+                self.deferred_file_barriers[i].wait = wait;
+                if !descriptors.contains(&fd) { descriptors.push(fd); }
+                i += 1;
+                continue;
+            }
+            let DeferredFileBarrier { inode, fh, operation, ctx, started, reply, .. } = self.deferred_file_barriers.remove(i);
+            let result = match decision {
+                Err(error) => Err(error),
+                Ok(admission) => {
+                    let _exclusion = admission;
+                    self.dispatch_file_barrier(&ctx, inode, fh, operation)
+                }
+            };
+            operation.finish(inode, started, result, reply);
+            // Let reads and ingress run between actual ready barriers.
+            for barrier in &self.deferred_file_barriers[i..] {
+                let fd = barrier.wait.completion_fd();
+                if !descriptors.contains(&fd) { descriptors.push(fd); }
+            }
+            break;
         }
     }
 
@@ -9717,9 +9858,24 @@ impl Filesystem for FuseVfsAdapter {
                 }
             }
         }
+        self.poll_file_barriers(descriptors);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_deferred(&mut self, unique: u64) -> bool {
+        let Some(i) = self.deferred_file_barriers.iter().position(|wait| wait.unique == unique) else {
+            return false;
+        };
+        let DeferredFileBarrier { inode, operation, started, reply, .. } = self.deferred_file_barriers.remove(i);
+        operation.finish(inode, started, Err(Errno::EINTR), reply);
+        true
     }
 
     fn destroy(&mut self) {
+        #[cfg(target_os = "linux")]
+        for entry in self.deferred_file_barriers.drain(..) {
+            entry.reply.reply_errno(Errno::EINTR);
+        }
         #[cfg(target_os = "linux")]
         for entry in self.deferred_writes.drain(..) {
             entry.reply.reply_errno(Errno::EINTR);
@@ -10295,19 +10451,7 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 =
             Self::classify_fuse_flush(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
-        let _start = std::time::Instant::now();
-        let ctx = Self::ctx_from_req(req);
-        match self.dispatch_flush(&ctx, ino, fh, lock_owner) {
-            Ok(()) => {
-                crate::observability::HIST_FLUSH.record(_start.elapsed());
-                reply.ok();
-            }
-            Err(errno) => {
-                crate::observability::HIST_FLUSH.record(_start.elapsed());
-                crate::observability::FuseErrorCode::from_errno(errno, "flush", ino).emit();
-                reply.reply_errno(errno)
-            }
-        }
+        self.serve_file_barrier(req, ino, fh, FileBarrierOp::Flush { lock_owner }, reply);
     }
 
     fn release(
@@ -10355,28 +10499,7 @@ impl Filesystem for FuseVfsAdapter {
                 self.signature_cache.refresh(stats);
             }
         }
-        let _start = std::time::Instant::now();
-        let ctx = Self::ctx_from_req(req);
-        let (op, hist): (&'static str, &crate::observability::LatencyHistogram) = if datasync {
-            ("fdatasync", &crate::observability::HIST_FDATASYNC)
-        } else {
-            ("fsync", &crate::observability::HIST_FSYNC)
-        };
-        match if datasync {
-            self.dispatch_fdatasync(&ctx, ino, fh)
-        } else {
-            self.dispatch_fsync(&ctx, ino, fh)
-        } {
-            Ok(()) => {
-                hist.record(_start.elapsed());
-                reply.ok();
-            }
-            Err(errno) => {
-                hist.record(_start.elapsed());
-                crate::observability::FuseErrorCode::from_errno(errno, op, ino).emit();
-                reply.reply_errno(errno)
-            }
-        }
+        self.serve_file_barrier(req, ino, fh, FileBarrierOp::Sync { datasync }, reply);
     }
 
     fn opendir(&mut self, req: &Request<'_>, ino: u64, _flags: i32, reply: ReplyOpen) {

@@ -6079,6 +6079,14 @@ impl Pool {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn admit_mounted_file_barrier(&mut self) -> Result<crate::MountedFileBarrierAdmission> {
+        match self.devices.as_mut_slice() {
+            [member] => member.store_mut().admit_mounted_file_barrier(),
+            _ => Ok(crate::MountedFileBarrierAdmission::Legacy),
+        }
+    }
+
     fn abandoned_detached_receipt_append(&self) -> bool {
         #[cfg(target_os = "linux")]
         { self.devices.iter().any(|device| device.store().abandoned_detached_append()) }

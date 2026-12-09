@@ -410,6 +410,10 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn poll_deferred_replies(&mut self, _descriptors: &mut Vec<std::os::fd::RawFd>) {}
 
+    /// Cancel an owned deferred reply, if it has not begun dispatch.
+    #[cfg(target_os = "linux")]
+    fn interrupt_deferred(&mut self, _unique: u64) -> bool { false }
+
     /// Clean up filesystem.
     /// Called on filesystem exit.
     fn destroy(&mut self) {}

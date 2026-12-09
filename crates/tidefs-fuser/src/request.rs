@@ -548,6 +548,10 @@ impl<'a> Request<'a> {
                 // can requeue the interrupt if the original request hasn't
                 // been dispatched yet.
                 let target: u64 = x.unique().into();
+                #[cfg(target_os = "linux")]
+                if se.filesystem.interrupt_deferred(target) {
+                    return Ok(None);
+                }
                 se.signal_abort(target);
                 return Err(Errno::EAGAIN);
             }

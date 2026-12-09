@@ -1896,6 +1896,23 @@ pub trait DeferredWrite: Send {
     fn poll(&mut self) -> core::task::Poll<Result<Option<u32>, Errno>>;
 }
 
+/// A short-lived exclusion returned before running the existing file barrier.
+#[cfg(target_os = "linux")]
+pub trait FileBarrierGuard: Send {}
+
+/// Owns the descriptor until the waiter is dispatched or abandoned.
+#[cfg(target_os = "linux")]
+pub trait FileBarrierWait: Send {
+    fn completion_fd(&self) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+pub enum FileBarrierAdmission {
+    Legacy,
+    Run(alloc::boxed::Box<dyn FileBarrierGuard>),
+    Wait(alloc::boxed::Box<dyn FileBarrierWait>),
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -1921,6 +1938,12 @@ pub trait VfsEngineStatFs: VfsEngine {
         -> Result<Option<alloc::boxed::Box<dyn DeferredWrite>>, Errno>
     {
         Ok(None)
+    }
+
+    /// Discover a file-barrier dependency before touching adapter dirty state.
+    #[cfg(target_os = "linux")]
+    fn admit_file_barrier(&self, _handle: &EngineFileHandle) -> Result<FileBarrierAdmission, Errno> {
+        Ok(FileBarrierAdmission::Legacy)
     }
 
     /// Handle an imported-pool admin request owned by this live engine.

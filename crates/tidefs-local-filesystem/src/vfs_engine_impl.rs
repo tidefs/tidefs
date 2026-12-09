@@ -8415,6 +8415,23 @@ impl VfsLocalFileSystem {
 
 // ── VfsEngineStatFs ───────────────────────────────────────────────────────
 
+#[cfg(target_os = "linux")]
+struct FileBarrierExclusion(#[allow(dead_code)] tidefs_local_object_store::MountedFileBarrier);
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::FileBarrierGuard for FileBarrierExclusion {}
+
+#[cfg(target_os = "linux")]
+struct FileBarrierCompletion(std::sync::Arc<std::os::unix::net::UnixStream>);
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::FileBarrierWait for FileBarrierCompletion {
+    fn completion_fd(&self) -> i32 {
+        use std::os::fd::AsRawFd;
+        self.0.as_raw_fd()
+    }
+}
+
 impl VfsEngineStatFs for VfsLocalFileSystem {
     fn statfs(&self, _ctx: &RequestCtx) -> std::result::Result<StatFs, Errno> {
         self.fs.borrow_mut().status_statfs()
@@ -8449,6 +8466,27 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         }
         self.fs.begin_detached_new_file_write(handle.inode_id, bytes, self.timestamp_policy)
             .map_err(|error| map_errno(&error))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn admit_file_barrier(&self, handle: &EngineFileHandle)
+        -> std::result::Result<tidefs_vfs_engine::FileBarrierAdmission, Errno>
+    {
+        use tidefs_local_object_store::MountedFileBarrierAdmission as Raw;
+        use tidefs_vfs_engine::FileBarrierAdmission as Fuse;
+        self.validate_file_handle(handle)?;
+        let mut owner = self.fs.borrow_mut();
+        // Unlike admission to the frontier, an uncertain append or an expired
+        // writer authority is a permanent refusal for this incarnation.
+        owner.ensure_mutation_allowed("admit mounted file barrier").map_err(|e| map_errno(&e))?;
+        let decision = owner.store.pool_mut().admit_mounted_file_barrier()
+            .map_err(|error| map_errno(&error.into()))?;
+        match decision {
+            Raw::Legacy => Ok(Fuse::Legacy),
+            Raw::Run(guard) => Ok(Fuse::Run(Box::new(FileBarrierExclusion(guard)))),
+            Raw::Wait(wait) => Ok(Fuse::Wait(Box::new(FileBarrierCompletion(wait)))),
+            Raw::Full => Err(Errno::EAGAIN),
+        }
     }
 
     fn live_pool_admin_request(
