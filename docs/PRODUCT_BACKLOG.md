@@ -2919,6 +2919,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake control envelope:** trace a bounded
+positioned reader on the existing staged-root fixture. Check no-I/O
+refusal and no retries after short or interrupted reads. Diagnostic only.
+
 Two Linux traces (`tidefs/tidefs@341de0143`) exercised a test-only split
 reader on a staged signed root. With 191 bytes of body credit, it read
 only the receipt (493 returned member bytes). Bad header magic added a
