@@ -7736,6 +7736,26 @@ and actual framed placements together. A verified short handoff is not a
 reservation for the replacement. The unchanged six-pass check still requires
 exact mounted and cold readback, not just an earlier successful copy.
 
+The separate-bank experiment (`eb1cab9d`, VM only) reserved two disjoint
+checkpoint slots and recorded the standby location in the selected descriptor.
+The planner switched workspaces 8 times in strict mode and twice in writeback,
+but copy three still left two strict and five writeback files short. A focused
+selector test recovered the old inventory before the first selector, the new
+inventory between the two selectors, and the converged selector after repair.
+That test ran on a file and is not a mounted crash gate. Do not ship the
+experimental descriptor format.
+
+`565fd8a81` stages exact obsolete chunks in the rollback-owned queue before
+the canonical singleton truncate publishes an empty inode. On the baseline,
+the new EOF survived immediate reopen but the four old chunk obligations were
+present only in memory. The regression (`2fa4e2480`) verified all four on a
+64 MiB Linux loop member after read-only reopen without a final commit. A
+pre-selection sync failure preserved the predecessor and removed the private
+queue changes; the retry selected the new EOF and retained the independent
+file byte-for-byte. This checks reclaim nomination, not that any chunk was
+subsequently reused. On the shipped geometry both modes still wrote zero on
+copy two on a 256 MiB loop member. The exact append-range handoff remains open.
+
 Separately, `e8f7ff84a` makes an online raw checkpoint retryable if a detached
 reader pins the predecessor after planning and installation declines before
 I/O. A deterministic Linux regression failed before the fix. On a 64 MiB
