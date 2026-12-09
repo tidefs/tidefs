@@ -5980,6 +5980,11 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
+**Taken — release integration (b851), mirror replacement on the host-handoff package.**
+Use installed `598684abd` and its archived fixture. Cut the whole rebuild
+VM before the replacement's first write and after a synced prefix. Check
+pending status, same-device resume and fresh read-only live/snapshot bytes.
+
 ### M3: host-carrier handoff on the installed guest-carrier package
 
 The archived `598684abd0773b4a650c16e15181009df7646042` source resolved to
