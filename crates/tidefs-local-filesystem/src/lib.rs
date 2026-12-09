@@ -2739,24 +2739,25 @@ impl SharedPoolDatasetOwner {
         synchronized_file: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
-        self.scoped_file_change_locked(self.lock_selected(), synchronized_file, f)
+        self.scoped_file_change_locked(self.lock_selected(), synchronized_file, false, f)
     }
 
     fn scoped_file_change_locked<T>(
         &self,
         owner: MutexGuard<'_, PoolDatasetOwner>,
         synchronized_file: bool,
+        preserve_view: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
         let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
-        if self.attached {
+        if self.attached && !preserve_view {
             let mut views = self.open_file_reads.lock().unwrap();
             if let Some(slot) = views.iter_mut().find(|view| {
                 view.as_ref().is_some_and(|view| view.dataset == self.dataset)
             }) {
                 *slot = None;
             }
-        } else if self.dataset != ROOT_DATASET_ID {
+        } else if !self.attached && self.dataset != ROOT_DATASET_ID {
             self.open_file_reads.lock().unwrap().fill(None);
         }
         let result = f(&mut owner.owner);
@@ -2794,7 +2795,12 @@ impl SharedPoolDatasetOwner {
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
-        self.scoped_file_change(true, |owner| {
+        let owner = self.lock_selected();
+        // The adapter's pre-flush and this final check run separately. A
+        // write may have arrived in between, so inspect the live state again.
+        let preserve_view = !owner.has_buffered_file_state(inode)
+            && !owner.inode_has_pending_sync_work(inode);
+        self.scoped_file_change_locked(owner, true, preserve_view, |owner| {
             if datasync {
                 owner.fdatasync_inode(inode, true)
             } else {
@@ -2814,7 +2820,10 @@ impl SharedPoolDatasetOwner {
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
         let mut owner = self.lock_selected();
         if owner.new_file_image_size(inode).is_none() {
-            return self.scoped_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
+            let preserve_view = !owner.has_buffered_file_state(inode);
+            return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
+                owner.flush_write_buffer(inode)
+            });
         }
         // Keep one bounded image for the primary and one for any attached
         // mount. A saturated lane must not queue for credit with the owner
@@ -2832,7 +2841,10 @@ impl SharedPoolDatasetOwner {
         };
         let Some(image) = owner.pin_new_file(inode) else {
             drop(permit);
-            return self.scoped_file_change_locked(owner, false, |owner| owner.flush_write_buffer(inode));
+            let preserve_view = !owner.has_buffered_file_state(inode);
+            return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
+                owner.flush_write_buffer(inode)
+            });
         };
         drop(owner);
         let prepared = PreparedNewFile::encode(&image.record, image.start, &image.bytes, &image.policy);
@@ -11206,6 +11218,11 @@ impl PoolDatasetOwner {
             self.flush_write_buffer(inode_id)?;
         }
         Ok(())
+    }
+
+    fn has_buffered_file_state(&self, inode: InodeId) -> bool {
+        self.filesystem.write_buffers.contains_key(&inode)
+            || self.filesystem.buffered_write_base_records.contains_key(&inode)
     }
 
     /// Flush buffered writes for a single inode to the object store.

@@ -156,6 +156,23 @@ Theorem dirty_or_refused_directory_sync_withdraws view :
   directory_sync_view true false view = None.
 Proof. split; reflexivity. Qed.
 
+(* FUSE's explicit file sync first flushes the buffer, then checks the
+   durability boundary. Both stages must be clean to retain the read view.
+   A subsequent checkpoint still has its own withdrawal boundary. *)
+Theorem clean_file_flush_and_sync_keep_view current :
+  admit_child_read
+    (directory_sync_view true true (directory_sync_view true true (Some current)))
+    current false = true.
+Proof. apply clean_directory_sync_keeps_exact_view. Qed.
+
+Theorem dirty_or_failed_file_sync_stage_withdraws flush_clean sync_clean flush_ok sync_ok view :
+  (flush_clean = false \/ sync_clean = false \/ flush_ok = false \/ sync_ok = false) ->
+  directory_sync_view sync_clean sync_ok (directory_sync_view flush_clean flush_ok view) = None.
+Proof.
+  destruct flush_clean, sync_clean, flush_ok, sync_ok; cbn;
+    intuition discriminate.
+Qed.
+
 (* The volume batch changes no filesystem binding. Only its append-only
    path keeps a view; the general fallback or a failed attempt withdraws it. *)
 Definition volume_read_view (append_only failed : bool) (view : option child_read_stamp) :=

@@ -79,6 +79,12 @@ barrier. In that case the fixture asks for the reads sequentially. Add
 rewritten first child to wait and see its replacement, while the other child
 still overlaps.
 
+Run `child --nonzero-offset --file-sync fsync --require-overlap` and repeat
+with `fdatasync`. The already-open child first syncs its clean file, then
+must return the exact range during the unrelated writer's member barrier.
+Use `--expect-wait` instead of `--require-overlap` on the baseline. Both
+variants verify both files after reopen.
+
 Add `--read-first` instead to hold the first child's member read, then also
 hold the primary writer's member barrier. The second child's exact read must
 complete before either gate is released. Omit `--require-overlap` for the

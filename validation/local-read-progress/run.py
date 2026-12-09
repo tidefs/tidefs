@@ -27,7 +27,12 @@ def actor(kind, path, offset):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, len(PAYLOAD)) as buf:
             print("open", flush=True)
-            assert sys.stdin.buffer.read(1) == b"g"
+            command = sys.stdin.buffer.read(1)
+            if command in (b"s", b"d"):
+                (os.fsync if command == b"s" else os.fdatasync)(fd)
+                print("synced", flush=True)
+                command = sys.stdin.buffer.read(1)
+            assert command == b"g"
             assert os.preadv(fd, [buf], offset) == len(PAYLOAD)
             assert buf[:] == expected
             print("verified", flush=True)
@@ -53,7 +58,8 @@ def actor(kind, path, offset):
 
 
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
-             offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer, directory_sync):
+             offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
+             directory_sync, file_sync, expect_wait):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -182,6 +188,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 os.fsync(fd)
             finally:
                 os.close(fd)
+        if file_sync:
+            reader.stdin.write(b"s" if file_sync == "fsync" else b"d")
+            reader.stdin.flush()
+            assert select([reader.stdout], [], [], 5)[0]
+            assert reader.stdout.readline() == b"synced\n"
         if observe_capacity == "pool-status":
             result = ctl("pool", "status", name, "--json")
             assert result.returncode == 0, (result.stderr, result.stdout)
@@ -293,16 +304,19 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 assert other_completed, "second child did not complete before member release"
         if require_overlap and not (replace_child or dual_cut):
             assert completed, f"independent {observer} did not complete before member release"
+        if expect_wait:
+            assert not completed, "baseline cold read did not wait for the barrier"
         if replace_child and (not offset or sibling_writer or other_reader):
             assert not completed, "a rewritten child must not use its withdrawn view"
         if directory_sync == "dirty":
             assert not completed, "a dirty directory commit must withdraw the view"
-        if append_writer or directory_sync:
+        if append_writer or directory_sync or file_sync or replace_child:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
             assert writer_path.read_bytes() == expected_write
-            if directory_sync:
-                assert (read_dir / "readable").read_bytes() == readable
+            if directory_sync or file_sync or replace_child:
+                expected_read = readable[:offset] + UPDATE if replace_child else readable
+                assert (read_dir / "readable").read_bytes() == expected_read
                 if directory_sync == "dirty":
                     assert (write_dir / "pending").is_dir()
             ok("pool", "export", name)
@@ -353,6 +367,9 @@ if __name__ == "__main__":
                             help="use O_APPEND and check the existing prefix and new bytes")
         parser.add_argument("--directory-sync", choices=("clean", "dirty"),
                             help="exercise a clean reader-directory fsync or hold a dirty writer-directory fsync")
+        parser.add_argument("--file-sync", choices=("fsync", "fdatasync"),
+                            help="sync the opened clean reader file before arming the writer")
+        parser.add_argument("--expect-wait", action="store_true", help="require the file-sync baseline to wait")
         args = parser.parse_args()
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -371,6 +388,12 @@ if __name__ == "__main__":
                                     or args.second_child or args.observe_capacity
                                     or (args.directory_sync == "dirty" and args.require_overlap)):
             parser.error("--directory-sync requires the ordinary child --nonzero-offset row")
+        if args.file_sync and (args.mode != "child" or not args.nonzero_offset or args.read_first
+                               or args.directory_sync or args.observe_capacity or args.append_writer
+                               or args.second_child or args.replace_child_before_write):
+            parser.error("--file-sync requires the ordinary child --nonzero-offset row")
+        if args.expect_wait and (not args.file_sync or args.require_overlap):
+            parser.error("--expect-wait requires --file-sync without --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
@@ -378,4 +401,4 @@ if __name__ == "__main__":
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
-                 args.second_child, args.append_writer, args.directory_sync)
+                 args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait)
