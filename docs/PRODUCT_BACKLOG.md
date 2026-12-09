@@ -2801,6 +2801,10 @@ syscall bytes, not physical I/O. The planner is not the proposed rebake
 limiter; ordinary recovery remains unchanged. Trace summary SHA-256:
 `bb1da36ddccd5080865ca7726bbc08dee4b5156b3f2e3b42b8b3ce228a68cc64`.
 
+**Taken — snajpagent, cumulative rebake validation credit:** model the
+attempt-wide debit across issue and failure; distinguish it from provider
+custody. Design only, no runtime or worker changes.
+
 For bounded rebake validation, admit payload bytes inside the strict Pool
 read. A best-available receipt lookup is not strict current authority, and
 checking only the strict reader's returned length comes after allocation
