@@ -5100,6 +5100,14 @@ not a physical power-loss test.
 | Ubuntu carrier gates | `e45078c7cbe0c220429d9a7c13fb352d75171c7293b316f4f94f0bedf056e28f` |
 | Ubuntu corruption refusal | `23e129c33f831e77b939e3e17807104b6e180b857b03867bd727609d3ebfb5a1` |
 
+### M3/M7: measure remaining native filesystem overwrite cost
+
+**Taken — release integration agent:** repeat the matched sparse,
+zero-initialized, and OpenZFS overwrite workload on the installed digest
+reuse candidate. Compare the three native durability stages in separate
+traced sparse and zero-initialized runs. This covers the established native
+VFS overwrite path, not FUSE packing or native block checkpointing.
+
 ### M3/M7: measure durable overwrites on the native filesystem
 
 The [installed comparison](../validation/native-file-overwrite/README.md)
