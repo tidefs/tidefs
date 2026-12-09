@@ -299,26 +299,38 @@ def damage_inside_span(fd, page, packs, data):
             assert os.pwrite(pack.fileno(), byte, at) == 1
 
 
-def damage_binding(fd, member, offset, data):
-    intervals = []
+def check_binding_damage(args, work, member, packs, offset, data):
     with member.open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
-        for at in (offset + 64, offset + BLOCK + 64):
-            byte = os.pread(backing.fileno(), 1, at)
-            assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), at) == 1
-            try:
-                start = time.time_ns()
-                try:
-                    os.preadv(fd, [page], 0)
-                except OSError as error:
-                    assert error.errno == errno.EIO, error
-                else:
-                    raise AssertionError('damaged binding still served bytes')
-                intervals.append((start, time.time_ns()))
-            finally:
-                assert os.pwrite(backing.fileno(), byte, at) == 1
+        for i, at in enumerate((offset + 64, offset + BLOCK + 64)):
+            log, trace = work / f'binding-damaged-{i}.log', work / f'binding-damaged-{i}.trace'
+            with attach(args, log, packs, trace) as disk:
+                wait_for_packs(packs, log)
+                with direct(disk, os.O_RDONLY) as fd:
+                    assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+                    byte = os.pread(backing.fileno(), 1, at)
+                    assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), at) == 1
+                    try:
+                        start = time.time_ns()
+                        expect_io_error(fd, page)
+                        interval = (start, time.time_ns())
+                    finally:
+                        assert os.pwrite(backing.fileno(), byte, at) == 1
+                    expect_io_error(fd, page)
+            [counts] = backing_counts(member, packs, trace, [interval], False)
+            assert counts['binding_pair'] == 1 and not any(k.startswith('pack_') for k in counts), counts
+        with attach(args, work / 'binding-restored.log') as disk, direct(disk, os.O_RDONLY) as fd:
             assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
-    return intervals
+    print('damage to either binding sector fenced the attachment before pack I/O; fresh reopen read exact bytes',
+          flush=True)
 
+
+def expect_io_error(fd, page):
+    try:
+        os.preadv(fd, [page], 0)
+    except OSError as error:
+        assert error.errno == errno.EIO, error
+    else:
+        raise AssertionError('damaged or fenced binding still served bytes')
 
 def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span,
             expect_binding, short_binding):
@@ -331,7 +343,6 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
         requests = [(size, at) for size in READ_SIZES for at in (0, size, size * 2)]
         intervals = []
         damaged = None
-        binding_damage = []
         inject = None
         if short_root:
             inject = ('-E', f'LD_PRELOAD={short_root.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}')
@@ -357,8 +368,6 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                     damage_first_pack_frame(fd, page, packs, data)
                 if dest and expect_spans:
                     damaged = damage_inside_span(fd, page, packs, data)
-                if dest and expect_binding and not short_binding:
-                    binding_damage = damage_binding(fd, member, binding_offset, data)
         if dest:
             hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
             if fail_span:
@@ -424,10 +433,8 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
             assert counts['pack_span'] > 0, counts
             assert counts['arena'] + counts['binding_pair'] + frame_reads(size, [0]) == expected[size, 0] + 1, counts
             print('damaged frame inside a span: exactly one member fallback', dict(counts), flush=True)
-        if binding_damage:
-            for counts in backing_counts(member, packs, trace, binding_damage, replayable):
-                assert counts['binding_pair'] == 1 and not any(k.startswith('pack_') for k in counts), counts
-            print('damage to either binding sector refused before pack I/O; exact after restoration', flush=True)
+    if expect_binding and not short_binding:
+        check_binding_damage(args, work, member, packs, binding_offset, data)
 
 
 if __name__ == '__main__':
