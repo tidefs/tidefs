@@ -3084,7 +3084,7 @@ struct DeferredFuseWrite {
     ino: u64,
     fh: u64,
     ctx: RequestCtx,
-    data: Vec<u8>,
+    data: Arc<[u8]>,
     flags: WriteDispatchFlags,
     started: std::time::Instant,
     reply: ReplyWrite,
@@ -5764,9 +5764,10 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn begin_host_write(&self, ctx: &RequestCtx, ino: u64, fh: u64, offset: i64,
         data: &[u8], flags: WriteDispatchFlags,
-    ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno> {
+    ) -> Result<Option<(Box<dyn tidefs_vfs_engine::DeferredWrite>, Arc<[u8]>)>, Errno> {
         if !self.detached_file_writes || self.read_only || offset != 0 || flags.write & !FUSE_WRITE_LOCKOWNER != 0
-            || data.is_empty()
+            || data.len() != tidefs_local_filesystem::content_chunk_size() as usize
+            || !(4096..=256 * 1024).contains(&data.len())
             || self.block_volume.lock().unwrap().is_some()
         {
             return Ok(None);
@@ -5790,7 +5791,8 @@ impl FuseVfsAdapter {
         let raw_flags = attr.flags.to_raw_flags();
         enforce_immutable_guard(raw_flags)?;
         enforce_append_only_write_guard(raw_flags, attr.posix.size == 0)?;
-        engine.begin_deferred_write(&handle, data)
+        let data = Arc::<[u8]>::from(data);
+        Ok(engine.begin_deferred_write(&handle, Arc::clone(&data))?.map(|pending| (pending, data)))
     }
 
     #[cfg(target_os = "linux")]
@@ -10423,11 +10425,11 @@ impl Filesystem for FuseVfsAdapter {
         match self.begin_host_write(&ctx, ino, fh, offset, data, WriteDispatchFlags {
             write: write_flags, request_open: flags as u32,
         }) {
-            Ok(Some(pending)) => {
+            Ok(Some((pending, data))) => {
                 if diagnostic && pending.is_waiting_for_admission() {
                     eprintln!("tidefs-diagnostic: fuse write parked unique={} ino={ino} fh={fh}", req.unique());
                 }
-                self.deferred_writes.push(DeferredFuseWrite { unique: req.unique(), pending, ino, fh, ctx, data: data.to_vec(),
+                self.deferred_writes.push(DeferredFuseWrite { unique: req.unique(), pending, ino, fh, ctx, data,
                     flags: WriteDispatchFlags { write: write_flags, request_open: flags as u32 },
                     started: _start, reply });
                 return;

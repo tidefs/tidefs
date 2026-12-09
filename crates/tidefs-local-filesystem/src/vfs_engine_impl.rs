@@ -8479,7 +8479,7 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_deferred_write(&self, handle: &EngineFileHandle, bytes: &[u8])
+    fn begin_deferred_write(&self, handle: &EngineFileHandle, bytes: std::sync::Arc<[u8]>)
         -> std::result::Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno>
     {
         if self.read_only {

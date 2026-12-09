@@ -2521,7 +2521,7 @@ struct DetachedNewFileWrite {
     prepared: Option<PreparedFileChunks>,
     phase: DetachedFileWritePhase,
     credit: Option<ParkedBodyCredit>,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
 }
 
@@ -2955,7 +2955,7 @@ impl SharedPoolDatasetOwner {
 
     #[cfg(target_os = "linux")]
     fn begin_detached_new_file_write(
-        &self, inode: InodeId, bytes: &[u8],
+        &self, inode: InodeId, bytes: Arc<[u8]>,
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>> {
         let grain = content_chunk_size() as usize;
@@ -2981,7 +2981,7 @@ impl SharedPoolDatasetOwner {
         };
         let mut attempt = DetachedNewFileWrite {
             owner: self.clone(), inode, predecessor, version: 0, prepared: None,
-            phase: DetachedFileWritePhase::Done, credit: None, bytes: bytes.to_vec(), timestamp,
+            phase: DetachedFileWritePhase::Done, credit: None, bytes, timestamp,
         };
         if attempt.admit_body()? { Ok(Some(Box::new(attempt))) } else { Ok(None) }
     }

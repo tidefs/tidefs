@@ -1940,7 +1940,7 @@ pub trait VfsEngineStatFs: VfsEngine {
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_deferred_write(&self, _handle: &EngineFileHandle, _bytes: &[u8])
+    fn begin_deferred_write(&self, _handle: &EngineFileHandle, _bytes: alloc::sync::Arc<[u8]>)
         -> Result<Option<alloc::boxed::Box<dyn DeferredWrite>>, Errno>
     {
         Ok(None)
