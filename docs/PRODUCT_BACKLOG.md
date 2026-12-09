@@ -2319,10 +2319,16 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — snajpagent, rebake staging credit:** withhold foreground claims and
-selected file reservations before staging a bounded ordinary Data batch for
-a serial filesystem replacement. No independent install, allocator, or
-mounted scheduling changes.
+The serial replacement stager checks the captured root before sealing an
+ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
+payload. The admission plan includes bodies, receipts, and the generation
+marker, and leaves pending foreground claims and selected file reservations
+untouched. On a Linux raw singleton, insufficient credit refused the batch
+without advancing the append frontier. A funded retry returned exact
+receipts without appending again. The signed reopen fixture uses this path
+for its chunk, content manifest, and typed root; transaction metadata still
+uses the existing preparer. This does not reserve a whole rebake, start a
+worker, or make old space reusable.
 
 A Linux raw-singleton filesystem test prepared a signed replacement
 transaction for a sparse file, copying one verified chunk to a new key and

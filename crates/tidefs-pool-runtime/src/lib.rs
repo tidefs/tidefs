@@ -1110,6 +1110,32 @@ impl PoolRuntime {
         })
     }
 
+    fn is_current_filesystem_replacement(&self, captured: &FilesystemRootReplacement) -> bool {
+        Arc::ptr_eq(&captured.owner, &self.pending_payload)
+            && captured.generation == self.root.generation
+            && captured.placement_epoch == self.pool.placement_epoch()
+            && self.dataset_root(captured.source.dataset_id) == Some(&captured.source)
+    }
+
+    /// Seal immutable dependencies using ordinary Data credit, while leaving
+    /// foreground claims and selected file reservations untouched. `None`
+    /// means the serial capture no longer names the current owner and root.
+    /// The caller still verifies file semantics and separately publishes.
+    pub fn stage_filesystem_replacement_dependencies(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        entries: &[(ObjectKey, &[u8])],
+    ) -> Result<Option<Vec<PlacementReceipt>>> {
+        self.ensure_publishable()?;
+        if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
+            return Ok(None);
+        }
+        let protected = self.protected_ordinary_root_bytes()?.ok_or(
+            PoolRuntimeError::InvalidFilesystem("serial replacement requires a local raw singleton"),
+        )?;
+        Ok(self.pool.stage_canonical_replacement_dependencies(&captured.receipt, entries, protected)?)
+    }
+
     /// Select one already verified and staged filesystem-root replacement.
     /// The caller still owns semantic validation, staging admission, mounted
     /// view withdrawal, and the lifetime of the predecessor's allocations.
@@ -1122,11 +1148,7 @@ impl PoolRuntime {
         staged_receipt: &PlacementReceipt,
     ) -> Result<bool> {
         self.ensure_publishable()?;
-        if !Arc::ptr_eq(&captured.owner, &self.pending_payload)
-            || captured.generation != self.root.generation
-            || captured.placement_epoch != self.pool.placement_epoch()
-            || self.dataset_root(captured.source.dataset_id) != Some(&captured.source)
-        {
+        if !self.is_current_filesystem_replacement(captured) {
             return Ok(false);
         }
         if self.pending_metadata.is_some()
@@ -6728,6 +6750,57 @@ mod tests {
                 "snapshot source root cannot itself be a snapshot"
             ))
         ));
+    }
+
+    #[test]
+    fn serial_replacement_staging_preserves_foreground_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([31; 16]);
+        owner.create_dataset_with_root(
+            "filesystem", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local, 1, b"source semantic root",
+        ).unwrap();
+        let selected_reservation = 4096;
+        owner.publish_metadata_with_roots(&[DatasetRootUpdate {
+            dataset_id: id, kind: DatasetRootKind::Filesystem, semantic_generation: 2,
+            bytes: b"reserved semantic root", unwritten_bytes: selected_reservation,
+        }]).unwrap();
+        let captured = owner.capture_filesystem_root_replacement(id).unwrap();
+        let old = *owner.dataset_root(id).unwrap();
+        let chunk = ObjectKey::from_name(b"rebake staging fixture chunk");
+        let parent = ObjectKey::from_name(b"rebake staging fixture parent");
+        let entries = [(chunk, b"body".as_slice()), (parent, b"parent".as_slice())];
+        // Separately the selected reservation or the foreground claim would
+        // fit. Together they leave no space for even this small batch.
+        let mut writer = owner.payload_claim();
+        let available = owner.physical_capacity().unwrap().available_bytes;
+        let foreground = available - selected_reservation;
+        writer.replace(&owner, foreground, foreground).unwrap();
+        let frontiers = owner.pool.raw_member_next_records();
+        assert!(matches!(owner.stage_filesystem_replacement_dependencies(&captured, &entries),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))));
+        assert_eq!(owner.pool.raw_member_next_records(), frontiers);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert_eq!(writer.reserved_bytes(), foreground);
+        assert_eq!(owner.filesystem_reserved_bytes(id), selected_reservation);
+        for (key, _) in &entries {
+            assert!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, *key).unwrap().is_none());
+        }
+        drop(writer);
+        let receipts = owner.stage_filesystem_replacement_dependencies(&captured, &entries).unwrap().unwrap();
+        assert_eq!(receipts.len(), entries.len());
+        let frontier_after_staging = owner.pool.raw_member_next_records();
+        assert_eq!(owner.stage_filesystem_replacement_dependencies(&captured, &entries).unwrap(), Some(receipts.clone()));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier_after_staging);
+        let mut owner = reopen(owner);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert_eq!(owner.filesystem_reserved_bytes(id), selected_reservation);
+        assert!(owner.stage_filesystem_replacement_dependencies(&captured, &entries).unwrap().is_none());
+        for ((key, bytes), receipt) in entries.into_iter().zip(receipts) {
+            assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap(),
+                Some((bytes.to_vec(), receipt)));
+        }
     }
 
     #[test]

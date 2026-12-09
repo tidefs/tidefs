@@ -1958,6 +1958,7 @@ enum BatchParent<'a> {
     Immutable(&'a [PrepublicationParent], &'a mut EncodeBatchParent<'a>),
     Checkpoint(&'a mut RootAppendPlan),
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
+    ProtectedStaging(u64),
 }
 
 struct SharedCheckpoint<'a> {
@@ -8779,10 +8780,11 @@ impl Pool {
             self.ensure_receipt_generation_authority_converged()?;
         }
         let mut newly_staged = BTreeSet::new();
-        let (checkpoint, mut shared) = match parent {
-            Some(BatchParent::Checkpoint(plan)) => (Some(plan), None),
-            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared)),
-            _ => (None, None),
+        let (checkpoint, mut shared, protected_staging) = match parent {
+            Some(BatchParent::Checkpoint(plan)) => (Some(plan), None, None),
+            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None),
+            Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected)),
+            _ => (None, None, None),
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
@@ -8840,6 +8842,23 @@ impl Pool {
                 if charged > data_append_credit(capacity, free) {
                     return Err(StoreError::NoSpace);
                 }
+                self.check_write_admission(class, charged)?;
+            }
+            if let Some(protected) = protected_staging {
+                // The ordinary Data plan already charged the reserve, new
+                // receipts, generation marker, and each object's append.
+                let (capacity, free) = self.devices[0]
+                    .store()
+                    .pool_member_append_capacity()
+                    .ok_or(StoreError::NoSpace)?;
+                let available = data_append_credit(capacity, free);
+                let remaining = *credit.get(&0).ok_or(StoreError::NoSpace)?;
+                if remaining < protected {
+                    return Err(StoreError::NoSpace);
+                }
+                let charged = available.checked_sub(remaining)
+                    .and_then(|spent| spent.checked_add(protected))
+                    .ok_or(StoreError::NoSpace)?;
                 self.check_write_admission(class, charged)?;
             }
             self.reserve_placement_receipt_generations(count)?;
@@ -9076,6 +9095,42 @@ impl Pool {
     ) -> Result<()> {
         let batch = self.put_prepublication_batch_and_dependent(IoClass::Data, entries, None)?;
         self.finish_canonical_root_dependencies(batch)
+    }
+
+    /// Seal a bounded serial replacement batch without selecting a root or
+    /// spending ordinary Data credit held by foreground writers. Returns the
+    /// exact receipt of each input in order, or `None` for a stale root.
+    pub fn stage_canonical_replacement_dependencies(
+        &mut self,
+        expected: &PlacementReceipt,
+        entries: &[(ObjectKey, &[u8])],
+        protected_data: u64,
+    ) -> Result<Option<Vec<PlacementReceipt>>> {
+        const MAX_OBJECTS: usize = 32;
+        const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+        if entries.is_empty()
+            || entries.len() > MAX_OBJECTS
+            || entries.iter().any(|(key, _)| *key == Self::canonical_root_key())
+            || entries.iter().fold(0usize, |n, (_, bytes)| n.saturating_add(bytes.len())) > MAX_PAYLOAD_BYTES
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "invalid bounded replacement staging batch",
+            });
+        }
+        if !self.matches_serial_replacement_root(expected)? {
+            return Ok(None);
+        }
+        let batch = self.put_prepublication_batch_and_dependent(
+            IoClass::Data,
+            entries,
+            Some(BatchParent::ProtectedStaging(protected_data)),
+        )?;
+        // Fresh entries were barriered and read back by the batch. For an
+        // exact retry, seal the member without draining unrelated Pool work.
+        if batch.direct_member_frontier.is_none() {
+            self.sync_prepublication_batch(&[0])?;
+        }
+        Ok(Some(batch.placements.into_iter().map(|(receipt, _)| receipt).collect()))
     }
 
     fn has_complete_raw_canonical_roster(&self, class: IoClass, key: ObjectKey, indices: &[usize]) -> bool {
@@ -9387,8 +9442,19 @@ impl Pool {
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
+        if !self.matches_serial_replacement_root(expected)? {
+            return Ok(false);
+        }
+        // Keep the Pool borrow through the existing validation, credit, and selection.
+        self.put_canonical_root_with_dependencies(
+            &[], len, Some(protected_data), root_write_started, encode,
+        )?;
+        Ok(true)
+    }
+
+    fn matches_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<bool> {
         let key = Self::canonical_root_key();
-        self.ensure_writable("replace current canonical root")?;
+        self.ensure_writable("prepare serial canonical root replacement")?;
         if !self.has_single_raw_checkpoint_inventory()
             || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
             || self.devices[0].status().state != DeviceState::Online
@@ -9398,15 +9464,7 @@ impl Pool {
                 reason: "canonical root replacement requires exact authority on an online raw singleton",
             });
         }
-        if self.load_current_placement_receipt_strict(&[0], key)?.as_ref() != Some(expected) {
-            return Ok(false);
-        }
-        // No other publisher can change the selecting receipt during this
-        // borrow. Use the existing validation, credit, and selection path.
-        self.put_canonical_root_with_dependencies(
-            &[], len, Some(protected_data), root_write_started, encode,
-        )?;
-        Ok(true)
+        Ok(self.load_current_placement_receipt_strict(&[0], key)?.as_ref() == Some(expected))
     }
 
     /// Try a single append and prepare barrier for ordinary immutable Data

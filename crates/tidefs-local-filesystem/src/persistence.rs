@@ -1982,14 +1982,11 @@ mod prior_manifest_tests {
         )
         .unwrap();
         let runtime = fs.pool_runtime_mut("stage serial rebake fixture").unwrap();
-        runtime
-            .pool_mut()
-            .prepare_canonical_root_dependencies(&[(new_key, &encoded)])
-            .unwrap();
-        let (_, new_receipt) = runtime
-            .pool()
-            .get_with_current_receipt(DeviceIoClass::Data, new_key)
+        let new_receipt = runtime
+            .stage_filesystem_replacement_dependencies(&before, &[(new_key, &encoded)])
             .unwrap()
+            .unwrap()
+            .pop()
             .unwrap();
         assert_ne!(new_receipt.generation, old_receipt.generation);
         assert_eq!(new_receipt.policy, old_receipt.policy);
@@ -2000,10 +1997,10 @@ mod prior_manifest_tests {
         layout.data_version = new_inode.data_version;
         let manifest = encode_content_manifest_sparse(&layout);
         let manifest_key = keyspace.content(inode, new_inode.data_version);
-        runtime
-            .pool_mut()
-            .prepare_canonical_root_dependencies(&[(manifest_key, &manifest)])
-            .unwrap();
+        assert!(runtime
+            .stage_filesystem_replacement_dependencies(&before, &[(manifest_key, &manifest)])
+            .unwrap()
+            .is_some());
         std::sync::Arc::make_mut(&mut candidate.inodes).insert(inode, new_inode.clone());
         candidate.dirty_inodes.insert(inode);
         candidate.dirty_content.insert(inode);
@@ -2021,18 +2018,15 @@ mod prior_manifest_tests {
         )
         .unwrap()
         .signed;
-        let staged = runtime
-            .prepare_snapshot_source_root(
-                id,
-                DatasetRootKind::Filesystem,
-                next.generation,
-                &encode_root_commit(&next),
-            )
-            .unwrap();
-        let (_, staged_receipt) = runtime
-            .pool()
-            .get_with_current_receipt(DeviceIoClass::Data, staged.object_key)
+        let bytes = encode_root_commit(&next);
+        let staged = PoolRuntime::dataset_root_reference(
+            id, DatasetRootKind::Filesystem, next.generation, &bytes,
+        );
+        let staged_receipt = runtime
+            .stage_filesystem_replacement_dependencies(&before, &[(staged.object_key, &bytes)])
             .unwrap()
+            .unwrap()
+            .pop()
             .unwrap();
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         assert_eq!(fs.stat("/data").unwrap(), old_inode);
