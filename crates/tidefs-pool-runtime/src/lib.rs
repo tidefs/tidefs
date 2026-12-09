@@ -3208,7 +3208,7 @@ pub enum CommittedVolumeBlockRead {
 struct VolumeReadPlan {
     plan: PreparedMemberReads,
     first: std::ops::Range<usize>,
-    second: Option<std::ops::Range<usize>>,
+    second: Option<(usize, std::ops::Range<usize>)>,
 }
 
 impl PreparedLocalVolumeRead<'_> {
@@ -3237,11 +3237,12 @@ impl VolumeReadPlan {
         }
         payload.truncate(self.first.end);
         payload.drain(..self.first.start);
-        if let Some(range) = self.second {
+        if let Some((gap, range)) = self.second {
             let second = rows.next().expect("second prepared volume allocation")?;
             let bytes = second.get(range).ok_or(PoolRuntimeError::InvalidVolume(
                 "prepared volume read exceeds its authenticated allocation",
             ))?;
+            payload.resize(payload.len() + gap, 0);
             payload.extend_from_slice(bytes);
         }
         Ok(Some(payload))
@@ -3321,7 +3322,8 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Select up to two adjacent committed payloads in one unedited leaf range.
+    /// Select up to two committed payloads in one unedited leaf range, with
+    /// at most one hole block between them.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -3438,7 +3440,11 @@ impl PoolVolume {
             let Some(span) = spans.get(index + 1) else {
                 return Ok(None);
             };
-            if usize::from(span.start) * BLOCK != span_end
+            let next_start = usize::from(span.start) * BLOCK;
+            let Some(gap) = next_start.checked_sub(span_end) else {
+                return Ok(None);
+            };
+            if gap > BLOCK || end <= next_start
                 || end > usize::from(span.end()) * BLOCK
                 || span.reference.object_key == first_key.0
             {
@@ -3449,7 +3455,7 @@ impl PoolVolume {
             };
             keys[1] = key;
             let offset = usize::from(span.offset) * BLOCK;
-            Some(offset..offset + end - span_end)
+            Some((gap, offset..offset + end - next_start))
         } else {
             None
         };
@@ -7717,7 +7723,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_volume_read_joins_adjacent_allocations_only() {
+    fn prepared_volume_read_joins_allocations_across_one_hole_block() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -7736,6 +7742,13 @@ mod tests {
         assert_eq!(read.read().unwrap().unwrap(), [[2; BLOCK], [3; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 1, 4).unwrap().is_none());
         assert!(volume.prepare_local_export_read(&pool, 3, 3).unwrap().is_none());
+
+        volume.write_blocks(&pool, 6, &[6; BLOCK]).unwrap();
+        volume.write_blocks(&pool, 9, &[9; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let read = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[5; BLOCK], [0; BLOCK], [6; BLOCK]].concat());
+        assert!(volume.prepare_local_export_read(&pool, 6, 4).unwrap().is_none());
     }
 
     #[test]

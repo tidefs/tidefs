@@ -62,9 +62,12 @@ Run `block-read-pair-serial` on the baseline and `block-read-pair-overlap`
 on the candidate. A nonzero-offset read spans two adjacent committed
 allocations; the gate holds the second payload, which is larger than the
 first. FUSE `fsync` must finish before release on the candidate. In
-`block-read-pair-gap`, a one-block hole between the allocations keeps the
-read guarded. Check exact bytes from both allocations and the zero gap
-after reopen.
+`block-read-pair-gap` on the baseline and `block-read-pair-gap-overlap` on
+the candidate, the allocations are separated by a one-block hole.
+`block-read-pair-wide-gap` uses two hole blocks and must still wait. Check
+both allocations and the exact zero gap in the direct read and after
+reopen. `block-read-pair-gap-plain` repeats the one-block case without the
+interposer.
 
 Run `cold-clean-serial` on the baseline and `cold-clean-overlap` on the
 candidate. A block client flushes a volume with no pending edits; the child

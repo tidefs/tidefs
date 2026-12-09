@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Lia List.
+From Stdlib Require Import Arith Bool Lia List.
 
 (* The owner admits the physical record before releasing the lock. A lease
    rules out reuse while held; a valid disjoint append preserves the bytes
@@ -81,19 +81,26 @@ Theorem volume_span_requires_unedited_exact_lease unedited single pinned digest 
   unedited = true /\ single = true /\ pinned = true /\ digest = true /\ length = true.
 Proof. unfold admit_volume_span; now repeat rewrite Bool.andb_true_iff. Qed.
 
-(* A read across two adjacent spans exposes no partial bytes when either
-   exact allocation fails verification under the shared generation pin. *)
-Definition read_volume_pair {Byte : Type} (adjacent : bool)
-    (first second : option (list Byte)) : option (list Byte) :=
-  match adjacent, first, second with
-  | true, Some a, Some b => Some (a ++ b)
-  | _, _, _ => None
-  end.
+(* The verified leaf gives the distance between two consecutive spans.
+   A one-block hole contributes zeros only after both allocations verify. *)
+Definition read_volume_pair (block gap : nat)
+    (first second : option (list nat)) : option (list nat) :=
+  if Nat.eqb gap 0 || Nat.eqb gap block then
+    match first, second with
+    | Some a, Some b => Some (a ++ repeat 0 gap ++ b)
+    | _, _ => None
+    end
+  else None.
 
-Theorem volume_pair_returns_both_in_order {Byte : Type} adjacent first second (bytes : list Byte) :
-  read_volume_pair adjacent first second = Some bytes ->
-  exists a b, adjacent = true /\ first = Some a /\ second = Some b /\ bytes = a ++ b.
+Theorem volume_pair_returns_both_in_order block gap first second bytes :
+  read_volume_pair block gap first second = Some bytes ->
+  exists a b, (gap = 0 \/ gap = block) /\ first = Some a /\ second = Some b /\
+    bytes = a ++ repeat 0 gap ++ b.
 Proof.
-  destruct adjacent, first, second; try discriminate.
-  intro H. injection H as <-. do 2 eexists. repeat split.
+  unfold read_volume_pair.
+  destruct (Nat.eqb gap 0 || Nat.eqb gap block) eqn:Bound; [|discriminate].
+  apply Bool.orb_true_iff in Bound.
+  destruct Bound as [Bound|Bound]; apply PeanoNat.Nat.eqb_eq in Bound;
+    destruct first, second; try discriminate; intro H; injection H as <-;
+    do 2 eexists; repeat split; auto.
 Qed.

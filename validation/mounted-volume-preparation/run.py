@@ -52,12 +52,12 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
-    if kind in ('read-pair', 'read-gap'):
+    if kind in ('read-pair', 'read-gap', 'read-wide-gap'):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         try:
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
-            gap = bytes(BLOCK) if kind == 'read-gap' else b''
+            gap = bytes(BLOCK * {'read-pair': 0, 'read-gap': 1, 'read-wide-gap': 2}[kind])
             block_io(fd, 4 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + gap + SPAN[:2 * BLOCK])
             print('done', flush=True)
         finally:
@@ -147,10 +147,11 @@ def scenario(cli, work, mode):
     zero_read = mode == 'block-read-zero'
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
-    gap = bytes(BLOCK) if mode == 'block-read-pair-gap' else b''
+    gap = bytes(BLOCK * (2 if mode == 'block-read-pair-wide-gap'
+                         else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
     leaves = (5 if mode == 'leaves-guarded' else 4) if mode.startswith('leaves-') else 0
-    gated = mode not in ('plain', 'leaves-plain')
+    gated = mode not in ('plain', 'leaves-plain', 'block-read-pair-gap-plain')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
     large_scan = mode == 'scan-guarded'
@@ -322,7 +323,8 @@ def scenario(cli, work, mode):
             if dual:
                 second = start('sibling', disks['sibling'])
             if pair_read:
-                block = start('read-gap' if gap else 'read-pair', disks['volume'])
+                kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
+                block = start(kind, disks['volume'])
             elif block_read:
                 kind = 'read-dirty-volume' if dirty_read else 'read-volume'
                 if zero_read:
@@ -471,7 +473,8 @@ if __name__ == '__main__':
                                              'block-read-zero', 'block-read-disjoint-serial',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
-                                             'block-read-pair-gap',
+                                             'block-read-pair-gap', 'block-read-pair-gap-overlap',
+                                             'block-read-pair-wide-gap', 'block-read-pair-gap-plain',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'leaves-serial', 'leaves-overlap', 'leaves-guarded', 'leaves-plain',
