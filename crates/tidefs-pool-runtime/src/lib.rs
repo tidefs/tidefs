@@ -1496,7 +1496,9 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        let protected = if !metadata.is_empty() && !self.is_unpublished() {
+        let protected = if !self.is_unpublished()
+            && (dataset_type == DatasetType::Volume || !metadata.is_empty())
+        {
             self.protected_ordinary_root_bytes()?
         } else {
             None
@@ -2003,13 +2005,22 @@ impl PoolRuntime {
         next.dataset_roots.insert(clone_id, clone_reference);
         next.generation = pool_generation;
 
-        self.pool.put(
-            DeviceIoClass::Data,
-            clone_reference.object_key,
-            &clone_bytes,
-        )?;
-        self.pool.sync_all()?;
-        self.publish_root(next)?;
+        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+            self.validate_root_publication(&next)?;
+            self.publish_root_with_required_dependencies(
+                next,
+                &[(clone_reference.object_key, &clone_bytes)],
+                Some(protected),
+            )?;
+        } else {
+            self.pool.put(
+                DeviceIoClass::Data,
+                clone_reference.object_key,
+                &clone_bytes,
+            )?;
+            self.pool.sync_all()?;
+            self.publish_root(next)?;
+        }
 
         Ok(VolumeCloneSummary {
             path: clone_path.to_string(),
@@ -7733,6 +7744,64 @@ mod tests {
             owner.create_volume_snapshot("source@next").unwrap().snapshot_generation,
             2
         );
+    }
+
+    #[test]
+    fn raw_volume_provisioning_refuses_without_spending_an_admitted_write() {
+        for clone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = runtime(dir.path());
+            create_volume(&mut owner, "source", 11);
+            create_volume(&mut owner, "held", 12);
+            let mut source = owner.open_volume("source").unwrap();
+            source.write_blocks(&owner, 0, &[0x31; 4096]).unwrap();
+            source.flush(&mut owner).unwrap();
+            let kept = owner.create_volume_snapshot("source@kept").unwrap();
+            let mut held = owner.open_volume("held").unwrap();
+            held.write_blocks(&owner, 0, &[0x52; 4096]).unwrap();
+            let claim = held.claim.reserved_bytes();
+            let free = owner.pool().pool_stats().available_bytes;
+            let births = owner.pool().raw_member_next_records();
+            owner.pool_mut().set_low_watermark_bytes(free - claim);
+            let result = if clone {
+                owner.create_volume_clone("refused", "source@kept").map(|_| ())
+            } else {
+                owner
+                    .create_volume(
+                        "refused",
+                        DatasetId::from_bytes([13; 16]),
+                        4 * 1024 * 1024,
+                        Vec::new(),
+                        DatasetFlags::NONE,
+                        SyncGuarantee::Local,
+                    )
+                    .map(|_| ())
+            };
+            assert!(
+                matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))),
+                "clone={clone}: {result:?}"
+            );
+            assert_eq!(
+                owner.pool().raw_member_next_records(),
+                births,
+                "clone={clone}"
+            );
+            assert!(!owner.dataset_catalog().contains("refused"));
+            assert!(!owner.publication_requires_reopen());
+            assert_eq!(owner.pending_payload.total(), claim);
+            owner.pool_mut().set_low_watermark_bytes(0);
+            held.flush(&mut owner).unwrap();
+
+            let owner = reopen(owner);
+            assert!(!owner.dataset_catalog().contains("refused"));
+            assert_eq!(owner.list_volume_snapshots().unwrap(), vec![kept]);
+            for (name, expected) in [("source", 0x31), ("held", 0x52)] {
+                assert_eq!(
+                    owner.open_volume(name).unwrap().read_blocks(&owner, 0, 1).unwrap(),
+                    [expected; 4096]
+                );
+            }
+        }
     }
 
     #[test]
