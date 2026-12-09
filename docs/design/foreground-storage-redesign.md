@@ -1083,11 +1083,22 @@ Do not roll back or start another optional attempt on an uncertain result.
 [RebakePreparedSuccessor.v](../../proofs/local-root/RebakePreparedSuccessor.v)
 checks the ordered handoff from the dependency seal. It treats
 verified, terminal completions as inputs. It does not prove carrier
-costs, buffer ownership, or crash recovery. The carrier test must cut
-before prepare, after prepare readback, and after the first selector
-copy. It must also hold and cancel one request, prove that its range and
-completion credit stay reserved until collection, and verify exact reopen
-after a fully funded control. This scope leaves ordinary Store sync and
+costs, buffer ownership, or crash recovery.
+
+Two Linux singleton runs cut the existing signed publisher before the
+successor append, after prepare readback, and after the first selector
+copy's write, barrier, and readback. The first two cuts reopened the exact
+predecessor. The first-copy cut reopened the signed successor even though
+the second copy still named the predecessor. No killed publisher returned
+success. The uncut control returned success with both copies on the
+successor. Two fresh read-only opens per case checked the signed root and
+file bytes without modifying the member. This was process loss, not power
+loss or a test of the bounded executor.
+
+The bounded executor still needs cuts at these boundaries and a held
+request test: cancel a request, verify that its range and completion
+credit stay reserved until terminal collection, and reopen the exact
+successor after a fully funded control. Keep ordinary Store sync and
 selector repair unchanged.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on

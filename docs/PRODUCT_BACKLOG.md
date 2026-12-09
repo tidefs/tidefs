@@ -3113,9 +3113,17 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake successor cuts:** exercise process
-loss before append, after prepare readback, and after the first selector
-copy on the signed singleton fixture. Diagnostic only; no selector change.
+Two Linux singleton sweeps (`tidefs/tidefs@ebeadc588` plus a scratch patch)
+killed the existing signed publisher at three boundaries. Cuts before the
+successor append and after prepare readback left both selector copies on
+the predecessor. After the first selector copy's write, barrier, and
+readback, one copy named the successor and one still named the predecessor.
+The first two cuts reopened the predecessor; the third reopened the
+successor without a publisher acknowledgment. The uncut control returned
+success and both copies named the successor. Each case passed two fresh
+read-only opens that checked the exact signed root and file bytes without
+changing the member. Process loss only; no runtime change. Summary SHA-256:
+`f2f4cfd9b211a9c6f16096172e655a4e191d71aded6ad71efa6f39a16d5a7bb1`.
 
 `RebakePreparedSuccessor.v` checks the ordered handoff for an admitted
 optional singleton commit. A completion for another ticket or phase does
