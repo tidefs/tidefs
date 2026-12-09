@@ -11908,6 +11908,28 @@ the trace records switch socket sends, not delivery inside the guest.
 Carrier log SHA-256
 `efba447474a03489a0a4dea1aae3c6604a3990714c1ed3cebd3cd835b9ab8ffe`.
 
+A separate diagnostic build on `5f0ae9a34` passed both rows, but TCP
+metadata matched two reused AppendEntries calls (rounds 2278 and 2279) to
+replies sent after the leader closed both streams on timeout. Both remote
+kernels acknowledged the requests before that timeout. The more detailed
+build on `be1ef13fa` hit a healthy write EIO at sector 16408; during the run
+some durable journal calls took hundreds of milliseconds. Its live writer
+row failed on sector 16400 after voter 3 became ready. Both fresh checks
+failed on voter 3; voter 2 still named voter 3. The trace showed timeouts
+on reused and new connections to voter 2, including TCP and TLS progress
+without an authenticated reply before the call expired. It showed no
+unplanned switch send error on those flows. The journal timings do not
+establish that a journal operation caused that read refusal. Live-cut trace
+and consoles SHA-256
+`dec862e9e5d34fc4b17c650b7008fa8c058e78087884bd3a71298f9f6841e306`.
+
+**Taken — session nine (within #2735):** check whether a successfully
+warmed voter transport retains a stream for each of its two admitted
+same-peer empty AppendEntries calls. Exercise one read check alongside a
+regular heartbeat without requiring a replacement handshake. Keep the
+existing peer and lane limits, RPC deadlines, and fresh authenticated reply
+requirement. This does not cover journal storage or authority changes.
+
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's
 half-close to the sole live voter, and the CLI must refuse without serving
