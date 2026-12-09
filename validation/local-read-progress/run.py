@@ -23,6 +23,11 @@ SECOND_PAYLOAD = hashlib.shake_256(b"other child committed bytes").digest(1 << 2
 SECOND_FILE = hashlib.shake_256(b"second inode on the first child").digest(1 << 20)
 HOLE = bytes(len(UPDATE))
 
+PLACEMENT = {}
+for which in ("A", "B"):
+    witness = f"tidefs:ordinary:placement:file:{which}!".encode()
+    PLACEMENT[f"write-{which}"] = witness + hashlib.shake_256(witness).digest(4096 - len(witness))
+
 
 def punch(fd, offset, length):
     libc = ctypes.CDLL(None, use_errno=True)
@@ -71,14 +76,19 @@ def actor(kind, path, offset, keep_open=False):
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
             else:
-                assert f.write(UPDATE) == len(UPDATE)
+                payload = PLACEMENT.get(kind, UPDATE)
+                if kind in PLACEMENT:
+                    print("issuing", flush=True)
+                assert f.write(payload) == len(payload)
+                if kind in PLACEMENT:
+                    print("written", flush=True)
             os.fsync(f.fileno())
             print("verified", flush=True)
 
 
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
-             directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file):
+             directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -90,6 +100,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     with member.open("xb") as f:
         f.truncate(256 << 20)
     arm, ready, release = (row / key for key in ("arm", "ready", "release"))
+    placed_b = row / "placed-b"
     os.mkfifo(release, 0o600)
     dual_cut = read_first and second_child
     sync_arm, sync_ready, sync_release = (row / key for key in ("sync-arm", "sync-ready", "sync-release"))
@@ -137,12 +148,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
 
     def start(kind, path, keep_open=False):
         return sp.Popen([sys.executable, __file__, "actor", kind, path, str(offset), str(int(keep_open))], env=clean_env,
-                        stdin=sp.PIPE, stdout=sp.PIPE)
+                        stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0 if placement else -1)
 
     read_dir = mnt if mode == "same" else mnt / "child"
     write_dir = mnt / "sibling" if sibling_writer else mnt
     other_dir = mnt / "other" if second_child else mnt
     writer_path = write_dir / "writer"
+    second_path = read_dir / "readable"
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
     sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK) if dual_cut else None
     try:
@@ -157,6 +169,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert os.path.ismount(write_dir)
         readable = PREFIX + PAYLOAD if offset else PAYLOAD
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
+        if placement:
+            readable = old_writer = bytes(4096)
         files = [(read_dir / "readable", readable),
                  (writer_path, old_writer if active_worker_limit is None else b"")]
         if second_child:
@@ -179,6 +193,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         child_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=str(member),
                          TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                          TIDEFS_TEST_STALL_RELEASE=str(release))
+        if placement:
+            child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if dual_cut:
@@ -191,7 +207,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert rejected.returncode != 0 and "not to an attached filesystem" in rejected.stderr, rejected
             assert not worker_threads(("tidefs-read-", "tidefs-write-", "tidefs-csum-"))
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
-        if directory_sync == "dirty":
+        if placement:
+            writer = start("write-A", writer_path)
+        elif directory_sync == "dirty":
             (write_dir / "pending").mkdir()
             writer = start("dirsync", write_dir)
         elif punch_mode == "writer":
@@ -199,7 +217,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             writer = start("append" if append_writer else "write", writer_path)
         read_kind = "read-punched" if punch_mode == "reader" else "read-replaced" if replace_child else "read"
-        reader = start(read_kind, read_dir / "readable", keep_open=bool(second_file))
+        reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
@@ -251,6 +269,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         while not ready.exists() and time.monotonic() < deadline and first.poll() is None:
             time.sleep(.01)
         assert ready.exists() and first.poll() is None, "no held member operation"
+        if placement:
+            assert select([writer.stdout], [], [], 1)[0] and writer.stdout.readline() == b"issuing\n"
         if punch_mode == "writer":
             assert not select([writer.stdout], [], [], 0)[0], "hole punch replied before its barrier"
         if status_mode or catalog_mode:
@@ -283,7 +303,27 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             sync_arm.touch(exist_ok=False)
         second.stdin.write(b"g")
         second.stdin.flush()
-        if dual_cut:
+        if placement:
+            assert select([second.stdout], [], [], 2)[0] and second.stdout.readline() == b"issuing\n"
+            replied = False
+            synced = False
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                if select([second.stdout], [], [], .01)[0]:
+                    event = second.stdout.readline()
+                    if event == b"written\n":
+                        replied = True
+                    elif event == b"verified\n":
+                        synced = True
+                        break
+                    else:
+                        raise AssertionError(f"write B failed: {event!r}")
+            placed = placed_b.exists()
+            assert placed == (placement == "overlap"), "unexpected member placement while A held"
+            assert not synced or placed, "B acknowledged sync before its member write"
+            print(f"{mode}: B write reply={replied} member write={placed} fsync reply={synced}", flush=True)
+            completed = synced
+        elif dual_cut:
             deadline = time.monotonic() + 5
             while not sync_ready.exists() and time.monotonic() < deadline and writer.poll() is None:
                 time.sleep(.01)
@@ -322,7 +362,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
         if punch_mode == "writer":
             assert writer.stdout.readline() == b"punched\n"
-        if not completed:
+        if placement:
+            assert placed_b.is_file(), "B never wrote its payload to the member"
+            assert writer.stdout.read() == b"written\nverified\n"
+            expected = (b"" if replied else b"written\n") + (b"" if synced else b"verified\n")
+            assert second.stdout.read() == expected
+        elif not completed:
             assert second.stdout.readline() == b"verified\n"
         if file_reader:
             assert file_reader.wait(timeout=15) == 0
@@ -332,7 +377,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert other_reader.wait(timeout=15) == 0
             if not other_completed:
                 assert other_reader.stdout.readline() == b"verified\n"
-        expected_write = b"old" + UPDATE if append_writer else UPDATE
+        expected_write = PLACEMENT["write-A"] if placement else b"old" + UPDATE if append_writer else UPDATE
+        if placement:
+            assert second_path.read_bytes() == PLACEMENT["write-B"]
         if directory_sync == "dirty":
             expected_write = b"old"
         if punch_mode == "writer":
@@ -368,7 +415,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         ok("pool", "export", name)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
         observer = "write" if read_first else "read"
-        print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
+        if not placement:
+            print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
         if other_reader:
             print(f"second child: read {'completed during stall' if other_completed else 'blocked until release'}")
             if require_overlap:
@@ -387,10 +435,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not completed, "a dirty directory commit must withdraw the view"
         if punch_mode == "reader":
             assert not completed, "a punched child must not use its withdrawn view"
-        if append_writer or directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file:
+        if placement or append_writer or directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
             assert writer_path.read_bytes() == expected_write
+            if placement:
+                assert second_path.read_bytes() == PLACEMENT["write-B"]
             if directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
                 if punch_mode == "reader":
@@ -463,7 +513,15 @@ if __name__ == "__main__":
         parser.add_argument("--punch", choices=("writer", "reader"),
                             help="punch the writer or check withdrawal of the opened reader after a punch")
         parser.add_argument("--expect-wait", action="store_true", help="require the baseline cold read to wait")
+        parser.add_argument("--placement", choices=("serialized", "overlap"),
+                            help="hold A before member write and check the second file's physical placement")
         args = parser.parse_args()
+        if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
+                                  args.nonzero_offset, args.active_worker_limit is not None, args.sibling_writer,
+                                  args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
+                                  args.second_child, args.second_file, args.append_writer, args.directory_sync,
+                                  args.file_sync, args.punch, args.expect_wait)):
+            parser.error("--placement takes no other scenario options")
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
         if (args.nonzero_offset or args.sibling_writer) and args.mode != "child":
@@ -506,4 +564,4 @@ if __name__ == "__main__":
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
-                 args.catalog_during_barrier, args.punch, args.second_file)
+                 args.catalog_during_barrier, args.punch, args.second_file, args.placement)

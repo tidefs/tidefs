@@ -2468,11 +2468,19 @@ This does not qualify the verified read path or justify a size threshold.
 No runtime or format change. Log SHA-256:
 `25400fbce59aa03691457623cd6bbaf36a329369e35a81fa109ad1cc1add8f28`.
 
-**Taken — snajpagent, ordinary mounted placement overlap baseline:**
-hold one identifiable file payload before its positioned member write and
-check whether a second ordinary file reaches that same member. Distinguish
-payload installation from application write and sync replies. Check the same
-mount and attached filesystem; no change to close batching or admission.
+**Ordinary mounted physical placement still serializes.** The
+[placement probe](../validation/local-read-progress/README.md#independent-member-placement)
+held A before a member write containing its payload marker. On Linux
+`6.8.0-147-generic`, release build `0777c4423`, B started a 4 KiB overwrite
+but neither its application write, its actual member write nor its fsync
+completed during the 1.5-second observation window. That happened in all
+three same-mount and all three attached-filesystem runs. Both files matched
+after release and clean export/reopen. The child cold-read control completed
+while an unrelated writer held the member barrier. The positive placement
+requirement rejected this baseline. The result does not isolate time in
+FUSE dispatch from Pool ownership or count durability barriers, and it
+qualifies neither separate-Pool capacity nor crash recovery.
+Log SHA-256: `bce4dbb7aeabfc80697555930acb81e1b9e337f2e092e97150546b3a9ef72f0e`.
 
 **Taken — snajpagent, independent raw install and selection:** on a
 fresh file-backed raw member, the existing relocation encoder installed B

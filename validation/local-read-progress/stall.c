@@ -12,6 +12,15 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
+static int exact_member(int fd, const char *member) {
+    char link[64], actual[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, actual, sizeof actual - 1);
+    if (n < 0) return 0;
+    actual[n] = '\0';
+    return !strcmp(member, actual);
+}
+
 /* A test-only gate before the real member sync. Do not stop the process:
  * requests on other FUSE sessions and the owner workers stay runnable. */
 static int stall_member(int fd, int second_gate) {
@@ -27,12 +36,7 @@ static int stall_member(int fd, int second_gate) {
         if (prctl(PR_GET_NAME, name) || strncmp(worker, name, strlen(worker))) return 0;
     }
 
-    char link[64], actual[PATH_MAX];
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    ssize_t n = readlink(link, actual, sizeof actual - 1);
-    if (n < 0) return 0;
-    actual[n] = '\0';
-    if (strcmp(member, actual) || atomic_flag_test_and_set(&taken[second_gate])) return 0;
+    if (!exact_member(fd, member) || atomic_flag_test_and_set(&taken[second_gate])) return 0;
 
     int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -45,6 +49,53 @@ static int stall_member(int fd, int second_gate) {
     if (byte == 'e' && getenv("TIDEFS_TEST_STALL_FAIL_SYNC")) return 1;
     if (byte != 'g') _exit(192);
     return 0;
+}
+
+/* Observe only the unique payload witness on the exact member. B's marker
+ * is created after the actual syscall covers its witness, never on entry. */
+static const char first_payload[] = "tidefs:ordinary:placement:file:A!";
+static const char second_payload[] = "tidefs:ordinary:placement:file:B!";
+static const char payload_prefix[] = "tidefs:ordinary:placement:file:";
+
+static int before_member_write(int fd, const void *buf, size_t count) {
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    if (!getenv("TIDEFS_TEST_PLACED_B") || !member || count < sizeof first_payload - 1 ||
+        !memmem(buf, count, payload_prefix, sizeof payload_prefix - 1) ||
+        !exact_member(fd, member)) return 0;
+    if (memmem(buf, count, first_payload, sizeof first_payload - 1) && stall_member(fd, 0))
+        _exit(197);
+    return 1;
+}
+
+static void after_member_write(const void *buf, ssize_t written) {
+    if (written < (ssize_t)(sizeof second_payload - 1) ||
+        !memmem(buf, (size_t)written, second_payload, sizeof second_payload - 1)) return;
+    int previous_errno = errno;
+    int marker = open(getenv("TIDEFS_TEST_PLACED_B"), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (marker < 0) {
+        if (errno != EEXIST) _exit(198);
+    } else if (close(marker)) {
+        _exit(198);
+    }
+    errno = previous_errno;
+}
+
+ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
+    ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    if (!real) _exit(199);
+    int probe = before_member_write(fd, buf, count);
+    ssize_t result = real(fd, buf, count, offset);
+    if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
+    return result;
+}
+
+ssize_t write(int fd, const void *buf, size_t count) {
+    ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
+    if (!real) _exit(199);
+    int probe = before_member_write(fd, buf, count);
+    ssize_t result = real(fd, buf, count);
+    if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
+    return result;
 }
 
 /* A normal manifested chunk is 128 KiB. Ignore the header, receipt and
@@ -61,7 +112,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
-    if (stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL)) {
+    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL)) {
         errno = EIO;
         return -1;
     }
@@ -71,7 +122,7 @@ int fsync(int fd) {
 int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
-    if (stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL)) {
+    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL)) {
         errno = EIO;
         return -1;
     }

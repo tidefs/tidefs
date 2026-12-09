@@ -118,7 +118,25 @@ run `child --nonzero-offset --punch reader --second-child --require-overlap`:
 the punched file's old handle must wait and return zeros, while the other
 child still completes. Both cases check exact bytes and the hole after reopen.
 
-### Shared worker admission
+### Independent member placement
+
+```sh
+python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp same --placement serialized
+python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child --placement serialized
+```
+
+These rows open two files before arming the probe. Each writer overwrites
+4 KiB and calls `fsync`. The probe holds A before a member write containing
+its unique payload marker. It records B's application write reply, a
+successful member write containing B's marker, and B's `fsync` reply
+separately. A successful member write here means the kernel accepted the
+bytes, not that they are durable. `same` puts both writers on the same FUSE
+mount; `child` puts B on an attached filesystem of the same Pool. After
+release, both writes must succeed and both files must match after clean
+export and reopen. `--placement overlap` requires B's member write before
+A is released. It is not expected to pass on the serialized baseline.
+
+## Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:
 
