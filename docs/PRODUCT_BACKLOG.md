@@ -2781,6 +2781,11 @@ reads. Its refusal is test logic, not production admission. No runtime
 change. Log SHA-256:
 `dbcdfeec9716390af3afce63161c88c185e3d68854e4ff3b1c05eec4bb8bea43`.
 
+**Taken — snajpagent, raw history read budget diagnostic:** compare ordinary
+strict reads with exact-record planning after a larger unreceipted same-key
+append on the file-backed singleton. Count touched member payload ranges;
+no allocator, recovery, or runtime change.
+
 For bounded rebake validation, admit payload bytes inside the strict Pool
 read. A best-available receipt lookup is not strict current authority, and
 checking only the strict reader's returned length comes after allocation
