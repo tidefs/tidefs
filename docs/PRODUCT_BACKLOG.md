@@ -6148,6 +6148,13 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
+**Taken — release integration (b851), M2 receipt boundaries on `014b91962`.**
+Use the new installed native handoff candidate to exercise the newer mixed
+raw mirror prepare and selection cuts, and the standalone named ublk
+receipt witness. Keep both file-first and volume-first orders, the exact
+post-cut data, and the non-writing refusals. No change to active mirror or
+standalone write optimization work.
+
 ### M2: rerun frame and receipt correspondence on `598684abd`
 
 The proof files matched `4c37c22ac`, but the Cargo replay dependency tree
