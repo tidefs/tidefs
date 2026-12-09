@@ -21,6 +21,7 @@
 //! 5. **Persistence commit**: The caller wraps the entire operation in
 //!    a transaction commit.
 
+use crate::directory_table::DirectoryTable;
 use std::collections::BTreeMap;
 
 use tidefs_types_vfs_core::{InodeId, NodeFacets, NodeKind};
@@ -74,7 +75,7 @@ pub struct SymlinkResult {
 #[allow(dead_code)] // INTENT: namespace ops for namespaced link/unlink/symlink support
 pub fn create_symlink(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     target: &[u8],
     link_path: &str,
     next_inode_id: &mut impl FnMut() -> InodeId,
@@ -100,7 +101,7 @@ pub(crate) struct PreCheck {
 
 pub(crate) fn pre_check(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     target: &[u8],
     link_path: &str,
 ) -> Result<PreCheck> {
@@ -142,7 +143,7 @@ pub(crate) fn pre_check(
 /// entry.
 fn apply_symlink(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     pre: &PreCheck,
     next_inode_id: &mut impl FnMut() -> InodeId,
 ) -> Result<SymlinkResult> {
@@ -205,7 +206,7 @@ fn apply_symlink(
 /// component name.
 fn resolve_parent_and_name(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     full_path: &str,
     parts: &[Vec<u8>],
 ) -> Result<(InodeId, Vec<u8>)> {
@@ -263,7 +264,7 @@ mod tests {
     use tidefs_types_vfs_core::{InodeId, NodeFacets};
 
     type TestInodeMap = BTreeMap<InodeId, InodeRecord>;
-    type TestDirectoryMap = BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>;
+    type TestDirectoryMap = BTreeMap<InodeId, DirectoryTable>;
 
     // ── Test helpers ───────────────────────────────────────────────
 
@@ -297,7 +298,7 @@ mod tests {
         let mut dirs = BTreeMap::new();
 
         inodes.insert(InodeId::new(1), dir_record(1, 2));
-        dirs.insert(InodeId::new(1), BTreeMap::new());
+        dirs.insert(InodeId::new(1), DirectoryTable::new());
 
         let mut next_id = 2u64;
         let next_inode_id = move || {

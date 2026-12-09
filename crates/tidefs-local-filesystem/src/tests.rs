@@ -5457,7 +5457,7 @@ fn uncommitted_transaction_objects_are_ignored_on_reopen() {
         subtree_rev: 0,
     };
     Arc::make_mut(&mut staged.inodes).insert(inode_id, record.clone());
-    Arc::make_mut(&mut staged.directories).insert(inode_id, BTreeMap::new());
+    Arc::make_mut(&mut staged.directories).insert(inode_id, Default::default());
     {
         let root_dir = Arc::make_mut(&mut staged.directories)
             .get_mut(&ROOT_INODE_ID)
@@ -6357,7 +6357,7 @@ fn unreachable_inode_committed_root_is_skipped_before_mount_without_fsck() {
             subtree_rev: 0,
         },
     );
-    Arc::make_mut(&mut bad.directories).insert(orphan_id, BTreeMap::new());
+    Arc::make_mut(&mut bad.directories).insert(orphan_id, Default::default());
     let bad_root = persist_transaction_objects(
         fs.store.pool_mut().primary_store_mut().raw_store_mut(),
         &bad,

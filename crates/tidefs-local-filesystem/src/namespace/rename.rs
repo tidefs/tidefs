@@ -26,6 +26,7 @@
 //!    transaction. On commit, finalize timestamps. On rollback (or crash
 //!    before commit), revert all mutations back to pre-rename state.
 
+use crate::directory_table::DirectoryTable;
 use std::collections::BTreeMap;
 
 use tidefs_types_vfs_core::{Generation, InodeId, NodeFacets, NodeKind};
@@ -139,7 +140,7 @@ pub(crate) struct PreCheckResult {
 /// either source or destination is missing.
 pub fn renameat2(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     old_path: &str,
     new_path: &str,
     flags: RenameAt2Flags,
@@ -196,7 +197,7 @@ pub fn renameat2(
 /// - A directory cannot be moved into itself (prefix check).
 pub(crate) fn pre_check(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     old_path: &str,
     new_path: &str,
     flags: RenameAt2Flags,
@@ -366,7 +367,7 @@ pub(crate) fn acquire_lock_order(old_parent: InodeId, new_parent: InodeId) -> (I
 /// so that any error can trigger a rollback.
 fn manipulate_entries_and_update_metadata(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     pre: &PreCheckResult,
     flags: RenameAt2Flags,
     _first_parent: InodeId,
@@ -384,7 +385,7 @@ fn manipulate_entries_and_update_metadata(
 /// entry, update link counts and timestamps.
 fn apply_plain_rename(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     pre: &PreCheckResult,
 ) -> Result<()> {
     let moving_is_directory = pre.old_entry.kind() == NodeKind::Dir;
@@ -493,7 +494,7 @@ fn apply_plain_rename(
 /// Exchange: atomically swap the inode pointers of two directory entries.
 fn apply_exchange(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     pre: &PreCheckResult,
 ) -> Result<()> {
     let new_entry = pre
@@ -622,7 +623,7 @@ fn apply_exchange(
 /// Resolve a path to its parent directory inode ID and the final component name.
 fn resolve_parent_and_name(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     full_path: &str,
     parts: &[Vec<u8>],
 ) -> Result<(InodeId, Vec<u8>)> {
@@ -650,7 +651,7 @@ fn resolve_parent_and_name(
 /// Walk a sequence of path components to find the target inode.
 fn resolve_parts(
     _inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     parts: &[Vec<u8>],
     full_path: &str,
 ) -> Result<InodeId> {
@@ -674,7 +675,7 @@ fn resolve_parts(
 /// Look up a directory entry by parent ID and name, returning an error
 /// if not found.
 fn lookup_entry(
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     parent_id: InodeId,
     name: &[u8],
     path: &str,
@@ -703,7 +704,7 @@ mod tests {
     use super::*;
 
     type TestInodeMap = BTreeMap<InodeId, InodeRecord>;
-    type TestDirectoryMap = BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>;
+    type TestDirectoryMap = BTreeMap<InodeId, DirectoryTable>;
 
     /// Helper: create an inode record for a directory.
     fn dir_record(id: u64, nlink: u32) -> InodeRecord {
@@ -786,12 +787,12 @@ mod tests {
 
         // Root directory
         inodes.insert(InodeId::new(1), dir_record(1, 2));
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
 
         for &(name, id, is_dir) in children {
             if is_dir {
                 inodes.insert(InodeId::new(id), dir_record(id, 2));
-                dirs.insert(InodeId::new(id), BTreeMap::new());
+                dirs.insert(InodeId::new(id), DirectoryTable::new());
             } else {
                 inodes.insert(InodeId::new(id), file_record(id));
             }
@@ -895,7 +896,7 @@ mod tests {
 
         // Root dir
         inodes.insert(InodeId::new(1), dir_record(1, 2));
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         // Both entries point to the same inode (hard link)
         inodes.insert(InodeId::new(2), file_record(2));
         root_entries.insert(b"link_a".to_vec(), entry("link_a", 2, false));
@@ -917,10 +918,10 @@ mod tests {
 
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), dir_record(2, 2)); // src dir
-        dirs.insert(InodeId::new(2), BTreeMap::new());
+        dirs.insert(InodeId::new(2), DirectoryTable::new());
         inodes.insert(InodeId::new(3), file_record(3)); // dst file
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"srcdir".to_vec(), entry("srcdir", 2, true));
         root_entries.insert(b"dstfile".to_vec(), entry("dstfile", 3, false));
         dirs.insert(InodeId::new(1), root_entries);
@@ -940,9 +941,9 @@ mod tests {
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), file_record(2)); // src file
         inodes.insert(InodeId::new(3), dir_record(3, 2)); // dst dir
-        dirs.insert(InodeId::new(3), BTreeMap::new());
+        dirs.insert(InodeId::new(3), DirectoryTable::new());
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"srcfile".to_vec(), entry("srcfile", 2, false));
         root_entries.insert(b"dstdir".to_vec(), entry("dstdir", 3, true));
         dirs.insert(InodeId::new(1), root_entries);
@@ -982,9 +983,9 @@ mod tests {
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), file_record(2)); // src file
         inodes.insert(InodeId::new(3), dir_record(3, 2)); // dst dir
-        dirs.insert(InodeId::new(3), BTreeMap::new());
+        dirs.insert(InodeId::new(3), DirectoryTable::new());
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"src".to_vec(), entry("src", 2, false));
         root_entries.insert(b"dst".to_vec(), entry("dst", 3, true));
         dirs.insert(InodeId::new(1), root_entries);
@@ -1014,11 +1015,11 @@ mod tests {
         inodes.insert(InodeId::new(2), dir_record(2, 2));
         inodes.insert(InodeId::new(3), file_record(3));
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"a".to_vec(), entry("a", 2, true));
         dirs.insert(InodeId::new(1), root_entries);
 
-        let mut a_entries = BTreeMap::new();
+        let mut a_entries = DirectoryTable::new();
         a_entries.insert(b"child".to_vec(), entry("child", 3, false));
         dirs.insert(InodeId::new(2), a_entries);
 
@@ -1041,15 +1042,15 @@ mod tests {
 
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), dir_record(2, 2)); // src dir
-        dirs.insert(InodeId::new(2), BTreeMap::new());
+        dirs.insert(InodeId::new(2), DirectoryTable::new());
         inodes.insert(InodeId::new(3), dir_record(3, 2)); // dst dir
                                                           // dst dir has a child — not empty
-        let mut dst_children = BTreeMap::new();
+        let mut dst_children = DirectoryTable::new();
         dst_children.insert(b"child".to_vec(), entry("child", 4, false));
         inodes.insert(InodeId::new(4), file_record(4));
         dirs.insert(InodeId::new(3), dst_children);
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"srcdir".to_vec(), entry("srcdir", 2, true));
         root_entries.insert(b"dstdir".to_vec(), entry("dstdir", 3, true));
         dirs.insert(InodeId::new(1), root_entries);
@@ -1072,14 +1073,14 @@ mod tests {
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), dir_record(2, 3)); // /a (nlink 3 with subdir)
         inodes.insert(InodeId::new(3), dir_record(3, 2)); // /a/b
-        dirs.insert(InodeId::new(2), BTreeMap::new());
-        dirs.insert(InodeId::new(3), BTreeMap::new());
+        dirs.insert(InodeId::new(2), DirectoryTable::new());
+        dirs.insert(InodeId::new(3), DirectoryTable::new());
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"a".to_vec(), entry("a", 2, true));
         dirs.insert(InodeId::new(1), root_entries);
 
-        let mut a_entries = BTreeMap::new();
+        let mut a_entries = DirectoryTable::new();
         a_entries.insert(b"b".to_vec(), entry("b", 3, true));
         dirs.insert(InodeId::new(2), a_entries);
 
@@ -1099,17 +1100,17 @@ mod tests {
 
         // Root (inode 1)
         inodes.insert(InodeId::new(1), dir_record(1, 3));
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
 
         // /dir_a (inode 2) — nlink 3 (., .., sub)
         inodes.insert(InodeId::new(2), dir_record(2, 3));
-        let mut a_entries: BTreeMap<Vec<u8>, NamespaceEntry> = BTreeMap::new();
+        let mut a_entries: DirectoryTable = DirectoryTable::new();
         let sub_entry = entry("sub", 3, true);
         a_entries.insert(b"sub".to_vec(), sub_entry.clone());
 
         // /dir_a/sub (inode 3) — has .. pointing to dir_a (inode 2)
         inodes.insert(InodeId::new(3), dir_record(3, 2));
-        let mut sub_entries = BTreeMap::new();
+        let mut sub_entries = DirectoryTable::new();
         sub_entries.insert(
             b"..".to_vec(),
             NamespaceEntry {
@@ -1131,7 +1132,7 @@ mod tests {
         // /dir_b (inode 4)
         inodes.insert(InodeId::new(4), dir_record(4, 2));
         root_entries.insert(b"dir_b".to_vec(), entry("dir_b", 4, true));
-        dirs.insert(InodeId::new(4), BTreeMap::new());
+        dirs.insert(InodeId::new(4), DirectoryTable::new());
 
         dirs.insert(InodeId::new(1), root_entries);
 
@@ -1183,20 +1184,20 @@ mod tests {
         inodes.insert(InodeId::new(4), dir_record(4, 3));
         inodes.insert(InodeId::new(5), dir_record(5, 2));
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"dir_a".to_vec(), entry("dir_a", 2, true));
         root_entries.insert(b"dir_b".to_vec(), entry("dir_b", 4, true));
         dirs.insert(InodeId::new(1), root_entries);
 
-        let mut a_entries = BTreeMap::new();
+        let mut a_entries = DirectoryTable::new();
         a_entries.insert(b"file".to_vec(), entry("file", 3, false));
         dirs.insert(InodeId::new(2), a_entries);
 
-        let mut b_entries = BTreeMap::new();
+        let mut b_entries = DirectoryTable::new();
         b_entries.insert(b"tree".to_vec(), entry("tree", 5, true));
         dirs.insert(InodeId::new(4), b_entries);
 
-        let mut tree_entries = BTreeMap::new();
+        let mut tree_entries = DirectoryTable::new();
         tree_entries.insert(
             b"..".to_vec(),
             NamespaceEntry {
@@ -1258,23 +1259,23 @@ mod tests {
 
         // Root (inode 1)
         inodes.insert(InodeId::new(1), dir_record(1, 3));
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
 
         // /dir_a (inode 2), contains /dir_a/x (inode 3)
         inodes.insert(InodeId::new(2), dir_record(2, 3));
-        let mut a_entries = BTreeMap::new();
+        let mut a_entries = DirectoryTable::new();
         a_entries.insert(b"x".to_vec(), entry("x", 3, true));
         dirs.insert(InodeId::new(2), a_entries);
 
         // /dir_b (inode 4), contains /dir_b/y (inode 5)
         inodes.insert(InodeId::new(4), dir_record(4, 3));
-        let mut b_entries = BTreeMap::new();
+        let mut b_entries = DirectoryTable::new();
         b_entries.insert(b"y".to_vec(), entry("y", 5, true));
         dirs.insert(InodeId::new(4), b_entries);
 
         // /dir_a/x (inode 3) — .. points to dir_a (inode 2)
         inodes.insert(InodeId::new(3), dir_record(3, 2));
-        let mut x_entries = BTreeMap::new();
+        let mut x_entries = DirectoryTable::new();
         x_entries.insert(
             b"..".to_vec(),
             NamespaceEntry {
@@ -1292,7 +1293,7 @@ mod tests {
 
         // /dir_b/y (inode 5) — .. points to dir_b (inode 4)
         inodes.insert(InodeId::new(5), dir_record(5, 2));
-        let mut y_entries = BTreeMap::new();
+        let mut y_entries = DirectoryTable::new();
         y_entries.insert(
             b"..".to_vec(),
             NamespaceEntry {

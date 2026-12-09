@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use crate::directory_table::DirectoryTable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryFrom;
 use std::fs;
@@ -1217,7 +1218,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
 pub(crate) fn validate_loaded_state_changed_records(
     records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     is_incremental: bool,
 ) -> Result<()> {
     validate_namespace_invariants(inodes, directories)?;

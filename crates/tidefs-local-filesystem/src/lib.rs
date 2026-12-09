@@ -296,6 +296,8 @@ pub mod deadlist;
 mod dedup;
 mod dedup_refcount;
 pub mod dirty_page_tracker;
+mod directory_table;
+use directory_table::DirectoryTable;
 pub mod encoding;
 mod error;
 pub mod export;
@@ -1068,7 +1070,7 @@ pub fn run_crash_recovery_matrix_with_root_authentication_key(
 /// an entire FileSystemState clone (O(dirty) instead of O(all metadata)).
 struct MutationDelta {
     old_inodes: BTreeMap<InodeId, InodeRecord>,
-    old_directories: BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    old_directories: BTreeMap<InodeId, DirectoryTable>,
     old_snapshots: BTreeMap<Vec<u8>, SnapshotRecord>,
     old_lifecycle: DatasetLifecycle,
     old_generation: u64,
@@ -1159,7 +1161,7 @@ pub(crate) struct FileSystemState {
     inode_authority: DatasetInodeAuthority,
     generation: u64,
     inodes: Arc<BTreeMap<InodeId, InodeRecord>>,
-    directories: Arc<BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>>,
+    directories: Arc<BTreeMap<InodeId, DirectoryTable>>,
     snapshots: BTreeMap<Vec<u8>, SnapshotRecord>,
     dirty_content: BTreeSet<InodeId>,
     dirty_inodes: BTreeSet<InodeId>,
@@ -9959,7 +9961,7 @@ impl PoolDatasetOwner {
                     path: format!("dir-inode:{}", parent_id.0),
                 })?;
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
-        let mut iter = directory.values().skip(start);
+        let mut iter = directory.values_from(start);
         let mut entries = Vec::with_capacity(limit.min(directory.len().saturating_sub(start)));
         for entry in iter.by_ref().take(limit) {
             entries.push(entry.clone());
@@ -10011,6 +10013,12 @@ impl PoolDatasetOwner {
         entry: NamespaceEntry,
     ) -> Result<()> {
         self.ensure_mutation_allowed("insert namespace directory entry")?;
+        validate_name(&name)?;
+        if entry.name != name {
+            return Err(FileSystemError::CorruptState {
+                reason: "directory entry key and stored name differ",
+            });
+        }
         let old_was_child_dir = self
             .state
             .directories
@@ -10187,7 +10195,7 @@ impl PoolDatasetOwner {
             .inode_cache
             .borrow_mut()
             .invalidate(inode_id);
-        Arc::make_mut(&mut self.filesystem.state.directories).insert(inode_id, BTreeMap::new());
+        Arc::make_mut(&mut self.filesystem.state.directories).insert(inode_id, DirectoryTable::new());
         if let Err(err) = self.insert_directory_entry(parent_id, name, entry, tick) {
             self.rollback_mutation_delta();
             return Err(err);
@@ -18609,18 +18617,18 @@ impl PoolDatasetOwner {
         &self,
         inode_id: InodeId,
         path: &str,
-    ) -> Result<BTreeMap<Vec<u8>, NamespaceEntry>> {
+    ) -> Result<DirectoryTable> {
         if let Some(directory) = self.filesystem.state.directories.get(&inode_id) {
             return Ok(directory.clone());
         }
-        self.with_cold_directory(inode_id, path, BTreeMap::clone)
+        self.with_cold_directory(inode_id, path, DirectoryTable::clone)
     }
 
     fn with_cold_directory<T>(
         &self,
         inode_id: InodeId,
         path: &str,
-        f: impl FnOnce(&BTreeMap<Vec<u8>, NamespaceEntry>) -> T,
+        f: impl FnOnce(&DirectoryTable) -> T,
     ) -> Result<T> {
         if let Some(directory) = self
             .filesystem

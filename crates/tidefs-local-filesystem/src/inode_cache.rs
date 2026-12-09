@@ -6,7 +6,10 @@
 //! general-purpose data cache.  It does not hold dirty data.  The canonical
 //! cache authority table is at `docs/cache-authority-model.md`.
 //!
-use std::collections::{BTreeMap, HashMap};
+use crate::directory_table::DirectoryTable;
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::BTreeMap;
 
 use tidefs_cache_core::{
     budget_category_for_cache_level, BudgetCategory, BudgetPartitionKey, CacheBudgetLevel, Governor,
@@ -39,7 +42,7 @@ use crate::types::*;
 #[derive(Debug)]
 pub(crate) struct CachedInode {
     pub inode: InodeRecord,
-    pub directory: Option<BTreeMap<Vec<u8>, NamespaceEntry>>,
+    pub directory: Option<DirectoryTable>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -862,7 +865,7 @@ mod tests {
         inode.inode.facets = NodeKind::Dir.to_facets();
         inode.inode.mode = 0o40755;
         let name = b"child".to_vec();
-        let directory = inode.directory.insert(BTreeMap::from([(
+        let directory = inode.directory.insert(DirectoryTable::from([(
             name.clone(),
             NamespaceEntry {
                 name,

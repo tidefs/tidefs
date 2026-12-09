@@ -250,7 +250,7 @@ mod tests {
         let mut inodes = BTreeMap::new();
         inodes.insert(root_inode_id, root);
         let mut directories = BTreeMap::new();
-        directories.insert(root_inode_id, BTreeMap::new());
+        directories.insert(root_inode_id, Default::default());
         FileSystemState {
             inode_authority,
             generation: 1,
@@ -440,7 +440,7 @@ mod tests {
             .nlink = 3;
         Arc::make_mut(&mut state.inodes).insert(orphan_inode_id, orphan_inode);
         state.observe_explicit_inode_id(orphan_inode_id);
-        Arc::make_mut(&mut state.directories).insert(orphan_inode_id, BTreeMap::new());
+        Arc::make_mut(&mut state.directories).insert(orphan_inode_id, Default::default());
         Arc::make_mut(&mut state.directories)
             .get_mut(&ROOT_INODE_ID)
             .unwrap()

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use crate::directory_table::DirectoryTable;
 use std::collections::{BTreeMap, BTreeSet};
 use tidefs_local_object_store::{checksum64, IntegrityDigest64, ObjectKey};
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind};
@@ -1167,7 +1168,7 @@ fn decode_xattrs(decoder: &mut Decoder) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
 
 pub(crate) fn encode_directory(
     inode: &InodeRecord,
-    directory: &BTreeMap<Vec<u8>, NamespaceEntry>,
+    directory: &DirectoryTable,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&DIRECTORY_MAGIC);
@@ -1186,7 +1187,7 @@ pub(crate) fn encode_directory(
     out
 }
 
-pub(crate) fn decode_directory(bytes: &[u8]) -> Result<BTreeMap<Vec<u8>, NamespaceEntry>> {
+pub(crate) fn decode_directory(bytes: &[u8]) -> Result<DirectoryTable> {
     let mut decoder = Decoder::new("local filesystem directory", bytes);
     decoder.expect_magic(DIRECTORY_MAGIC)?;
     let version = decoder.read_u16()?;
@@ -1205,7 +1206,7 @@ pub(crate) fn decode_directory(bytes: &[u8]) -> Result<BTreeMap<Vec<u8>, Namespa
     let _directory_inode_id = decoder.read_u64()?;
     let _directory_version = decoder.read_u64()?;
     let count = decoder.read_count()?;
-    let mut entries = BTreeMap::new();
+    let mut entries = DirectoryTable::new();
     for _ in 0..count {
         let name_len = decoder.read_name_len()?;
         let name = decoder.read_bytes(name_len)?.to_vec();

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use crate::directory_table::DirectoryTable;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -77,7 +78,7 @@ pub(crate) fn initial_state_for_dataset(dataset_id: DatasetId) -> FileSystemStat
     let mut inodes = BTreeMap::new();
     inodes.insert(root_inode_id, root);
     let mut directories = BTreeMap::new();
-    directories.insert(root_inode_id, BTreeMap::new());
+    directories.insert(root_inode_id, DirectoryTable::new());
     FileSystemState {
         inode_authority,
         generation: 1,
@@ -5400,7 +5401,7 @@ fn load_state_from_superblock_with_content_validation(
 
 fn validate_loaded_namespace_state(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
 ) -> Result<()> {
     if !inodes.contains_key(&ROOT_INODE_ID) {
         return Err(FileSystemError::CorruptState {
@@ -5441,7 +5442,7 @@ fn validate_loaded_namespace_state(
 pub(crate) fn validate_loaded_state(
     store: &LocalObjectStore,
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
 ) -> Result<()> {
     validate_loaded_namespace_state(inodes, directories)?;
     validate_loaded_file_content(store, inodes)
@@ -5467,7 +5468,7 @@ pub(crate) fn mount_invariant_report_from_state(
 
 pub(crate) fn validate_namespace_invariants(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
 ) -> Result<MountInvariantReport> {
     let root = inodes
         .get(&ROOT_INODE_ID)
@@ -5529,13 +5530,8 @@ pub(crate) fn validate_namespace_invariants(
                 reason: "mount invariant gate: directory table parent is not a directory",
             });
         }
-        for (name, entry) in directory {
-            validate_name(name)?;
-            if entry.name.as_slice() != name.as_slice() {
-                return Err(FileSystemError::CorruptState {
-                    reason: "mount invariant gate: directory entry key and stored name differ",
-                });
-            }
+        for entry in directory.values() {
+            validate_name(&entry.name)?;
             let target = inodes
                 .get(&entry.inode_id)
                 .ok_or(FileSystemError::CorruptState {
@@ -5657,7 +5653,7 @@ pub(crate) fn validate_namespace_invariants(
 
 pub(crate) fn reachable_inodes_from_root(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
 ) -> Result<BTreeSet<InodeId>> {
     let mut reachable = BTreeSet::new();
     let mut stack = vec![ROOT_INODE_ID];

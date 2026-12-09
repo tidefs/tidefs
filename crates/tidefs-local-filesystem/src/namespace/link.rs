@@ -23,6 +23,7 @@
 //! 5. **Persistence commit**: The caller wraps the entire operation in
 //!    a transaction commit.
 
+use crate::directory_table::DirectoryTable;
 use std::collections::BTreeMap;
 
 use tidefs_types_vfs_core::{InodeId, NodeKind};
@@ -80,7 +81,7 @@ pub struct LinkResult {
 #[allow(dead_code)] // INTENT: namespace ops for namespaced link/unlink/symlink support
 pub fn link_file(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     target_path: &str,
     new_path: &str,
 ) -> Result<LinkResult> {
@@ -109,7 +110,7 @@ pub(crate) struct PreCheck {
 
 pub(crate) fn pre_check(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     target_path: &str,
     new_path: &str,
 ) -> Result<PreCheck> {
@@ -189,7 +190,7 @@ pub(crate) fn pre_check(
 /// Insert the new directory entry and increment the target's nlink.
 fn apply_link(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     pre: &PreCheck,
 ) -> Result<LinkResult> {
     // ── Increment nlink on target inode ────────────────────────────
@@ -234,7 +235,7 @@ fn apply_link(
 /// Walk the parsed path components to resolve the final inode ID.
 fn resolve_inode(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     parts: &[Vec<u8>],
     full_path: &str,
 ) -> Result<InodeId> {
@@ -270,7 +271,7 @@ fn resolve_inode(
 /// Resolve the parent directory ID and final component name from a path.
 fn resolve_parent_and_name(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     full_path: &str,
     parts: &[Vec<u8>],
 ) -> Result<(InodeId, Vec<u8>)> {
@@ -330,7 +331,7 @@ mod tests {
     use tidefs_types_vfs_core::{InodeId, NodeFacets};
 
     type TestInodeMap = BTreeMap<InodeId, InodeRecord>;
-    type TestDirectoryMap = BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>;
+    type TestDirectoryMap = BTreeMap<InodeId, DirectoryTable>;
 
     // ── Test helpers ───────────────────────────────────────────────
 
@@ -410,12 +411,12 @@ mod tests {
 
         // Root directory (inode 1)
         inodes.insert(InodeId::new(1), dir_record(1, 2));
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
 
         for &(name, id, is_dir) in children {
             if is_dir {
                 inodes.insert(InodeId::new(id), dir_record(id, 2));
-                dirs.insert(InodeId::new(id), BTreeMap::new());
+                dirs.insert(InodeId::new(id), DirectoryTable::new());
             } else {
                 inodes.insert(InodeId::new(id), file_record(id));
             }
@@ -463,9 +464,9 @@ mod tests {
 
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), dir_record(2, 2));
-        dirs.insert(InodeId::new(2), BTreeMap::new());
+        dirs.insert(InodeId::new(2), DirectoryTable::new());
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"subdir".to_vec(), ns_entry("subdir", 2, true));
         dirs.insert(InodeId::new(1), root_entries);
 
@@ -511,11 +512,11 @@ mod tests {
         inodes.insert(InodeId::new(2), dir_record(2, 2));
         inodes.insert(InodeId::new(3), file_record(3));
 
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
         root_entries.insert(b"subdir".to_vec(), ns_entry("subdir", 2, true));
         root_entries.insert(b"file".to_vec(), ns_entry("file", 3, false));
         dirs.insert(InodeId::new(1), root_entries);
-        dirs.insert(InodeId::new(2), BTreeMap::new());
+        dirs.insert(InodeId::new(2), DirectoryTable::new());
 
         // Link /file → /subdir/linked
         let result = link_file(&mut inodes, &mut dirs, "/file", "/subdir/linked");

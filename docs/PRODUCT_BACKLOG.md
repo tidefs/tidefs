@@ -935,6 +935,37 @@ leave archive extraction, mounted mutation admission, body allocation and
 Pool-root publication with their current owners. Beating OpenZFS on the
 same guarantees is the target, not a result.
 
+The Linux loop baseline (`efdeb117e`) wrote and synced 2 GiB and then
+acknowledged 122,880 consecutive entries. At 124,928 entries `fsyncdir`
+returned `EIO`: a 4,247,588-byte directory object exceeded the 4,194,080-byte
+payload limit with 5,874,130,944 bytes still reported available. OpenZFS 2.4.1
+with `sync=standard` completed 200,000 entries and verified the files and data
+after clean import. This was not a matched power cut.
+
+The mounted RAM directory now uses sorted inline rows up to a 1 KiB encoded
+body, then byte-bounded leaves under a counted, copy-on-write tree. It returns
+to inline at 512 bytes so repeated boundary edits do not switch formats.
+Numeric directory cookies still encode rank in the observed view; seeking
+no longer walks past the earlier entries. In one same-guest run with 2 GiB,
+122,880 wide entries and 8,192 side entries, exact wide listing took 144 ms
+versus the former 366 ms (OpenZFS: 128 ms). Side lookup p95 during the scan
+was 156 µs versus 509 µs (OpenZFS: 85 µs). Create plus directory sync still
+took 55.6 s versus 59.0 s (OpenZFS: 3.8 s). TideFS reopened after the FUSE
+owner was killed and verified every acknowledged name and byte. These are
+single-run comparisons, not a performance acceptance result.
+
+The disk directory is still one object, and the short rank seek still runs
+under the mount's engine lock. Next, bind immutable, bounded directory page
+references and subtree counts to the selected root, without adding a
+selector or weakening snapshot retention, scrub, replay, or transfer. Then
+capture a small immutable read view without holding the mount-wide lock
+while walking it; unrelated directory edits must use separate admission,
+and a cross-directory rename must lock each affected durable inode in one
+order and revalidate the move. Prove real overlap with a held stage and an
+unrelated operation, not just better timing. Recheck the full width,
+acknowledged recovery, and matched throughput and p95 before claiming scale
+or an OpenZFS performance result.
+
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
 and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.
 It passed after FUSE owner `SIGKILL` and a second time after clean export and

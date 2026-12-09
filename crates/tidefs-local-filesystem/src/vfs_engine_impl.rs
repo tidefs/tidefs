@@ -1087,7 +1087,7 @@ impl VfsLocalFileSystem {
         fs.mark_inode_metadata_dirty(parent_id);
         Arc::make_mut(&mut fs.state.inodes).insert(inode_id, record.clone());
         fs.inode_cache.borrow_mut().invalidate(inode_id);
-        Arc::make_mut(&mut fs.state.directories).insert(inode_id, BTreeMap::new());
+        Arc::make_mut(&mut fs.state.directories).insert(inode_id, Default::default());
         if let Err(err) = fs.insert_directory_entry(parent_id, name_vec, entry, tick) {
             fs.rollback_mutation_delta();
             return Err(map_errno(&err));

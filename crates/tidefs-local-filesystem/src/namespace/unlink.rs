@@ -22,13 +22,14 @@
 //! 5. **Persistence commit**: The caller wraps the entire operation in
 //!    a transaction commit.
 
+use crate::directory_table::DirectoryTable;
 use std::collections::BTreeMap;
 
 use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::error::FileSystemError;
 use crate::helpers::{parse_absolute_path, validate_name};
-use crate::types::{InodeRecord, NamespaceEntry};
+use crate::types::InodeRecord;
 use crate::Result;
 
 // ---------------------------------------------------------------------------
@@ -75,7 +76,7 @@ pub struct UnlinkResult {
 #[allow(dead_code)] // INTENT: namespace ops for namespaced link/unlink/symlink support
 pub fn unlink_entry(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     path: &str,
 ) -> Result<UnlinkResult> {
     // ── Step 1: Pre-check ──────────────────────────────────────────
@@ -99,7 +100,7 @@ pub(crate) struct PreCheck {
 
 pub(crate) fn pre_check(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     path: &str,
 ) -> Result<PreCheck> {
     // ── Parse and validate path ────────────────────────────────────
@@ -163,7 +164,7 @@ pub(crate) fn pre_check(
 /// Remove the directory entry, decrement nlink, and handle orphan state.
 fn apply_unlink(
     inodes: &mut BTreeMap<InodeId, InodeRecord>,
-    directories: &mut BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &mut BTreeMap<InodeId, DirectoryTable>,
     pre: &PreCheck,
 ) -> Result<UnlinkResult> {
     // ── Remove the directory entry ─────────────────────────────────
@@ -208,7 +209,7 @@ fn apply_unlink(
 /// the final component name.
 fn resolve_parent_and_name(
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>,
+    directories: &BTreeMap<InodeId, DirectoryTable>,
     full_path: &str,
     parts: &[Vec<u8>],
 ) -> Result<(InodeId, Vec<u8>)> {
@@ -263,12 +264,13 @@ fn resolve_parent_and_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::NamespaceEntry;
     use std::collections::BTreeMap;
     use tidefs_types_vfs_core::Generation;
     use tidefs_types_vfs_core::{InodeId, NodeFacets};
 
     type TestInodeMap = BTreeMap<InodeId, InodeRecord>;
-    type TestDirectoryMap = BTreeMap<InodeId, BTreeMap<Vec<u8>, NamespaceEntry>>;
+    type TestDirectoryMap = BTreeMap<InodeId, DirectoryTable>;
 
     // ── Test helpers ───────────────────────────────────────────────
 
@@ -340,7 +342,7 @@ mod tests {
         let mut dirs = BTreeMap::new();
 
         inodes.insert(InodeId::new(1), dir_record(1, 2));
-        let mut root_entries = BTreeMap::new();
+        let mut root_entries = DirectoryTable::new();
 
         for &(name, id) in children {
             inodes.insert(InodeId::new(id), file_record(id));
@@ -380,9 +382,7 @@ mod tests {
         // Make both entries point to the same inode.
         dirs.get_mut(&InodeId::new(1))
             .unwrap()
-            .get_mut(b"link_b".as_ref())
-            .unwrap()
-            .inode_id = InodeId::new(2);
+            .insert(b"link_b".to_vec(), ns_entry("link_b", 2));
         inodes.get_mut(&InodeId::new(2)).unwrap().nlink = 2;
 
         // Remove one link.
@@ -419,16 +419,16 @@ mod tests {
 
         inodes.insert(InodeId::new(1), dir_record(1, 2));
         inodes.insert(InodeId::new(2), dir_record(2, 2));
-        dirs.insert(InodeId::new(2), BTreeMap::new());
+        dirs.insert(InodeId::new(2), DirectoryTable::new());
 
-        let mut root_entries = BTreeMap::new();
-        root_entries.insert(b"subdir".to_vec(), ns_entry("subdir", 2));
-        // Fix: directory entries need directory facets.
-        root_entries.get_mut(b"subdir".as_ref()).unwrap().facets = NodeFacets {
+        let mut root_entries = DirectoryTable::new();
+        let mut entry = ns_entry("subdir", 2);
+        entry.facets = NodeFacets {
             has_byte_space: false,
             has_child_namespace: true,
         };
-        root_entries.get_mut(b"subdir".as_ref()).unwrap().mode = 0o40755;
+        entry.mode = 0o40755;
+        root_entries.insert(b"subdir".to_vec(), entry);
         dirs.insert(InodeId::new(1), root_entries);
 
         let result = unlink_entry(&mut inodes, &mut dirs, "/subdir");
