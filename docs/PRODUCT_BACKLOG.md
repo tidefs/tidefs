@@ -9411,6 +9411,25 @@ off `master`. Reusing unchanged pages is not enough: a successor needs to
 fund the request and its selecting writes without spending the workspace
 needed for another transition.
 
+In the same 256 MiB first-write case, both mount profiles still refused
+128 KiB after a successful truncate and 20 seconds of idle time, with or
+without an explicit truncate fsync. In the synced case, the raw planner
+actually considered all 15 nominated pairs at birth 4606. It retained
+254,106,068 framed bytes in records of at least 64 KiB and 1,059,950
+framed bytes in selected receipts. The largest predecessor-free staging
+gap was 7,700,480 bytes; the predecessor tail was 7,703,734 bytes.
+This census is not reachability evidence for objects outside the nominated
+set. Waiting or just repeating that retirement request did not create an
+append range.
+
+**Taken — session three, successor checkpoint staging.** On the private
+address-page allocator, require the selecting plan to leave separate
+space for the next directory and all currently sized inventory pages.
+Exclude that space from body and control credit on replay; do not lower
+publication reserve or change the mounted retry. Verify at the selector
+and with the unchanged 256 MiB copy gate. This is raw member workspace,
+not canonical mapping, independent body-install ownership, or VFS admission.
+
 A copy-on-write raw inventory comparison (`b0e35239a`) selected an
 exact page directory with the existing raw span selector. A 64 MiB Linux
 loop test changed one of 16 inventory pages. Before selection, reopen
