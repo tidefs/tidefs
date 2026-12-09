@@ -1,0 +1,137 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool Lia.
+
+(* One optional subprotocol on the raw singleton: the quote identity binds
+   the Pool owner, exact selected receipt, staged successor, member frontier,
+   and all cost-relevant pending state. Equality abstracts a live exact
+   comparison, not a check of the selected root generation alone. *)
+Record work := {
+  read_calls : nat;
+  read_bytes : nat;
+  write_calls : nat;
+  write_bytes : nat;
+  barriers : nat
+}.
+
+Definition fits w b :=
+  (read_calls w <=? read_calls b) && (read_bytes w <=? read_bytes b) &&
+  (write_calls w <=? write_calls b) && (write_bytes w <=? write_bytes b) &&
+  (barriers w <=? barriers b).
+
+Definition zero := {| read_calls := 0; read_bytes := 0; write_calls := 0;
+                      write_bytes := 0; barriers := 0 |}.
+
+Definition debit b w :=
+  {| read_calls := read_calls b - read_calls w;
+     read_bytes := read_bytes b - read_bytes w;
+     write_calls := write_calls b - write_calls w;
+     write_bytes := write_bytes b - write_bytes w;
+     barriers := barriers b - barriers w |}.
+
+Record quote := { bound_to : nat; append_bytes : nat; device_work : work }.
+
+Record live := {
+  authority : nat;
+  converged : bool;
+  selector_idle : bool;
+  next_generation : nat;
+  generation_limit : nat;
+  reserved_through : nat;
+  append_free : nat;
+  protected_append : nat;
+  optional_work : work
+}.
+
+(* Check that the already reserved ceiling covers the next receipt
+   generation. Foreground/recovery work has already been excluded from
+   [optional_work]. Do not extend the receipt ceiling here. *)
+Definition preflight s q :=
+  (bound_to q =? authority s) && converged s && selector_idle s &&
+  (0 <? next_generation s) && (next_generation s <? generation_limit s) &&
+  (next_generation s <=? reserved_through s) &&
+  (append_bytes q + protected_append s <=? append_free s) &&
+  fits (device_work q) (optional_work s).
+
+(* The owner must bind that generation and its selector slot to the
+   debited credit before handing off any I/O. This function models only
+   the credit decision, not that ownership transfer or device effects. *)
+Definition reserve s q : option (nat * work) :=
+  if preflight s q then
+    Some (append_free s - append_bytes q, debit (optional_work s) (device_work q))
+  else None.
+
+Theorem stale_quote_refused s q :
+  bound_to q <> authority s -> reserve s q = None.
+Proof. intro H. unfold reserve, preflight. now rewrite (proj2 (Nat.eqb_neq _ _) H). Qed.
+
+Theorem rollover_refused s q :
+  reserved_through s < next_generation s -> reserve s q = None.
+Proof.
+  intro H. unfold reserve, preflight. rewrite (proj2 (Nat.leb_gt _ _) H).
+  now repeat rewrite andb_false_r.
+Qed.
+
+Theorem not_enough_device_credit s q :
+  fits (device_work q) (optional_work s) = false -> reserve s q = None.
+Proof. intro H. unfold reserve, preflight. now rewrite H, andb_false_r. Qed.
+
+Theorem reservation_requires_live_selector s q grant :
+  reserve s q = Some grant ->
+  bound_to q = authority s /\ converged s = true /\ selector_idle s = true /\
+  0 < next_generation s < generation_limit s /\
+  next_generation s <= reserved_through s.
+Proof.
+  unfold reserve. destruct (preflight s q) eqn:Admitted; [|discriminate].
+  intros _. unfold preflight in Admitted.
+  repeat rewrite andb_true_iff in Admitted.
+  destruct Admitted as [[[[[[[Authority Converged] Idle] Positive] Limit] Ceiling] Space] Work].
+  apply Nat.eqb_eq in Authority. apply Nat.ltb_lt in Positive, Limit.
+  apply Nat.leb_le in Ceiling. repeat split; assumption.
+Qed.
+
+Theorem reservation_preserves_protected_credit s q free remaining :
+  reserve s q = Some (free, remaining) ->
+  protected_append s <= free /\
+  fits (device_work q) (optional_work s) = true /\
+  remaining = debit (optional_work s) (device_work q).
+Proof.
+  unfold reserve. destruct (preflight s q) eqn:Admitted; [|discriminate].
+  intros E. inversion E; subst; clear E. unfold preflight in Admitted.
+  apply andb_true_iff in Admitted as [Prefix Work].
+  apply andb_true_iff in Prefix as [_ Space]. apply Nat.leb_le in Space.
+  split; [lia|auto].
+Qed.
+
+(* The terminator can spend no append capacity yet still require work.
+   Counts describe one minimal illustrative envelope, not a full quote
+   for the canonical publisher. *)
+Definition tail_work :=
+  {| read_calls := 1; read_bytes := 96; write_calls := 1; write_bytes := 96;
+     barriers := 1 |}.
+
+Definition fixture w :=
+  {| authority := 1; converged := true; selector_idle := true;
+     next_generation := 7; generation_limit := 10; reserved_through := 7;
+     append_free := 200; protected_append := 200; optional_work := w |}.
+
+Definition tail_only := {| bound_to := 1; append_bytes := 0; device_work := tail_work |}.
+
+Example exact_tail_work_reserves_without_spending_append_bytes :
+  reserve (fixture tail_work) tail_only = Some (200, zero).
+Proof. reflexivity. Qed.
+
+Example one_write_byte_short_refuses_even_though_append_fits :
+  reserve (fixture {| read_calls := 1; read_bytes := 96;
+                      write_calls := 1; write_bytes := 95; barriers := 1 |}) tail_only = None.
+Proof. reflexivity. Qed.
+
+Example missing_barrier_refuses_even_though_device_bytes_fit :
+  reserve (fixture {| read_calls := 1; read_bytes := 96;
+                      write_calls := 1; write_bytes := 96; barriers := 0 |}) tail_only = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions stale_quote_refused.
+Print Assumptions rollover_refused.
+Print Assumptions not_enough_device_credit.
+Print Assumptions reservation_requires_live_selector.
+Print Assumptions reservation_preserves_protected_credit.

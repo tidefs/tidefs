@@ -2985,9 +2985,13 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake commit preflight:** model independent
-append and device-work admission before canonical planning. Design and
-Rocq only; no selector, rollover, or runtime changes.
+`RebakeCommitPreflight.v` checks a root-only raw-singleton admission rule.
+With protected append space intact, the model still refuses when one write
+byte or one barrier slot is missing. It also refuses a stale quote or a
+receipt-generation rollover. The model assumes a live binding and a valid
+device-work quote; the trace counts are not that quote. No runtime change.
+Next, test refusals before the mutating planner, including a quote made
+stale by an append that leaves the selected root unchanged.
 
 Reanalysis of the same two signed rebake traces identified the pre-append
 write as the empty dependency batch's raw tail terminator. Each wrote

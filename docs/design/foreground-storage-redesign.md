@@ -941,10 +941,42 @@ available append bytes, but writing and checking that same range still
 uses the device lane. An empty batch and an unchanged append frontier
 are not evidence that the planner did no I/O. A receipt-generation
 extension is a separate branch with its own authority writes; this trace
-does not price it. Refuse an optional commit if
-that work cannot be bounded without borrowing foreground or recovery
-credit. Keep a single ordered selector, but run its I/O outside the owner
-turn as described in [Wait on the dependency](#wait-on-the-dependency-not-in-the-owner).
+does not price it.
+
+Start with a root-only commit on one converged raw member. If the next
+receipt generation requires rollover, defer the optional commit and leave
+rollover to ordinary authority maintenance. Under the owner, bind the
+quote to the exact selected receipt, staged successor, placement epoch,
+member append frontier, next receipt generation, and pending work that can
+change either seal's cost. Use Pool-owned state for the quote. If a cost
+requires reading the member, run a separately charged, read-only probe and
+revalidate its evidence; never invoke the mutating planner to price itself.
+If the quote is stale or a cost is unknown, defer without calling the
+serial publisher as a fallback.
+
+In one owner turn, reserve the selector slot, append space above protected
+claims, and optional device work for the whole attempt. Debit read and
+write counts and bytes, and barrier slots separately. Keep the reservation
+bound to the selector and its exact ranges while I/O executes outside the
+owner turn. Revalidate at the ordered handoff and keep the existing
+uncertain-publication fence. A refusal before admission leaves the
+existing selector and append state unchanged; it is not an abort of an
+already issued commit.
+
+Keep the fast admission decision in memory. An extra probe on every
+attempt would add work on a small device and consume control slots during
+a checkpoint burst. When evidence is missing, defer the optional move
+rather than make foreground sync pay for a scan or an authority extension.
+
+[RebakeCommitPreflight.v](../../proofs/local-root/RebakeCommitPreflight.v)
+checks that successful admission preserves protected append space and
+requires current authority, an idle selector, a reserved generation, and
+enough device credit. It assumes an exact identity and a valid quote. It
+does not establish carrier costs, ownership while I/O runs, or recovery.
+On the carrier, test one byte less write credit, one fewer barrier, and a
+quote invalidated by an unrelated append that leaves the selected root
+unchanged. Check that the refused commit enters no mutating planner and
+reopens the predecessor; the funded control must reopen the successor.
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
 with OpenZFS or Ceph.
