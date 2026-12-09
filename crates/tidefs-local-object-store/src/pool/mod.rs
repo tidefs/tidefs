@@ -28765,6 +28765,42 @@ mod tests {
     }
 
     #[test]
+    fn single_raw_checkpoint_shared_prefix_observes_ceiling_before_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default())
+            .unwrap();
+        let root = Pool::canonical_root_key();
+        let leaf = ObjectKey::from_name(b"dependency under receipt ceiling");
+        pool.put(IoClass::Data, root, b"prior").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.next_placement_receipt_generation + 1 <=
+            pool.reserved_placement_receipt_generation_through);
+        let mut corrupt = encode_receipt_generation_high_water(ReceiptGenerationHighWater {
+            pool_guid: pool.pool_guid,
+            reserved_through: pool.reserved_placement_receipt_generation_through,
+        });
+        corrupt[RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN - 1] ^= 0x5a;
+        pool.devices[0].put_pool_internal(receipt_generation_high_water_key(), &corrupt).unwrap();
+        sync_receipt_generation_high_water_devices(&mut pool.devices).unwrap();
+        let start = pool.raw_primary_store().raw_member_next_record();
+        let generation = pool.next_placement_receipt_generation;
+        let mut started = false;
+        assert_invalid_options_reason_contains(
+            pool.try_put_canonical_root_with_shared_dependencies(
+                &[(leaf, b"new")], 4, &mut started, &mut || {},
+                |_| panic!("a damaged ceiling must refuse before encoding the root"),
+            ),
+            "checksum mismatch",
+        );
+        assert!(!started);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), start);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert!(pool.raw_primary_store().get(leaf).unwrap().is_none());
+        assert!(!pool.raw_store_mutation_allowed.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn single_raw_checkpoint_shared_prefix_refuses_large_input_and_fences_before_selection() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
