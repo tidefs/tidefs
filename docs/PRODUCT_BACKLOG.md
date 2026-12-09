@@ -9695,6 +9695,14 @@ This census is not reachability evidence for objects outside the nominated
 set. Waiting or just repeating that retirement request did not create an
 append range.
 
+**Taken — session three, bounded exact raw inventory deltas.** Test an
+immutable page base plus one bounded digest-selected patch of raw record
+births. Reserve the complete patch and its selector metadata separately
+from body and control credit. When a patch cannot fit, refuse or rebase
+without spending any address still held by the predecessor. Check real
+Linux loop rotation, recovery and six copies; this does not change the
+canonical Pool mapping or mounted admission ownership.
+
 **Not shipped — disjoint staging for a complete inventory rewrite.** The
 private `c83052c5` build bound exact ranges in the directory and fit each
 page or descriptor wholly in one range. It selected three paged layouts
