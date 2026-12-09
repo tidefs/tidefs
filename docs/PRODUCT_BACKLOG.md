@@ -5753,6 +5753,14 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
+**Taken — release integration (b851), writable virtiofs reattachment
+after a held write and guest reset.** Extend the installed ARM64
+virtiofs gate so the successor reuses the same guest RAM only after old
+queue stop and worker exit. It must read the predecessor bytes, sync a
+new file, and hand both files to a fresh read-only guest and pinned host
+FUSE. Scope: the local guest reset fixture, not migration or cluster
+attachment.
+
 ### M4: virtiofs reset and host FUSE reopen
 
 Both the ordinary reset and held-write cases passed on the same offline
