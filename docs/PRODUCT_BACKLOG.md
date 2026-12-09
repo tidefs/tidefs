@@ -8098,7 +8098,7 @@ initialized filesystem root; the selector change does not remove that dependency
 
 | Origin | Carry-forward work |
 | --- | --- |
-| #2701 | **Taken — session six, pool-create lock contention.** In the installed Linux CLI, distinguish an externally held member lock from other lock failures without identifying the lock holder. A refused `pool create`, including `--zero`, must leave every supplied member unchanged. Keep open/exclusivity policy and imported-owner takeover unchanged. |
+| #2701 | `9df56593d` reports the locked member without guessing who holds the lock; other lock errors retain their OS cause. The installed default `290339e25` CLI on Linux `6.8.0-147-generic` refused normal and `--zero` creates held by an independent lock, on regular-file members and on Linux loop block devices. Full member digests were unchanged, the earlier lock was released, and retry after release created an exported mirror. Loop run SHA-256: `fb9899195aed15165066aa502f0dead5eb0cd5e8dd3703d7e96a250ea5eeb4b8`. Exclusive open and imported-owner takeover policy are unchanged. |
 | #2734 | Diagnose mirrored directory-store preflight refusing the replica before marker comparison |
 | #2740 | Avoid separate per-root slot sets during canonical retained verification |
 | #2745 | Keep protected local reclaim entries in place during foreground commit |
@@ -10765,7 +10765,7 @@ power loss, or OpenZFS-class performance.
 sparse creates, clones, and resizes against each healthy raw member before
 writing either. On the old installed `7d643db85` control, a volume snapshot
 at the limit instead reached a root write and then returned an uncertain
-result. The existing `FilesystemSnapshotAdmission` mirror model covers
+result. The existing `VolumeResizePublication` mirror model covers
 insufficient credit on either member; it assumes each member is priced
 correctly. The unequal-member storage test checks the actual frontiers.
 
