@@ -552,11 +552,12 @@ it waited. The write did not reply early; its exact bytes were readable
 before block `fsync` and after reopen. A capacity refusal still leaves
 earlier dirty bytes and sibling claims intact. Flush and replay are unchanged.
 
-**Taken — mounted ublk reads disjoint from pending edits (snajpagent):**
-allow a one-span read to release the Pool owner when its requested blocks
-do not intersect pending edits on that export. Check FUSE sync against a
-held member read despite an edit in the same leaf, and keep overlapping
-overwrites and zeroes on the guarded reader.
+**Mounted ublk reads disjoint from pending edits:** in the
+[Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during a held member read that stopped immediately before a
+pending edit in the same allocation. On `3c5d08e11` it waited. Overlapping
+overwrites and zeroes still use the guarded reader and return the pending
+bytes. The file and volume reopened byte-for-byte.
 
 **Small mounted ublk writes detect zero blocks before Pool entry:** in the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
