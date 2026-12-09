@@ -604,6 +604,15 @@ mapping has been replaced, the same attempt no longer applies. The model
 also checks a narrower patch against the current root that preserves unrelated
 changes. Use it only when the owner tracks every relevant dependency.
 
+Keep publication-time validation of the staged typed root. The protected
+batch's readback proves what survived its barrier. It is not a substitute
+for reading the exact replacement under current authority before selection:
+the Linux raw-singleton regression retains the staged receipt while damaging
+its payload. Publication refuses before any append, and read-only reopen
+recovers the predecessor. Do not remove that reread based on receipt equality
+alone. This check does not reread or certify every staged dependency at
+publication.
+
 On small hosts, keep one bounded move and do not add a worker to qualify
 it. Reserve the peak while both representations exist. For streaming or
 checkpoint bursts, a whole-root check can waste every staged copy even

@@ -7007,6 +7007,84 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serial_replacement_refuses_damage_after_protected_root_staging() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([31; 16]);
+        let previous = b"selected predecessor root";
+        let replacement_bytes = b"staged successor root";
+        owner
+            .create_dataset_with_root(
+                "filesystem",
+                id,
+                DatasetType::Filesystem,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+                1,
+                previous,
+            )
+            .unwrap();
+        let old = *owner.dataset_root(id).unwrap();
+        let captured = owner.capture_filesystem_root_replacement(id).unwrap();
+        let metadata = ObjectKey::from_name(b"protected replacement transaction fixture");
+        let (replacement, staged_receipt) = owner
+            .stage_filesystem_replacement_root(
+                &captured,
+                2,
+                replacement_bytes,
+                &[(metadata, b"transaction dependency")],
+            )
+            .unwrap()
+            .unwrap();
+        let key = replacement.object_key;
+        let location = owner.pool.raw_primary_store().location_of(key).unwrap();
+        let config = owner.pool.config().clone();
+        let member = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&config.devices[0].path)
+            .unwrap();
+        let mut first = [0];
+        member.read_exact_at(&mut first, location.payload_offset).unwrap();
+        assert_eq!(first[0], replacement_bytes[0]);
+        // Damage only the staged payload, while preserving the separately
+        // stored receipt and the selected canonical root.
+        member.write_all_at(&[first[0] ^ 1], location.payload_offset).unwrap();
+        member.sync_all().unwrap();
+        assert_eq!(
+            owner.pool.placement_receipt_for_key(DeviceIoClass::Data, key).unwrap(),
+            Some(staged_receipt.clone()),
+        );
+        let frontier = owner.pool.raw_member_next_records();
+        let prior_generation = owner.root.generation;
+        assert!(matches!(
+            owner.publish_filesystem_root_replacement(&captured, replacement, &staged_receipt),
+            Err(PoolRuntimeError::Store(_)),
+        ));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.root.generation, prior_generation);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(!owner.publication_requires_reopen());
+        drop(member);
+        drop(owner);
+
+        let pool = Pool::open_read_only_existing(
+            config,
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let recovered = PoolRuntime::open(pool).unwrap();
+        assert_eq!(recovered.root.generation, prior_generation);
+        assert_eq!(recovered.dataset_root(id), Some(&old));
+        assert_eq!(recovered.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap(), previous);
+    }
+
     #[test]
     fn serial_filesystem_replacement_uses_selected_receipts_and_foreground_credit() {
         let dir = tempfile::tempdir().unwrap();

@@ -2688,10 +2688,12 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, damaged staged rebake root:** in the raw-singleton
-PoolRuntime fixture, damage the typed replacement after protected staging
-while its receipt is still selected. Verify refusal before root publication
-and exact predecessor recovery. No production verifier changes.
+The Linux raw-singleton regression damages the staged typed root after a
+successful protected batch. Its placement receipt still matches, but the
+publisher's strict reread refuses before any append or root change. A
+read-only reopen recovers the exact predecessor. Keep the publication-time
+payload check: staging readback proves what survived the staging barrier,
+not what is readable when the publisher selects it. No runtime change.
 
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
