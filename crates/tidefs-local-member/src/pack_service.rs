@@ -218,10 +218,18 @@ impl CopyService {
             let count = b.len() as u64;
             let receipt = match b.seal() {
                 Err(error @ Error::AnonymousPackQuota(_)) if self.follow => {
-                    self.quota_refused_root = Some(plan.stamp());
-                    // Dropping the abandoned plan retires only its exact
-                    // staged candidates, not the last installed copy.
+                    let refused = plan.stamp();
+                    self.quota_refused_root = Some(refused);
                     self.plan = None;
+                    self.repairs.clear();
+                    let old = shared
+                        .lock()
+                        .map_err(|_| Error::WriterFenced)?
+                        .take_stale_pack_after_quota_refusal(&self.store, refused)?;
+                    // Release the owner's reference outside its lock. Only
+                    // the last pin can enqueue, and the kernel still owns
+                    // allocation accounting after exact retirement.
+                    drop(old);
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     p.quota_bypasses += 1;
                     p.error = Some(error.to_string());
