@@ -7412,7 +7412,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_committed_read_keeps_its_exact_old_root() {
+    fn prepared_committed_reads_share_two_pins_and_keep_the_exact_old_root() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -7422,24 +7422,34 @@ mod tests {
         first.flush(&mut pool).unwrap();
         drop(first);
 
-        let volume = pool.open_volume("vol").unwrap();
-        let prepared = match volume.prepare_committed_block_read(&pool, 0).unwrap() {
+        let prepare = |pool: &PoolRuntime| {
+            pool.open_volume("vol")
+                .unwrap()
+                .prepare_committed_block_read(pool, 0)
+                .unwrap()
+        };
+        let detached = |pool: &PoolRuntime| match prepare(pool) {
             CommittedVolumeBlockRead::Detached(read) => read,
             CommittedVolumeBlockRead::Locked(_) => {
-                panic!("singleton committed read was not detachable")
+                panic!("singleton committed read was not detachable with a free pin")
             }
         };
+        let a = detached(&pool);
+        let b = detached(&pool);
+        let CommittedVolumeBlockRead::Locked(fallback) = prepare(&pool) else {
+            panic!("third committed read exceeded the shared member pin limit");
+        };
+        assert_eq!(fallback.read_blocks(&pool, 0, 1).unwrap(), [0x31; BLOCK]);
+        drop(fallback);
 
         let mut next = pool.open_volume_export("vol").unwrap();
         next.write_blocks(&pool, 0, &[0x52; BLOCK]).unwrap();
         next.flush(&mut pool).unwrap();
         drop(next);
 
-        assert_eq!(prepared.read().unwrap().unwrap(), [0x31; BLOCK]);
-        assert_eq!(
-            pool.open_volume("vol").unwrap().read_blocks(&pool, 0, 1).unwrap(),
-            [0x52; BLOCK]
-        );
+        assert_eq!(a.read().unwrap().unwrap(), [0x31; BLOCK]);
+        assert_eq!(detached(&pool).read().unwrap().unwrap(), [0x52; BLOCK]);
+        assert_eq!(b.read().unwrap().unwrap(), [0x31; BLOCK]);
     }
 
     #[test]
