@@ -42,6 +42,7 @@ const INGRESS: usize = 24;
 // Cache for less than the server's idle deadline. Idle expiry grants no
 // authority; every RPC still needs a fresh authenticated correlated reply.
 const REUSE_IDLE: Duration = Duration::from_secs(1);
+const HEARTBEAT_FLIGHTS: usize = 2;
 #[derive(Clone, Copy)]
 enum Lane {
     Heartbeat = 0,
@@ -52,7 +53,53 @@ struct IdleConnection {
     tls: TlsStream<TcpStream>,
     returned: Instant,
 }
-type IdleSlot = Mutex<Option<IdleConnection>>;
+struct IdleConnections {
+    heartbeat: Mutex<[Option<IdleConnection>; HEARTBEAT_FLIGHTS]>,
+    replication: Mutex<[Option<IdleConnection>; 1]>,
+}
+impl IdleConnections {
+    fn new() -> Self {
+        Self {
+            heartbeat: Mutex::new(Default::default()),
+            replication: Mutex::new(Default::default()),
+        }
+    }
+
+    fn with_lane<T>(
+        &self,
+        lane: Lane,
+        f: impl FnOnce(&mut [Option<IdleConnection>]) -> T,
+    ) -> Option<T> {
+        match lane {
+            Lane::Heartbeat => Some(f(&mut *self.heartbeat.lock().ok()?)),
+            Lane::Replication => Some(f(&mut *self.replication.lock().ok()?)),
+            Lane::Election => None,
+        }
+    }
+
+    fn take(&self, lane: Lane) -> Option<IdleConnection> {
+        self.with_lane(lane, |slots| {
+            for slot in slots {
+                if let Some(conn) = slot.take() {
+                    if conn.returned.elapsed() < REUSE_IDLE {
+                        return Some(conn);
+                    }
+                }
+            }
+            None
+        })?
+    }
+
+    fn put(&self, lane: Lane, conn: IdleConnection) {
+        self.with_lane(lane, |slots| {
+            // Return before releasing the corresponding egress credit.
+            // A full cache needs no eviction or replay.
+            if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(conn);
+            }
+        });
+    }
+}
 #[derive(Clone)]
 pub struct Peer {
     pub addr: SocketAddr,
@@ -73,7 +120,7 @@ struct Inner {
     egress: [[Semaphore; 3]; 3],
     // Shared by transient Raft Links for this peer. In-flight RPCs never
     // queue behind a cache slot or reuse a stream before decoding the reply.
-    idle: [[IdleSlot; 2]; 3],
+    idle: [IdleConnections; 3],
 }
 #[derive(Clone)]
 pub struct VoterNet(Arc<Inner>);
@@ -123,9 +170,9 @@ impl VoterNet {
             connect,
             round: AtomicU64::new(1),
             egress: std::array::from_fn(|_| {
-                [Semaphore::new(2), Semaphore::new(1), Semaphore::new(1)]
+                [Semaphore::new(HEARTBEAT_FLIGHTS), Semaphore::new(1), Semaphore::new(1)]
             }),
-            idle: Default::default(),
+            idle: std::array::from_fn(|_| IdleConnections::new()),
         })))
     }
     /// Aborting this future also aborts its connection workers. An already
@@ -244,11 +291,7 @@ impl Link {
         let _credit = n.egress[i][lane as usize]
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
-        let slot = n.idle[i].get(lane as usize);
-        let take_idle = |slot: &IdleSlot| slot.lock().ok()?.take();
-        let idle = slot
-            .and_then(take_idle)
-            .filter(|s| s.returned.elapsed() < REUSE_IDLE);
+        let idle = n.idle[i].take(lane);
         let round = n
             .round
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
@@ -281,12 +324,13 @@ impl Link {
             )
             .await?;
             let result = decode(&reply)?;
-            if let Some(mut slot) = slot.and_then(|s| s.lock().ok()) {
-                *slot = Some(IdleConnection {
+            n.idle[i].put(
+                lane,
+                IdleConnection {
                     tls,
                     returned: Instant::now(),
-                });
-            }
+                },
+            );
             // Errors, deadline or cancellation drop the checked-out stream.
             // Do not replay a possibly submitted append inside the transport.
             Ok(result)

@@ -29,3 +29,20 @@ Theorem partial_cannot_advance_past_batch prev batch a limit :
 Proof. intros P B [H|(i & E & I)].
  - exact (P a (eq_sym H)).
  - injection E as E; subst i. exact (B a I). Qed.
+
+(* Two separate streams may return to one lane. Keep both only when each
+   exchange finished; having a stream never supplies a reply for its next call. *)
+Definition recycle (complete:bool) (stream:nat) (idle:list nat) :=
+ if complete && (length idle <? 2) then stream :: idle else idle.
+
+Theorem two_completed_streams_remain_reusable a b :
+ recycle true b (recycle true a []) = [b;a].
+Proof. reflexivity. Qed.
+
+Theorem incomplete_stream_does_not_enter_idle stream idle :
+ ~In stream idle -> ~In stream (recycle false stream idle).
+Proof. auto. Qed.
+
+Theorem cached_stream_does_not_accept_old_reply pins leaf r c d :
+ accept pins leaf r c -> round c <> round d -> ~accept pins leaf r d.
+Proof. intros A N B. apply N. now rewrite (reply_unique_context pins leaf r c d A B). Qed.
