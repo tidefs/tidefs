@@ -2326,10 +2326,13 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — snajpagent, rebake mounted-owner handoff:** verify a staged
-signed replacement under the live owner, withdrawing detached admission,
-keeping a pinned read safe, and preserving dirty sibling state. No scheduler,
-page-cache retirement, raw custody or reclaim change.
+A Linux raw-singleton test drove a signed rebake through an attached
+filesystem owner. It withdrew the old detached read view before selection,
+then completed a read that already held the old raw pin. New reads used
+the replacement mapping. The sibling's dirty namespace transaction stayed
+live and uncommitted, and the retained snapshot still read the old receipt
+after reopen. The test drives the existing owner and read paths directly;
+it adds no mounted command, worker, or reclaim behavior.
 
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of

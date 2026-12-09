@@ -1924,8 +1924,15 @@ mod prior_manifest_tests {
     #[test]
     fn signed_serial_rebake_reopens_only_the_selected_filesystem_root() {
         use crate::content::MountedContentReadAuthority;
-        use crate::recovery::{load_canonical_committed_state, load_state_from_transaction_pool};
-        use crate::{LocalFileSystem, RecoveryPolicy};
+        use crate::recovery::{
+            load_canonical_committed_state_for_dataset,
+            load_state_from_transaction_pool_for_dataset,
+        };
+        use crate::{
+            LocalFileSystem, LocalFileSystemOpenConfig, MemberReadPlan, RecoveryPolicy,
+            SharedPoolDatasetOwner,
+        };
+        use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
         use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
         use tidefs_pool_runtime::ROOT_DATASET_ID;
 
@@ -1950,17 +1957,48 @@ mod prior_manifest_tests {
             fs.stop_background_scheduler();
             fs
         };
-        let mut fs = open(RecoveryPolicy::default());
+        let id = DatasetId::from_bytes([0x42; 16]);
+        let open_child_read_only = || {
+            LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
+            dir.path(), "tidefs", PoolRedundancyPolicy::default(), "child",
+            LocalFileSystemOpenConfig {
+                options: StoreOptions::default(), allocator_policy: Default::default(),
+                root_authentication_key: auth, encryption: None, compression: None,
+                log_device_device_path: None, recovery_policy: RecoveryPolicy::ReadOnly,
+                block_devices: Some(&devices),
+            },
+        ).unwrap()
+        };
+        let mut primary = open(RecoveryPolicy::default());
+        primary
+            .create_filesystem_dataset(
+                "child",
+                id,
+                Vec::new(),
+                DatasetFlags::default_create(),
+                SyncGuarantee::Local,
+            )
+            .unwrap();
+        let primary = SharedPoolDatasetOwner::new(primary);
+        let child = primary.attach_filesystem("child", false).unwrap();
+        let mut fs = child.borrow_mut();
         let chunk_size = content_chunk_size() as usize;
-        let payload = vec![0x6d; chunk_size];
+        // Detached fast-path admission requires at least two materialized
+        // chunks in one request. Move the first chunk but keep its neighbor.
+        let len = 256 * 1024;
+        let span = chunk_size.max(len / 2);
+        let mut payload = vec![0x6d; span * 2];
+        payload[span..].fill(0xa6);
+        let payload_start = span - len / 2;
+        let offset = (chunk_size + payload_start) as u64;
+        let read_expected = &payload[payload_start..payload_start + len];
         fs.create_file("/data", 0o640).unwrap();
         fs.write_file("/data", chunk_size as u64, &payload).unwrap();
         fs.sync_all().unwrap();
         fs.create_snapshot("hold").unwrap();
-        let id = ROOT_DATASET_ID;
         let keyspace = FilesystemObjectKeyspace::new(id);
         let (mut candidate, old_root) =
-            load_canonical_committed_state(fs.pool_runtime(), auth).unwrap();
+            load_canonical_committed_state_for_dataset(fs.pool_runtime(), id, auth).unwrap();
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
         let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
@@ -1981,14 +2019,7 @@ mod prior_manifest_tests {
         else {
             panic!("expected a chunked fixture");
         };
-        let data = layout
-            .chunks
-            .iter_mut()
-            .filter(|row| !row.is_hole())
-            .collect::<Vec<_>>();
-        let [row] = data
-            .try_into()
-            .unwrap_or_else(|_| panic!("expected one materialized chunk"));
+        let row = layout.chunks.iter_mut().find(|row| !row.is_hole()).unwrap();
         let old_key = keyspace.content_chunk(inode, row.data_version, row.chunk_index);
         let old_receipt = fs
             .pool_runtime()
@@ -1998,7 +2029,7 @@ mod prior_manifest_tests {
             .unwrap()
             .1;
         let verified = reader.read_chunk(inode, row).unwrap().bytes;
-        assert_eq!(verified, payload);
+        assert_eq!(verified, payload[..chunk_size]);
 
         // Prepare from committed state, leaving the live owner unchanged.
         candidate.generation = old_root.generation + 1;
@@ -2050,7 +2081,10 @@ mod prior_manifest_tests {
         .unwrap();
         let next = prepared.signed;
         let bytes = encode_root_commit(&next);
-        let metadata: Vec<_> = pending.iter().map(|(key, value)| (*key, value.as_slice())).collect();
+        let metadata: Vec<_> = pending
+            .iter()
+            .map(|(key, value)| (*key, value.as_slice()))
+            .collect();
         assert!(!metadata.is_empty());
         let frontier = runtime.pool().raw_member_next_records();
         let mut writer = runtime.payload_claim();
@@ -2058,19 +2092,28 @@ mod prior_manifest_tests {
         writer.replace(runtime, credit, credit).unwrap();
         assert!(matches!(
             runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata),
-            Err(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace))
+            Err(tidefs_pool_runtime::PoolRuntimeError::Store(
+                StoreError::NoSpace
+            ))
         ));
         assert_eq!(writer.reserved_bytes(), credit);
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         for (key, _) in &metadata {
-            assert!(get_pool_transaction_metadata(runtime.pool(), *key).unwrap().is_none());
+            assert!(get_pool_transaction_metadata(runtime.pool(), *key)
+                .unwrap()
+                .is_none());
         }
         drop(writer);
         let excess_count = vec![metadata[0]; Pool::MAX_REPLACEMENT_STAGING_OBJECTS];
         let excess_bytes = vec![0; Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES];
         for oversized in [excess_count.as_slice(), &[(metadata[0].0, &excess_bytes)]] {
             assert!(matches!(
-                runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, oversized),
+                runtime.stage_filesystem_replacement_root(
+                    &before,
+                    next.generation,
+                    &bytes,
+                    oversized
+                ),
                 Err(tidefs_pool_runtime::PoolRuntimeError::InvalidFilesystem(
                     "replacement transaction metadata does not fit one batch"
                 ))
@@ -2083,11 +2126,12 @@ mod prior_manifest_tests {
             .unwrap();
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         assert_eq!(fs.stat("/data").unwrap(), old_inode);
-        fs.close_mounted().unwrap();
         drop(fs);
+        primary.detach_filesystem(child).unwrap();
+        primary.into_inner().close_mounted().unwrap();
 
         // Normal read-only recovery ignores the durable but unselected root.
-        let fs = open(RecoveryPolicy::ReadOnly);
+        let fs = open_child_read_only();
         assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
         assert_eq!(
             fs.pool_runtime().load_root_reference(staged).unwrap(),
@@ -2097,22 +2141,127 @@ mod prior_manifest_tests {
         assert_eq!(fs.read_file("/data").unwrap(), expected);
         drop(fs);
 
-        let mut fs = open(RecoveryPolicy::default());
-        let runtime = fs.pool_runtime_mut("select serial rebake fixture").unwrap();
-        let frontiers = runtime.pool().raw_member_next_records();
-        assert!(!runtime
-            .publish_filesystem_root_replacement(&before, staged, &staged_receipt)
-            .unwrap());
-        assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
-        let current = runtime.capture_filesystem_root_replacement(id).unwrap();
-        assert!(runtime
-            .publish_filesystem_root_replacement(&current, staged, &staged_receipt)
-            .unwrap());
-        // The fixture does not install state into the running frontend.
-        // Suppress its Drop write path and reopen through normal authority.
-        fs.arm_mutation_reopen_fence();
-        drop(fs);
-        let fs = open(RecoveryPolicy::ReadOnly);
+        let primary = SharedPoolDatasetOwner::new(open(RecoveryPolicy::default()));
+        let child = primary.attach_filesystem("child", false).unwrap();
+        let sibling_root = {
+            let mut owner = primary.borrow_mut();
+            owner.begin_transaction().unwrap();
+            owner.create_file("/pending", 0o600).unwrap();
+            *owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
+        };
+        let (current, inode_writes, directory_writes) = {
+            let owner = child.borrow();
+            assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
+            let current = owner
+                .pool_runtime()
+                .capture_filesystem_root_replacement(id)
+                .unwrap();
+            let index = TransactionManifestIndex::new(prepared.manifest.as_ref().unwrap()).unwrap();
+            let (inode_writes, directory_writes) =
+                current_transaction_metadata_writes(&candidate, &index, keyspace).unwrap();
+            (current, inode_writes, directory_writes)
+        };
+        child.publish_open_read(inode, 9, 1);
+        let old_read = {
+            let views = child.open_file_reads.lock().unwrap();
+            let view = views
+                .iter()
+                .flatten()
+                .next()
+                .expect("attached detached view");
+            assert_eq!(view.record, old_inode);
+            // Admit under the same lock as read_open_range, but defer the
+            // receipt and payload lookups until after root selection.
+            (
+                view.source.pin().expect("pin old raw generation"),
+                view.record.clone(),
+            )
+        };
+        let has_view = || {
+            child
+                .open_file_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .any(Option::is_some)
+        };
+        assert!(has_view());
+        child
+            .scoped_file_change(false, |owner| {
+                assert!(!has_view(), "withdraw before publishing the root");
+                assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
+                let runtime = owner.pool_runtime_mut("select serial rebake fixture")?;
+                let frontiers = runtime.pool().raw_member_next_records();
+                assert!(!runtime.publish_filesystem_root_replacement(
+                    &before,
+                    staged,
+                    &staged_receipt
+                )?);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
+                assert!(runtime.publish_filesystem_root_replacement(
+                    &current,
+                    staged,
+                    &staged_receipt
+                )?);
+                // Install only this fixture's inode, generation, and exact new
+                // metadata writes. Leave lifecycle, accounting, and sibling state alone.
+                owner.filesystem.state.generation = next.generation;
+                std::sync::Arc::make_mut(&mut owner.filesystem.state.inodes)
+                    .insert(inode, new_inode.clone());
+                owner.filesystem.inode_cache.borrow_mut().invalidate(inode);
+                owner.mark_metalogue_committed(
+                    next.transaction_id,
+                    &inode_writes,
+                    &directory_writes,
+                    &prepared.extent_map_write_ids,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(child
+            .read_open_range(inode, 9, 1, offset, len)
+            .unwrap()
+            .is_none());
+        let plan =
+            MemberReadPlan::prepare_detached(old_read.0, keyspace, inode, &old_read.1, offset, len)
+                .unwrap()
+                .expect("admitted old mapping still readable");
+        assert_eq!(plan.read(None).unwrap().unwrap(), read_expected);
+        assert_eq!(child.borrow().stat("/data").unwrap(), new_inode);
+        assert_eq!(child.borrow().read_file("/data").unwrap(), expected);
+        child.publish_open_read(inode, 9, 1);
+        assert_eq!(
+            child
+                .open_file_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .next()
+                .unwrap()
+                .record,
+            new_inode
+        );
+        assert_eq!(
+            child
+                .read_open_range(inode, 9, 1, offset, len)
+                .unwrap()
+                .unwrap(),
+            read_expected
+        );
+        {
+            let mut owner = primary.borrow_mut();
+            assert_eq!(
+                owner.pool_runtime().dataset_root(ROOT_DATASET_ID),
+                Some(&sibling_root)
+            );
+            assert!(owner.filesystem.in_transaction);
+            assert!(owner.stat("/pending").is_ok());
+            owner.rollback_transaction().unwrap();
+        }
+        primary.detach_filesystem(child).unwrap();
+        primary.into_inner().close_mounted().unwrap();
+        let fs = open_child_read_only();
         let runtime = fs.pool_runtime();
         assert_eq!(runtime.dataset_root(id), Some(&staged));
         assert_eq!(fs.stat("/data").unwrap(), new_inode);
@@ -2125,7 +2274,8 @@ mod prior_manifest_tests {
         )
         .unwrap();
         let retained_state =
-            load_state_from_transaction_pool(runtime.pool(), &retained, auth).unwrap();
+            load_state_from_transaction_pool_for_dataset(runtime.pool(), id, &retained, auth)
+                .unwrap();
         let retained_inode = retained_state.inodes.get(&inode).unwrap();
         assert_eq!(retained_inode, &old_inode);
         assert_eq!(
