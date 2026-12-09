@@ -824,9 +824,16 @@ impl ReplyDirectoryPlus {
         ))
     }
 
-    /// Reply to a request with the filled directory buffer
-    pub fn ok(mut self) {
-        self.reply.reply_raw(&self.buf.into());
+    /// Reply to a request with the filled directory buffer.
+    pub fn ok(self) {
+        if let Err(err) = self.try_ok() {
+            error!("Failed to send FUSE reply: {err}");
+        }
+    }
+
+    /// Send the directory buffer and report whether it reached the channel.
+    pub fn try_ok(mut self) -> std::io::Result<()> {
+        self.reply.try_send_ll(&self.buf.into())
     }
 
     /// Reply to a request with the given error code

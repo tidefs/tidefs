@@ -83,3 +83,25 @@ Proof.
   - simpl. now rewrite Read, IH.
 Qed.
 End PlusAttributes.
+
+(* Linux links only the non-dot positive children in a delivered reply.
+   Project that same ordered multiset: distinct names may be hard links to
+   the same inode. A full buffer excludes the first non-fitting row. *)
+Section PlusReferences.
+Context {Row Inode : Type} (cost : Row -> nat) (child : Row -> option Inode).
+Definition selected_ref (row : Row) (refs : list Inode) :=
+  match child row with Some ino => ino :: refs | None => refs end.
+Definition plus_reply_refs delivered rows budget :=
+  if delivered : bool then fold_right selected_ref [] (page cost rows budget) else [].
+
+Theorem no_refs_on_refused_plus_reply rows budget :
+  plus_reply_refs false rows budget = [].
+Proof. reflexivity. Qed.
+
+Theorem plus_refs_follow_emitted_prefix x tail budget :
+  plus_reply_refs true (x :: tail) budget =
+  if cost x <=? budget then
+    selected_ref x (plus_reply_refs true tail (budget - cost x))
+  else [].
+Proof. unfold plus_reply_refs; simpl. now destruct (cost x <=? budget). Qed.
+End PlusReferences.

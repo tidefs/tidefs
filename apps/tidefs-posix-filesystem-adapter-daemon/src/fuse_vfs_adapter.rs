@@ -4747,10 +4747,12 @@ impl FuseVfsAdapter {
         .unwrap();
 
         result?;
+        drop(e);
 
         // Capacity tracking for freed space is handled by the engine's
         // CapacityAuthority (record_free) during rmdir dispatch.
         self.remember_removed_lookup_attr(removed_attr);
+        self.invalidate_inode_metadata_after_engine_write(removed_attr.inode_id.get());
         self.record_dentry_child_mutation(parent, name);
         // Invalidate all negative-cache entries scoped to the now-removed
         // directory, since lookups against it will return ENOTDIR from now on.
@@ -9083,6 +9085,60 @@ impl FuseVfsAdapter {
         Err(errno_for_missing_dir_handle(inode_kind))
     }
 
+    fn reply_readdirplus(
+        &self,
+        fh: u64,
+        requested_offset: u64,
+        pairs: &[(DirEntry, InodeAttr)],
+        mut reply: ReplyDirectoryPlus,
+    ) {
+        let entry_ttl = self.dentry_policy.positive_entry_ttl;
+        let attr_ttl = self.dentry_policy.positive_attr_ttl;
+        let mut last_emitted_cookie = None;
+        let mut emitted = 0;
+        for (i, (entry, attr)) in pairs.iter().enumerate() {
+            let cookie = match fuse_dir_offset(entry.cookie, requested_offset, i) {
+                Ok(cookie) => cookie,
+                Err(errno) => {
+                    reply.reply_errno(errno);
+                    return;
+                }
+            };
+            let fa = file_attr_from_inode_attr(attr);
+            if reply.add_with_ttls(
+                entry.inode_id.get(),
+                cookie,
+                OsStr::from_bytes(&entry.name),
+                fuser::DirectoryEntryTtls::new(entry_ttl, attr_ttl),
+                &fa,
+                entry.generation.get(),
+            ) {
+                break;
+            }
+            last_emitted_cookie = Some(cookie as u64);
+            emitted += 1;
+        }
+        if let Err(error) = reply.try_ok() {
+            tracing::error!(%error, "Failed to send FUSE reply");
+            return;
+        }
+        self.finish_dir_page(fh, requested_offset, last_emitted_cookie);
+        if emitted == 0 {
+            return;
+        }
+        // The session dispatches FORGET and namespace operations only
+        // after this callback. Account for the delivered prefix, not
+        // all resolved rows, and never take references for dots.
+        let mut refs = self.forget_refcounts.lock().unwrap();
+        for (entry, _) in &pairs[..emitted] {
+            let ino = entry.inode_id.get();
+            if ino > 1 && entry.name != b"." && entry.name != b".." {
+                let count = refs.entry(ino).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+
     fn finish_dir_page(&self, fh: u64, requested_offset: u64, last_emitted_cookie: Option<u64>) {
         self.dir_handles
             .lock()
@@ -10182,7 +10238,7 @@ impl Filesystem for FuseVfsAdapter {
         ino: u64,
         fh: u64,
         offset: i64,
-        mut reply: ReplyDirectoryPlus,
+        reply: ReplyDirectoryPlus,
     ) {
         if offset < 0 {
             reply.reply_errno(Errno::EINVAL);
@@ -10216,34 +10272,7 @@ impl Filesystem for FuseVfsAdapter {
             }
         };
         match self.dispatch_readdirplus(&ctx, ino, fh, requested_offset) {
-            Ok((pairs, _more)) => {
-                let entry_ttl = self.dentry_policy.positive_entry_ttl;
-                let attr_ttl = self.dentry_policy.positive_attr_ttl;
-                let mut last_emitted_cookie = None;
-                for (i, (entry, attr)) in pairs.iter().enumerate() {
-                    let cookie = match fuse_dir_offset(entry.cookie, requested_offset, i) {
-                        Ok(cookie) => cookie,
-                        Err(errno) => {
-                            reply.reply_errno(errno);
-                            return;
-                        }
-                    };
-                    let fa = file_attr_from_inode_attr(attr);
-                    if reply.add_with_ttls(
-                        entry.inode_id.get(),
-                        cookie,
-                        OsStr::from_bytes(&entry.name),
-                        fuser::DirectoryEntryTtls::new(entry_ttl, attr_ttl),
-                        &fa,
-                        entry.generation.get(),
-                    ) {
-                        break;
-                    }
-                    last_emitted_cookie = Some(cookie as u64);
-                }
-                self.finish_dir_page(fh, requested_offset, last_emitted_cookie);
-                reply.ok();
-            }
+            Ok((pairs, _more)) => self.reply_readdirplus(fh, requested_offset, &pairs, reply),
             Err(errno) => reply.reply_errno(errno),
         }
     }
@@ -30964,6 +30993,112 @@ mod tests {
             assert!(attr.inode_id.get() > 0);
             assert!(attr.posix.nlink > 0);
         }
+    }
+
+    #[test]
+    fn readdirplus_projects_only_the_delivered_children() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone)]
+        struct Sender {
+            len: Arc<AtomicUsize>,
+            error: Arc<AtomicUsize>,
+            fail: bool,
+        }
+        impl fuser::ReplySender for Sender {
+            fn send(&self, parts: &[std::io::IoSlice<'_>]) -> std::io::Result<()> {
+                assert_eq!(
+                    self.len
+                        .swap(parts.iter().map(|p| p.len()).sum(), Ordering::Relaxed),
+                    0
+                );
+                self.error.store(
+                    i32::from_ne_bytes(parts[0][4..8].try_into().unwrap()).unsigned_abs() as usize,
+                    Ordering::Relaxed,
+                );
+                if self.fail {
+                    return Err(std::io::Error::from_raw_os_error(libc::ENOENT));
+                }
+                Ok(())
+            }
+        }
+
+        let mut fixture = adapter_fixture();
+        let adapter = &mut fixture.adapter;
+        let ctx = root_ctx();
+        let root = adapter.engine.lock().unwrap().get_root_inode(&ctx).unwrap();
+        let dir = adapter
+            .dispatch_mkdir(&ctx, root.get(), b"listed", 0o755)
+            .unwrap();
+        let child = adapter
+            .dispatch_mkdir(&ctx, dir.inode_id.get(), b"first", 0o755)
+            .unwrap();
+        let last = adapter
+            .dispatch_mkdir(&ctx, dir.inode_id.get(), b"second", 0o755)
+            .unwrap();
+        let dh = adapter
+            .dispatch_opendir(&ctx, dir.inode_id.get())
+            .unwrap()
+            .dh_id
+            .get();
+        let (pairs, _) = adapter
+            .dispatch_readdirplus(&ctx, dir.inode_id.get(), dh, 0)
+            .unwrap();
+        let first = pairs.iter().position(|(e, _)| e.name == b"first").unwrap();
+        assert_eq!(pairs[first + 1].0.name.as_slice(), b"second");
+        let send = |pairs: &[(DirEntry, InodeAttr)], budget, fail| {
+            let len = Arc::new(AtomicUsize::new(0));
+            let error = Arc::new(AtomicUsize::new(0));
+            let sender = Sender {
+                len: len.clone(),
+                error: error.clone(),
+                fail,
+            };
+            adapter.reply_readdirplus(dh, 0, pairs, ReplyDirectoryPlus::new(1, sender, budget));
+            (len.load(Ordering::Relaxed), error.load(Ordering::Relaxed))
+        };
+        let mut invalid = pairs.clone();
+        invalid[first + 1].0.cookie = u64::MAX;
+        let (len, error) = send(&invalid, 4096, false);
+        assert_eq!(
+            len, 16,
+            "a late invalid cookie must send only an error header"
+        );
+        assert_eq!(error, libc::EOVERFLOW as usize);
+        let (len, error) = send(&pairs, 4096, true);
+        assert!(len > 16);
+        assert_eq!(error, 0);
+        assert!(adapter.forget_refcounts.lock().unwrap().is_empty());
+        assert_eq!(
+            adapter.dir_handles.lock().unwrap().get(dh).unwrap().cursor,
+            0
+        );
+
+        let (len, error) = send(&pairs[..=first], 4096, false);
+        assert_eq!(error, 0);
+        assert!(len > 16);
+        assert_eq!(send(&pairs, len - 16, false), (len, 0));
+        assert_eq!(
+            adapter
+                .forget_refcounts
+                .lock()
+                .unwrap()
+                .get(&child.inode_id.get()),
+            Some(&2)
+        );
+        assert!(!adapter.has_forget_refcount(last.inode_id.get()));
+        assert!(!adapter.has_forget_refcount(dir.inode_id.get()));
+        assert!(!adapter.has_forget_refcount(root.get()));
+        assert!(!adapter.dispatch_forget(child.inode_id.get(), 1));
+        adapter
+            .dispatch_rmdir(&ctx, dir.inode_id.get(), b"first")
+            .unwrap();
+        let attr = adapter
+            .dispatch_getattr(&ctx, child.inode_id.get(), 1, None)
+            .unwrap();
+        assert_eq!(attr.attr.nlink, 0);
+        assert!(adapter.dispatch_forget(child.inode_id.get(), 1));
+        assert!(adapter.removed_lookup_attrs.lock().unwrap().is_empty());
     }
 
     #[test]

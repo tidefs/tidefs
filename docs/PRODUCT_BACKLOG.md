@@ -1048,13 +1048,19 @@ was large and the draft did not improve extraction and sync. Do not
 change the default or treat this as OpenZFS parity. Six-arm log SHA-256:
 `926883a2a14966a1ffd65b0d0bb38d81eb4f6a4502ba725adbe8acd8fb95e5c8`.
 
-**Taken — session eight, Linux directory-plus lookup lifetime.** On the
-installed control, a listed directory opened with `O_PATH` returned
-`ESTALE` on descriptor `statx` after `rmdir` and attribute-cache expiry.
-Project the kernel lookup references from successfully delivered
-`READDIRPLUS` rows, and retire stale attributes at `rmdir`. Do not change
-adaptive negotiation, data or directory durability, persistent inode
-lifetime, rename dispatch, or the mirrored source-tree comparison.
+**Preserve lookup lifetime for delivered directory-plus entries.** The
+adapter now records references only for child rows in a delivered reply,
+not dots, rows beyond the buffer, or an unsuccessful reply. `rmdir`
+invalidates stale attributes. The held `O_PATH` directory on installed
+`a2944d57` returned `ESTALE` after attribute-cache expiry; the installed
+repair returned the same inode with zero links immediately after `rmdir`.
+The 37 focused adapter tests passed, including mounted child-attribute
+`EIO` and canceled/truncated replies. `DirectoryPage.v` checked the
+emitted-prefix and refusal rules without axioms. The installed repair
+also recovered the 4,096-file prefix twice after file and directory
+`fsync` and an immediate owner kill. Adaptive listing and persistent
+inode lifetime are unchanged. This is a correctness fix, not a
+performance or full-source acceptance result.
 
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs

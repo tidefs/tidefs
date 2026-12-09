@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory() as work:
         output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
     sp.run(['rocqchk', '-silent', 'EmitDirectory'], cwd=w, check=True)
     directory_claims = ('eof_exact', 'scan_exact', 'resume_exact', 'first_unfit', 'first_fits',
-                        'plus_success_preserves_every_row', 'plus_returns_first_error')
+                        'plus_success_preserves_every_row', 'plus_returns_first_error',
+                        'no_refs_on_refused_plus_reply', 'plus_refs_follow_emitted_prefix')
     (w / 'DirectoryAudit.v').write_text('Require Import DirectoryPage.\n' + ''.join(
         'Print Assumptions ' + claim + '.\n' for claim in directory_claims))
     closed = sp.check_output(['rocq', 'compile', '-q', 'DirectoryAudit.v'], cwd=w, text=True)
