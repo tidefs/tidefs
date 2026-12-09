@@ -881,11 +881,30 @@ do not count expected frees before the allocator can actually reuse them.
 Charge what the chosen repair path actually rewrites. The Linux raw `2+1`
 Pool regression rebuilt one missing shard but installed all three shard
 records and a replacement receipt. That is 384 KiB of stored payload for
-one 256 KiB logical object, before framing and receipt work. A future
-missing-shard-only path must preserve the exact verified live records and
-publish a receipt that binds them together with the new shard; it cannot
-claim that saving until the mixed old/new receipt survives reopen. The
-current full rewrite is the control, not a higher-domain repair result.
+one 256 KiB logical object, before framing and receipt work. The current
+full rewrite is the control, not a higher-domain repair result.
+
+Distinguish a same-target refill from a placement change. The existing
+ordinary erasure receipt binds the member GUID, shard index, role, and
+stored digest, not a raw allocation birth. A Linux raw `2+1` diagnostic
+restored a missing body with identical bytes in a fresh record on the
+same member. The original receipt verified the object live and after
+read-only reopen; a refill with one changed byte was refused. An unchanged
+receipt can therefore establish readable content under the same placement,
+not prove which physical birth was installed or authorize its retirement.
+The diagnostic does not establish a safe refill protocol.
+
+For a missing-shard-only candidate, keep the exact checked survivor births
+protected. A same-target refill would need its own install, flush, exact
+record readback, and allocator/recovery proof; the unchanged receipt alone
+is not that proof. A change of member or placement needs a valid successor
+receipt and a selection that binds the retained and new records. Compute
+retirement from exact births no longer protected. The full-rewrite path
+queues old shard lifetimes across the stripe; reusing that handoff unchanged
+would also queue the survivor births. Test interrupted installation,
+strict reopen, and reclaim with both survivor births still selected before
+claiming any write saving or restored protection. Measure against the full
+rewrite through repair and drain at the same guarantees.
 
 Keep scratch, provider slots, and publication credit separate from these
 payload charges. A space budget cannot establish a repair deadline.

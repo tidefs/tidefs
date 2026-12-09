@@ -2978,9 +2978,16 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
-**Taken — snajpagent, EC receipt birth diagnostic:** on a raw `2+1` Pool,
-check whether an old receipt accepts an identical new shard record at the
-same target before any receipt publication. No repair or format change.
+A Linux file-backed `2+1` diagnostic (`tidefs/tidefs@848642cf0`)
+removed one shard body without changing the receipt. The strict reader
+refused the missing body and then a same-length refill with one changed
+byte. With the exact bytes restored at a new raw record on the same
+member, strict reads returned the whole object under the unchanged
+receipt, both live and after read-only reopen. The two survivor records
+stayed unchanged. The diagnostic used existing internal member operations;
+it is not a repair entry point, a power-cut test, or a reclaim result.
+Log SHA-256:
+`614f1dfde639d22bb731f03a11388a11e578d4c7297ca40c00bf5425612f881c`.
 
 The Linux file-backed `2+1` Pool repair regression removes shard bodies
 without removing the selected receipt. After reopen with one missing body,
