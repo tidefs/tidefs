@@ -3993,7 +3993,7 @@ impl SharedPoolDatasetOwner {
     fn live_device_status(&self, wants_json: bool) -> LivePoolAdminResponse {
         let fs = self.borrow();
         let topology = fs.store.pool().topology_status();
-        let replacement = fs.store.pool().device_replacement_result();
+        let replacement = fs.store.pool().device_replacement_status_result();
         let state_name = |state| match state {
             tidefs_local_object_store::pool::ReplacementRebuildStatusState::Pending => "pending",
             tidefs_local_object_store::pool::ReplacementRebuildStatusState::Resuming => "resuming",

@@ -13817,6 +13817,45 @@ impl Pool {
         Some(evidence.result(complete))
     }
 
+    /// Operator status for the current attachment. A normal read-only import
+    /// does not restore replacement replay state. Report its completed label
+    /// evidence only when the exact successor topology is attached.
+    pub fn device_replacement_status_result(&self) -> Option<DeviceReplacementResult> {
+        if !self.read_only || self.missing_member_rebuild_only {
+            return self.device_replacement_result();
+        }
+        let lifecycle = self.label_lifecycle.as_ref()?;
+        if lifecycle.kind != pool_label::PoolLifecycleKindV1::DeviceReplacement {
+            return None;
+        }
+        let mut evidence = decode_device_replacement_evidence(&lifecycle.payload).ok()?;
+        if evidence.pool_guid != self.pool_guid
+            || evidence.state != ReplacementRebuildStatusState::Completed
+            || !evidence.evidence_stable
+            || self.durable_device_guids.get(evidence.device_index)
+                != Some(&evidence.new_device_guid)
+            || !replacement_evidence_matches_topology(
+                &evidence,
+                &self.durable_device_guids,
+                self.placement_epoch,
+            )
+            || self.device_guids.len() != self.durable_device_guids.len()
+        {
+            return None;
+        }
+        // Read-only imports may order the supplied devices differently from
+        // their durable roster. Use the opened successor's current locator.
+        let runtime_index = self
+            .device_label_indices
+            .iter()
+            .position(|&index| index as usize == evidence.device_index)?;
+        if self.device_guids.get(runtime_index) != Some(&evidence.new_device_guid) {
+            return None;
+        }
+        evidence.new_path = self.devices.get(runtime_index)?.root().to_path_buf();
+        Some(evidence.result(true))
+    }
+
     /// Whether explicit replacement resume is required for the loaded old or
     /// newly published topology.
     #[must_use]
@@ -18004,6 +18043,26 @@ mod tests {
         }
         let final_config = recovery.config().clone();
         drop(recovery);
+
+        let mut read_only_config = final_config.clone();
+        read_only_config.devices.reverse();
+        let read_only =
+            Pool::open_read_only_existing(read_only_config, properties.clone(), &options)
+                .expect("read-only reopen with the successor supplied out of order");
+        assert!(read_only.is_read_only());
+        assert!(read_only.device_replacement_result().is_none());
+        let status = read_only
+            .device_replacement_status_result()
+            .expect("terminal evidence");
+        assert!(status.complete);
+        assert_eq!(status.new_device_guid, completed.new_device_guid);
+        assert_eq!(status.new_path, replacement_path);
+        assert_eq!(
+            status.verified_receipt_count,
+            completed.verified_receipt_count
+        );
+        assert!(!read_only.has_device_replacement_resume());
+        drop(read_only);
 
         let reopened = Pool::open(final_config, properties, &options)
             .expect("reopen survivor plus replacement normally");
