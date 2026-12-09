@@ -4009,13 +4009,12 @@ slot reuse and later exact writer readback. This removes one source of
 lock contention; it does not qualify saturated executor progress,
 physical media, or representative latency against OpenZFS or Ceph.
 
-**Taken — Pool cache delivery, canonical witness executor:** hold two
-selected block payload reads at one voter and check whether an independent
-authenticated recall poll completes before release with the CLI's two-worker
-budget. Compare to the same test with spare workers so serialized work is not
-mistaken for worker starvation. Scope to witness member I/O and the exact
-control reply; do not change transport, election timing, writer recovery, or
-host-wide foreground executors.
+Canonical witness member reads now run outside the voter's async workers,
+with two per-voter I/O slots. A request reserves a slot before checking
+fresh quorum. The blocking operation holds the slot through actual
+completion, including its serialized fallback. Expiring the RPC does
+not cancel the member read or release its slot. Voter shutdown drains
+those slots; transport, election and grant checks are unchanged.
 
 The socket experiment (`6af6858d8` on
 `experiment/canonical-witness-executor`) gave each voter its own runtime,
@@ -4027,8 +4026,18 @@ trial did not reach both gates; a separate single-stall probe timed out.
 Neither is counted in the comparison. This distinguishes worker saturation
 from the already-fixed applied-state lock contention in the socket rig. It
 does not qualify the installed CLI, justify increasing its worker count, or
-establish a performance result. Next, preserve control progress with the
-two-worker budget and prove bounded I/O ownership through completion.
+establish a performance result.
+
+With the bounded worker path (`ea0b27626`), the same two-worker socket
+fixture returned the recall reply while both payload reads were still
+held. In the deadline arm both RPCs expired without a witness and a
+third could not enter member I/O until release; it then returned the exact
+reference. The formal audit and focused Linux build and static check
+passed. The full CLI passed the real ublk/RXE two-reader test through
+host slot reuse and later exact writer readback. A separate warm read
+sent no RXE payload and still refused the cached block in minority.
+This does not qualify shared listener saturation, physical media, or
+representative performance against OpenZFS or Ceph.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
