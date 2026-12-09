@@ -807,6 +807,30 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
         let payload = match &self.owner {
+            PoolVolumeOwner::Standalone(runtime)
+                if self.clustered_authority.is_none() && block_count == 1 =>
+            {
+                use tidefs_pool_runtime::LocalExportBlockRead;
+                let guard = lock_pool_runtime(runtime)?;
+                let read = self
+                    .volume
+                    .prepare_local_export_block_read(&guard, start_block)
+                    .map_err(map_pool_runtime_error)?;
+                match read {
+                    LocalExportBlockRead::Complete(payload) => payload,
+                    LocalExportBlockRead::Detached(plan) => {
+                        drop(guard);
+                        if let Ok(Some(payload)) = plan.read() {
+                            payload
+                        } else {
+                            let guard = lock_pool_runtime(runtime)?;
+                            self.volume
+                                .read_blocks(&guard, start_block, 1)
+                                .map_err(map_pool_runtime_error)?
+                        }
+                    }
+                }
+            }
             PoolVolumeOwner::Standalone(runtime) => {
                 let runtime = lock_pool_runtime(runtime)?;
                 self.volume
