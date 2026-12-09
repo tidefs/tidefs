@@ -2794,6 +2794,25 @@ impl SharedPoolDatasetOwner {
         })
     }
 
+    fn punch_open_handle(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        length: u64,
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<()> {
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        self.scoped_file_change(false, |owner| {
+            owner.punch_hole_by_inode(inode, offset, length)?;
+            if owner.apply_timestamp_update(inode, TimestampUpdate::Write, timestamp).is_err() {
+                // Preserve fallocate's best-effort timestamp update, but do
+                // not keep admissions after a failed secondary mutation.
+                self.open_file_reads.lock().unwrap().fill(None);
+            }
+            Ok(())
+        })
+    }
+
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
         let owner = self.lock_selected();
         // The adapter's pre-flush and this final check run separately. A

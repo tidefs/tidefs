@@ -103,6 +103,14 @@ release, the retry must report both mounted datasets and their capacity.
 Use `--catalog-during-barrier blocked` on the baseline. Both cases check
 file contents after reopen.
 
+Run `child --nonzero-offset --punch writer --sibling-writer --require-overlap`
+to hold a real member barrier inside a sibling's hole punch. The independent
+child must return exact bytes before the punch replies. Use `--expect-wait`
+instead of `--require-overlap` on the baseline. For the same-file control,
+run `child --nonzero-offset --punch reader --second-child --require-overlap`:
+the punched file's old handle must wait and return zeros, while the other
+child still completes. Both cases check exact bytes and the hole after reopen.
+
 ### Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:

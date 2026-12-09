@@ -7803,6 +7803,10 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         let end = range.checked_end()?;
         let inode = live.inode_id;
+        if op == Op::Punch {
+            return self.fs.punch_open_handle(inode, offset, length, self.timestamp_policy)
+                .map_err(|error| map_errno(&error));
+        }
         let mut fs = self.fs.borrow_mut();
         let timestamp = match op {
             Op::Allocate => {
@@ -7815,11 +7819,7 @@ impl VfsEngine for VfsLocalFileSystem {
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::MetadataChange
             }
-            Op::Punch => {
-                fs.punch_hole_by_inode(inode, offset, length)
-                    .map_err(|e| map_errno(&e))?;
-                TimestampUpdate::Write
-            }
+            Op::Punch => unreachable!("punch uses the scoped file mutation"),
             Op::Zero { keep_size } => {
                 if !keep_size {
                     if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
