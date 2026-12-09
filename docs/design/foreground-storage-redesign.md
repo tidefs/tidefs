@@ -973,10 +973,19 @@ checks that successful admission preserves protected append space and
 requires current authority, an idle selector, a reserved generation, and
 enough device credit. It assumes an exact identity and a valid quote. It
 does not establish carrier costs, ownership while I/O runs, or recovery.
-On the carrier, test one byte less write credit, one fewer barrier, and a
-quote invalidated by an unrelated append that leaves the selected root
-unchanged. Check that the refused commit enters no mutating planner and
-reopens the predecessor; the funded control must reopen the successor.
+
+A scratch Linux raw-singleton test placed a minimum-credit gate before
+the existing serial publisher. In two traces, 95 bytes of tail-write
+credit, zero dependency-seal slots, and a quote with a stale append
+frontier each stopped before the mutating planner and issued no member
+reads, writes, or syncs. An unrelated immutable append moved that frontier
+without changing the selected receipt. The predecessor reopened after the
+refusals; the current quote with 96 tail-write bytes and one seal slot
+passed the gate, selected the successor, and reopened it. The gate priced
+only those two requirements, not the full commit. It did not reserve
+credit or hand off work outside the owner. Derive and verify the full
+quote before enabling admission in production.
+
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
 with OpenZFS or Ceph.
