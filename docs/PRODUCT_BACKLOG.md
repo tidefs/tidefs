@@ -3696,10 +3696,22 @@ no-fault copy both recovered exact bytes and holes after destination
 `fsync` and owner loss. This was not a physical power cut. Recovery log
 SHA-256: `4cf293b8d28ed940592b367c2e1f0a18457b85fa7d028988ce429fe38c30902c`.
 
-The candidate has not landed. On a preappend key conflict, it falls back
-to the serial copy after staging the encoded leaves in memory, repeating
-work that the serial path does only once. Session four owns this retry
-path and the mounted copy comparison. Reclaim remains a separate change.
+This batch candidate was not shipped. On a preappend key conflict, it
+repeated work by encoding the leaves before falling back to the serial
+copy. Session four still owns batch admission and the mounted copy
+comparison. Reclaim remains a separate change.
+
+**Serial clone source layout, verified on `master`.** The default package
+from `35b69f59ef529a5dd39784ced50ea682a6835280` passed two mounted sparse
+copy runs on a raw mirror with Linux `7.0.0-44-generic`. Destination
+`fsync` followed by owner termination preserved the inode, bytes and hole
+boundaries on fresh import, and clean export and reopen preserved them
+again. Both loss-free traces saw one manifest decode during admission,
+none during the clone, and two strict source leaf reads. A separate
+matched comparison of the same patch found fewer Rust allocation requests
+and non-inlined glibc copy calls and bytes. Neither trace is a throughput
+comparison or a VM or physical power cut. Shipped witness SHA-256:
+`ff24b93b9283937bff33d0c2443eedaad853e508a45e17d7941b199af58d9c34`.
 
 **Batch exact mirrored reclaim.** `727f633af` commits both handoff copies
 before retiring payloads and receipts, and verifies both retirements before
