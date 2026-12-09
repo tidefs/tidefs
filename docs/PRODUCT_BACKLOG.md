@@ -2781,6 +2781,10 @@ reads. Its refusal is test logic, not production admission. No runtime
 change. Log SHA-256:
 `dbcdfeec9716390af3afce63161c88c185e3d68854e4ff3b1c05eec4bb8bea43`.
 
+**Taken — snajpagent, strict current-read budget seam:** trace receipt
+observation and define refusal before metadata payload I/O. Design and model
+only; do not add a test-only Pool method.
+
 The Pool selector does not validate a signed filesystem transaction. On a
 Linux file-backed raw singleton (`tidefs/tidefs@bf6d09aa9`), a diagnostic
 changed and synced one byte in the receipt-backed transaction manifest after
