@@ -999,8 +999,13 @@ def run(opts, tmp):
                         commands.write(f'time-{arm}\n'.encode())
                         commands.flush()
                         marker = f'CUT-TIMING {arm} 32 '
-                        lab.wait(marker, lambda: any(line.startswith(marker)
-                                 for line in lab.lines[6][start:]), 240)
+                        try:
+                            lab.wait(marker, lambda: any(line.startswith(marker)
+                                     for line in lab.lines[6][start:]), 240)
+                        except RuntimeError:
+                            for line in lab.lines[6][start:][-24:]:
+                                print(f'reader: {line}', flush=True)
+                            raise
                         fwd = lab.roce[source, 6] - rx[source, 6]
                         rev = lab.roce[6, source] - rx[6, source]
                         require((fwd == rev == 0) if arm == 'hot' else (fwd >= 64 and rev >= 64),
