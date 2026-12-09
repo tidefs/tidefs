@@ -592,6 +592,12 @@ it waited. Partial and zero-chunk overwrites stayed guarded. Reopen verified
 exact bytes and that an allocated zero chunk still reported as data.
 Placement, retirement, and durability order are unchanged.
 
+**Taken — detached aligned FUSE chunk overwrite encoding (snajpagent):**
+prepare a complete aligned chunk of an existing file outside the Pool owner.
+Retain exact untouched chunk references from the authenticated predecessor;
+keep unaligned and zero-chunk writes guarded. Placement and durability stay
+on the existing path.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
