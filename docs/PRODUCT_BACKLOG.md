@@ -11635,6 +11635,26 @@ credit, a single placed frame, and a funded complete grant. Session three
 owns exact successor geometry; session five owns initiating the handoff
 with a bounded publication plan before the predecessor loses that option.
 
+The paired inventory bank experiment left 6,483,968 predecessor-free
+staging bytes at one failed writeback checkpoint on a 256 MiB Linux loop
+member. Outside the bank, only one gap could hold a whole 131,340-byte data
+frame. Every aligned window large enough to retain that experiment's
+1.5 MiB control reserve and stop header either crossed a protected range
+or required moving at least seven such frames. An offline exhaustive
+window census at the recorded projection ruled out relocation with those
+slots, even before charging smaller records. This does not rule out a
+different earlier layout.
+
+For the joint handoff, check the following append against placements that
+preserve staging for the next checkpoint, not just free bytes or the
+current append fit. Session three owns the placement and selector result;
+session five owns settling the mounted prefix and consuming a fresh quote
+only after confirmed selection. Requesting the same checkpoint on the
+first write after zero truncate passed the isolated first-write and
+owner-loss checks in both profiles but still left short files on copy two.
+Keep both private experiments off `master` and keep the repeated-copy gate
+open.
+
 The subsequent bounded relocation candidate (`c0dc17ef`, VM branch
 `session3/refill-dec9-adjacent`) completed all six copies and recovered exact
 bytes and metadata after owner kill once in each FUSE profile. The same
