@@ -9528,6 +9528,13 @@ result. Volume destroy and its reclaim plan are unchanged.
 
 ### Local block volume and shared transaction owner
 
+**Taken — session six, local named volume release admission.** Couple the
+immutable reclaim plan to the root that removes a volume, volume snapshot,
+or volume clone. On singleton and complete mirrored raw Pools, a known
+space refusal must leave both tails and sibling credit unchanged. Do not
+let best-effort handoff spend that credit after a successful release. This
+does not change victim selection, raw space reuse, or background scheduling.
+
 **Raw Store append path lookups did not close the gap.** On Linux
 `7.0.0-44-generic`, matched scratch release builds `119b79a6b` and its
 parent `2ce86986b` ran three 160-write pairs each via named ublk and
