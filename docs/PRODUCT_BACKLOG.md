@@ -7880,6 +7880,12 @@ sizes with and without packs. Forced short backup reads exercised the
 four-sector retry and still returned exact bytes. The [zvol comparison](../validation/auxiliary-pack-zvol/README.md#adjacent-member-root-reads)
 still missed the gate. No format, authority or replayable-root change.
 
+**Taken — Pool cache delivery, interleaved canonical read comparison:**
+use the existing append-only members and OpenZFS fixture to alternate
+the pinned before/after root-read builds within the same rounds. Report
+per-arm and reference variation before drawing either a latency or a
+qualification conclusion. No runtime or cache-policy change.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
