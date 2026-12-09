@@ -268,23 +268,19 @@ impl WriteBuffer {
             .map(|(&offset, bytes)| (offset, &**bytes))
     }
 
-    pub(crate) fn single_extent(&self) -> Option<(u64, &[u8])> {
-        if self.segments.len() == 1 {
-            self.segments().next()
-        } else {
-            None
-        }
+    pub(crate) fn has_bounded_extents(&self) -> bool {
+        (1..=MAX_PREPARED_EXTENTS).contains(&self.segments.len())
     }
 
     pub(crate) fn can_pin_write_extents(&self, size: u64) -> bool {
-        self.segments.len() <= MAX_PREPARED_EXTENTS
+        self.has_bounded_extents()
             && self.segments.last_key_value().is_some_and(|(&start, bytes)| {
                 start.checked_add(bytes.len() as u64) == Some(size)
             })
     }
 
     pub(crate) fn pin_write_extents(&mut self) -> Option<PinnedWriteExtents> {
-        if self.segments.is_empty() || self.segments.len() > MAX_PREPARED_EXTENTS {
+        if !self.has_bounded_extents() {
             return None;
         }
         let mut pins = [const { None }; MAX_PREPARED_EXTENTS];

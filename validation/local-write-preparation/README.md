@@ -54,7 +54,11 @@ Use `serial --extents overwrite-large-chunk` on the baseline and `overlap
 --extents overwrite-large-chunk` on the candidate to replace one aligned
 128 KiB chunk at 512 KiB in a 768 KiB file. `serial --extents
 overwrite-large-full` checks that replacing the whole 768 KiB still uses
-the guarded path.
+the guarded path. Use `--extents overwrite-disjoint` with `serial` on the
+baseline and `overlap` on the candidate to replace two separated 128 KiB
+chunks. `serial --extents overwrite-disjoint-unaligned` checks that a
+partial chunk in the batch keeps it guarded. Both cases check that an
+untouched chunk remains a hole after reopen.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

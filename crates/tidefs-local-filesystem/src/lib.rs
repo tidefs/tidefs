@@ -11136,12 +11136,11 @@ impl PoolDatasetOwner {
         // prepares only the captured range, regardless of predecessor size.
         let bytes = if base.size == 0 && buffer.can_pin_write_extents(record.size) {
             record.size
-        } else if base.size == record.size {
-            let (start, bytes) = buffer.single_extent()?;
-            if !is_detached_overwrite_extent(grain, record.size, start, bytes.len()) {
-                return None;
-            }
-            bytes.len() as u64
+        } else if base.size == record.size && buffer.has_bounded_extents() {
+            buffer.segments().try_fold(0_u64, |total, (start, bytes)| {
+                is_detached_overwrite_extent(grain, record.size, start, bytes.len())
+                    .then(|| total + bytes.len() as u64)
+            })?
         } else {
             return None;
         };

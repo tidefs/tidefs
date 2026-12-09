@@ -275,3 +275,18 @@ Proof. exact (fun H => H). Qed.
 Theorem whole_large_file_exceeds_preparation_credit empty size limit :
   limit <= size -> limit <= file_preparation_charge empty size size.
 Proof. destruct empty; exact (fun H => H). Qed.
+
+Definition merge_aligned_chunks {Ref : Type} (ready : list (nat * Ref)) (prior : nat -> Ref) :=
+  fold_right (fun row rest => merge_chunk (fst row) (snd row) rest) prior ready.
+
+Theorem aligned_batch_retains_untouched_reference {Ref} (ready : list (nat * Ref)) prior index :
+  ~ In index (map fst ready) -> merge_aligned_chunks ready prior index = prior index.
+Proof.
+  induction ready as [|[replaced ref] rest IH]; cbn; [reflexivity|].
+  intro untouched.
+  change (merge_chunk replaced ref (merge_aligned_chunks rest prior) index = prior index).
+  assert (different : index <> replaced) by (intro same; apply untouched; left; symmetry; exact same).
+  rewrite (proj2 (aligned_overwrite_selects_only_replaced_chunk
+    replaced ref (merge_aligned_chunks rest prior) index) different).
+  apply IH. tauto.
+Qed.

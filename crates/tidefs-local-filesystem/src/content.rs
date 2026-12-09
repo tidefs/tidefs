@@ -3185,13 +3185,14 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
-// Whole-file replacement (including a short tail), or one full chunk
-// within an unchanged file. Neither requires predecessor payload bytes.
+// Whole-file replacement (including a short tail), or full aligned
+// chunks within an unchanged file. Neither needs predecessor payload bytes.
 pub(crate) fn is_detached_overwrite_extent(grain: u32, size: u64, start: u64, len: usize) -> bool {
     let grain = u64::from(grain);
     let len = len as u64;
     (start == 0 && len == size)
-        || (start % grain == 0 && len == grain && start.checked_add(len).is_some_and(|end| end <= size))
+        || (start % grain == 0 && len != 0 && len % grain == 0
+            && start.checked_add(len).is_some_and(|end| end <= size))
 }
 
 pub(crate) fn write_mounted_content_with_patch_batch(
@@ -3215,18 +3216,20 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             None
         } else if predecessor.file_size == 0 && old.chunks.is_empty() {
             Some(BTreeMap::new())
-        } else if let [patch] = request.patches {
+        } else if request.old_record.size == request.new_record.size {
             let size = request.new_record.size;
-            if request.old_record.size == size
-                && is_detached_overwrite_extent(grain, size, patch.offset, patch.bytes.len())
-                && prepared.descriptors.len() as u64 == content_chunk_count(grain, patch.bytes.len() as u64)?
-            {
-                // Every replaced row is present (no zero chunks omitted).
-                // Publication merges the new rows over the exact old ones.
-                let first = patch.offset / u64::from(grain);
-                let end = first + prepared.descriptors.len() as u64;
+            let grain_bytes = u64::from(grain);
+            let replaced = request.patches.iter().flat_map(|patch| {
+                let first = patch.offset / grain_bytes;
+                first..first + (patch.bytes.len() as u64).div_ceil(grain_bytes)
+            });
+            if request.patches.iter().all(|patch| {
+                is_detached_overwrite_extent(grain, size, patch.offset, patch.bytes.len())
+            }) && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
+                // Every replaced row is present. Retain the exact old rows
+                // outside that set and let the publisher seal the new ones.
                 Some(old.chunks.iter()
-                    .filter(|chunk| !(first..end).contains(&chunk.chunk_index))
+                    .filter(|chunk| prepared.descriptors.binary_search_by_key(&chunk.chunk_index, |row| row.0).is_err())
                     .map(|chunk| (chunk.chunk_index, chunk.clone()))
                     .collect())
             } else {

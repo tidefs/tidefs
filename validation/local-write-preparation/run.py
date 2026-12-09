@@ -30,7 +30,9 @@ PEER = hashlib.shake_256(b"another attached preparation credit").digest(len(CHIL
 PREVIOUS = hashlib.shake_256(b"existing file before a bounded overwrite").digest(len(CHILD))
 LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
-LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full")
+LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
+                    "overwrite-disjoint-unaligned")
+DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
 OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
               "overwrite-chunk-zero", *LARGE_OVERWRITES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
@@ -42,20 +44,24 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape in DISJOINT_OVERWRITES:
+        start = (128 if shape == "overwrite-disjoint" else 160) << 10
+        return [(start, LARGE_OVERWRITE[start:256 << 10]),
+                (512 << 10, LARGE_OVERWRITE[512 << 10:640 << 10])]
     if shape == "overwrite-large-chunk":
-        return 512 << 10, LARGE_OVERWRITE[512 << 10:640 << 10]
+        return [(512 << 10, LARGE_OVERWRITE[512 << 10:640 << 10])]
     if shape == "overwrite-large-full":
-        return 0, LARGE_OVERWRITE
+        return [(0, LARGE_OVERWRITE)]
     if shape == "overwrite-partial":
-        return SPARSE_START, CHILD[SPARSE_START:]
+        return [(SPARSE_START, CHILD[SPARSE_START:])]
     if shape == "overwrite-zero":
-        return 0, bytes(128 << 10) + CHILD[128 << 10:]
+        return [(0, bytes(128 << 10) + CHILD[128 << 10:])]
     if shape == "overwrite-chunk":
-        return 128 << 10, CHILD[128 << 10:256 << 10]
+        return [(128 << 10, CHILD[128 << 10:256 << 10])]
     if shape == "overwrite-chunk-zero":
-        return 128 << 10, bytes(128 << 10)
+        return [(128 << 10, bytes(128 << 10))]
     assert shape == "overwrite"
-    return 0, CHILD
+    return [(0, CHILD)]
 
 
 def actor(kind, path, child_sync, sparse, shape):
@@ -64,8 +70,8 @@ def actor(kind, path, child_sync, sparse, shape):
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
     if kind == "child" and shape in OVERWRITES:
-        start, data = overwrite(shape)
-        assert os.pwrite(fd, data, start) == len(data)
+        for start, data in overwrite(shape):
+            assert os.pwrite(fd, data, start) == len(data)
     elif kind == "child" and shape:
         for start, stop in ranges(shape):
             assert os.pwrite(fd, CHILD[start:stop], start) == stop - start
@@ -129,7 +135,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
                 gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
                               "overwrite-chunk": "1", "overwrite-chunk-zero": "1",
-                              "overwrite-large-chunk": "4"}.get(shape)
+                              "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
+                              "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
                     mounted_env["TIDEFS_QA_PREP_CHUNK"] = gate_chunk
                 process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
@@ -190,7 +197,15 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             child_path, root_path = mnt / "child" / "new", mnt / "root"
             if shape in OVERWRITES:
                 previous = LARGE_PREVIOUS if shape in LARGE_OVERWRITES else PREVIOUS
-                child_path.write_bytes(previous)
+                if shape in DISJOINT_OVERWRITES:
+                    hole_start, hole_end = 256 << 10, 384 << 10
+                    with child_path.open("xb", buffering=0) as f:
+                        assert f.write(previous[:hole_start]) == hole_start
+                        f.seek(hole_end)
+                        assert f.write(previous[hole_end:]) == len(previous) - hole_end
+                    previous = previous[:hole_start] + bytes(hole_end - hole_start) + previous[hole_end:]
+                else:
+                    child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
             if not dual:
                 root_path.write_bytes(b"." * len(ROOT))
@@ -327,11 +342,16 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
             if shape in OVERWRITES:
-                start, data = overwrite(shape)
+                expected = bytearray(previous)
+                for start, data in overwrite(shape):
+                    expected[start:start + len(data)] = data
                 with child_path.open("rb", buffering=0) as f:
-                    assert f.read() == previous[:start] + data + previous[start + len(data):]
+                    assert f.read() == expected
                     if shape in ("overwrite-zero", "overwrite-chunk-zero"):
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
+                    if shape in DISJOINT_OVERWRITES:
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_end
             elif shape:
                 expected = bytearray(len(CHILD))
                 extents = ranges(shape)
