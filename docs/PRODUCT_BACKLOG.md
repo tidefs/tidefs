@@ -9769,6 +9769,12 @@ No on-media layout, standalone carrier custody or durable-write barrier
 changed. Output manifest SHA-256:
 `5f76dda292a70132f299827143030de1113fbff2a304f7d33bac0ed8c777db89`.
 
+**Taken — session 926a, mounted receipt-ceiling read-error fence.**
+After the raw member's receipt-generation marker read fails during a clean
+named ublk FLUSH, check admission on the same volume, a sibling block
+handle, and the mounted filesystem. This tests live propagation of an
+already-closed Pool mutation gate, not marker repair, lifecycle, or layout.
+
 The installed `6db4b2747` release also passed a mixed-carrier selector
 error test on Linux `7.0.0-44-generic`. With two named ublk volumes and a
 FUSE file open under one Pool owner, the first selector persisted and the
