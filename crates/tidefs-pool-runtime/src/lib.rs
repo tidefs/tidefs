@@ -3186,7 +3186,13 @@ fn volume_block_has_data(bytes: &[u8]) -> bool {
 #[must_use]
 pub struct PreparedLocalVolumeRead<'a> {
     _volume: &'a PoolVolume,
+    leading: Option<StagedReadBlock<'a>>,
     read: VolumeReadPlan,
+}
+
+enum StagedReadBlock<'a> {
+    Data(&'a [u8]),
+    Zero,
 }
 
 /// A read of an exact clean volume view, kept live by the owned volume
@@ -3218,7 +3224,15 @@ fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u
 
 impl PreparedLocalVolumeRead<'_> {
     pub fn read(self) -> Result<Option<Vec<u8>>> {
-        self.read.read()
+        let Some(payload) = self.read.read()? else { return Ok(None); };
+        let Some(leading) = self.leading else { return Ok(Some(payload)); };
+        let mut bytes = Vec::with_capacity(volume_ranges::BLOCK + payload.len());
+        match leading {
+            StagedReadBlock::Data(data) => bytes.extend_from_slice(data),
+            StagedReadBlock::Zero => bytes.resize(volume_ranges::BLOCK, 0),
+        }
+        bytes.extend_from_slice(&payload);
+        Ok(Some(bytes))
     }
 }
 
@@ -3330,6 +3344,8 @@ impl PoolVolume {
     /// Select up to two committed payloads in an unedited range. A read may
     /// cross one leaf boundary with one allocation on each side and at most
     /// one hole block between them.
+    /// One leading edit can supply the first block if one allocation in the
+    /// same leaf covers the rest, with no further edits in the request.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -3337,13 +3353,37 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         if self.export_pin.is_none() {
             return Ok(None);
         }
+        let within = offset % VOLUME_CHUNK_SIZE;
+        if len > BLOCK && len <= PAYLOAD_BLOCKS * BLOCK && within + len <= VOLUME_CHUNK_SIZE {
+            let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+            let block = (within / BLOCK) as u16;
+            let end = ((within + len) / BLOCK) as u16;
+            if let Some(dirty) = self.dirty_ranges.get(&chunk) {
+                if let Some(leading) = dirty.edits.get(&block) {
+                    if dirty.edits.range(block + 1..end).next().is_some() {
+                        return Ok(None);
+                    }
+                    let leading = match leading.as_deref() {
+                        Some(bytes) => StagedReadBlock::Data(bytes),
+                        None => StagedReadBlock::Zero,
+                    };
+                    let read = Self::prepare_read_spans(
+                        runtime.pool(), &dirty.base, within + BLOCK, len - BLOCK, false,
+                    )?;
+                    return Ok(read.map(|read| PreparedLocalVolumeRead {
+                        _volume: self, leading: Some(leading), read,
+                    }));
+                }
+            }
+        }
         Ok(self.prepare_read_plan(runtime, offset, len)?
-            .map(|read| PreparedLocalVolumeRead { _volume: self, read }))
+            .map(|read| PreparedLocalVolumeRead { _volume: self, leading: None, read }))
     }
 
     /// Keep a detached, clean one-block read and its exact root pin together.
@@ -3367,7 +3407,7 @@ impl PoolVolume {
             return Ok(CommittedVolumeBlockRead::Complete(vec![0; len]));
         };
         let spans = volume_leaf_spans(pool, leaf)?;
-        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, len)? {
+        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, len, false)? {
             return Ok(CommittedVolumeBlockRead::Detached(PreparedCommittedVolumeRead {
                 _volume: self,
                 read,
@@ -3396,7 +3436,7 @@ impl PoolVolume {
             return Ok(None);
         };
         if first_len == len {
-            return Self::prepare_read_spans(pool, &spans, within, len);
+            return Self::prepare_read_spans(pool, &spans, within, len, true);
         }
 
         let Some(left) = spans.last() else { return Ok(None); };
@@ -3466,6 +3506,7 @@ impl PoolVolume {
         spans: &[volume_ranges::Span],
         within: usize,
         len: usize,
+        allow_pair: bool,
     ) -> Result<Option<VolumeReadPlan>> {
         use volume_ranges::BLOCK;
         let end = within + len;
@@ -3485,6 +3526,9 @@ impl PoolVolume {
         let first = offset..offset + end.min(span_end) - within;
         let mut keys = [first_key; 2];
         let second = if end > span_end {
+            if !allow_pair {
+                return Ok(None);
+            }
             let Some(span) = spans.get(index + 1) else {
                 return Ok(None);
             };
@@ -7938,9 +7982,13 @@ mod tests {
             let plan = volume.prepare_local_export_read(&pool, start, 3).unwrap().unwrap();
             assert_eq!(plan.read().unwrap().unwrap(), data[..3 * BLOCK]);
         }
-        for start in [0, 2] {
-            assert!(volume.prepare_local_export_read(&pool, start, 3).unwrap().is_none());
-        }
+        let leading_zero = volume.prepare_local_export_read(&pool, 0, 3).unwrap().unwrap();
+        assert_eq!(leading_zero.read().unwrap().unwrap(), [[0; BLOCK], [1; BLOCK], [1; BLOCK]].concat());
+        assert!(volume.prepare_local_export_read(&pool, 2, 3).unwrap().is_none());
+        assert!(volume.prepare_local_export_read(&pool, 0, 5).unwrap().is_none());
+        assert!(volume.prepare_local_export_read(&pool, 4, 5).unwrap().is_none());
+        let leading_data = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
+        assert_eq!(leading_data.read().unwrap().unwrap(), [[2; BLOCK], [1; BLOCK], [1; BLOCK]].concat());
         assert_eq!(volume.read_blocks(&pool, 0, 1).unwrap(), [0; BLOCK]);
         assert_eq!(volume.read_blocks(&pool, 4, 1).unwrap(), [2; BLOCK]);
     }

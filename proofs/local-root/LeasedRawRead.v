@@ -121,3 +121,26 @@ Proof.
   intro H. apply volume_pair_returns_both_in_order in H as [a [b H]].
   now exists a, b.
 Qed.
+
+(* The export borrow fixes the staged block until the read finishes.
+   No bytes are returned unless the rest of the request is unedited and
+   covered by one authenticated allocation. *)
+Inductive staged_read_block := StagedBytes (bytes : list nat) | StagedZero.
+Definition staged_read_bytes block (edit : staged_read_block) :=
+  match edit with StagedBytes bytes => bytes | StagedZero => repeat 0 block end.
+
+Definition read_staged_leading_block block (rest_unedited : bool)
+    (edit : staged_read_block) (committed : option (list nat)) :=
+  match rest_unedited, committed with
+  | true, Some bytes => Some (staged_read_bytes block edit ++ bytes)
+  | _, _ => None
+  end.
+
+Theorem staged_read_requires_exact_unedited_remainder block clean edit committed bytes :
+  read_staged_leading_block block clean edit committed = Some bytes ->
+  exists rest, clean = true /\ committed = Some rest /\
+    bytes = staged_read_bytes block edit ++ rest.
+Proof.
+  destruct clean, committed; try discriminate.
+  intro H. injection H as <-. now eexists.
+Qed.

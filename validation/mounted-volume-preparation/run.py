@@ -80,19 +80,21 @@ def actor(kind, path):
         finally:
             os.close(fd)
         return
-    if kind in ('read-volume', 'read-dirty-volume', 'read-zero-volume', 'read-disjoint-volume'):
+    if kind in ('read-volume', 'read-dirty-volume', 'read-zero-volume',
+                'read-disjoint-volume', 'read-interior-volume'):
         dirty = kind != 'read-volume'
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
         try:
             if dirty:
-                edit_offset = 7 if kind == 'read-disjoint-volume' else 3
+                edit_offset = {'read-disjoint-volume': 7, 'read-interior-volume': 4}.get(kind, 3)
                 data = bytes(BLOCK) if kind == 'read-zero-volume' else DIRTY_BLOCK
                 block_io(fd, edit_offset * BLOCK, data, write=True)
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
             expected = SPAN[BLOCK:5 * BLOCK]
-            if dirty and edit_offset == 3:
-                expected = data + expected[BLOCK:]
+            if dirty and 3 <= edit_offset < 7:
+                at = (edit_offset - 3) * BLOCK
+                expected = expected[:at] + data + expected[at + BLOCK:]
             block_io(fd, 3 * BLOCK, expected)
             print('done', flush=True)
             if dirty:
@@ -160,8 +162,9 @@ def scenario(cli, work, mode):
     clean_error = mode == 'cold-clean-error-overlap'
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
-    dirty_read = mode == 'block-read-dirty'
-    zero_read = mode == 'block-read-zero'
+    dirty_read = mode.startswith('block-read-dirty')
+    zero_read = mode.startswith('block-read-zero')
+    interior_read = mode == 'block-read-interior'
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
     leaf_read = mode.startswith('block-read-leaves-')
@@ -359,6 +362,8 @@ def scenario(cli, work, mode):
                     kind = 'read-zero-volume'
                 if disjoint_read:
                     kind = 'read-disjoint-volume'
+                if interior_read:
+                    kind = 'read-interior-volume'
                 block = start(kind, disks['volume'])
             elif cross:
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
@@ -438,8 +443,8 @@ def scenario(cli, work, mode):
                     payload = PAIR_PREFIX + gap + SPAN
                 elif block_read:
                     payload = SPAN
-                    if dirty_read or zero_read or disjoint_read:
-                        index = 5 if disjoint_read else 1
+                    if dirty_read or zero_read or disjoint_read or interior_read:
+                        index = 5 if disjoint_read else 2 if interior_read else 1
                         data = bytes(BLOCK) if zero_read else DIRTY_BLOCK
                         payload = SPAN[:index * BLOCK] + data + SPAN[(index + 1) * BLOCK:]
                 elif scan:
@@ -504,6 +509,8 @@ if __name__ == '__main__':
                                              'cold-clean-error-overlap',
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'block-read-zero', 'block-read-disjoint-serial',
+                                             'block-read-dirty-overlap', 'block-read-zero-overlap',
+                                             'block-read-interior', 'block-read-dirty-plain',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',

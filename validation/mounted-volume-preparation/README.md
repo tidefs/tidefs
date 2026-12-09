@@ -44,7 +44,7 @@ the exact file and volume images after a final reopen.
 Use `block-read-serial` on the baseline and `block-read-overlap` on the
 candidate with uninstrumented builds. The gate holds the member payload
 read for a direct, nonzero-offset read within one committed allocation.
-FUSE `fsync` must finish before release on the candidate. In `block-read-dirty`,
+FUSE `fsync` must finish before release on the candidate. In `block-read-interior`,
 the volume must return its pending overwrite and the adjacent committed bytes,
 but the FUSE sync still waits. All three rows verify the two carriers after
 reopen.
@@ -53,10 +53,13 @@ Run `block-read-disjoint-serial` on the baseline and
 `block-read-disjoint-overlap` on the candidate. A pending overwrite starts
 immediately after the read, within the same committed allocation. On the
 candidate, FUSE `fsync` must finish while the member read is held.
-`block-read-dirty` and `block-read-zero` put the edit inside the request;
-FUSE must still wait, and the block read must return the pending data or
-zero alongside the committed bytes. All rows check the final volume after
-reopen.
+`block-read-dirty` and `block-read-zero` are the baseline for a staged edit
+at the start of the read. The candidate modes `block-read-dirty-overlap`
+and `block-read-zero-overlap` must let FUSE finish while the committed
+payload is held. The read returns the pending data or zero alongside the
+verified remainder. `block-read-interior` still waits, and
+`block-read-dirty-plain` checks the leading edit without the interposer.
+All rows check the final volume after reopen.
 
 Run `block-read-pair-serial` on the baseline and `block-read-pair-overlap`
 on the candidate. A nonzero-offset read spans two adjacent committed
