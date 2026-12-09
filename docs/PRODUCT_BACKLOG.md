@@ -607,11 +607,13 @@ in a 768 KiB file was held; on `58d756e90` it waited. The full 768 KiB overwrite
 still waited. Reopen verified exact contents. Predecessor authentication,
 placement and retirement stay under the Pool owner.
 
-**Taken — detached sparse aligned FUSE overwrites (snajpagent):**
-prepare up to four disjoint aligned buffered extents in a same-size
-overwrite, charging only dirty bytes. Retain the selected predecessor's
-untouched chunk references. Keep partial and zero chunks guarded; no change
-to root preparation, placement, or durable publication.
+**Detached sparse aligned FUSE overwrites:** a same-size overwrite can
+prepare up to four disjoint aligned extents outside the Pool owner within
+the existing dirty-byte limit. In the [Linux FUSE regression](../validation/local-write-preparation/README.md),
+the root synced while the encoder for the second extent was held; on
+`b99b931e1` it waited. Partial and zero chunks still used guarded encoding.
+The exact replacement bytes, untouched bytes, and intervening hole survived
+reopen. Placement and durable publication are unchanged.
 
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
