@@ -64,3 +64,8 @@ Use `--native-create` to check private regular-file birth and writable
 reopen, exclusive collision refusal, and the bounded directory limit.
 The fixture replaces names while keeping displaced inodes open, then cuts
 the VM and checks the new names, inode identities, and bytes through FUSE.
+
+Use `--native-links` to check shared inode identity and writes across aliases,
+last unlink with open descriptors, and cold recovery of only the remaining
+namespace. The fixture also distinguishes linking a still-live inode by an
+open descriptor from trying to revive an inode that has no names left.

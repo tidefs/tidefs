@@ -4798,10 +4798,25 @@ establish full-member handback or physical loss.
 
 ### M3: bounded native VFS hard link and unlink
 
-**Taken — release integration agent:** change regular-file bindings in the
-flat native mount through the shared namespace and root publication path.
-Verify live aliases and held last-link displacement, then cold-reopen the
-same member through FUSE. No new media format or detached writes here.
+The installed `3ac46832173ed9a9031b61ef4bee4e5464b80a07` candidate passed `--native-links` on
+pinned Linux 7.0.0. Hard links shared an inode and its writes. The gate
+removed names while holding the inode open, linked it again by descriptor
+while an alias remained, and confirmed that last unlink preserved the
+open inode and bytes but prevented relinking and detached writes. Creating
+at the old name produced a different inode. After a VM cut, read-only
+FUSE recovered only the new inode and its two aliases with exact bytes.
+The preceding installed module refused the first hard link (`EPERM`).
+The Ubuntu run and packaged create, append, rename, truncate, and both
+existing overwrite cut/handback gates passed. No media format change.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `f64f004403a52cb867a0d5097f01de50a61dfa1b32fd82a8db114a707e5d4ba5` |
+| Pinned native VFS module | `29df13b403d64b5a88e967c24060dc5580b8e3ca9df58fc7794c6f075e20f687` |
+| Pinned links and regression log | `57f1bdb9cc52214217ced53c0d987cbbf64d0274e8841bf067513cc737776da0` |
+| Ubuntu links and regression log | `c6cc82687c3706002c57ad6017dc4552ede56400c42bee3bc556cb82ae049d1c` |
+| Prior installed negative-control log | `4858a8fecdd51b7d7d1511c70c50a9ad1c4e5f1a0c93c4a937bd835b9141e398` |
+| Rocq, focused Rust and CLI check | `15b3c972c63d5906629317e578058f734cd89435e4e785d3932bf49b8029172b` |
 
 ### M3: bounded native VFS regular-file creation
 
