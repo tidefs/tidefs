@@ -764,6 +764,32 @@ and the symlink. This is diagnostic timing, not a speedup or an OpenZFS
 comparison. Reducing predecessor reads or gathering only concurrent closes
 cannot remove the serial wait. Serial close phase-log SHA-256: `32d5d97712087379ebed8a4a1f514ed8d888e70dc1b0afd87da24ea8c127c4ca`.
 
+**One serial close still reaches the guest disk.** The installed default
+`0eed6c4b` on Linux 6.8/ext4 extracted the first 8,192 Linux 7.0 files onto a
+fresh sparse 12 GiB member. Kernel tracing of the backing inode saw 8,282
+`fdatasync` and 44 `fsync` calls during extraction, and 22 and 12 during
+the entire explicit sync phase. Every traced member call had a standalone
+flush issue to the guest disk within its interval. The whole-disk trace
+included 8,336 flush issues during extraction and 35 during explicit
+sync, including unrelated disk work. No trace events were lost. This is
+observed guest I/O, not confirmation of physical-media completion.
+
+The extraction spent 19.26 of 38.32 s inside those backing-inode calls.
+Four separate small-file probes each traced one Pool prepublication
+barrier at dirty close and no member sync on a repeat clean `fsync`.
+The archive took 46.59 s through file and directory fsyncs with kernel
+tracing, and 51.37 s in a separate untraced control. Both runs verified
+all 8,597 paths and 31,239,519 bytes twice after an immediate owner kill
+following the final directory fsync and again after clean export/reopen.
+These are diagnostics, not a speedup or a matched OpenZFS result. Moving
+or removing only final explicit barriers cannot remove the per-close cost;
+retain append and barrier failure reporting on the same close.
+
+Kernel trace SHA-256:
+`7a68d260b2c7e1807399cdebd55832b65645c6390dc234ffd0f88bc7692dcf78`.
+Installed CLI SHA-256:
+`4a2a56b4f3ce5e80aebf57e9f9c8f9a0da1a2317063876339b9d2e56ef3fcf17`.
+
 **Do not speculate on the last write to hide the serial close barrier.**
 Three instrumented Linux FUSE runs extracted the same 512 small files on
 fresh single-member images. Each run found 511 close intervals with one
