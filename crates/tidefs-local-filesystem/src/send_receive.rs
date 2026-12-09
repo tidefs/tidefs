@@ -3209,6 +3209,46 @@ mod tests {
     }
 
     #[test]
+    fn incremental_receive_reconstructs_a_changed_file_with_retained_chunks() {
+        let source_root = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
+        let options = StoreOptions::test_fast();
+        let source_key = RootAuthenticationKey::from_bytes32([0xC1; ROOT_AUTHENTICATION_KEY_LEN]);
+        let target_key = RootAuthenticationKey::from_bytes32([0xC2; ROOT_AUTHENTICATION_KEY_LEN]);
+        let mut source = LocalFileSystem::open_with_root_authentication_key(
+            source_root.path(), options.clone(), source_key,
+        ).unwrap();
+        source.create_file("/f", 0o600).unwrap();
+        let grain = content_chunk_size() as usize;
+        let mut expected = vec![0x31; 3 * grain];
+        expected[grain..2*grain].fill(0x55);
+        source.write_file("/f", 0, &expected).unwrap();
+        source.sync_all().unwrap();
+        let base = source.create_snapshot("base").unwrap().source_root;
+        let full = source.export_changed_records().unwrap();
+        LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
+            &target_root, options.clone(), &full, target_key, [0;16], [0;16], None,
+        ).unwrap();
+        let read = || LocalFileSystem::open_with_root_authentication_key(
+            &target_root, options.clone(), target_key,
+        ).unwrap().read_file("/f").unwrap();
+        assert_eq!(read(), expected);
+        let pos = 2*grain;
+        expected[pos..pos+4096].fill(0x9b);
+        source.write_file("/f", pos as u64, &expected[pos..pos+4096]).unwrap();
+        source.sync_all().unwrap();
+        let delta = source.export_incremental_changed_records(&base).unwrap();
+        let current = delta.roots.iter().find(|r| r.source_root.transaction_id == delta.current_root.transaction_id).unwrap();
+        let carried = current.records.iter().filter(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk).count();
+        assert_eq!(carried, 1, "two unchanged chunks should come from the retained base");
+        LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &target_root, options.clone(), &delta, target_key, [0;16], [0;16], None, None,
+        ).unwrap();
+        assert_eq!(read(), expected);
+    }
+
+    #[test]
     fn received_immutable_extent_maps_keep_the_incremental_base_identity() {
         let source_root = receive_test_root("receive-immutable-extent-source");
         let target_root = receive_test_root("receive-immutable-extent-target");
