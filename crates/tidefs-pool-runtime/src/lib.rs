@@ -3087,6 +3087,11 @@ pub struct PreparedCommittedVolumeRead {
     read: VolumeReadPlan,
 }
 
+pub enum CommittedVolumeBlockRead {
+    Detached(PreparedCommittedVolumeRead),
+    Locked(PoolVolume),
+}
+
 struct VolumeReadPlan {
     plan: PreparedMemberReads,
     first: std::ops::Range<usize>,
@@ -3225,15 +3230,18 @@ impl PoolVolume {
         self,
         runtime: &PoolRuntime,
         block: u64,
-    ) -> Result<std::result::Result<PreparedCommittedVolumeRead, Self>> {
+    ) -> Result<CommittedVolumeBlockRead> {
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(block, 1)?;
         if self.export_pin.is_none() && self.dirty_ranges.is_empty() {
             if let Some(read) = self.prepare_read_plan(runtime, offset, len)? {
-                return Ok(Ok(PreparedCommittedVolumeRead { _volume: self, read }));
+                return Ok(CommittedVolumeBlockRead::Detached(PreparedCommittedVolumeRead {
+                    _volume: self,
+                    read,
+                }));
             }
         }
-        Ok(Err(self))
+        Ok(CommittedVolumeBlockRead::Locked(self))
     }
 
     fn prepare_read_plan(
@@ -7470,8 +7478,10 @@ mod tests {
 
         let volume = pool.open_volume("vol").unwrap();
         let prepared = match volume.prepare_committed_block_read(&pool, 0).unwrap() {
-            Ok(read) => read,
-            Err(_) => panic!("singleton committed read was not detachable"),
+            CommittedVolumeBlockRead::Detached(read) => read,
+            CommittedVolumeBlockRead::Locked(_) => {
+                panic!("singleton committed read was not detachable")
+            }
         };
 
         let mut next = pool.open_volume_export("vol").unwrap();

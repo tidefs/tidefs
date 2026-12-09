@@ -298,6 +298,13 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                 READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN|READ-CONTENDER-AFTER-SUCCESSOR)
                     consumer direct-one /dev/ublkb1 "$count" || { cat /contender.log; fail "exact $action"; }
                     echo "CUT-DATASET-RAM-EXACT $action";;
+                READ-BOTH)
+                    consumer direct-one /dev/ublkb0 "$count" >/both-owner.log & owner_read=$!
+                    consumer direct-one /dev/ublkb1 "$count" >/both-contender.log & contender_read=$!
+                    wait "$owner_read" || { cat /both-owner.log; fail 'exact overlapping owner read'; }
+                    wait "$contender_read" || { cat /both-contender.log; fail 'exact overlapping contender read'; }
+                    cat /both-owner.log /both-contender.log
+                    echo 'CUT-DATASET-RAM-EXACT READ-BOTH';;
                 START-CONTENDER)
                     mkdir -m 700 /state/reader4
                     tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$second_source.json" >/contender.log 2>&1 &

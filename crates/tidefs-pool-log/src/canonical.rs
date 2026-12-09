@@ -130,8 +130,10 @@ impl Canonical {
             .prepare_committed_block_read(&self.owner, at / 4096)
             .map_err(io::Error::other)?
         {
-            Ok(read) => Ok(crate::volume::PreparedRead::Detached(read)),
-            Err(volume) => volume
+            tidefs_pool_runtime::CommittedVolumeBlockRead::Detached(read) => {
+                Ok(crate::volume::PreparedRead::Detached(read))
+            }
+            tidefs_pool_runtime::CommittedVolumeBlockRead::Locked(volume) => volume
                 .read_blocks(&self.owner, at / 4096, 1)
                 .map(crate::volume::PreparedRead::Complete)
                 .map_err(io::Error::other),
