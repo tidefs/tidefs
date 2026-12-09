@@ -12,6 +12,14 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
+/* Keep the real AF_UNIX backlog small in the saturation fixture, without
+ * altering host socket limits or exhausting the client process's FDs. */
+int listen(int fd, int backlog) {
+    int (*real)(int, int) = dlsym(RTLD_NEXT, "listen");
+    if (!real) _exit(190);
+    return real(fd, getenv("TIDEFS_TEST_SMALL_ACCEPT_QUEUE") ? 8 : backlog);
+}
+
 static int matches_member(int fd, const char *member) {
     if (!member) return 0;
     char link[64], actual[PATH_MAX];
@@ -23,7 +31,7 @@ static int matches_member(int fd, const char *member) {
 }
 
 /* Hold a syscall without stopping workers that can make independent progress. */
-static void stall_member(int fd) {
+static void stall_member(int fd, off64_t offset, size_t count) {
     static atomic_flag taken = ATOMIC_FLAG_INIT;
     const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
@@ -40,7 +48,8 @@ static void stall_member(int fd) {
 
     int gate = open(release, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     int marker = open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (gate < 0 || marker < 0 || close(marker)) _exit(191);
+    if (gate < 0 || marker < 0 ||
+        dprintf(marker, "%lld %zu\n", (long long)offset, count) < 0 || close(marker)) _exit(191);
     struct pollfd wait = {.fd = gate, .events = POLLIN};
     int result;
     do { result = poll(&wait, 1, 15000); } while (result < 0 && errno == EINTR);
@@ -55,14 +64,14 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     if (getenv("TIDEFS_TEST_STALL_READ")) {
         const char *selected = getenv("TIDEFS_TEST_STALL_RECEIPT");
         if (!selected) {
-            if (count >= 128 * 1024) stall_member(fd);
+            if (count >= 128 * 1024) stall_member(fd, offset, count);
         } else if (count <= 4096) {
             FILE *f = fopen(selected, "r");
             if (f) {
                 long long position;
                 int matched = fscanf(f, "%lld", &position) == 1 && position == offset;
                 if (fclose(f)) _exit(199);
-                if (matched) stall_member(fd);
+                if (matched) stall_member(fd, offset, count);
             }
         }
     }
@@ -73,14 +82,20 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(195);
-    if (count >= 4096) stall_member(fd);
+    const char *tag = getenv("TIDEFS_TEST_STALL_WRITE_TAG");
+    if (count >= 4096 && (!tag || memmem(buf, count, tag, strlen(tag))))
+        stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
     const char *done = getenv("TIDEFS_TEST_OBSERVE_WRITE_DONE");
-    if (n >= 4096 && arm && done && !access(arm, F_OK) &&
+    if (n >= 4096 && (size_t)n == count && arm && done && !access(arm, F_OK) &&
         matches_member(fd, getenv("TIDEFS_TEST_OBSERVE_WRITE_MEMBER"))) {
-        int marker = open(done, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
-        if (marker < 0 || close(marker)) _exit(198);
+        int marker = open(done, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        if (marker < 0) {
+            if (errno != EEXIST) _exit(198);
+        } else if (dprintf(marker, "%lld %zu\n", (long long)offset, count) < 0 || close(marker)) {
+            _exit(198);
+        }
     }
     return n;
 }

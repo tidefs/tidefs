@@ -3,6 +3,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileExt, FileTypeExt, PermissionsExt};
+use std::io::Write;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -40,8 +41,28 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     let socket_dir = dir.path().join("host");
     fs::create_dir(&socket_dir).unwrap();
     fs::set_permissions(&socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let shim = dir.path().join("hold.so");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../validation/host-foreground-io/hold.c");
+    assert!(Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&shim)
+        .arg(source).arg("-ldl").status().unwrap().success());
+    let image = dir.path().join("member");
+    let arm = dir.path().join("armed");
+    let ready = dir.path().join("held");
+    let gate = dir.path().join("release");
+    assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    let mut release = OpenOptions::new().read(true).write(true).open(&gate).unwrap();
+    let tag = "qa-hold-first-detached-body";
     let mut host = Host(Command::new(env!("CARGO_BIN_EXE_tidefs-host-io"))
-        .arg(&socket_dir).args(["2", "2"]).spawn().unwrap());
+        .arg(&socket_dir).args(["2", "2"])
+        .env("LD_PRELOAD", &shim)
+        .env("TIDEFS_TEST_STALL_ARM", &arm)
+        .env("TIDEFS_TEST_STALL_READY", &ready)
+        .env("TIDEFS_TEST_STALL_RELEASE", &gate)
+        .env("TIDEFS_TEST_STALL_MEMBER", &image)
+        .env("TIDEFS_TEST_STALL_WORKER", "tidefs-write-")
+        .env("TIDEFS_TEST_STALL_WRITE_TAG", tag)
+        .spawn().unwrap());
     let fence = dir.path().join("fence");
     File::create(&fence).unwrap();
     let end = Instant::now() + Duration::from_secs(8);
@@ -55,7 +76,6 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
         assert!(Instant::now() < end, "host listeners did not start");
         std::thread::sleep(Duration::from_millis(1));
     }
-    let image = dir.path().join("member");
     let disk = OpenOptions::new().read(true).write(true).create_new(true).open(&image).unwrap();
     disk.set_len(64 << 20).unwrap();
     let config = PoolConfig {
@@ -78,6 +98,18 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     pool.sync_all().unwrap();
     assert!(pool.establish_plain_raw_body_arena(4 << 20).unwrap());
 
+    let a = ObjectKey::from_name(b"unselected first body");
+    let mut first = vec![0; 256 * 1024];
+    first[..tag.len()].copy_from_slice(tag.as_bytes());
+    let reserve_a = pool.reserve_plain_raw_body(a, first.len() as u64).unwrap().unwrap();
+    File::create(arm).unwrap();
+    let mut pending = reserve_a.submit(&first).unwrap();
+    let end = Instant::now() + Duration::from_secs(8);
+    while fs::metadata(&ready).map_or(true, |m| m.len() == 0) {
+        assert!(Instant::now() < end, "first provider did not reach the member write");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
     let key = ObjectKey::from_name(b"receipted stable body");
     let mut bytes = vec![0; 256 * 1024];
     rand::rngs::StdRng::seed_from_u64(91).fill_bytes(&mut bytes);
@@ -87,11 +119,24 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.clone(), receipt.clone())));
     assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
     assert!(pool.seal_plain_raw_body(&body).is_err());
+    let mut selected = [0; 64];
+    selected[..32].copy_from_slice(key.as_bytes());
+    selected[32..].copy_from_slice(blake3::hash(&bytes).as_bytes());
+    pool.put(IoClass::Data, root, &selected).unwrap();
+    assert!(pending.poll().unwrap().is_none());
+    let before_release = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+    assert_eq!(before_release.get(IoClass::Data, root).unwrap().as_deref(), Some(selected.as_slice()));
+    assert_eq!(before_release.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, bytes);
+    assert!(before_release.get_with_current_receipt(IoClass::Data, a).unwrap().is_none());
+    drop(before_release);
+    release.write_all(b"g").unwrap();
+    drop(stable(pending));
     drop(pool);
 
     let mut pool = Pool::open(config.clone(), props.clone(), &options).unwrap();
     assert!(pool.reserve_plain_raw_body(key, bytes.len() as u64).unwrap().is_none());
     assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.clone(), receipt)));
+    assert!(pool.get_with_current_receipt(IoClass::Data, a).unwrap().is_none());
     drop(pool);
 
     let image_bytes = fs::read(&image).unwrap();
@@ -104,5 +149,5 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     disk.sync_data().unwrap();
     let pool = Pool::open_read_only_existing(config, props, &options).unwrap();
     assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
-    assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
+    assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(selected.as_slice()));
 }
