@@ -1144,6 +1144,30 @@ run the ignored `mounted_readdirplus_refuses_attribute_error` test in
 `/dev/fuse` and mount permission. This injects an attribute error at the
 engine boundary, not a physical read fault.
 
+The installed default build of signed `a0bf0008` also passed a fresh
+OpenZFS–TideFS–OpenZFS run on the same guest and fresh 12 GiB sparse
+members. Both filesystems returned all 8,597 paths and 31,239,519 bytes
+from the 8,192-file Linux 7.0 window on both passes. TideFS lost its
+mount owner immediately after acknowledged file and directory fsyncs;
+OpenZFS used clean export/import. TideFS also passed a clean reopen and
+the mounted close regressions for a rejected member append and a rejected
+member barrier. This is not a full-archive or physical power-loss test.
+
+| Phase (seconds) | TideFS | OpenZFS before / after |
+| --- | ---: | ---: |
+| Extract and fsync files and directories | 43.25 | 1.43 / 1.36 |
+| List and stat, first pass | 3.78 | 2.00 / 2.78 |
+| Read exact bytes, first pass | 6.60 | 2.99 / 3.09 |
+| List and stat, second pass | 2.51 | 1.55 / 1.59 |
+| Read exact bytes, second pass | 6.05 | 1.06 / 1.09 |
+
+Installed CLI SHA-256:
+`3d2e8be56fea20db3f9ba4412b1f3881ad5a9dfc7b21ea01851c985565eeb7fe`.
+Comparison log SHA-256:
+`4ced9ff4dbfa7aeab42ba54156243028334668cf6af6996f6dc868df09976615`.
+The measured write gap remains 30–32× in this window. Fixing directory
+error reporting does not close it or qualify a full-archive retry.
+
 **Read-side profile on the 32,768-file source-tree slice.** The installed
 `79fc1a5` default build took 208.20 s through all file and directory fsyncs
 before its owner was killed. Fresh mount took 35.68 s. Both passes and the
