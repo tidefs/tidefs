@@ -5027,6 +5027,16 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+### M2: rerun the recovery prerequisite after receipt reclamation
+
+**Taken — release integration (b851), installed M2 recovery candidate:**
+install one exact package with singleton receipt-ceiling reclamation and
+mirror snapshot admission. Run the existing mounted replacement/flush and
+second-recovery-cut history, ordinary named ublk preselection cut, and
+mixed snapshot refusal on the healthy raw mirror. Own only this combined
+installed recovery run or defects it reproduces, not raw allocator or
+performance changes in progress.
+
 ### M3–M5: carry the installed snapshot-admission candidate through handoff and voter loss
 
 The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` M2 candidate passed native VFS
