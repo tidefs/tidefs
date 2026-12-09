@@ -4346,11 +4346,40 @@ an operator procedure or OpenZFS parity.
 Prewrite comparison log SHA-256:
 `4ba8eb8472b04a4482e7bef640c80ed9483ed7d285d13096c31af8dd31c66ec4`.
 
-**Taken — release integration agent:** evaluate safe extent initialization
-for fresh regular-file members at creation, under exclusive custody.
-Keep TideFS publication ordering and the zero-suffix requirement unchanged;
-measure initialization space and latency as well as native overwrite cost.
-Do not overwrite existing live members or conflate this with raw devices.
+Installed `37ecd6f0b35e04a59202a8f6090ad21c2ce706d0` accepts existing `pool create --zero`
+on a new append-only canonical regular-file member. It writes and syncs
+zeroes under the exclusive open before publishing either label. The
+pinned-kernel gate checked native overwrite, VM cut and exact FUSE reopen;
+it refused a second create without changing any bytes. Other canonical
+member formats refused `--zero` before creating a path. On a 40 MiB ext4
+scratch disk, initializing the 64 MiB member returned `ENOSPC`. The partial
+file still read as all zeros, and pool status refused it with `LabelMismatch`
+both before and after the VM cut. The default sparse create is unchanged.
+
+The matched Ubuntu-kernel run (`--zero-create`) verified cold recovery in
+all nine trials. The 64 MiB zero initialization took a median **65.772 ms**
+versus **20.406 ms** for sparse create. It allocated **131,072** backing
+sectors versus **64** and wrote about 64 MiB more during create. In the
+timed overwrite batch, zeroed members wrote 5,376 sectors and completed
+288 flushes versus 9,216 sectors and 384 flushes on sparse members.
+
+| Arm | MiB/s by run | p95 ms by run | Median MiB/s | Median p95 ms |
+| --- | --- | --- | ---: | ---: |
+| Sparse TideFS | 1.1887 / 1.2134 / 1.2233 | 3.343 / 3.307 / 3.323 | 1.2134 | 3.323 |
+| Zero-initialized TideFS | 2.0261 / 1.9908 / 1.9581 | 1.957 / 1.994 / 2.023 | 1.9908 | 1.994 |
+| OpenZFS | 2.2064 / 2.2456 / 2.1529 | 1.896 / 1.847 / 1.888 | 2.2064 | 1.888 |
+
+Zero-initialized TideFS was 9.8% below OpenZFS throughput and 5.6% higher
+at p95, outside the measured variation. The test is bounded, excludes
+setup from the hot path, and does not qualify performance or physical loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `fd3c14c6158b51a7f95ca4453b31c3d88a99eb38ff8bd674bb4d5bb2a58a81af` |
+| Matched three-arm comparison | `86a21316febffc2a0658f131530ea988434ac6a02767987936cf72f44c87df5a` |
+| Ubuntu-kernel ENOSPC gate | `dc78382ec6ebf967e86dacd2c39dd4b1ed175d29d685264ee4830fb7ca3149cf` |
+| Pinned-kernel mounted and refusal gates | `257bf2384121c002250e879b8e60f998af20affb7061eecbea9f63f7af357d35` |
+| Rocq, focused Rust and CLI check | `219184b3947a99419514313081ff194111ad85d66dd5566aa457a53cab1b4253` |
 
 | Artifact | SHA-256 |
 | --- | --- |
