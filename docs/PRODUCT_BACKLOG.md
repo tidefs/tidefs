@@ -9832,6 +9832,18 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
+**Taken — session nine (within #2719):** trace the cold-read failure in
+`96271eb87` before orderly handoff. The reader got Linux EIO at sector 0
+while the source was waiting before SEND. Voter pair and witness lookups,
+provider setup and the authenticated READY exchange need separate evidence.
+Keep the same grant, timeout, publication and discard rules while isolating
+the failure. The seven-case installed run passed six rows; orderly handoff
+failed before the writer requested recall. Console archive SHA-256
+`4031de5e1eb3d56954765501db6ad6186742ede0451f166bb7ce78f2275dafff`.
+The original successor-writer read failure still lacks a correlated trace.
+Both lost-issuance rows on this executable passed, including the injected
+first quorum check failure on the successor's direct read.
+
 The clustered ublk handoff and lost-issuance rows now verify the old
 range, write and flush only the new block, then verify the entire range
 and require a clean return. The switch requires exactly one successor
