@@ -770,6 +770,44 @@ mod checkpoint_activation_tests {
     use super::*;
 
     #[test]
+    fn checkpoint_placement_matches_every_aligned_descriptor() {
+        let at = |sector: u64| DATA_START + sector * ALIGN;
+        let limit = at(6);
+        let gaps = |occupied: u8| {
+            free_gaps(limit, (0..6).filter(|i| occupied & (1 << i) != 0)
+                .map(|i| at(i)..at(i + 1)).collect())
+        };
+        for predecessor in 0..64_u8 {
+            let staging = gaps(predecessor);
+            for retained in (0..64_u8).filter(|r| r & predecessor == *r) {
+                let successor = gaps(retained);
+                for n in 1..=6 {
+                    let metadata = n * ALIGN;
+                    let expected = (0..=6 - n).filter_map(|i| {
+                        let offset = at(i);
+                        let end = offset + metadata;
+                        if !staging.iter().any(|r| r.start <= offset && end <= r.end) {
+                            return None;
+                        }
+                        let window = largest_gap(&free_gaps(limit, (0..6)
+                            .filter(|i| retained & (1 << i) != 0)
+                            .map(|i| at(i)..at(i + 1))
+                            .chain([offset..end]).collect()))?;
+                        Some(window_score(&window))
+                    }).max();
+                    let actual = direct_checkpoint_placement(&staging, &successor, metadata);
+                    if let Some((offset, window)) = &actual {
+                        assert!(staging.iter().any(|r| r.start <= *offset && offset + metadata <= r.end));
+                        assert!(successor.iter().any(|r| r.start <= window.start && window.end <= r.end));
+                        assert!(window.end <= *offset || offset + metadata <= window.start);
+                    }
+                    assert_eq!(actual.map(|(_, window)| window_score(&window)), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn relocation_window_matches_all_aligned_ranges_in_a_fragmented_member() {
         let at = |sector| DATA_START + sector * ALIGN;
         let limit = at(12);

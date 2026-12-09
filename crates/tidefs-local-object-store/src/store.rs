@@ -15167,6 +15167,86 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_stages_metadata_outside_the_widest_reusable_gap() {
+        const MIB: usize = 1 << 20;
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 * MIB as u64).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(
+            &image, block_options(raw_span::TARGET), id,
+        ).unwrap();
+        let mut owner = open();
+        let bytes = vec![0x36; 3 * MIB];
+        let guard = ObjectKey::from_name(b"permanent checkpoint guard");
+        let tail = ObjectKey::from_name(b"guard after retired run");
+        owner.put(guard, b"left").unwrap();
+        let dead = (0..7).map(|i| ObjectKey::from_name([i])).collect::<Vec<_>>();
+        for &key in &dead {
+            owner.put(key, &bytes).unwrap();
+        }
+        let old = owner.location_of(dead[3]).unwrap();
+        owner.put(tail, b"right").unwrap();
+        let tail_location = owner.location_of(tail).unwrap();
+        for key in dead {
+            owner.delete_and_retire_raw_current(key).unwrap();
+        }
+        owner.sync_strict_pool_authority().unwrap();
+        owner.compact_retaining(&[guard, tail], &[tail_location]).unwrap();
+        let retained = (0..8).map(|i| ObjectKey::from_name([0x50, i])).collect::<Vec<_>>();
+        for &key in &retained {
+            owner.put(key, &bytes).unwrap();
+        }
+        owner.sync_strict_pool_authority().unwrap();
+        let active = owner.raw_span.unwrap();
+        let capacity = owner.capacity_bytes();
+        let held = owner.raw_checkpoint_locations(&owner.history).unwrap();
+        let staging = active.checkpoint_staging_gaps(owner.current_offset, capacity, held).unwrap();
+        let widest = raw_span::largest_gap(&staging).unwrap();
+        assert!(widest.contains(&old.record_offset));
+        let plan = owner.plan_raw_checkpoint(&[tail_location], false, &[], &[]).unwrap().unwrap();
+        assert!(plan.copies.is_empty());
+        let window = plan.transition.next.start..plan.transition.next.end;
+        assert!(window.start <= widest.start && widest.end <= window.end,
+            "staging {staging:?}, selected {window:?}");
+        owner.install_raw_checkpoint(plan, &mut Vec::new()).unwrap();
+        drop(owner);
+
+        let mut owner = open();
+        let restored = owner.raw_span.unwrap();
+        assert_eq!(restored.start..restored.end, window);
+        let replacement = ObjectKey::from_name(b"new birth in the retired range");
+        // Fit a single framed object across the old address, not just some
+        // unrelated append in a pool with more free bytes.
+        for i in 0..2 {
+            owner.put(ObjectKey::from_name([0x51, i]), &bytes).unwrap();
+        }
+        let len = old.record_offset.checked_sub(owner.current_offset).unwrap() as usize + MIB;
+        let replacement_bytes = vec![0x79; len];
+        owner.put(replacement, &replacement_bytes).unwrap();
+        let new = owner.location_of(replacement).unwrap();
+        assert!(new.sequence > old.sequence);
+        assert!(new.record_offset <= old.record_offset);
+        assert!(old.record_offset < new.payload_offset + new.payload_len);
+        owner.sync_strict_pool_authority().unwrap();
+        drop(owner);
+
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image, block_options(raw_span::TARGET), id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert_eq!(cold.location_of(replacement), Some(new));
+        assert_eq!(cold.get(replacement).unwrap().unwrap(), replacement_bytes);
+        assert!(cold.location_of(old.key).is_none());
+        assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"left"[..]));
+        assert_eq!(cold.location_of(tail), Some(tail_location));
+        assert_eq!(cold.get_at_location(tail_location).unwrap(), b"right");
+        for key in retained {
+            assert_eq!(cold.get(key).unwrap().unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn raw_checkpoint_packs_an_untouched_fragmented_window_and_reopens() {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();
