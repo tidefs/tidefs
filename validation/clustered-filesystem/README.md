@@ -193,3 +193,10 @@ and `--measure-raw-frontier`. Add `--abandoned-frame` to plant a nonzero
 frame within the original voter’s reservation after the first cut. The
 second cut checks that replay placed the new catalog beyond that reservation
 and did not overwrite the abandoned frame.
+
+Add `--repair-full-window` to run the replay cuts on 2.25 MiB raw members.
+The second cut must leave the entire append reservation sealed. Cold
+startup completes the selected root copy in place, without appending a
+frame or allocating another generation. The fixture compares the complete
+image and allows only the exact root sector to change. This does not
+reclaim space for subsequent edits.

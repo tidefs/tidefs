@@ -36,3 +36,25 @@ Proof.
   unfold windowed_may_serve. intros H. apply andb_true_iff in H as [ready ->].
   split; [reflexivity|now apply serve_requires_exact_pair_and_replay in ready].
 Qed.
+
+(* The startup branch for a verified pending member checks exact replay
+   and completion of the existing witnesses. Available append credit is not
+   part of this test, so it admits a recovered root even at zero credit. *)
+Definition repaired_may_serve verified mode journal replayed window_checked mirrored
+  (_append_credit : nat) :=
+  windowed_may_serve verified mode journal replayed window_checked && mirrored.
+
+Theorem repair_after_replay_does_not_spend_credit
+    verified mode journal replayed window_checked mirrored available :
+  repaired_may_serve verified mode journal replayed window_checked mirrored available = true <->
+  repaired_may_serve verified mode journal replayed window_checked mirrored 0 = true.
+Proof. reflexivity. Qed.
+
+Theorem repaired_service_needs_exact_replay_and_mirrors
+    verified mode journal replayed window_checked mirrored available :
+  repaired_may_serve verified mode journal replayed window_checked mirrored available = true ->
+  mirrored = true /\ replayed = true /\ window_checked = true /\ verified = true.
+Proof.
+  unfold repaired_may_serve. intros H. apply andb_true_iff in H as [ready ->].
+  apply windowed_serve_requires_seal_and_exact_replay in ready. tauto.
+Qed.

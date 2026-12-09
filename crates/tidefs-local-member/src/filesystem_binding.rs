@@ -342,6 +342,53 @@ enum FilesystemOwner {
     Active(Box<LocalPool>),
 }
 
+impl PendingTakeover {
+    fn repair_filesystem_replay(&mut self, selected: Enrollment) -> Result<(), Error> {
+        let member = &self.member;
+        let window = self.filesystem_window.as_ref().ok_or(Error::InvalidAllocation)?;
+        if self.intent.is_some() {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        // A committed tip can have an older primary on its parity. Complete
+        // that backup-first rotation without allocating or creating a root.
+        // Keep this exclusive custody pending; only a later edit may take it.
+        member.prepare_takeover(&self.scanned)?;
+        let expectation = RootExpectation {
+            minimum_generation: self.root.stamp.generation.get(),
+            expected_digest: Some(self.root.stamp.digest),
+        };
+        let check = || {
+            let (scan, view, _) = member.inspect_catalog(expectation, CatalogUse::VerifyFilesystemBinding)?;
+            selected.check(&view)?;
+            if view.root != self.root || view.first_free != self.first_free {
+                return Err(Error::FilesystemBindingMismatch);
+            }
+            Ok::<_, Error>(scan)
+        };
+        let completed = check()?;
+        let expected = &self.scanned.roots[self.scanned.roots.len().saturating_sub(2)..];
+        if completed.roots != expected {
+            return Err(Error::ReadbackMismatch);
+        }
+        // A predecessor may still have only its primary. Repair that pair
+        // from the freshly checked image and then confirm all retained roots.
+        let after = if completed.missing_copies() == Some(0) {
+            completed
+        } else {
+            member.repair_missing(&completed)?;
+            let after = check()?;
+            after.check_repair(&completed)?;
+            after
+        };
+        if Window::read(member, selected.binding, self.first_free)?.cold_start() != window.cold_start()
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        self.scanned = after;
+        Ok(())
+    }
+}
+
 impl FilesystemVoterMember {
     pub fn open(
         path: &Path,
@@ -387,19 +434,12 @@ impl FilesystemVoterMember {
         if self.cursor() != expected {
             return Err(Error::FilesystemBindingMismatch);
         }
-        let owner = self
-            .owner
-            .as_ref()
-            .ok_or(Error::FilesystemBindingMismatch)?;
-        let repair =
-            matches!(owner, FilesystemOwner::Pending(p) if p.scanned.missing_copies() != Some(0));
-        if repair {
-            let owner = self.take_owner()?;
-            let view = self.selected.checked_view(owner.member.reader())?;
-            if view.missing_root_copies() != Some(0) {
-                return Err(Error::AmbiguousRoots);
+        if let FilesystemOwner::Pending(pending) =
+            self.owner.as_mut().ok_or(Error::FilesystemBindingMismatch)?
+        {
+            if pending.scanned.missing_copies() != Some(0) {
+                pending.repair_filesystem_replay(self.selected)?;
             }
-            self.owner = Some(FilesystemOwner::Active(owner));
         }
         Ok(())
     }

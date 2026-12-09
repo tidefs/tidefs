@@ -77,8 +77,9 @@ def stage(opts):
     helpers['certificates'](cert)
     roots = set()
     for i in VOTERS:
+        capacity = 2 * LABEL_AREA + 64 * BLOCK if opts.repair_full_window else opts.member_mib << 20
         seed.run('pool', 'create', POOL, *seed.member(i)[1], '--file-devices',
-                 '--member-bytes', str(opts.member_mib << 20))
+                 '--member-bytes', str(capacity))
         seed.run('filesystem', 'create', f'{POOL}/{FS}', *seed.member(i)[1])
         with seed.mounted(i) as mount:
             durable(mount / 'source', DATA)
@@ -551,6 +552,12 @@ def interrupted_replay(opts, m, slot, member, before):
         require(int.from_bytes(backup[136:144], 'little') >= abandoned_limit,
                 'replay catalog remained in the prior reservation')
         print(f'replay appended above abandoned byte {abandoned_limit - 1}', flush=True)
+    if opts.repair_full_window:
+        seal, other = windows(member)
+        end = member.stat().st_size - LABEL_AREA
+        require(seal == other and seal[:8] == b'TIDEWIN1' and int.from_bytes(seal[40:48], 'little') == end,
+                'replay did not naturally seal all remaining append credit')
+        print(f'raw member append limit matches arena end at {end}', flush=True)
     require(committed_edit(cold_journal(opts, slot, 'after-replay-cut') / 'journal') == first,
             'cold replay changed the exact committed edit')
     print(f'voter {slot} cut during cold replay; catalog edit in backup generation {root_generation(backup)} only',
@@ -589,6 +596,9 @@ def workload(opts):
         m.send(4, 'MUTATE')
         if opts.replay_cut:
             replay_witness = interrupted_replay(opts, m, follower, member, before)
+            if opts.repair_full_window:
+                pre_cold_image = member.read_bytes()
+                repair_at = (1 + replay_witness[1]) * BLOCK
             leader = follower  # the only stopped voter, not the elected leader
         elif opts.reply_cut:
             m.wait('committed reply dropped and leader stopped', lambda: m.leader_at_cut is not None)
@@ -626,6 +636,11 @@ def workload(opts):
         for slot in VOTERS:
             m.stop(slot, cut=True)
         require(len(m.boots) == 8 + opts.replay_cut, f'wrong independent boot count: {len(m.boots)}')
+    if opts.repair_full_window:
+        after = member.read_bytes()
+        require(after == pre_cold_image[: repair_at] + replay_witness[2] + pre_cold_image[repair_at + BLOCK:],
+                'full-window recovery changed bytes besides the missing committed root copy')
+        print('full-window cold recovery changed only the exact root sector', flush=True)
     final = check_sealed_records(opts, root)
     if replay_witness is not None:
         edit, parity, descriptor = replay_witness
@@ -663,6 +678,8 @@ def main():
                    help='require refusal of another voter’s intact append window')
     p.add_argument('--abandoned-frame', action='store_true',
                    help='plant an unreferenced nonzero block in the prior reservation before cold replay')
+    p.add_argument('--repair-full-window', action='store_true',
+                   help='require in-place cold descriptor repair with all append credit consumed')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     args = p.parse_args()
     if (args.measure_raw_frontier or args.abandoned_frame or args.expect_foreign_window_refusal
@@ -674,6 +691,8 @@ def main():
         p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
         p.error('--replay-cut requires raw members and its own cut/counter scenario')
+    if args.repair_full_window and (not args.replay_cut or args.member_mib != 8):
+        p.error('--repair-full-window sets its own compact raw-member size and requires --replay-cut')
     if args.abandoned_frame and not args.replay_cut:
         p.error('--abandoned-frame requires --replay-cut')
     if args.seed_install_cut and not args.raw_members:
