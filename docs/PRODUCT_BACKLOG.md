@@ -10672,6 +10672,12 @@ has already sealed and read back; the serial handoff keeps its ordering.
 `RawDeletionHandoff.v` checks the admitted-row and queue/prefix invariants,
 not the Rust implementation or persisted member I/O.
 
+**Taken — session three, singleton raw checkpoint receipt observation:**
+reuse the strict observation's exact sole receipt slot under the same Pool
+owner. On a Linux raw member verify fewer reads, unchanged damaged-receipt
+refusal and exact cold recovery of the prior root. This leaves deletion
+nomination, receipt topology, and member geometry unchanged.
+
 The installed candidate (SHA-256
 `11a922edec4eeb44c14c9df7ad9d1f78db30b0f22cd82def274b2ac414f8839b`)
 passed 15 raw checkpoint tests, all 11 two-row replay cut points, the
