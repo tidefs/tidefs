@@ -4477,6 +4477,11 @@ The ordinary read-only, corruption and post-acknowledgment cuts also passed.
 This controls the cut before each lower descriptor write; it does not
 exercise a torn copy, restore a writable owner, or qualify physical loss.
 
+**Taken — release integration agent:** use the canonical operator repair
+and takeover paths after these two native VFS cuts. Check whether a fresh
+native writer can be admitted again, without changing selected user data
+or overwriting abandoned staged frames. Keep the read-only cut check.
+
 ### M3: durable mutations through the canonical native VFS
 
 The Nix install from `9e8aeb8a83e76fdb04acae5296a5295530a11a03` on the pinned Linux 7.0.0
