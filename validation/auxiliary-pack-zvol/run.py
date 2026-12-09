@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import contextlib
+import errno
 import hashlib
 import json
 import mmap
@@ -240,6 +241,11 @@ def backing_counts(member, packs, trace, intervals, replayable):
                 elif at in roots:
                     assert int(result) == BLOCK, line
                     counts['root'] += 1
+                elif not replayable and int(result) == 2 * BLOCK:
+                    assert label_bytes <= at <= backup - 2 * BLOCK, line
+                    assert not counts['binding_pair'], line
+                    counts['binding_pair'] = 1
+                    counts['binding_offset'] = at
                 else:
                     assert int(result) == BLOCK and label_bytes <= at < backup, line
                     counts['arena'] += 1
@@ -293,20 +299,47 @@ def damage_inside_span(fd, page, packs, data):
             assert os.pwrite(pack.fileno(), byte, at) == 1
 
 
-def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span):
+def damage_binding(fd, member, offset, data):
+    intervals = []
+    with member.open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
+        for at in (offset + 64, offset + BLOCK + 64):
+            byte = os.pread(backing.fileno(), 1, at)
+            assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), at) == 1
+            try:
+                start = time.time_ns()
+                try:
+                    os.preadv(fd, [page], 0)
+                except OSError as error:
+                    assert error.errno == errno.EIO, error
+                else:
+                    raise AssertionError('damaged binding still served bytes')
+                intervals.append((start, time.time_ns()))
+            finally:
+                assert os.pwrite(backing.fileno(), byte, at) == 1
+            assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+    return intervals
+
+
+def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span,
+            expect_binding, short_binding):
     member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
+    binding_offset = None
     for tag in ('member', 'pack'):
         log, trace = work / f'{tag}.log', work / f'{tag}.trace'
         dest = packs if tag == 'pack' else None
         requests = [(size, at) for size in READ_SIZES for at in (0, size, size * 2)]
         intervals = []
         damaged = None
+        binding_damage = []
         inject = None
         if short_root:
             inject = ('-E', f'LD_PRELOAD={short_root.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}')
         elif dest and fail_span:
             inject = ('-E', f'LD_PRELOAD={fail_span.resolve(strict=True)}', '-E', f'TIDEFS_FAIL_PACK_SPAN={packs}')
+        elif dest and short_binding:
+            inject = ('-E', f'LD_PRELOAD={short_binding.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}',
+                      '-E', f'TIDEFS_SHORT_BINDING_AT={binding_offset}')
         with attach(args, log, dest, trace, inject) as disk:
             if dest is not None:
                 wait_for_packs(packs, log)
@@ -324,6 +357,8 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                     damage_first_pack_frame(fd, page, packs, data)
                 if dest and expect_spans:
                     damaged = damage_inside_span(fd, page, packs, data)
+                if dest and expect_binding and not short_binding:
+                    binding_damage = damage_binding(fd, member, binding_offset, data)
         if dest:
             hits = 2 * sum(frame_reads(size, [at]) for size, at in requests)
             if fail_span:
@@ -334,6 +369,11 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
             elif expect_spans:
                 # The trace proves all measured hits independently of warm-up.
                 assert re.search(r'^auxiliary pack reads=\d+ fallbacks=1 ', log.read_text(), re.M), log.read_text()
+            elif expect_binding:
+                report = log.read_text()
+                assert re.search(r'^auxiliary pack reads=\d+ fallbacks=0 ', report, re.M), report
+                if short_binding:
+                    assert report.count('injected short binding read') >= len(requests), report
             elif expect_combined:
                 assert f'auxiliary pack reads={hits + 1} fallbacks=3 ' in log.read_text(), log.read_text()
                 print('damaged header: both frames fell back; damaged first body: only that frame fell back', flush=True)
@@ -351,6 +391,15 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                 assert root_counts == (0, 2), counts
             else:
                 assert root_counts in ((4, 0), (0, 2)), counts
+            arena_calls = counts['arena'] + counts['binding_pair']
+            if expect_binding:
+                if dest and short_binding:
+                    assert not counts['binding_pair'], counts
+                else:
+                    assert counts['binding_pair'] == 1, counts
+                    if binding_offset is None:
+                        binding_offset = counts['binding_offset']
+                    assert binding_offset == counts['binding_offset'], counts
             if dest:
                 assert counts['pack_header'] + counts['pack_first'] > 0, counts
                 assert counts['pack_body'] + counts['pack_first'] + counts['span_frames'] == frames, counts
@@ -364,17 +413,21 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                         assert counts['pack_span'] > 0 and pack_calls <= 16, counts
                 if expect_combined and (at == 0 or size > BLOCK):
                     assert counts['pack_first'] > 0, counts
-                assert counts['arena'] + frames == expected[size, at], counts
+                assert arena_calls + frames == expected[size, at] + 2 * bool(short_binding), counts
             else:
                 assert counts['pack_header'] == counts['pack_body'] == counts['pack_first'] == 0, counts
-                expected[size, at] = counts['arena']
+                expected[size, at] = arena_calls
             print(json.dumps(dict(counts, arm=tag, offset=at, size=size)), flush=True)
         if damaged is not None:
             [counts] = backing_counts(member, packs, trace, [damaged], replayable)
             size = max(READ_SIZES)
             assert counts['pack_span'] > 0, counts
-            assert counts['arena'] + frame_reads(size, [0]) == expected[size, 0] + 1, counts
+            assert counts['arena'] + counts['binding_pair'] + frame_reads(size, [0]) == expected[size, 0] + 1, counts
             print('damaged frame inside a span: exactly one member fallback', dict(counts), flush=True)
+        if binding_damage:
+            for counts in backing_counts(member, packs, trace, binding_damage, replayable):
+                assert counts['binding_pair'] == 1 and not any(k.startswith('pack_') for k in counts), counts
+            print('damage to either binding sector refused before pack I/O; exact after restoration', flush=True)
 
 
 if __name__ == '__main__':
@@ -390,6 +443,8 @@ if __name__ == '__main__':
     parser.add_argument('--expect-spans', action='store_true', help='require bounded wide reads and test interior damage')
     parser.add_argument('--fail-pack-span', type=Path, help='inject wide pack I/O errors with this shim')
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
+    parser.add_argument('--expect-binding-pair', action='store_true', help='require one combined catalog and map root read')
+    parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
     opts = parser.parse_args()
@@ -401,6 +456,11 @@ if __name__ == '__main__':
         parser.error('--fail-pack-span requires a separate --trace-reads run')
     if (opts.expect_root_pairs or opts.short_root_read) and (not opts.trace_reads or opts.replayable):
         parser.error('root-pair options require an append-only --trace-reads run')
+    if opts.expect_binding_pair and (not opts.trace_reads or opts.replayable or opts.expect_spans or
+                                     opts.expect_combined or opts.short_root_read or opts.fail_pack_span):
+        parser.error('--expect-binding-pair requires a separate append-only --trace-reads run')
+    if opts.short_binding_pair and not opts.expect_binding_pair:
+        parser.error('--short-binding-pair requires --expect-binding-pair')
     if opts.control and (opts.trace_reads or opts.replayable):
         parser.error('--control requires the append-only timing comparison')
     cli = opts.cli.resolve(strict=True)
@@ -421,7 +481,8 @@ if __name__ == '__main__':
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
     if opts.trace_reads:
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs,
-                opts.short_root_read, opts.expect_spans, opts.fail_pack_span)
+                opts.short_root_read, opts.expect_spans, opts.fail_pack_span,
+                opts.expect_binding_pair, opts.short_binding_pair)
     else:
         print(command('zfs', 'version'), flush=True)
         compare(cli, work, opts.replayable, control)
