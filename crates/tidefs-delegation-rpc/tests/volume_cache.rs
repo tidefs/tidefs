@@ -321,6 +321,23 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
         assert_eq!(exact, block);
     }
 
+    // Both misses were observed with retention disabled. Raising the
+    // budget before publication must not reveal hidden cache copies.
+    let bypassed = small.prepare_witnessed_block(&h, o, refs, fill).unwrap();
+    small.set_frame_limit(2).unwrap();
+    assert_eq!(bypassed.publish_owned().unwrap(), block);
+    let mut fetched = Vec::new();
+    let exact = small
+        .prepare_witnessed_block(&h, o, refs, |r, dst| {
+            fetched.push(r);
+            fill(r, dst)
+        })
+        .unwrap()
+        .publish_owned()
+        .unwrap();
+    assert_eq!(fetched, refs);
+    assert_eq!(exact, block);
+
     let cache = VolumeCache::default();
     let recall = Recall {
         scope,
