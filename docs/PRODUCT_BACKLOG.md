@@ -9305,6 +9305,20 @@ pre-append refusal from successful readmission: the projected layout
 still has to fund the next data and publication together and keep space
 for the next checkpoint. It did not reach cold copy recovery.
 
+The `5e38f8f0c` integrated build with raw snapshot and descriptor
+retirement still stopped at copy two on the 256 MiB Linux loop gate:
+257,687,552 first-copy bytes and zero replacement bytes in both profiles.
+Neither run reached cold copy recovery.
+
+**Taken — session three, successor inventory staging by physical range.**
+The private copy-on-write inventory below buckets random object keys, so
+retiring a contiguous old file can dirty pages across the member. Compare
+pages grouped by record address and select the first baseline with space
+still available. The member must verify the union of unchanged and new
+pages, and preserve the predecessor until selection. Run the unchanged
+six-pass strict and writeback loop tests; do not make mounted admission,
+canonical Pool maps, or detached write execution part of this experiment.
+
 A copy-on-write raw inventory comparison (`b0e35239a`) selected an
 exact page directory with the existing raw span selector. A 64 MiB Linux
 loop test changed one of 16 inventory pages. Before selection, reopen
