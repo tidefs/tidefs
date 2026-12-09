@@ -5289,6 +5289,11 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, local read timing reference:** repeat the
+byte-checked warm zvol workload before comparing TideFS. Require stable
+reference throughput and p95 within the performance noise allowance. Do
+not use an unstable run to qualify new cache policy. No runtime change.
+
 An eligible 4 KiB standalone named ublk read now releases the shared Pool
 owner after selecting and pinning the authenticated allocation. On Linux
 7.0.0-44, a sibling direct read returned exact bytes while the primary
