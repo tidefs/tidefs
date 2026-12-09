@@ -5834,6 +5834,13 @@ back exactly on the same devices and after read-only reopen. The
 [carrier test](../validation/auxiliary-project-quota/README.md) checks an
 external kernel limit, not a TideFS quota option or NVMe.
 
+After a process kill left the 16 KiB project full, a fresh canonical
+ublk attachment served exact member bytes with zero pack hits and zero
+retirement credit. Its worker reported `EDQUOT`; it left the old inode
+and bytes unchanged. The sibling refreshed on its original device, and
+both members reopened with the latest exact data. This tests owner
+loss without adopting stale packs, not a filesystem or power cut.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
