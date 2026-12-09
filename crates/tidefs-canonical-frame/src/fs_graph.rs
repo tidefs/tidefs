@@ -431,6 +431,38 @@ fn inspect_member(
     )
 }
 
+// Heapsort over the caller's arena. The generic library sort can put
+// many copies of our large decoded records on the Linux kernel stack.
+// This sort is iterative and exchanges one pair at a time.
+#[inline(never)]
+fn sort_graph_by_key<T, K: Ord>(rows: &mut [T], key: impl Fn(&T) -> K) {
+    fn sift<T, K: Ord>(rows: &mut [T], mut root: usize, end: usize, key: &impl Fn(&T) -> K) {
+        // Both children are representable after the left-child guard.
+        while root < end / 2 {
+            let left = 2 * root + 1;
+            let right = left + 1;
+            let child = if right < end && key(&rows[left]) < key(&rows[right]) {
+                right
+            } else {
+                left
+            };
+            if key(&rows[root]) >= key(&rows[child]) {
+                break;
+            }
+            rows.swap(root, child);
+            root = child;
+        }
+    }
+
+    for root in (0..rows.len() / 2).rev() {
+        sift(rows, root, rows.len(), &key);
+    }
+    for end in (1..rows.len()).rev() {
+        rows.swap(0, end);
+        sift(rows, 0, end, &key);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // The caller supplies and retains all scratch.
 #[inline(never)]
 fn traverse(
@@ -448,7 +480,7 @@ fn traverse(
 ) -> Result<Inspection, GraphError> {
     let n = candidates.len();
     let generation = |r: &Option<Record>| r.as_ref().unwrap().descriptor.generation;
-    candidates.sort_unstable_by_key(generation);
+    sort_graph_by_key(candidates, generation);
     let tip = root_history::select_chain(candidates, 0, generation, |a, b| {
         let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
         root_history::linked(
@@ -593,7 +625,7 @@ fn traverse(
 
         let (prior, current) = marks[..used].split_at_mut(start);
         let current = &mut *current;
-        current.sort_unstable_by_key(|e| e.unwrap().offset);
+        sort_graph_by_key(current, |e| e.unwrap().offset);
         if current
             .windows(2)
             .any(|p| p[0].unwrap().offset == p[1].unwrap().offset)
@@ -621,7 +653,7 @@ fn traverse(
     }
     // Immutable identity must agree even at different physical placements.
     let all = &mut marks[..used];
-    all.sort_unstable_by_key(|e| e.unwrap().frame.key);
+    sort_graph_by_key(all, |e| e.unwrap().frame.key);
     if all.windows(2).any(|p| {
         let (l, r) = (p[0].unwrap().frame, p[1].unwrap().frame);
         l.key == r.key && l != r
@@ -883,4 +915,32 @@ pub fn read_volume(
         done += n;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod graph_sort_tests {
+    use super::{sort_graph_by_key, MAX_MARKS};
+
+    #[test]
+    fn graph_sort_preserves_every_row_in_key_order() {
+        let mut rows = [(0usize, 0usize); MAX_MARKS];
+        let mut seen = [false; MAX_MARKS];
+        for len in [0, 1, 2, 3, 4, 17, 64, MAX_MARKS] {
+            let keys: [fn(usize) -> usize; 4] =
+                [|i| i, |i| MAX_MARKS - i, |i| (i * 13 + 19) % 17, |_| 0];
+            for key in keys {
+                seen[..len].fill(false);
+                for (i, row) in rows[..len].iter_mut().enumerate() {
+                    *row = (key(i), i);
+                }
+                sort_graph_by_key(&mut rows[..len], |row| row.0);
+                assert!(rows[..len].is_sorted_by_key(|row| row.0));
+                for &(k, i) in &rows[..len] {
+                    assert!(i < len && !seen[i]);
+                    assert_eq!(k, key(i));
+                    seen[i] = true;
+                }
+            }
+        }
+    }
 }

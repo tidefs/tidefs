@@ -8255,21 +8255,45 @@ sectors with 2 flushes. In the cut arms, native throughput/p95 were
 SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
 The throughput gate still fails. This is not physical-power evidence.
 
-**Taken — release integration (b851), clean native checkpoint kernel fault.**
-Installed `014b91962` passed flat and indexed handoff, the native VM cuts,
-and the 48-write replayable cut with all 2,048 blocks exact after ublk
-recovery. In the clean replayable arm, the checkpoint returned, then the
-kernel faulted in a worker before unload completed. The pinned module
-contains large stack frames in the retained graph walk and sort helpers.
-Bound the stack used by this exact carrier without changing the graph or
-acknowledgment contract, then rerun the clean and cut histories. This is
-not a performance comparison.
+### M3: bound the graph sort stack on native checkpoint
+
+Installed `014b91962` recovered exact bytes through ublk after the
+48-write replayable cut. The clean checkpoint returned, but a kernel
+worker faulted before unload. The pinned module used up to 12,680 bytes
+of stack for a sort called within the retained graph walk.
+
+The shared graph walker now sorts its existing scratch in place with an
+iterative heapsort. It compares the same generation, offset and frame-key
+projections. It does not change retained records, placement checks, or
+barriers. Rocq checked the child-index guard, advancing index and
+permutation of exchanges in [GraphSort](../proofs/local-root/GraphSort.v).
+The Rust crate passed 13 tests, including ordering and permutation over
+reversed, duplicate-heavy and capacity-sized slices. The local-root
+receipt checks also passed.
+
+With the `014b91962` CLI and both pinned modules rebuilt from the same
+archive plus this change, the largest graph-sort frame was 280 bytes.
+The 48-write checkpoint completed, nonexclusive requests still refused,
+and a fresh native read-only boot verified the exact root and all 2,048
+blocks. The cut reopened exact through ublk. Flat and indexed handoff,
+retained-data corruption refusal and native VFS rename recovery also
+passed. This addresses the observed stack-heavy sort; it is not a bound
+on every kernel call chain, a physical power cut or a performance result.
 
 | Failed installed check | SHA-256 |
 | --- | --- |
 | Run log | `1240ea13db6fded1d7fb0b6454bbb33327be7f2173817343566b5c75c7d3f18e` |
 | Pinned CLI, module, kernel and fixture inputs | `fe0cc18fc906a45ec069b4f7ac31c1225cd2d07161256583c62d198f3b21351e` |
 | Clean checkpoint console | `3054e3d57c45ac7eecf1909a861d04b276a7cb4c780eef1c423aaef46b61030d` |
+
+| Fixed-module check | SHA-256 |
+| --- | --- |
+| Build and carrier log (the final checksum-parser step was checked separately) | `6b24543edf5873cf0f373c7ab8b1715eabf46f6d998022cc8098cb0e61de68e2` |
+| Exact module and fixture inputs | `ae3af3f05b30c7fff270f29fa97ccd8ec24a2ea8b9b74a839f1f37e8f411b610` |
+| Console and member image hash list | `06e79020d42b62c07d6ed3eb948e6e4e6e63708f7ec20659bcd9a569c417518a` |
+| Independent artifact verification | `481bb82b5af091f4f281d5766da5795a44278d2d591ee20166f075a3e12d6f33` |
+| Disassembled stack allocation comparison | `0d283024949a391ca993b3993d2dc91823833dc810223fe75fa002832a2a7e25` |
+| Local-root checks | `fe38d5af913a86b9fb25b51ae80c0e6c5b97997c0829b35254ab84898ce175e1` |
 
 ### M3/M7: run the bounded native replay workload from the installed package
 
