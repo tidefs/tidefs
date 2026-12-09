@@ -1550,12 +1550,10 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        let protected = if self.is_unpublished() {
-            None
-        } else if dataset_type == DatasetType::Volume {
+        let protected = if !self.is_unpublished()
+            && (dataset_type == DatasetType::Volume || !metadata.is_empty())
+        {
             self.protected_coupled_raw_root_bytes()?
-        } else if !metadata.is_empty() {
-            self.protected_ordinary_root_bytes()?
         } else {
             None
         };
@@ -1633,7 +1631,7 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.catalog.rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
-        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(next, &[], Some(protected))?;
         } else {
@@ -2691,7 +2689,7 @@ impl PoolRuntime {
                 || self.pool.has_complete_raw_protection_mirror())
     }
 
-    /// Optional singleton admission for ordinary administrative roots. Keep
+    /// Singleton admission for split administrative root staging. Keep
     /// credit for pending writes, selected file promises and the raw reserve.
     fn protected_ordinary_root_bytes(&self) -> Result<Option<u64>> {
         if !self.can_protect_ordinary_root() {
