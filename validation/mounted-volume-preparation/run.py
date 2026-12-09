@@ -144,7 +144,7 @@ def actor(kind, path):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error',
-                          'plan-fresh', 'plan-discard-fresh'):
+                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -154,7 +154,7 @@ def actor(kind, path):
             block_io(fd, 2 * BLOCK, SCAN_PAYLOAD, write=True)
             print('written', flush=True)
             block_io(fd, BLOCK, bytes(BLOCK) + SCAN_PAYLOAD + bytes(BLOCK))
-        elif kind in ('plan-cross', 'plan-cross-fresh'):
+        elif kind.startswith('plan-cross'):
             block_io(fd, CROSS_START, PLAN_CROSS_PAYLOAD, write=True)
             print('written', flush=True)
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
@@ -421,7 +421,12 @@ def scenario(cli, work, mode):
                     assert int((queue / attr).read_text()) >= 3 * BLOCK
                     kind = mode.rsplit('-', 1)[0] if mode != 'plan-discard-fresh' else mode
                 elif plan_cross:
-                    kind = 'plan-cross-fresh' if mode == 'plan-cross-fresh' else 'plan-cross'
+                    if mode.startswith('plan-cross-fresh'):
+                        kind = 'plan-cross-fresh'
+                    elif mode == 'plan-cross-clean':
+                        kind = mode
+                    else:
+                        kind = 'plan-cross'
                 else:
                     kind = 'plan-fresh' if mode == 'plan-fresh' else 'plan-dirty'
                 block = start(kind, disks['volume'])
@@ -593,6 +598,8 @@ if __name__ == '__main__':
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
+                                             'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
+                                             'plan-cross-clean',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',

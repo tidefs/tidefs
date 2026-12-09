@@ -9,9 +9,14 @@ checks the overwrite and zeroes before block flush and after reopen.
 
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
-boundary with pending writes on both sides. `plan-cross-fresh` leaves the
-second leaf clean, so FUSE must still wait. `plan-cross-plain` checks the
+boundary with pending writes on both sides. `plan-cross-plain` checks the
 two-dirty-leaf case without instrumentation.
+
+Use `plan-cross-fresh` on the baseline and `plan-cross-fresh-overlap` on the
+candidate with only the first leaf dirty. The gate holds the dirty leaf
+scan; the fresh leaf's authentication still runs under the Pool lock.
+`plan-cross-clean` keeps both maps fresh, so FUSE still waits.
+`plan-cross-fresh-plain` checks the mixed case without instrumentation.
 
 For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
 `-overlap` counterparts on the candidate, instrument with `plan-zero`. The

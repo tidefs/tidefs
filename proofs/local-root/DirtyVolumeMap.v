@@ -201,3 +201,23 @@ Theorem planned_zero_preserves_sparse_meaning in_base prior :
    | None => if in_base then prior else 0
    end) = 0.
 Proof. destruct in_base; cbn; intuition congruence. Qed.
+
+(* A planned dirty fragment grants no authority over the other leaf.
+   Authentication of that leaf and combined admission precede both edits. *)
+Definition admit_private_and_fresh live (fresh : option nat) reserve left old next :=
+  match fresh with
+  | Some fresh_bound => admit_private_pair live reserve left fresh_bound old next
+  | None => (old, false)
+  end.
+
+Theorem mixed_leaf_write_requires_authentication_and_combined_credit
+    live fresh reserve left old next :
+  (fresh = None -> admit_private_and_fresh live fresh reserve left old next = (old, false)) /\
+  (admit_private_and_fresh live fresh reserve left old next = (next, true) ->
+   exists fresh_bound, fresh = Some fresh_bound /\ live = true /\ reserve (left + fresh_bound) = true).
+Proof.
+  split; [now intros -> |].
+  destruct fresh as [fresh_bound|]; [|discriminate].
+  cbn. intros H. exists fresh_bound. split; [reflexivity|].
+  now apply (proj2 (private_pair_requires_combined_credit live reserve left fresh_bound old next)).
+Qed.
