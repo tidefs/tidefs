@@ -32,13 +32,19 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in
 esac; done
 lower=/dev/vda
 if [ "$mode" = native-flush-error ] || [ "$mode" = native-checkpoint-error-cut ]; then
-    $bb insmod /dm-flakey.ko
+    dm_flakey=builtin
+    if [ -f /dm-flakey.ko ]; then
+        $bb insmod /dm-flakey.ko
+        dm_flakey=module
+    fi
     $bb mkdir -p /dev/mapper
     if [ ! -c /dev/mapper/control ]; then $bb mknod /dev/mapper/control c 10 236; fi
     # Keep asynchronous device errors from splicing serial test markers.
     echo 1 > /proc/sys/kernel/printk
     dm_sectors=$($bb cat /sys/block/vda/size)
     dm() { dmsetup --noudevsync --noudevrules "$@"; }
+    dm targets | $bb grep -Eq '^flakey[[:space:]]'
+    echo "M3B:dm-flakey=$dm_flakey"
     dm create tidefs-test --table "0 $dm_sectors linear /dev/vda 0"
     dm info tidefs-test
     # Without udev use the sole kernel-created dm node, not its alias.

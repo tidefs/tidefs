@@ -77,9 +77,9 @@ the untraced comparison verifies the whole volume after a VM cut. This
 isolates the Linux submission path without changing TideFS durability.
 
 For a standalone lower-I/O error, use `--profile native-flush-error`
-with `--dmsetup /usr/sbin/dmsetup` and `--dm-flakey` pointing to an
-uncompressed module built for the guest kernel. This profile needs
-built-in device mapper. It temporarily fails writes/flushes **inside the
+with `--dmsetup /usr/sbin/dmsetup`. Pass `--dm-flakey builtin` if the
+guest kernel has `CONFIG_DM_FLAKEY=y`; otherwise pass the uncompressed
+matching `dm-flakey.ko` file. This profile needs built-in device mapper. It temporarily fails writes/flushes **inside the
 nested guest only**, below an ext4 member whose native writes already
 completed. It requires `EIO` at `fdatasync`, then verifies that native
 reads and flushes stay fenced after the lower device is restored. ublk

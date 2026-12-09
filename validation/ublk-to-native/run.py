@@ -41,7 +41,9 @@ def stage(opts, dst):
                     (out / dest).parent.mkdir(parents=True, exist_ok=True)
                     files.append((src, dest))
         if opts.dmsetup:
-            files.extend(((opts.dmsetup, 'bin/dmsetup'), (opts.dm_flakey, 'dm-flakey.ko')))
+            files.append((opts.dmsetup, 'bin/dmsetup'))
+            if opts.dm_flakey != 'builtin':
+                files.append((opts.dm_flakey, 'dm-flakey.ko'))
             for src in system_runtime(opts.dmsetup, Path('/')):
                 dest = src.relative_to('/')
                 (out / dest).parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +105,8 @@ def main():
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
     mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut'))
     p.add_argument('--dmsetup', type=lambda s: Path(s).resolve())
-    p.add_argument('--dm-flakey', type=lambda s: Path(s).resolve())
+    p.add_argument('--dm-flakey', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
+                   help="matching dm-flakey module file, or 'builtin' for CONFIG_DM_FLAKEY=y")
     opts = p.parse_args()
     if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
@@ -296,6 +299,8 @@ def boot(opts, dst, disk, profile, expected_root=None):
     if profile in ('native-flush-trace', 'native-replay-trace') or (
             profile.startswith('compare-') and profile.endswith(('-cut', '-checkpoint'))):
         markers.append('M3B:write-submit=' + ('aio-dsync' if opts.aio_dsync else 'pwrite-dsync'))
+    if profile in ('native-flush-error', 'native-checkpoint-error-cut'):
+        markers.append('M3B:dm-flakey=' + ('builtin' if opts.dm_flakey == 'builtin' else 'module'))
     markers.append('M3B:ublk-driver=' + ('module' if opts.ublk is not None else 'builtin'))
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
@@ -314,7 +319,9 @@ def boot(opts, dst, disk, profile, expected_root=None):
         if opts.compare_zvol:
             inputs.extend((opts.spl, opts.zfs, opts.zfs_userspace / 'sbin/zpool', opts.zfs_userspace / 'sbin/zfs'))
         if profile in ('native-flush-error', 'native-checkpoint-error-cut'):
-            inputs.extend((opts.dmsetup, opts.dm_flakey))
+            inputs.append(opts.dmsetup)
+            if opts.dm_flakey != 'builtin':
+                inputs.append(opts.dm_flakey)
         for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)

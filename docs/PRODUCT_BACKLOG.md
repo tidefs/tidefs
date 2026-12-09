@@ -8268,11 +8268,25 @@ sectors with 2 flushes. In the cut arms, native throughput/p95 were
 SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
 The throughput gate still fails. This is not physical-power evidence.
 
-**Taken — release integration (b851), install with the native checkpoint fix.**
-Build the workspace and both modules from one archived revision. Recheck
-native checkpoint, cold native reopen, and cold ublk replay after a VM cut;
-check held native VFS rename on the same install. No comparator or new
-product behavior is part of this check.
+### M3: native checkpoint and held-inode rename on `de2968661`
+
+A sandboxed offline Nix build from `de29686612c9953ef00e45321155ae521d467e3a`
+produced the CLI and both native modules from one archive. The CLI came from
+a fresh offline profile. Both modules use the pinned Linux 7.0.0 kernel.
+The 48-write replayable checkpoint refused a nonexclusive request, then
+completed under the exclusive owner. After unload, a new boot reopened the
+exact root read-only and verified all 2,048 blocks. In the separate VM-cut
+arm, ublk replayed the same member and verified every block. The held-inode
+rename test killed QEMU after native sync and verified the linked data and
+identities through read-only FUSE on the same member.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source archive | `299a6d9b418c8d687c5f977f4522240927de1ffa70eab6a48c3840c1671d4f60` |
+| Nix build outputs | `d5115462423543dca6ed897282a95d91881386b59ca8a9ee9e0b8a872d98ebcd` |
+| Build and carrier log | `09c20c9e4a2fec1c695b4cb1fc7abc73a30b0ef3e8db1d46f1945868cc1a9e73` |
+| Package and fixture inputs | `e3001a63c205b20b871763f9c83127df2c70854b93bf9e615c0a83548ec5e35c` |
+| Console and member image hash list | `8cb8d66d1d51e5c008c7ca667edc8d386d1e4b6ee4ed570053e5db1fc90227d5` |
 
 ### M3: bound the graph sort stack on native checkpoint
 
@@ -8336,11 +8350,25 @@ flushes per write interval. Log SHA-256:
 The throughput gate still fails. This package check does not exercise all
 carriers and is not physical-power evidence.
 
-**Taken — release integration (b851), fault checks on the pinned native package.**
-Teach `validation/ublk-to-native` to stage the two existing lower-device
-fault histories with the pinned kernel's built-in `dm-flakey`. Run them on
-the installed checkpoint candidate. The same fixture must still accept an
-explicit matching module; no runtime behavior change is planned.
+### M3: lower-device errors on the pinned native install
+
+Both lower-device fault histories passed on the installed `de2968661`
+CLI and block module. The fixture accepts `--dm-flakey builtin` and
+checks that the guest registered the device-mapper target before proceeding.
+The harness changed; the installed binaries and kernel did not.
+
+A standalone flush returned `EIO` and native reads and flushes still failed
+after lower I/O was restored. ublk reopened the acknowledged bytes and holes.
+A separate checkpoint returned `EIO` and fenced the writer. After QEMU was
+killed, cold status required replay; ublk reopened the original member and
+verified all 2,048 blocks, including the holes. Neither test represents a
+physical power cut or measures performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Fault and recovery log | `4385fa7d3346cdda5ee21466a642e40ec5e6d5af96a94430bb3855151efb71bc` |
+| Installed and patched fixture inputs | `9f53e66a98948b90ef886b3b7f6214dea7856114da4c80ec2e203888ab19fb8a` |
+| Console, initrd and member image hash list | `4d431b8f3b932486b90ef8c4d1c5e8a9946b1910f8acaa931cabec1c3c9ce2c1` |
 
 ### M3/M7: fold the replayable window under the quiesced native owner
 
