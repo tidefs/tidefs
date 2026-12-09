@@ -5108,6 +5108,11 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
+**Taken — mounted cache host admission, substituted policy directory:**
+refuse a `cache-ram` directory mounted separately beneath `/run/tidefs`,
+before taking any slot. Keep exact uncached FUSE reads and the original
+owner's reservation. No change across mount namespaces.
+
 Two Linux ublk readers for the same Pool and dataset shared one host
 policy. Only the first retained data; the second fetched exact bytes
 over RXE on every probe. After the first drained and returned its grant,
