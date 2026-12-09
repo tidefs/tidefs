@@ -838,13 +838,14 @@ bytes. The file and volume reopened byte-for-byte.
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
-FUSE synced while the second member read was held. On `9916df4e3` it waited;
-a one-block hole still makes it wait. Both carriers reopened byte-for-byte.
+FUSE synced while the second member read was held. On `9916df4e3` it waited.
+Both carriers reopened byte-for-byte.
 
-**Taken — mounted ublk read across one sparse block (snajpagent):**
-release the Pool owner during an exact read spanning two verified allocations
-separated by one hole block in a single leaf. Keep wider gaps and dirty
-overlaps guarded; preserve the existing pins and payload authentication.
+**Mounted ublk read across one sparse block:** an unedited read in one leaf
+can release the Pool owner while it reads two verified allocations separated
+by one hole block. In the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced while the second member read was held; on `34f2c5f44` it waited.
+Wider gaps and dirty overlaps still waited. Both carriers reopened exactly.
 
 **Cold FUSE reads during a clean mounted ublk flush:** retain read views
 when the singleton raw member has no Store work beyond the barrier. In the
