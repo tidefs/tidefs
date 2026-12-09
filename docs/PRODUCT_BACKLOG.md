@@ -7570,6 +7570,11 @@ guest CPU steal and reference zvol rates varied. This does not isolate a
 latency effect or qualify the change. Candidate `0501f9923` is on
 `experiment/mirrored-redo-decode`; no runtime change on master.
 
+**Taken — Pool cache delivery, canonical pack read counts:** trace the
+backing reads of exact warm 4 KiB and 128 KiB ublk requests, split by
+member root, member arena and auxiliary pack. Compare equivalent
+member-only requests. No runtime, retention or recovery changes.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
