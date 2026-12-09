@@ -2532,7 +2532,7 @@ impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
                 return Ok(None);
             }
             owner.ensure_mutation_allowed("accept stable detached write")?;
-            match owner.store.pool_mut().seal_plain_raw_body(&body) {
+            match owner.store.pool_mut().seal_plain_raw_body(body) {
                 Err(StoreError::ImmutableKeyOccupied { .. }) => return Ok(None),
                 result => { result?; }
             }

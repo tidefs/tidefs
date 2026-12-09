@@ -6090,13 +6090,14 @@ impl Pool {
 
     /// Install the locator and normal placement receipt for a verified
     /// immutable object. The existing filesystem root still selects the file.
-    pub fn seal_plain_raw_body(&mut self, body: &SealedRawBody) -> Result<PlacementReceipt> {
+    pub fn seal_plain_raw_body(&mut self, body: SealedRawBody) -> Result<PlacementReceipt> {
         self.ensure_writable("seal detached body reference")?;
         let location = body.location();
         let key = location.key;
         let invalid = || StoreError::InvalidOptions { reason: "detached body no longer has a fresh raw placement" };
         if !self.has_single_raw_checkpoint_inventory()
             || self.devices[0].status().state != DeviceState::Online
+            || !self.devices[0].store().owns_sealed_raw_body(&body)
             || location.sequence > self.reserved_placement_receipt_generation_through
             || self.pending_deletion_for_subject(IoClass::Data, key).is_some()
         {
@@ -6121,7 +6122,7 @@ impl Pool {
         self.persist_active_labels_if_needed()?;
         self.devices[0].begin_prepublication_append_batch();
         let result = (|| {
-            self.devices[0].store_mut().append_raw_body_reference(body)?;
+            self.devices[0].store_mut().append_raw_body_reference(&body)?;
             self.write_placement_receipt_with_durability(&[0], &receipt, durability, &mut || {})?;
             self.devices[0].finish_prepublication_append_batch()?;
             self.sync_prepublication_batch(&[0])?;
@@ -6129,7 +6130,7 @@ impl Pool {
                 return Err(invalid());
             }
             // Verify the exact locator, not a second read of the stable body.
-            self.devices[0].store().verify_appended_body_reference(body)?;
+            self.devices[0].store().verify_appended_body_reference(&body)?;
             Ok(receipt)
         })();
         if result.is_err() {

@@ -9677,6 +9677,11 @@ impl LocalObjectStore {
             .filter(|&end| end <= arena.end)
     }
 
+    pub(crate) fn owns_sealed_raw_body(&self, body: &SealedRawBody) -> bool {
+        let owner = Arc::downgrade(&body.reserved_range);
+        self.raw_body_holds.iter().any(|held| held.ptr_eq(&owner))
+    }
+
     pub(crate) fn append_raw_body_reference(&mut self, sealed: &SealedRawBody) -> Result<StoredObject> {
         self.ensure_pool_raw_mutation_allowed()?;
         let reference = sealed.reference;
@@ -12671,6 +12676,7 @@ impl RawBodyWrite {
         let pending = host.begin_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
             .map_err(|source| io_error("submit reserved raw body", &path, source))?;
         let sealed = SealedRawBody {
+            reserved_range: Arc::clone(&self.reservation.range),
             reference: RawBodyRef {
                 member: self.reservation.member, location: witness.destination, digest: witness.digest,
             },
@@ -12764,6 +12770,7 @@ impl RawBodyRef {
 
 /// A complete body verified against its exact reserved range after a barrier.
 pub struct SealedRawBody {
+    reserved_range: Arc<Range<u64>>,
     reference: RawBodyRef,
     read_checksum: ObjectDigest,
     pub(crate) logical_digest: [u8; 32],
