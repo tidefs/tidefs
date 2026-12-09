@@ -6911,6 +6911,13 @@ with exact data. Denying the worker's capability change stopped copying
 without stopping authoritative block I/O. TideFS still does not provision
 or attest the external quota.
 
+**Taken — Pool cache delivery, canonical auxiliary quota recovery:** a
+Linux follow worker that hits `EDQUOT` before naming its copy must leave
+that committed view uncached and resume copying on a later root without
+reattaching the writer. Preserve the existing stop on uncertain retirement
+or publication, and keep one-shot copy failures terminal. Verify through
+two live ublk volumes sharing the ext4 tier with separate hard limits.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
