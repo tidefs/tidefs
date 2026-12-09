@@ -10723,12 +10723,35 @@ The ordinary named ublk pre-selection guest cut and busy-export checks also
 passed on the same package. This does not qualify other layouts, physical
 power loss, or OpenZFS-class performance.
 
-**Taken — session six, named volume administrative admission on a raw mirror.**
-Check the ordinary named-volume snapshot, sparse create, clone, and resize
-paths on two healthy raw replicas under mixed FUSE/ublk pressure. Before an
-unfunded operation changes either member, it must refuse and leave already
-accepted writes syncable; reopen must preserve selected names and geometry.
-This does not own file payload admission, the raw allocator or ublk intent.
+**Named-volume admission protects accepted writes on a raw mirror.**
+`79a28e92e` prices the same coupled-root obligation for volume snapshots,
+sparse creates, clones, and resizes against each healthy raw member before
+writing either. On the old installed `7d643db85` control, a volume snapshot
+at the limit instead reached a root write and then returned an uncertain
+result. The existing `FilesystemSnapshotAdmission` mirror model covers
+insufficient credit on either member; it assumes each member is priced
+correctly. The unequal-member storage test checks the actual frontiers.
+
+The installed default package from `f07db91b9dc6155facc6ea31b0861f2b012960b2`
+passed five mixed FUSE/ublk pressure cases on Linux `7.0.0-44-generic`.
+Volume snapshot, sparse create, clone, and partial-chunk shrink refused with
+`ENOSPC` and no writes to either member. The original FUSE descriptor then
+synced its already accepted write. Both carriers read exact data live and
+on a separate boot, with the selected catalog intact; the refused shrink
+also preserved the old geometry and the would-be truncated bytes. The
+filesystem-snapshot case likewise preserved the held ublk write. Clean
+export, busy mixed export, and the separate interrupted ublk prefix check
+passed on the same package. These results do not qualify degraded layouts,
+sustained reclamation, physical power loss, or OpenZFS-class performance.
+
+| Installed artifact or run | SHA-256 |
+| --- | --- |
+| `tidefsctl` | `a728d0155f6f72ee32cd980edb46808cb7e005d8f4db96406a24accf42d9d0ca` |
+| Filesystem snapshot | `503fc8fe915e93282a55c8b5b783bbeba34f40d0f6f58c16a45b58ee16c06449` |
+| Volume snapshot | `9d68eb0591af0a18f5570fd7592ca4edff5d021da62761cb8c256d5699821804` |
+| Sparse create | `8e649c238204ab1277682a78868589a2f06c89c61eab39d97d5e27b57218e974` |
+| Clone | `744ae56146329c62b7a275fffbdb6541bd3e62f766b55d97b6e5439bb6af7f48` |
+| Resize | `ee95148c2dd5fd05f59f4be766c0a11944f110be7bd7e0fcd8d2d4e3baf9e6d7` |
 
 `9055ba90` fixes that rollback refusal on an ordinary single-copy raw Pool.
 Rollback uses the existing checkpoint reservation for its fixed-size semantic
