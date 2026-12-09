@@ -3262,6 +3262,12 @@ pub struct PreparedLocalVolumeRead<'a> {
     read: VolumeReadPlan,
 }
 
+/// A checked standalone block result, either finished or pinned for I/O.
+pub enum LocalExportBlockRead<'a> {
+    Detached(PreparedLocalVolumeRead<'a>),
+    Complete(Vec<u8>),
+}
+
 enum StagedReadEdit<'a> {
     Prefix(StagedReadBlock<'a>),
     Replace {
@@ -3451,6 +3457,46 @@ impl PoolVolume {
             copied += take;
         }
         Ok(output)
+    }
+
+    /// Select one standalone export block under the owner. If a member pin
+    /// cannot carry the read outside the owner, use the same checked spans.
+    pub fn prepare_local_export_block_read(
+        &self,
+        runtime: &PoolRuntime,
+        block: u64,
+    ) -> Result<LocalExportBlockRead<'_>> {
+        use volume_ranges::BLOCK;
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        let (offset, len) = self.read_bounds(block, 1)?;
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        if self.export_pin.is_none() || len != BLOCK || self.dirty_ranges.contains_key(&chunk) {
+            return self
+                .read_blocks(runtime, block, 1)
+                .map(LocalExportBlockRead::Complete);
+        }
+        let pool = runtime.pool();
+        let within = offset % VOLUME_CHUNK_SIZE;
+        let Some(leaf) = lookup_volume_map(
+            pool,
+            self.root.map_root,
+            self.root.geometry.map_level(),
+            chunk,
+        )?
+        else {
+            return Ok(LocalExportBlockRead::Complete(vec![0; BLOCK]));
+        };
+        let spans = volume_leaf_spans(pool, leaf)?;
+        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, BLOCK, false)? {
+            return Ok(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                _volume: self,
+                edit: None,
+                read,
+            }));
+        }
+        let mut bytes = vec![0; BLOCK];
+        read_volume_spans(pool, &spans, within, &mut bytes)?;
+        Ok(LocalExportBlockRead::Complete(bytes))
     }
 
     /// Select up to two committed payloads in an unedited range. A read may
@@ -8086,6 +8132,64 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[3; BLOCK], [0; BLOCK], [4; BLOCK]].concat());
+    }
+
+    #[test]
+    fn standalone_block_read_shares_member_pins_and_preserves_guarded_results() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "first", 5);
+        create_volume(&mut pool, "second", 5);
+        let mut first = pool.open_volume_export("first").unwrap();
+        let mut second = pool.open_volume_export("second").unwrap();
+        for (volume, byte) in [(&mut first, 0x31), (&mut second, 0x52)] {
+            volume.write_blocks(&pool, 0, &[byte; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+        }
+
+        let LocalExportBlockRead::Detached(a) =
+            first.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("first export did not obtain a shared member pin");
+        };
+        let LocalExportBlockRead::Detached(b) =
+            second.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("second export did not obtain a shared member pin");
+        };
+        let LocalExportBlockRead::Complete(guarded) =
+            first.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("third read exceeded the shared member pin limit");
+        };
+        assert_eq!(guarded, [0x31; BLOCK]);
+        assert_eq!(a.read().unwrap().unwrap(), [0x31; BLOCK]);
+        assert_eq!(b.read().unwrap().unwrap(), [0x52; BLOCK]);
+
+        for block in [1, u64::from(BLOCKS)] {
+            let reads = || pool.pool().stats().total_read_ops;
+            let before = reads();
+            let ordinary = first.read_blocks(&pool, block, 1).unwrap();
+            let cost = reads() - before;
+            let before = reads();
+            let LocalExportBlockRead::Complete(bytes) =
+                first.prepare_local_export_block_read(&pool, block).unwrap()
+            else {
+                panic!("hole should finish from its authenticated selection");
+            };
+            assert_eq!(bytes, ordinary);
+            assert_eq!(bytes, [0; BLOCK]);
+            assert_eq!(reads() - before, cost);
+        }
+
+        first.write_blocks(&pool, 0, &[0x73; BLOCK]).unwrap();
+        let LocalExportBlockRead::Complete(dirty) =
+            first.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("dirty leaf should use the existing guarded overlay");
+        };
+        assert_eq!(dirty, [0x73; BLOCK]);
     }
 
     #[test]
