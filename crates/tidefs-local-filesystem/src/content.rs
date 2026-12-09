@@ -3220,17 +3220,33 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
-// Every touched chunk must be supplied in full. For growth, the old EOF
-// must be aligned so all predecessor chunk lengths stay valid. A gap
-// before the new extent has no rows to encode.
-pub(crate) fn is_detached_replacement_extent(
-    grain: u32, base_size: u64, size: u64, start: u64, len: usize,
-) -> bool {
+// Every touched chunk must be supplied in full. A growing short predecessor
+// tail must also be replaced, since its old length cannot remain selected.
+pub(crate) fn detached_replacement_bytes(
+    grain: u32,
+    base_size: u64,
+    size: u64,
+    extents: impl IntoIterator<Item = (u64, usize)>,
+) -> Option<u64> {
     let grain = u64::from(grain);
-    let len = len as u64;
-    start % grain == 0 && len != 0
-        && (base_size == size || (base_size < size && base_size % grain == 0))
-        && start.checked_add(len).is_some_and(|end| end <= size && (end == size || end % grain == 0))
+    if base_size > size {
+        return None;
+    }
+    let tail_start = base_size - base_size % grain;
+    let mut tail_supplied = base_size == size || tail_start == base_size;
+    let mut reaches_eof = base_size == size;
+    let mut total = 0_u64;
+    for (start, len) in extents {
+        let len = len as u64;
+        let end = start.checked_add(len)?;
+        if start % grain != 0 || len == 0 || end > size || (end != size && end % grain != 0) {
+            return None;
+        }
+        tail_supplied |= start <= tail_start && tail_start < end;
+        reaches_eof |= end == size;
+        total = total.checked_add(len)?;
+    }
+    (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
 pub(crate) fn write_mounted_content_with_patch_batch(
@@ -3261,12 +3277,11 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 let first = patch.offset / grain_bytes;
                 first..first + (patch.bytes.len() as u64).div_ceil(grain_bytes)
             });
-            let reaches_eof = request.patches.last().is_some_and(|patch| {
-                patch.offset.checked_add(patch.bytes.len() as u64) == Some(size)
-            });
-            if (predecessor.file_size == size || reaches_eof) && request.patches.iter().all(|patch| {
-                is_detached_replacement_extent(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
-            }) && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
+            let complete_chunks = detached_replacement_bytes(
+                grain, predecessor.file_size, size,
+                request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
+            ).is_some();
+            if complete_chunks && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
                 // Every replaced row is present. Retain the exact old rows
                 // outside that set and let the publisher seal the new ones.
                 Some(old.chunks.iter()

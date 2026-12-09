@@ -365,3 +365,17 @@ Proof.
   destruct (index <? old_eof) eqn:H; [reflexivity|].
   apply Nat.ltb_ge in H. now apply Hold.
 Qed.
+
+(* The only predecessor row whose length can grow is the short tail.
+   The complete replacement extent starts no later than its boundary
+   and reaches its new end (the next boundary or the new EOF). *)
+Theorem expanded_tail_uses_only_captured_bytes start tail_start tail_end stop offset prior patch :
+  start <= tail_start -> tail_end <= stop -> offset < tail_end - tail_start ->
+  overwrite_range_byte start stop prior patch (tail_start + offset) =
+    patch (tail_start + offset - start).
+Proof.
+  intros Hstart Hstop Hoffset. unfold overwrite_range_byte.
+  assert (A : (start <=? tail_start + offset) = true) by (apply Nat.leb_le; lia).
+  assert (B : (tail_start + offset <? stop) = true) by (apply Nat.ltb_lt; lia).
+  now rewrite A, B.
+Qed.

@@ -82,6 +82,11 @@ the candidate for a batch replacing a full predecessor chunk and writing
 past EOF. Reopen checks the replacement, the old bytes on either side,
 and the sparse gap. `serial --extents extend-mixed-partial` leaves some
 predecessor bytes in the replaced chunk and must still wait.
+Use `--extents extend-tail` with `serial` on the baseline and `overlap` on
+the candidate to replace a short predecessor tail with a full chunk and
+add new data beyond a hole. `serial --extents extend-tail-partial` leaves
+old tail bytes in place and must still wait. Reopen checks the exact prefix,
+tail, sparse gap, and new bytes.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
