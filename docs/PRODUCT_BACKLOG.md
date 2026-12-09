@@ -658,6 +658,13 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+**Taken — session eight, singleton immutable placement:** remove hash-ring
+construction when the placement planner has one candidate and requests one
+target. Preserve capacity and health refusal, the exact replay receipt, and
+ordinary close write, barrier and readback behavior. Compare mounted archive
+extraction and exact recovery without changing multi-target placement,
+allocator credit, reclamation, or on-disk format.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
