@@ -4916,16 +4916,52 @@ these narrow overwrite results qualifies richer native features.
 
 ### M3/M7: reuse native VFS digests of identical fresh bytes
 
-**Taken — release integration agent:** test a bounded per-edit native VFS
-memo for BLAKE3, not for authority or I/O results. Leave all reads, byte
-checks, graph checks and barriers in place. Compare with the installed
-native control and OpenZFS; keep the cache only if it earns its cost.
-The instrumented zero-initialized arm on `4e68459c2` recovered all bytes
-and reported 34 digest calls in each of admission, prediction and
-confirmation. Their median combined digest time was 648 µs across 96
-edits, including trace overhead. The three backing flushes per edit
-were unchanged. Console SHA-256
+Native overwrite and resize (`f0619f097`) now reuse BLAKE3 results within
+one edit, only after freshly supplied input matches the full saved 4 KiB.
+The 129 KiB optional per-writer buffer falls back to fresh hashing if
+allocation fails. The cache keeps no authority, freshness decision or I/O
+result. Reads, authentication checks and all three publication barriers
+still run. Rocq checked the digest reuse and insertion lemmas, and the
+focused test changed a byte deliberately omitted by the slot selector.
+
+The instrumented zero-initialized arm on `4e68459c2` recorded 34 digests
+in each of admission, prediction and confirmation. Their median combined
+time was 648 µs across 96 traced edits. Console SHA-256
 `142ad693956890fec907d49c89b4e67d1a47f2f7ef11bb5939b135f5ad0b7de9`.
+
+The Ubuntu comparison changed only the native module (control
+`5b608147f`, candidate `25412ec7b`); it used the same installed CLI and
+rotated trial order. All 24 arms passed exact cold FUSE/OpenZFS recovery.
+
+| Arm | Runs | Median MiB/s | Median p95 ms |
+| --- | ---: | ---: | ---: |
+| Zero-initialized control | 6 | 2.0190 | 1.9758 |
+| Zero-initialized candidate | 6 | 2.3020 | 1.7685 |
+| OpenZFS | 6 | 2.0682 | 1.9568 |
+| Sparse control | 3 | 1.2093 | 3.3576 |
+| Sparse candidate | 3 | 1.2698 | 3.1577 |
+
+Write-sector and flush counts were unchanged in each TideFS pair. OpenZFS
+spread was 15.87% in throughput and 15.81% at p95, above the 5% noise
+limit. Sparse still misses the target. This does not open the representative
+performance or timed xfstests gates.
+
+The exact Nix-installed candidate `25412ec7b5c12c2778336b1b771965c2821d3d42`
+passed native write, truncate, append, rename, links, create and
+positioned extension VM-cut recovery, descriptor cuts and handbacks, and
+same-owner interrupted takeover. Its Ubuntu module also refused corrupt
+selected and unselected files and an unselected indexed volume. This is
+not a physical power-loss test.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed candidate CLI | `8e7edc7b4b7c807d86a19ea3dca9714c897c17e19c9ad4bf7b6372d40fd6bca3` |
+| Packaged native VFS module | `14f088b3f1c8d15a3ab8238fe4498a0f50e4e3ae680e3c73b8b1ad2ae8934abe` |
+| Ubuntu candidate module | `a0968e0e462447259b80c06e772daf5306c9202d854e3b4361643108932e44bf` |
+| Rotated comparison | `ed5910f4a517667b594939c0d9f40864afa56a036eb5e2bd54c7388811670989` |
+| Pinned carrier gates | `c791a64b1036ea0e1ff9890f499b72314a6aab8df962ece72884b7832c956d50` |
+| Ubuntu carrier gates | `e45078c7cbe0c220429d9a7c13fb352d75171c7293b316f4f94f0bedf056e28f` |
+| Ubuntu corruption refusal | `23e129c33f831e77b939e3e17807104b6e180b857b03867bd727609d3ebfb5a1` |
 
 ### M3/M7: measure durable overwrites on the native filesystem
 
