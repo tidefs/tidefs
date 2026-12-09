@@ -2493,12 +2493,13 @@ or cut. Compare through the same recoverable cut and charge the deferred
 work. No close batching, intent, or runtime behavior changed.
 
 **Taken — host-wide foreground read/write executors (snajpagent):**
-Review the [foreground storage redesign](design/foreground-storage-redesign.md)
-with the raw allocation/reuse and mounted publication owners before extending
-executor carrier code. The current prototype's handoff cost and serialized
-singleton write path do not qualify it to land. The design separates physical
-placement, read verification and ordered durability; it does not claim their
-implementation or take over adjacent allocator/reclaim work.
+Use the [execution invariant](design/foreground-storage-redesign.md#wait-on-the-dependency-not-in-the-owner)
+as an implementation gate. The dispatcher and Pool owner must not wait on
+media, compute, queue credit, or a completion while they own a critical
+section. Apply this across foreground, maintenance and recovery. The next
+runtime gate is independent ordinary file placement on the same member,
+followed by ordered selection through the existing root. Preserve separate
+host-wide lanes and coordinate with the raw allocator/publication owners.
 
 Keep the shared V2 integrity prefix experiment unmerged. It forks the
 BLAKE3 state after the common fields and still hashes the entire payload
@@ -2531,10 +2532,8 @@ was not an OpenZFS comparison or a measurement of the isolated comparison.
 Keep the change off `master`. Log SHA-256:
 `40c378055c18b1f818439daf119f70de64314399db664d7ab7a1a78178566264`.
 
-**Taken — snajpagent, raw replay footer and successor read:** reduce
-positioned reads of the existing contiguous bound-Pool replay stream. Keep
-payload authentication, prefix and tail refusal, checkpoints and publication
-unchanged. Measure member reads and verify a cold ordinary FUSE reopen.
+The raw replay footer/successor coalescing experiment is parked. It does
+not change the dependency or execution model; no runtime change landed.
 
 **Ordinary mounted physical placement still serializes.** The
 [placement probe](../validation/local-read-progress/README.md#independent-member-placement)
@@ -2549,6 +2548,19 @@ requirement rejected this baseline. The result does not isolate time in
 FUSE dispatch from Pool ownership or count durability barriers, and it
 qualifies neither separate-Pool capacity nor crash recovery.
 Log SHA-256: `bce4dbb7aeabfc80697555930acb81e1b9e337f2e092e97150546b3a9ef72f0e`.
+
+A private Linux candidate (`b76ea1e81`, strengthened fixture `056458fe1`)
+installed two disjoint ranges of one ordinary mounted append on a shared
+host write lane. The tagged earlier range was held, while the later
+adjacent range reached the same member; the serial control did not overlap.
+The candidate withheld the fsync reply until release and reopened with
+exact data. Killing the owner before release blocked reimport until the
+provider dropped its custody; a fresh import read the previous file and
+guard exactly. Startup refusal, a shared-capacity fixture across two Pool
+processes, mirror fanout and separate read progress passed on the preceding
+carrier. Keep the candidate private: concurrent ranges within one append
+still leave the owner waiting. Neither independent files nor matched
+performance are qualified.
 
 **Taken — snajpagent, independent raw install and selection:** on a
 fresh file-backed raw member, the existing relocation encoder installed B

@@ -135,6 +135,85 @@ recovery authority to imitate its intent log. The current TideFS
 contract remains the test oracle for ordinary close vs. explicit sync,
 atomic namespace operations, snapshots, redundancy and recovery.
 
+### Wait on the dependency, not in the owner
+
+An operation may have to wait. The thread that admits it, the Pool owner,
+and an executor needed by unrelated operations must not wait with it. This
+is a requirement for foreground, maintenance, and recovery, not an
+optimization to apply only where a benchmark stalls. The owner checks
+identity and conflicts, grants bounded credit, and applies a ready result.
+It does not pin a mutex, a dispatch slot, or a pipeline worker across member
+or network I/O, a device barrier, a compute job, or another lane's credit.
+Bound the work of each owner turn by records and bytes, not just by elapsed
+time. Controllers may wait outside those turns for a requested observable
+result. Do not equate lock-free algorithms, more threads, or parallel parts
+of the same batch with independent request progress.
+
+Use a continuation that owns the request, its exact dependency identities,
+and its reserved completion slot:
+
+1. **Admit.** Resolve just enough live state to identify the operation and
+   its conflicts. Reserve up front the work, pinned bytes, physical ranges,
+   and completion and control credit needed to finish or fail. If a lookup
+   requires I/O or credit is temporarily unavailable, register a bounded
+   waiter and return to dispatch. Resume and revalidate; do not retry in a
+   loop under the owner or spill to a private pool. A waiter must not hold
+   a worker or monopolize credit it cannot use.
+2. **Run.** Submit ready, disjoint work to the appropriate shared lane.
+   Carry exact admitted handles and immutable inputs, not a way back into
+   the live allocator. A task waiting for a different lane returns its
+   execution slot; its allocations and custody stay charged until terminal
+   release. Clean up after EOF, cancellation, timeout, and owner loss using
+   the original completion, not a replacement request or an error reply.
+3. **Apply.** On completion, consume the ticket once, recheck the relevant
+   identity and conflicts, and wake its dependents. A ready operation may
+   advance unless one of *its* dependencies is unresolved. A commit chooses
+   only ready, dependency-closed changes at the current root; exactly one
+   selector transition for a Pool can be in flight. Its barrier and readback
+   run outside the owner. Requests can still admit, prepare, install and
+   verify other ranges while the selector is in flight. Do not acknowledge
+   a sync ticket until its exact commit and dependency floor are durable.
+
+Order overlapping writes, EOF/append, namespace mutations, snapshot cuts,
+allocation reuse, and root succession where those dependencies actually
+exist. Keep same-directory operations under bounded conflict admission;
+never use a Pool-wide FIFO for unrelated file bodies. Conversely, do not
+bypass an unresolved conflict, uncertain publication, or missing quorum.
+Device-level flush ordering and management operations such as export may
+require deliberate fences; stop the relevant admission, then drain without
+holding an owner guard. Reserve space, slot and scheduling progress for
+completion, publication and reclamation even when all foreground data
+credits are spent. Exhausting one Pool's credits must not block a different
+Pool's ready work. There is no guarantee of progress from a lost member or
+quorum, or while every eligible device lane is physically blocked.
+
+| Stage | What may be ordered | What must run without holding the owner or dispatcher |
+| --- | --- | --- |
+| Read and lookup | admitted view, dirty overlay, reply revalidation | metadata and payload fetch, checksum, decode, decrypt, copy |
+| Write and allocation | conflict admission, exact credit and birth, retire/reuse authorization | preparation, encode/encrypt, body install, durability and exact readback |
+| Namespace, snapshots, sync | conflict sets, selected root, exact acknowledgement floor | changed-page construction and verification, dependency and selector I/O; no wide protection walk under the owner |
+| Scrub/repair, trim, rebalance/rebake | pin, authorize, apply exact change through the same publisher | scan/verify, parity, relocation, discard and their joins, in separate lanes |
+| Replay, takeover, export | choose authority; fence or drain before the next owner serves | independent member and referenced-page verification, bounded replay slices, terminal drain; selected dependencies must verify before admission opens |
+
+Before implementation, trace each affected transition from the real caller
+through enqueue, provider, completion and reply. Record the wait it could
+introduce, who holds each resource, what is still runnable, and how the
+resource is released on every outcome. Reject cycles in the wait graph
+before writing the carrier. Then exercise the predicted cuts: hold A at
+admission, body I/O, readback or selector I/O; observe the next independent
+request reach **its actual next phase**, not just return a buffered write
+or show a worker name. Fill one lane and one Pool, stall a completion
+consumer, and prove that the other lane, another Pool, and control/drain
+still advance within their reserved limits. Count full queue time, held
+bytes and deferments, including the final drain, in the matched benchmark.
+
+[PoolExecutionOrder.v](../../proofs/local-root/PoolExecutionOrder.v) checks
+that an unrelated ready body can be dispatched despite a parked body or a
+busy publisher, while root selection still requires a vacant publication
+slot and an exact ready predecessor. It assumes the caller supplies the
+complete dependency set, backed credits and exact identities; it does not
+prove worker progress, storage barriers, or correct Rust integration.
+
 ### Match the reply to its acknowledgement floor
 
 Keep ordinary buffered write, dirty close, explicit sync, and final-layout
