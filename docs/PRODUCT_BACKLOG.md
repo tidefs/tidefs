@@ -2688,6 +2688,11 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, signed rebake manifest boundary:** damage a required
+transaction manifest after staging, with the typed root intact. Check the
+signed filesystem and Pool selection boundaries on a disposable singleton.
+No native recovery, allocator, or mounted behavior change.
+
 The Linux raw-singleton regression damages the staged typed root after a
 successful protected batch. Its placement receipt still matches, but the
 publisher's strict reread refuses before any append or root change. A
