@@ -8795,6 +8795,16 @@ truncate. Neither workload reached its cold-recovery gate. The release
 CLI SHA-256 was
 `b254b743f75c7a9adcdc03866bf989be6e87f88b5236fc2e45181ab4446b8e90`.
 
+**Taken — session three, copy-on-write raw control inventory.** Isolate
+staging of the existing raw control inventory from the separate body
+mapping work. Stage only changed, digest-bound physical inventory pages
+and the selecting directory; a failed stage must leave the predecessor
+reopenable. New raw placement must exclude both selected pages and the
+currently readable births until selection. Scope is the ordinary raw
+Store checkpoint and its readers, not canonical Pool mapping selection,
+Pool receipt generation, FUSE admission, or a lower reserve. Recheck the
+fill–unlink–refill and six-copy gates on Linux before choosing delivery.
+
 Session three is replacing the singleton raw allocator's one-window search
 with selected, disjoint append ranges and one ordered replay frontier.
 A range transition must be bound to the current epoch and exact next birth;
