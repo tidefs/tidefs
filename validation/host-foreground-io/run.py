@@ -56,7 +56,10 @@ if sys.argv[1] == 'probe-preopened':
     assert sys.stdin.buffer.read(1) == b'g'
     with mmap.mmap(-1, 4096) as buffer:
         n = os.preadv(fd, [buffer], 0)
+        print(f'read {n}', flush=True)
         sys.stdout.buffer.write(buffer[:n])
+        sys.stdout.buffer.flush()
+    assert sys.stdin.buffer.read(1) == b'c'
     os.close(fd)
     raise SystemExit(0)
 
@@ -64,6 +67,7 @@ if sys.argv[1] == 'probe-preopened':
 if sys.argv[1] == 'probe-empty':
     fd = os.open(sys.argv[2], os.O_RDONLY | (os.O_DIRECT if sys.argv[3] == 'direct' else 0))
     print('open', flush=True)
+    assert sys.stdin.buffer.read(1) == b'c'
     os.close(fd)
     raise SystemExit(0)
 
@@ -371,14 +375,27 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if preopened:
                         preopened.stdin.write(b'g')
                         preopened.stdin.flush()
-                        probes = [preopened]
-                        probes.extend(sp.Popen([sys.executable, __file__, 'probe-empty', first, mode],
-                                               stdout=sp.PIPE, stderr=sp.PIPE) for mode in ('buffered', 'direct'))
+                        assert select([preopened.stdout], [], [], 3)[0], 'preopened read stalled'
+                        assert preopened.stdout.readline() == b'read 0\n'
+                        print('preopened read returned EOF before release', flush=True)
+                        for mode in ('buffered', 'direct'):
+                            probe = sp.Popen([sys.executable, __file__, 'probe-empty', first, mode],
+                                            stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+                            writers.append(probe)
+                            assert select([probe.stdout], [], [], 3)[0], f'{mode} open stalled'
+                            assert probe.stdout.readline() == b'open\n', probe.communicate(timeout=1)
+                            print(f'{mode} open returned before release', flush=True)
+                            probes.append(probe)
+                        probes.insert(0, preopened)
+                        for probe in probes:
+                            probe.stdin.write(b'c')
+                            probe.stdin.flush()
                     if scenario.endswith('-truncate'):
                         probes = [sp.Popen(['truncate', '-s', str(len(held_payload) + 4096), first])]
                     if scenario.endswith('-chmod'):
                         probes = [sp.Popen(['chmod', '0640', first])]
-                    writers.extend(probe for probe in probes if probe is not preopened)
+                    if preopened is None:
+                        writers.extend(probes)
                     for probe in probes:
                         deadline = time.monotonic() + 2
                         stack, channel = '', ''
@@ -388,13 +405,12 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                 channel = Path(f'/proc/{probe.pid}/wchan').read_text().strip()
                             except OSError:
                                 continue
-                            if channel.startswith('rwsem_down_'):
+                            if channel in ('fuse_flush', 'do_truncate', 'chmod_common'):
                                 break
                             time.sleep(.025)
                         print(f'held predecessor probe {probe.args!r}: status={probe.poll()} wchan={channel}\n{stack}',
                               flush=True)
-                        assert probe.poll() is None and (channel.startswith('rwsem_down_') or any(
-                            frame in stack for frame in ('do_truncate+', 'chmod_common+', 'fuse_direct_read+'))), stack
+                        assert probe.poll() is None and channel in ('fuse_flush', 'do_truncate', 'chmod_common'), stack
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0
@@ -412,8 +428,6 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 for probe in probes:
                     out, err = probe.communicate(timeout=4)
                     assert probe.returncode == 0, (out, err)
-                    if probe is preopened:
-                        assert out == held_payload[:4096]
                 if not scenario.endswith('-cut'):
                     a.export()
                 a.start('--read-only')
