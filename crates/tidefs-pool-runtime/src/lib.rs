@@ -1729,18 +1729,27 @@ impl PoolRuntime {
             .insert(volume.dataset_id, volume_reference);
         next.generation = pool_generation;
 
-        self.pool.put(
-            DeviceIoClass::Data,
-            snapshot_reference.object_key,
-            &snapshot_bytes,
-        )?;
-        self.pool.put(
-            DeviceIoClass::Data,
-            volume_reference.object_key,
-            &volume_bytes,
-        )?;
-        self.pool.sync_all()?;
-        self.publish_root(next)?;
+        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+            self.validate_root_publication(&next)?;
+            let entries = [
+                (snapshot_reference.object_key, snapshot_bytes.as_slice()),
+                (volume_reference.object_key, volume_bytes.as_slice()),
+            ];
+            self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        } else {
+            self.pool.put(
+                DeviceIoClass::Data,
+                snapshot_reference.object_key,
+                &snapshot_bytes,
+            )?;
+            self.pool.put(
+                DeviceIoClass::Data,
+                volume_reference.object_key,
+                &volume_bytes,
+            )?;
+            self.pool.sync_all()?;
+            self.publish_root(next)?;
+        }
 
         Ok(volume_snapshot_summary(
             path,
