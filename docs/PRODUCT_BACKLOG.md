@@ -3015,6 +3015,10 @@ stale decision even if the receipt is unchanged. The model assumes exact
 identities and complete protection evidence for the old stripe. No
 runtime repair, compaction, or reuse behavior changed.
 
+**Taken — snajpagent, raw EC named retirement scope:** check whether a
+pressured raw `2+1` Pool can obtain the singleton named-history retirement
+witness. Disposable Pool diagnostic; no checkpoint or geometry changes.
+
 In two Linux raw `2+1` runs (`tidefs/tidefs@28eb6f21c`), one member's
 logical shard pin blocked both superseded records for that shard. An
 unsynced release left both rows queued without examining them. After sync
