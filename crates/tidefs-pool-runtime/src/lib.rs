@@ -1329,7 +1329,12 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.catalog.rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
-        self.publish_root(next)?;
+        if let Some(protected) = self.protected_ordinary_root_bytes()? {
+            self.validate_root_publication(&next)?;
+            self.publish_root_with_required_dependencies(next, &[], Some(protected))?;
+        } else {
+            self.publish_root(next)?;
+        }
         Ok(dataset_id)
     }
 
@@ -1399,13 +1404,7 @@ impl PoolRuntime {
         );
         let next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
-        if self.external_mutation_deadline.is_none() && self.pool.has_single_raw_checkpoint_inventory()
-        {
-            // Resize allocates only changed map nodes and the two roots. Do
-            // not consume the checkpoint reserve or credit held by siblings.
-            let protected = self.pending_payload.total()
-                .checked_add(self.root.file_reservations.total)
-                .ok_or(StoreError::NoSpace)?;
+        if let Some(protected) = self.protected_ordinary_root_bytes()? {
             let mut entries: Vec<_> = objects
                 .iter()
                 .map(|(key, bytes)| (*key, bytes.as_slice()))
@@ -2343,6 +2342,17 @@ impl PoolRuntime {
             .check_write_admission(DeviceIoClass::Data, staged_bytes)?;
         self.pool.prepare_canonical_root_dependencies(entries)?;
         Ok(())
+    }
+
+    /// Optional singleton admission for ordinary administrative roots. Keep
+    /// credit for pending writes, selected file promises and the raw reserve.
+    fn protected_ordinary_root_bytes(&self) -> Result<Option<u64>> {
+        if self.external_mutation_deadline.is_some() || !self.pool.has_single_raw_checkpoint_inventory() {
+            return Ok(None);
+        }
+        Ok(Some(self.pending_payload.total()
+            .checked_add(self.root.file_reservations.total)
+            .ok_or(StoreError::NoSpace)?))
     }
 
     fn publish_root_with_required_dependencies(
