@@ -118,6 +118,7 @@ pub struct Client {
     calls: Semaphore,
     recall_calls: Semaphore,
     filesystem_idle: [filesystem_read::IdleSlot; 3],
+    filesystem_edit_idle: [filesystem_rename::IdleSlot; 3],
 }
 impl Client {
     /// Capacity bound into the authenticated voter domain.
@@ -186,6 +187,7 @@ impl Client {
             calls: Semaphore::new(12),
             recall_calls: Semaphore::new(2),
             filesystem_idle: Default::default(),
+            filesystem_edit_idle: Default::default(),
         })
     }
     /// Optional second address per slot. The name, leaf and incarnation cannot
@@ -401,7 +403,7 @@ impl Server {
             .clone();
         if self.domain.filesystem {
             return match protocol {
-                filesystem_rename::ALPN => self.rename(&mut s, &leaf, v).await,
+                filesystem_rename::ALPN => self.filesystem_edits(&mut s, &leaf, v).await,
                 filesystem_read::ALPN => self.observe_filesystem(&mut s, &leaf, v).await,
                 CLOSE_ALPN => self.self_close(&mut s, &leaf, v).await,
                 tidefs_delegation_rpc::ALPN => self.release(&mut s, v).await,

@@ -18,8 +18,9 @@ raw=0
 measure=0
 root_cut=none
 reuse=0
+warm_reply=0
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; tfs_warm_reply=*) warm_reply=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -91,6 +92,8 @@ until grep -Fq ' /mnt ' /proc/self/mountinfo; do
 done
 if [ "$reuse" = 1 ] && [ "$mode" != replacement ]; then
     set -- reuse
+elif [ "$warm_reply" = 1 ] && [ "$mode" = lost ]; then
+    set -- warm-reply
 else
     set --
 fi

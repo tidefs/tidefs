@@ -1,19 +1,45 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{
-    wire::{bad, body, header, n, nz, send, HEADER},
+    wire::{bad, header, n, nz, send_frame, HEADER},
     *,
 };
 use crate::filesystem_apply::{Edit, EditRequest};
-use tidefs_delegation_rpc::{authority::WriteOutcome, Access, Holder};
+use tidefs_delegation_rpc::{
+    authority::{WriteOutcome, WriteStatus},
+    Access, Holder, Scope,
+};
 use tokio::io::AsyncReadExt;
 
-pub(super) const ALPN: &[u8] = b"tidefs-filesystem-rename/1";
+pub(super) const ALPN: &[u8] = b"tidefs-filesystem-edit/1";
 const CALL: u16 = 0x0319;
 const PREFIX: usize = 112;
 const SIZE_CALL: u16 = 0x031d;
 const WRITE_CALL: u16 = 0x031c;
 const WRITE_TAIL: usize = 16;
 const RENAME_TAIL: usize = 4;
+// Authenticated but idle edit streams share the existing ingress limit and
+// the outer three-second lifetime. No grant or result is cached on them.
+const EDITS_PER_STREAM: u8 = 32;
+const REUSE_IDLE: Duration = Duration::from_millis(100);
+const SERVER_IDLE: Duration = Duration::from_millis(125);
+const REUSE_AGE: Duration = Duration::from_secs(2);
+pub(super) type IdleSlot = std::sync::Mutex<Option<EditStream>>;
+pub(super) struct EditStream {
+    tls: tokio_rustls::client::TlsStream<TcpStream>,
+    started: tokio::time::Instant,
+    returned: tokio::time::Instant,
+    used: u8,
+}
+impl EditStream {
+    fn reusable(&self) -> bool {
+        self.used < EDITS_PER_STREAM
+            && self.started.elapsed() < REUSE_AGE
+            && self.returned.elapsed() < REUSE_IDLE
+    }
+}
+fn settled(status: WriteStatus) -> bool {
+    matches!(status, WriteStatus::Written | WriteStatus::NoSpace)
+}
 
 fn decode(call: u16, tail: &[u8]) -> io::Result<Edit<'_>> {
     let edit = match call {
@@ -53,7 +79,7 @@ fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
 }
 
 impl Server {
-    pub(super) async fn rename(
+    pub(super) async fn filesystem_edits(
         &self,
         stream: &mut tokio_rustls::server::TlsStream<TcpStream>,
         leaf: &CertificateDer<'static>,
@@ -64,9 +90,36 @@ impl Server {
             .iter()
             .find(|row| row.maximum == Access::Write && row.holder.leaf == *leaf)
             .ok_or_else(denied)?;
-        let scope = enrolled.holder.scope;
+        let mut previous = 0;
+        for _ in 0..EDITS_PER_STREAM {
+            let (round, status) = self
+                .filesystem_edit_round(stream, enrolled.holder.scope, leaf, v, previous)
+                .await?;
+            if !settled(status) {
+                break;
+            }
+            previous = round.get();
+        }
+        Ok(())
+    }
+
+    async fn filesystem_edit_round(
+        &self,
+        stream: &mut tokio_rustls::server::TlsStream<TcpStream>,
+        scope: Scope,
+        leaf: &CertificateDer<'static>,
+        v: &Voter,
+        previous: u64,
+    ) -> io::Result<(Nz, WriteStatus)> {
         let mut h = [0; HEADER];
-        stream.read_exact(&mut h).await?;
+        if previous != 0 {
+            timeout(SERVER_IDLE, stream.read_exact(&mut h[..1]))
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+            stream.read_exact(&mut h[1..]).await?;
+        } else {
+            stream.read_exact(&mut h).await?;
+        }
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
         let call = match u16::from_le_bytes(h[8..10].try_into().unwrap()) {
@@ -81,17 +134,20 @@ impl Server {
             }
             _ => return Err(bad()),
         };
-        if h != header(
-            scope.pool,
-            scope.holder,
-            scope.incarnation,
-            round,
-            call,
-            len,
-        ) {
+        if round.get() <= previous
+            || h != header(
+                scope.pool,
+                scope.holder,
+                scope.incarnation,
+                round,
+                call,
+                len,
+            )
+        {
             return Err(bad());
         }
-        let b = body(stream, len).await?;
+        let mut b = vec![0; len];
+        stream.read_exact(&mut b).await?;
         if b[..16] != scope.dataset
             || n(&b, 16) != self.id
             || nz(&b, 24)? != self.inc
@@ -110,7 +166,7 @@ impl Server {
                 edit,
             })
             .await?;
-        wire::send_reply(
+        wire::send_framed_reply(
             stream,
             &self.domain,
             self.id,
@@ -121,7 +177,8 @@ impl Server {
                 outcome,
             },
         )
-        .await
+        .await?;
+        Ok((round, outcome.status))
     }
 }
 
@@ -160,7 +217,8 @@ impl Client {
             return Err(denied());
         }
         let peer = &self.peers[index(id)?];
-        let (_credit, round) = self.admission()?;
+        let slot = &self.filesystem_edit_idle[index(id)?];
+        let _credit = self.credit()?;
         let mut b = scope.dataset.to_vec();
         for n in [id, peer.incarnation.get(), grant.get(), operation.get()] {
             b.extend(n.to_le_bytes());
@@ -191,19 +249,35 @@ impl Client {
                 (WRITE_CALL, bytes.len())
             }
         };
-        let h = header(
-            scope.pool,
-            scope.holder,
-            scope.incarnation,
-            round,
-            call,
-            b.len(),
-        );
-        timeout(LIMIT, async {
-            let mut s = Self::connect(peer, &self.tls, ALPN).await?;
-            send(&mut s, &h, &b).await?;
-            Ok(wire::recv_reply(
-                &mut s,
+        let (reply, mut stream) = timeout(LIMIT, async {
+            let idle = slot.lock().ok().and_then(|mut slot| slot.take());
+            let mut stream = if let Some(stream) = idle.filter(EditStream::reusable) {
+                stream
+            } else {
+                let started = tokio::time::Instant::now();
+                EditStream {
+                    tls: Self::connect(peer, &self.tls, ALPN).await?,
+                    started,
+                    returned: started,
+                    used: 0,
+                }
+            };
+            // Allocate after taking exclusive custody of this connection.
+            let round = self.next_round()?;
+            let h = header(
+                scope.pool,
+                scope.holder,
+                scope.incarnation,
+                round,
+                call,
+                b.len(),
+            );
+            stream.used += 1;
+            send_frame(&mut stream.tls, &h, &b).await?;
+            // Falling out of this future drops the stream. Never re-send an
+            // unknown edit here: the queue owns the exact pending operands.
+            let reply = wire::recv_framed_reply(
+                &mut stream.tls,
                 &self.domain,
                 id,
                 peer.incarnation,
@@ -212,9 +286,22 @@ impl Client {
                 count,
             )
             .await?
-            .outcome())
+            .outcome();
+            Ok::<_, io::Error>((reply, stream))
         })
         .await
-        .map_err(|_| io::ErrorKind::TimedOut)?
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+        stream.returned = tokio::time::Instant::now();
+        let exact_decision = match reply.status {
+            WriteStatus::Written => reply.root != [0; 32] && (call != CALL || reply.root != before),
+            WriteStatus::NoSpace => reply.root == before,
+            _ => false,
+        };
+        if exact_decision && stream.reusable() {
+            if let Ok(mut idle) = slot.lock() {
+                *idle = Some(stream);
+            }
+        }
+        Ok(reply)
     }
 }

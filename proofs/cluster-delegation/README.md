@@ -138,6 +138,13 @@ TLS supplies the authentic leaf and the decoder supplies the envelope fields.
 The socket and codec tests check those boundaries; the proof does not verify
 TLS, the Rust parser, or OpenRaft.
 
+`FilesystemEditStream.v` checks that an authenticated connection still needs
+an increasing, complete request and fresh edit authority for each round.
+Only a complete, exact Written or NoSpace decision may park the stream
+within its remaining budget. An interrupted receive is unknown, not a new
+operation. The model assumes the frame decoder, TLS peer pinning and exact
+digest binding, and does not model socket deadlines, Raft or disk durability.
+
 `InFlightOffer.v` follows an offer selected from one applied reservation across
 arbitrary authority and holder steps. The original owner and grant remain in
 the table, or that holder can already return that grant permanently. Once the

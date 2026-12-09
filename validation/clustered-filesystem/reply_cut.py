@@ -6,7 +6,7 @@ from socket import IPPROTO_TCP, SHUT_RDWR, SHUT_WR, TCP_NODELAY, create_connecti
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 from threading import Event, Lock, Thread
 
-RENAME = b'tidefs-filesystem-rename/1'
+EDIT = b'tidefs-filesystem-edit/1'
 OBSERVE = b'tidefs-filesystem-observe/2'
 
 
@@ -81,7 +81,7 @@ class Exchange(BaseRequestHandler):
             if relay.streams is not None and relay.offers_alpn(hello, OBSERVE):
                 stream = relay.streams
                 stream.add(client)
-            cut = relay.cutting.is_set() and relay.offers_alpn(hello, RENAME)
+            edit = relay.offers_alpn(hello, EDIT)
             with closing(create_connection(('127.0.0.1', 17660 + relay.slot), timeout=6)) as server:
                 server.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
                 server.sendall(hello)
@@ -99,7 +99,7 @@ class Exchange(BaseRequestHandler):
                 def download():
                     dropped = 0
                     while data := server.recv(16384):
-                        if cut and protected.is_set():
+                        if edit and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
                         else:
                             client.sendall(data)
@@ -110,7 +110,7 @@ class Exchange(BaseRequestHandler):
                     up = pool.submit(upload)
                     dropped = download()
                     up.result()
-                if cut:
+                if dropped:
                     relay.result.put((relay.slot, dropped))
         except (ConnectionError, EOFError, TimeoutError, OSError):
             # Refusal/stop is expected. Evidence uses only completed legs and

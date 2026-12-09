@@ -11800,14 +11800,43 @@ is not an equivalent OpenZFS comparison or physical power-loss evidence.
 | Trace attribution | `66cfa2752cf172c832e3d02f321ed4fb244a46050ef34c7753b4b2ff8057d040` |
 | Traced syscalls | `9caf9a06da8150d8a177e0ae2bd5453bf79acae9159bc01ae25068e6aa904140` |
 
-**Taken — release integration (b851), clustered filesystem edit transport:**
-remove redundant TLS handshakes for consecutive mounted FUSE edits. Reuse a
-bounded per-peer edit stream only after an exact authenticated reply, preserve
-fresh per-edit quorum/authority and exact pending-operand replay, and never
-retry an unknown edit inside the transport. Verify warm reuse, transport loss
-with an edit still pending, cold recovery and handback through Linux FUSE, then
-compare paired overwrite + sync runs. Own filesystem edit RPC and its mounted
-validation only, not the voter journal, observation RPC, or block transport.
+Clustered filesystem edits reuse a bounded authenticated TLS stream per
+voter. Each frame has a fresh round and still goes through the voter majority
+check and existing grant and edit admission. An incomplete or mismatched
+reply drops the stream; the existing queue alone resolves the same pending
+edit. Voter journal and member persistence barriers are unchanged.
+
+Five paired runs through the installed FUSE mount on Linux `7.0.0-44-generic`
+used 96 six-byte overwrites followed by `fsync`, after eight warmups. All ten
+runs verified exact bytes and guards after all voters restarted and a distinct
+holder acquired the grant. Across five pairs, throughput improved in all five
+and p95 fell in four. The spans still exceed 5%; this test does not qualify
+OpenZFS parity, timed xfstests, or saturated ingress.
+
+| Edit transport | Pairs/s (five runs) | Median pairs/s | Median trial p95 |
+| --- | --- | ---: | ---: |
+| One-shot TLS | 111.547 / 105.371 / 99.823 / 117.616 / 100.671 | 105.371 | 11.624 ms |
+| Bounded reuse | 117.773 / 110.187 / 118.781 / 120.577 / 131.678 | 118.781 | 10.168 ms |
+
+A separate syscall trace counted 26 to 2 holder connection attempts during
+24 measured `pwrite` windows. A Linux VM cut withheld the second durable
+overwrite reply on the same connection as the first successful edit and
+killed the leader. Linux returned `EIO` and refused a read on the pending
+file descriptor. Sync and exact readback on that FD succeeded through the
+surviving majority and after all voters restarted. The reopened journals
+contained the same two exact edits; the distinct holder verified final bytes
+and returned the grant. Fresh-stream lost reply, rename and resize retries,
+minority refusal, and the reclaimable follower's double root cut also passed.
+Rocq checked per-round fresh authority and exact reply reuse; all ten focused
+pool-log library tests passed. No physical power cut was tested.
+
+- Installed candidate `e02a0ed25b7a6f3411743dd6ab6ed844db8d80c2`, CLI SHA-256
+  `abdc4e1bad4758ac1084e9f3a84531d6ca1dd73daa9631835edeb6adc053bb6c`.
+- Installed control `9ea0f8ec3849e0292c6be6dcb56435209c8b2b52`, CLI SHA-256
+  `2a84e510cbec07553e9152e3fa3d82779cfec587eecd0c044194dd7fa7ce1b10`.
+- Paired runs and cut inputs SHA-256: `3a7a414babe9e8f5944edf8cbac1e624bbb3532ab320e1ede6a700971014e0f6`,
+  `acb0ac8b273d7a59e64195bb1dbf2f02432a369ca10c8675c97812661104f9a1`.
+- Connection attribution SHA-256: `7ad2ebb7de6bdc466001faf210546180b8da3618f9c7b282994806c3ad3c18ca`.
 
 Clustered file overwrite and truncate now stage all six immutable frames
 under one reserved batch before the mirrored root publication. Rename uses

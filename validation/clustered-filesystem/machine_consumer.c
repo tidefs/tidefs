@@ -59,9 +59,11 @@ static void marker(const char *msg)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")))
+    if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
+                                      && strcmp(argv[3], "warm-reply")))
         return 2;
-    int reuse = argc == 4;
+    int reuse = argc == 4 && !strcmp(argv[3], "reuse");
+    int warm_reply = argc == 4 && !strcmp(argv[3], "warm-reply");
     enum edit operation = RENAME;
     if (argc >= 3 && !strcmp(argv[2], "overwrite"))
         operation = OVERWRITE;
@@ -94,6 +96,12 @@ int main(int argc, char **argv)
                 return 11;
         }
         marker("FS-REUSE-WARM");
+    }
+    if (warm_reply) {
+        if (operation != OVERWRITE || !lost || require_command("WARM\n")
+            || pwrite(fd, "FIRST!", 6, AT) != 6 || fsync(fd))
+            return 12;
+        marker("FS-WARM-REPLY");
     }
     if (require_command("MUTATE\n"))
         return 6;

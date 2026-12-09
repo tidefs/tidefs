@@ -16,7 +16,7 @@ import stat
 import subprocess as sp
 import time
 
-from reply_cut import RENAME
+from reply_cut import EDIT
 from seed import DATA, FS, POOL, Lab as Seed, durable, fingerprint, require
 
 HERE = Path(__file__).resolve().parent
@@ -248,6 +248,8 @@ class Machines:
         self.drop_edit = False
         self.edit_flows = set()
         self.requests = set()
+        self.replied_edits = set()
+        self.warm_reply_at_cut = False
         self.leader_at_cut = None
         self.stack = stack
         self.selector = stack.enter_context(selectors.DefaultSelector())
@@ -271,7 +273,7 @@ class Machines:
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)} '
                     f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut} '
-                    f'tfs_reuse={int(self.opts.reuse_cut)}',
+                    f'tfs_reuse={int(self.opts.reuse_cut)} tfs_warm_reply={int(self.opts.warm_reply_cut)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -332,7 +334,7 @@ class Machines:
                 if line.startswith('FS-MEMBER-READ-SECTORS ')]
 
     def intercept(self, slot, dest, frame):
-        if not self.drop_edit or 4 not in (slot, dest):
+        if not self.opts.reply_cut or 4 not in (slot, dest):
             return False
         tcp = self.segment(frame)
         if tcp is None:
@@ -340,18 +342,26 @@ class Machines:
         src, dst, flags, payload = tcp
         if slot == 4 and dest in VOTERS and dst == 17660:
             flow = dest, src
-            if self.offers_alpn(payload, RENAME):
+            if self.offers_alpn(payload, EDIT):
                 self.edit_flows.add(flow)
-            if flags & 1 and flow in self.edit_flows:
+            if payload.startswith(b'\x17\x03\x03') and flow in self.edit_flows:
+                # The client authentication and edit follow the initial server
+                # flight. Do not cut the TLS handshake before a request arrives.
                 self.requests.add(flow)
         elif dest == 4 and slot in VOTERS and src == 17660 and (slot, dst) in self.requests:
-            # After the client's protected request and FIN, the successful
-            # reply begins with its own TLS record. The envelope alone is
-            # 68 plaintext bytes; close/alert-only traffic is much shorter.
-            if (self.leader_at_cut is None and len(payload) >= 5 and payload[:3] == b'\x17\x03\x03'
-                    and int.from_bytes(payload[3:5], 'big') >= 68):
-                self.leader_at_cut = slot
-            return bool(payload or flags & 5)
+            flow = slot, dst
+            # A framed reply is one TLS application record: the 84-byte
+            # envelope and 93-byte result plus TLS tag and content type.
+            reply = (len(payload) >= 199 and payload[:3] == b'\x17\x03\x03'
+                     and int.from_bytes(payload[3:5], 'big') == 194)
+            if not self.drop_edit:
+                if reply:
+                    self.replied_edits.add(flow)
+            else:
+                if self.leader_at_cut is None and reply:
+                    self.leader_at_cut = slot
+                    self.warm_reply_at_cut = flow in self.replied_edits
+                return bool(payload or flags & 5)
         return False
 
     def wait(self, reason, ready, seconds=30):
@@ -474,11 +484,16 @@ def check_sealed_records(opts, root):
         else:
             verify_closed_member(verify, scratch / 'member', root, i, scratch / 'journal')
         # The installed verifier above checks the exact member apply cursor.
-        edits = committed_edits(scratch / 'journal', REUSE_WARM + 1 if opts.reuse_cut else 1)
+        count = REUSE_WARM + 1 if opts.reuse_cut else 1 + opts.warm_reply_cut
+        edits = committed_edits(scratch / 'journal', count)
         if opts.reuse_cut:
             require([payload[184:] for _, payload in edits[:-1]] ==
                     [(7).to_bytes(8, 'little') + f'PREFI{i}'.encode() for i in range(1, REUSE_WARM + 1)],
                     f'wrong committed warm overwrites on voter {i}')
+        if opts.warm_reply_cut:
+            require(edits[0][1].startswith(b'TFSWRIT1')
+                    and edits[0][1][184:] == (7).to_bytes(8, 'little') + b'FIRST!',
+                    f'wrong first acknowledged overwrite on voter {i}')
         payload = edits[-1][1]
         if opts.operation == 'resize':
             require(payload.startswith(b'TFSSIZE1') and payload[184:] == (len(DATA) + 33).to_bytes(8, 'little'),
@@ -645,6 +660,10 @@ def workload(opts):
             before_image = member.read_bytes() if opts.reuse_cut else None
             m.send(follower, 'ARM-ROOT-CUT')
             m.wait('armed follower', lambda: m.heard(follower, 'FS-ROOT-CUT-ARMED'))
+        if opts.warm_reply_cut:
+            m.send(4, 'WARM')
+            m.wait('first exact fsynced edit on the authenticated stream', lambda: m.heard(4, 'FS-WARM-REPLY'))
+            require(len(m.replied_edits) == 1, 'did not observe the first reply on exactly one edit flow')
         m.drop_edit = opts.reply_cut
         m.send(4, 'MUTATE')
         if opts.replay_cut:
@@ -656,6 +675,9 @@ def workload(opts):
         elif opts.reply_cut:
             m.wait('committed reply dropped and leader stopped', lambda: m.leader_at_cut is not None)
             leader = m.leader_at_cut
+            if opts.warm_reply_cut:
+                require(m.warm_reply_at_cut, 'dropped edit reply did not use the already authenticated flow')
+                print('withheld the second durable reply on the warm edit stream', flush=True)
             m.wait('kernel reports EIO and keeps the write pending', lambda: m.heard(4, 'FS-EDIT-REPLY-LOST'))
             m.drop_edit = False
         else:
@@ -716,6 +738,8 @@ def main():
     p.set_defaults(operation='rename')
     p.add_argument('--reply-cut', action='store_true',
                    help='drop the protected edit reply and kill that voter before its delivery')
+    p.add_argument('--warm-reply-cut', action='store_true',
+                   help='require the lost overwrite reply on an already-used TLS edit flow')
     p.add_argument('--replay-cut', action='store_true',
                    help='cut before the raw follower backup root, then before the primary during cold replay')
     p.add_argument('--raw-members', action='store_true',
@@ -744,6 +768,8 @@ def main():
         p.error('--expect-bounded requires --measure-raw-frontier')
     if args.measure_raw_frontier and args.reply_cut:
         p.error('counter sampling requires the acknowledgement before the leader cut')
+    if args.warm_reply_cut and (not args.reply_cut or args.operation != 'overwrite'):
+        p.error('--warm-reply-cut requires --reply-cut --overwrite')
     if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
         p.error('--replay-cut requires raw members and its own cut/counter scenario')
     if args.reuse_cut and (not args.replay_cut or args.operation != 'overwrite' or args.repair_full_window

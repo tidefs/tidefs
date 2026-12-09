@@ -111,14 +111,7 @@ pub(super) async fn recv_call(
         )?,
     ))
 }
-pub(super) async fn send_reply(
-    stream: &mut (impl AsyncWrite + Unpin),
-    d: &Domain,
-    id: u64,
-    inc: Nz,
-    round: Nz,
-    r: &WriteReply,
-) -> io::Result<()> {
+fn reply_payload(d: &Domain, r: &WriteReply) -> io::Result<Vec<u8>> {
     let mut b = d.dataset.to_vec();
     b.extend(r.digest);
     b.extend(r.outcome.index.get().to_le_bytes());
@@ -132,12 +125,67 @@ pub(super) async fn send_reply(
         WriteStatus::NoSpace if d.filesystem && r.outcome.count == 0 => 5,
         WriteStatus::NoSpace => return Err(bad()),
     });
+    Ok(b)
+}
+pub(super) async fn send_reply(
+    stream: &mut (impl AsyncWrite + Unpin),
+    d: &Domain,
+    id: u64,
+    inc: Nz,
+    round: Nz,
+    r: &WriteReply,
+) -> io::Result<()> {
     send(
         stream,
         &header(d.pool, server_id(id), inc, round, REPLY, RESULT),
-        &b,
+        &reply_payload(d, r)?,
     )
     .await
+}
+
+// Only the filesystem edit protocol uses these framed replies. Block RPCs
+// still require the one-shot TLS close after the reply.
+pub(super) async fn send_framed_reply(
+    stream: &mut (impl AsyncWrite + Unpin),
+    d: &Domain,
+    id: u64,
+    inc: Nz,
+    round: Nz,
+    r: &WriteReply,
+) -> io::Result<()> {
+    send_frame(
+        stream,
+        &header(d.pool, server_id(id), inc, round, REPLY, RESULT),
+        &reply_payload(d, r)?,
+    )
+    .await
+}
+
+pub(super) async fn send_frame(
+    stream: &mut (impl AsyncWrite + Unpin),
+    h: &[u8; HEADER],
+    body: &[u8],
+) -> io::Result<()> {
+    let mut frame = Vec::with_capacity(HEADER + body.len());
+    frame.extend_from_slice(h);
+    frame.extend_from_slice(body);
+    stream.write_all(&frame).await?;
+    stream.flush().await
+}
+
+pub(super) async fn recv_framed_reply(
+    stream: &mut (impl AsyncRead + Unpin),
+    d: &Domain,
+    id: u64,
+    inc: Nz,
+    round: Nz,
+    digest: [u8; 32],
+    size: usize,
+) -> io::Result<WriteReply> {
+    check_reply_header(stream, d, id, inc, round).await?;
+    let mut b = [0; RESULT];
+    stream.read_exact(&mut b).await?;
+    decode_outcome(&b, d, digest, size)
 }
 pub(super) async fn recv_reply(
     stream: &mut (impl AsyncRead + Unpin),
@@ -148,12 +196,22 @@ pub(super) async fn recv_reply(
     digest: [u8; 32],
     size: usize,
 ) -> io::Result<WriteReply> {
+    check_reply_header(stream, d, id, inc, round).await?;
+    recv_outcome(stream, d, digest, size).await
+}
+async fn check_reply_header(
+    stream: &mut (impl AsyncRead + Unpin),
+    d: &Domain,
+    id: u64,
+    inc: Nz,
+    round: Nz,
+) -> io::Result<()> {
     let mut h = [0; HEADER];
     stream.read_exact(&mut h).await?;
     if h != header(d.pool, server_id(id), inc, round, REPLY, RESULT) {
         return Err(bad());
     }
-    recv_outcome(stream, d, digest, size).await
+    Ok(())
 }
 pub(super) async fn recv_outcome(
     stream: &mut (impl AsyncRead + Unpin),
@@ -162,6 +220,9 @@ pub(super) async fn recv_outcome(
     size: usize,
 ) -> io::Result<WriteReply> {
     let b = body(stream, RESULT).await?;
+    decode_outcome(&b, d, digest, size)
+}
+fn decode_outcome(b: &[u8], d: &Domain, digest: [u8; 32], size: usize) -> io::Result<WriteReply> {
     if b[..16] != d.dataset || b[16..48] != digest {
         return Err(bad());
     }
@@ -227,6 +288,32 @@ mod tests {
                 "offset {ix}"
             );
         }
+        let mut frames = b.clone();
+        frames.extend_from_slice(&b);
+        let mut cursor = frames.as_slice();
+        assert!(
+            recv_framed_reply(&mut cursor, &d, 2, inc, round, [33; 32], 4096)
+                .await
+                .is_ok()
+        );
+        assert_eq!(cursor, b);
+        assert!(recv_framed_reply(
+            &mut cursor,
+            &d,
+            2,
+            inc,
+            Nz::new(19).unwrap(),
+            [33; 32],
+            4096
+        )
+        .await
+        .is_err());
+        let mut short = &b[..b.len() - 1];
+        assert!(
+            recv_framed_reply(&mut short, &d, 2, inc, round, [33; 32], 4096)
+                .await
+                .is_err()
+        );
         b.push(0);
         assert!(
             recv_reply(&mut b.as_slice(), &d, 2, inc, round, [33; 32], 4096)
