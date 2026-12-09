@@ -368,6 +368,44 @@ async fn canonical_journey(_native: bool) {
     assert_ne!(ra.view.applied_index, rb.view.applied_index);
     assert_eq!(ra.view.root_digest, result.root);
     let block = at / 4096;
+    #[cfg(target_os = "linux")]
+    if let Some(gate) = std::env::var_os("TIDEFS_TEST_WITNESS_GATE") {
+        // The preloaded gate arms only this voter's exact member inode.
+        // Both independently authenticated clients address the same voter.
+        let gate = Path::new(&gate);
+        assert!(!gate.join("held").exists() && !gate.join("release").exists());
+        fs::hard_link(&members[new as usize - 1], gate.join("armed")).unwrap();
+        let first = a.canonical_block_witness(new, &readers[0], ra, block);
+        let probe = async {
+            timeout(Duration::from_secs(2), async {
+                while !gate.join("held").exists() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the selected voter payload pread did not reach the gate");
+            let mut second =
+                std::pin::pin!(b.canonical_block_witness(new, &readers[1], rb, block));
+            let early = timeout(Duration::from_secs(1), &mut second).await;
+            fs::write(gate.join("release"), []).unwrap();
+            match early {
+                Ok(result) => (true, result.unwrap()),
+                Err(_) => (false, second.await.unwrap()),
+            }
+        };
+        let (first, (progress, second)) = tokio::join!(first, probe);
+        assert_eq!(first.unwrap(), second);
+        let expected = match std::env::var("TIDEFS_TEST_WITNESS_PROGRESS").as_deref() {
+            Ok("detached") => true,
+            Ok("locked") => false,
+            _ => panic!("expected TIDEFS_TEST_WITNESS_PROGRESS=detached or locked"),
+        };
+        assert_eq!(
+            progress, expected,
+            "same-voter progress while payload read held"
+        );
+        println!("same-voter witness completed before release: {progress}");
+    }
     let refs = a
         .canonical_block_witness(new, &readers[0], ra, block)
         .await
