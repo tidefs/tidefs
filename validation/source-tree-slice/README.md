@@ -15,6 +15,8 @@ same files on both backends with `scripts/tidefs-source-tree-check.py`.
 The slice has 5,198 paths and 25,128,021 file bytes. Recreating it neither
 runs the mounted comparison nor qualifies the full Linux source workload.
 
+The [16,384-file archive prefix comparison](linux-7.0-prefix-16384-comparison.md) records a separate input, OpenZFS timings, and TideFS owner-cut and close-fault checks.
+
 ## Check recovery after losing the TideFS mount owner
 
 Use a disposable local FUSE mount on a regular member file and a private
