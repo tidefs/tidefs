@@ -700,7 +700,7 @@ use crate::dirty_page_tracker::DirtyRange;
 use crate::intent_log::*;
 pub use crate::object_keys::*;
 use crate::page_cache::{CachedPage, DirtyPageTracker, PageCache, PageKey};
-use crate::write_buffer::{PinnedNewFileExtents, WriteBuffer, WriteBufferConfig};
+use crate::write_buffer::{PinnedWriteExtents, WriteBuffer, WriteBufferConfig};
 use crate::writeback::DirtySet;
 
 pub(crate) use crate::persistence::*;
@@ -2479,11 +2479,25 @@ impl SharedPoolOwnerGuard<'_> {
     }
 }
 
-struct NewFileImage {
+struct DetachedFileImage {
     base_version: u64,
+    base_size: u64,
     record: InodeRecord,
-    extents: PinnedNewFileExtents,
+    extents: PinnedWriteExtents,
     policy: ContentCompressionPolicy,
+}
+
+impl DetachedFileImage {
+    fn encode(&self) -> Result<Option<PreparedFileChunks>> {
+        // A zero chunk in an overwrite may have to remain allocated.
+        // Check before encoding a batch we cannot use.
+        if self.base_size != 0 && self.extents.segments().any(|(_, bytes)| {
+            bytes.chunks(content_chunk_size() as usize).any(|chunk| chunk.iter().all(|&b| b == 0))
+        }) {
+            return Ok(None);
+        }
+        PreparedFileChunks::encode(&self.record, &self.extents, &self.policy).map(Some)
+    }
 }
 
 struct PreparationCredits {
@@ -2558,7 +2572,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
-    new_file_preparation: Arc<[PreparationCredits; 2]>,
+    file_preparation: Arc<[PreparationCredits; 2]>,
     volume_preparation: Arc<PreparationCredits>,
     attached: bool,
 }
@@ -2594,7 +2608,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
-            new_file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
+            file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
             volume_preparation: Arc::new(PreparationCredits::new(2)),
             attached: false,
             dataset,
@@ -2820,7 +2834,7 @@ impl SharedPoolDatasetOwner {
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
         let mut owner = self.lock_selected();
-        if owner.new_file_image_size(inode).is_none() {
+        if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
                 owner.flush_write_buffer(inode)
@@ -2829,7 +2843,7 @@ impl SharedPoolDatasetOwner {
         // Keep one bounded image for the primary and two for attached
         // mounts. A saturated lane must not queue for credit with the owner
         // held, nor encode inline and block an already prepared close.
-        let lane = &self.new_file_preparation[usize::from(self.attached)];
+        let lane = &self.file_preparation[usize::from(self.attached)];
         let (ticket, ready) = lane.reserve();
         let permit = if let Some(permit) = ready {
             permit
@@ -2839,7 +2853,7 @@ impl SharedPoolDatasetOwner {
             owner = self.lock_selected();
             permit
         };
-        let Some(image) = owner.pin_new_file(inode) else {
+        let Some(image) = owner.pin_detached_file(inode) else {
             drop(permit);
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
@@ -2847,10 +2861,10 @@ impl SharedPoolDatasetOwner {
             });
         };
         drop(owner);
-        let prepared = PreparedNewFile::encode(&image.record, &image.extents, &image.policy);
+        let prepared = image.encode();
         self.scoped_file_change(false, |owner| {
-            let prepared = if owner.new_file_image_is_current(inode, &image) {
-                Some(prepared?)
+            let prepared = if owner.detached_file_image_is_current(inode, &image) {
+                prepared?
             } else {
                 None
             };
@@ -3001,7 +3015,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
-            new_file_preparation: Arc::clone(&self.new_file_preparation),
+            file_preparation: Arc::clone(&self.file_preparation),
             volume_preparation: Arc::clone(&self.volume_preparation),
             attached: true,
             dataset,
@@ -10927,7 +10941,7 @@ impl PoolDatasetOwner {
         patches: &[CoalescedBufferedWritePatch<'_>],
         new_size: u64,
         pending_record: Option<InodeRecord>,
-        mut detached: Option<PreparedNewFile>,
+        mut detached: Option<PreparedFileChunks>,
     ) -> Result<InodeRecord> {
         let uses_pending_version = pending_record.is_some();
         let planned_tick = pending_record.as_ref().map_or_else(
@@ -11095,7 +11109,7 @@ impl PoolDatasetOwner {
         Ok(committed)
     }
 
-    fn can_prepare_new_file(&self) -> bool {
+    fn allows_detached_file_encoding(&self) -> bool {
         #[cfg(feature = "quorum-write")]
         if self.filesystem.quorum_store.is_some() {
             return false;
@@ -11103,42 +11117,45 @@ impl PoolDatasetOwner {
         !self.filesystem.dedup_enabled && !cfg!(feature = "policy-observation")
     }
 
-    fn new_file_image_size(&self, inode: InodeId) -> Option<u64> {
-        if !self.can_prepare_new_file() {
+    fn detached_file_image_size(&self, inode: InodeId) -> Option<u64> {
+        if !self.allows_detached_file_encoding() {
             return None;
         }
         let base = self.filesystem.buffered_write_base_records.get(&inode)?;
         let record = self.filesystem.state.inodes.get(&inode)?;
-        // Work already handled by parallel workers keeps that path. This
-        // slice moves at most 512 KiB of otherwise-inline preparation.
-        if base.size != 0 || !matches!(record.kind(), NodeKind::File)
+        // Keep the existing bound on otherwise-inline encoding.
+        if !matches!(record.kind(), NodeKind::File)
             || record.data_version == base.data_version
             || record.size <= u64::from(content_chunk_size()) || record.size >= 512 * 1024
         {
             return None;
         }
-        self.filesystem.write_buffers.get(&inode)?
-            .can_pin_new_file_extents(record.size)
-            .then_some(record.size)
+        let buffer = self.filesystem.write_buffers.get(&inode)?;
+        if base.size != 0 && (base.size != record.size || !buffer.covers_complete_file(record.size)) {
+            return None;
+        }
+        buffer.can_pin_write_extents(record.size).then_some(record.size)
     }
 
-    fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
-        let size = self.new_file_image_size(inode)?;
+    fn pin_detached_file(&mut self, inode: InodeId) -> Option<DetachedFileImage> {
+        let size = self.detached_file_image_size(inode)?;
         let extents = self.filesystem.write_buffers.get_mut(&inode)?
-            .pin_new_file_extents(size)?;
-        Some(NewFileImage {
-            base_version: self.filesystem.buffered_write_base_records.get(&inode)?.data_version,
+            .pin_write_extents(size)?;
+        let base = self.filesystem.buffered_write_base_records.get(&inode)?;
+        Some(DetachedFileImage {
+            base_version: base.data_version,
+            base_size: base.size,
             record: self.filesystem.state.inodes.get(&inode)?.clone(),
             extents,
             policy: self.filesystem.content_compression_policy.clone(),
         })
     }
 
-    fn new_file_image_is_current(&self, inode: InodeId, image: &NewFileImage) -> bool {
-        self.can_prepare_new_file()
+    fn detached_file_image_is_current(&self, inode: InodeId, image: &DetachedFileImage) -> bool {
+        self.allows_detached_file_encoding()
             && self.filesystem.content_compression_policy == image.policy
             && self.filesystem.buffered_write_base_records.get(&inode)
-                .is_some_and(|base| base.size == 0 && base.data_version == image.base_version)
+                .is_some_and(|base| base.size == image.base_size && base.data_version == image.base_version)
             && self.filesystem.state.inodes.get(&inode).is_some_and(|record| {
                 record.kind() == NodeKind::File && record.data_version == image.record.data_version
                     && record.size == image.record.size
@@ -11150,7 +11167,7 @@ impl PoolDatasetOwner {
     fn materialize_write_buffer(
         &mut self,
         inode_id: InodeId,
-        prepared: Option<PreparedNewFile>,
+        prepared: Option<PreparedFileChunks>,
     ) -> Result<bool> {
         self.ensure_mutation_allowed("flush inode write buffer")?;
         self.snapshot_write_buffers_for_rollback();
@@ -11245,7 +11262,7 @@ impl PoolDatasetOwner {
     fn flush_write_buffer_with_prepared(
         &mut self,
         inode_id: InodeId,
-        prepared: Option<PreparedNewFile>,
+        prepared: Option<PreparedFileChunks>,
     ) -> Result<()> {
         if self.materialize_write_buffer(inode_id, prepared)? {
             // Accepted buffered bytes already belong to this commit group.

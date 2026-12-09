@@ -43,9 +43,9 @@ enum DirtyBytes {
 type PinnedExtent = (u64, Arc<Vec<u8>>);
 const MAX_PREPARED_EXTENTS: usize = 4;
 
-pub(crate) struct PinnedNewFileExtents([Option<PinnedExtent>; MAX_PREPARED_EXTENTS]);
+pub(crate) struct PinnedWriteExtents([Option<PinnedExtent>; MAX_PREPARED_EXTENTS]);
 
-impl PinnedNewFileExtents {
+impl PinnedWriteExtents {
     fn pins(&self) -> impl Iterator<Item = &PinnedExtent> + Clone {
         self.0.iter().flatten()
     }
@@ -268,15 +268,22 @@ impl WriteBuffer {
             .map(|(&offset, bytes)| (offset, &**bytes))
     }
 
-    pub(crate) fn can_pin_new_file_extents(&self, size: u64) -> bool {
+    pub(crate) fn covers_complete_file(&self, size: u64) -> bool {
+        self.segments.len() == 1
+            && self.segments.first_key_value().is_some_and(|(&start, bytes)| {
+                start == 0 && bytes.len() as u64 == size
+            })
+    }
+
+    pub(crate) fn can_pin_write_extents(&self, size: u64) -> bool {
         self.segments.len() <= MAX_PREPARED_EXTENTS
             && self.segments.last_key_value().is_some_and(|(&start, bytes)| {
                 start.checked_add(bytes.len() as u64) == Some(size)
             })
     }
 
-    pub(crate) fn pin_new_file_extents(&mut self, size: u64) -> Option<PinnedNewFileExtents> {
-        if !self.can_pin_new_file_extents(size) {
+    pub(crate) fn pin_write_extents(&mut self, size: u64) -> Option<PinnedWriteExtents> {
+        if !self.can_pin_write_extents(size) {
             return None;
         }
         let mut pins = [const { None }; MAX_PREPARED_EXTENTS];
@@ -287,10 +294,10 @@ impl WriteBuffer {
             let DirtyBytes::Pinned(bytes) = segment else { unreachable!() };
             *slot = Some((start, Arc::clone(bytes)));
         }
-        Some(PinnedNewFileExtents(pins))
+        Some(PinnedWriteExtents(pins))
     }
 
-    pub(crate) fn still_pins(&self, extents: &PinnedNewFileExtents) -> bool {
+    pub(crate) fn still_pins(&self, extents: &PinnedWriteExtents) -> bool {
         self.segments.len() == extents.pins().count()
             && extents.pins().all(|(start, pin)| matches!(self.segments.get(start),
                 Some(DirtyBytes::Pinned(bytes)) if Arc::ptr_eq(bytes, pin)))
@@ -517,14 +524,14 @@ mod tests {
     fn a_pinned_complete_image_keeps_its_exact_bytes_through_overwrite_and_truncate() {
         let mut buffer = WriteBuffer::new(WriteBufferConfig::default());
         buffer.ingest(b"old bytes", 0);
-        let old = buffer.pin_new_file_extents(9).unwrap();
+        let old = buffer.pin_write_extents(9).unwrap();
         assert_eq!(old.segments().next(), Some((0, &b"old bytes"[..])));
         assert!(buffer.still_pins(&old));
 
         buffer.ingest(b"new", 0);
         assert!(!buffer.still_pins(&old));
         assert_eq!(old.segments().next(), Some((0, &b"old bytes"[..])));
-        let new = buffer.pin_new_file_extents(9).unwrap();
+        let new = buffer.pin_write_extents(9).unwrap();
         buffer.truncate(3);
         assert!(!buffer.still_pins(&new));
         assert_eq!(new.segments().next(), Some((0, &b"new bytes"[..])));

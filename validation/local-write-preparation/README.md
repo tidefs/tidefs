@@ -41,6 +41,13 @@ checks that five extents still use the guarded path. Reopen checks both
 files, including the full-chunk hole. The `split`, `shared-chunk`, and
 `partial-separated` layouts exercise two extents under `--extents`.
 
+Run `serial --extents overwrite` on the baseline and `overlap --extents
+overwrite` on the candidate. A 384 KiB overwrite of an existing file must
+let the root sync before release only on the candidate. `serial --extents
+overwrite-partial` and `serial --extents overwrite-zero` keep encoding
+under the owner. Reopen checks the exact prefix or zero chunk, including
+that the previously allocated zero chunk still reports data.
+
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
 second encoder holds the owner; on the candidate `pool status` still reports

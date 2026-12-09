@@ -27,6 +27,8 @@ NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
 EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").digest(len(CHILD))
 LATER = hashlib.shake_256(b"an attached close arriving after an older waiter").digest(len(CHILD))
 PEER = hashlib.shake_256(b"another attached preparation credit").digest(len(CHILD))
+PREVIOUS = hashlib.shake_256(b"existing file before a bounded overwrite").digest(len(CHILD))
+OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero")
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
              "peer-new": PEER}
 
@@ -35,12 +37,24 @@ def ranges(shape):
     return [(start << 10, stop << 10) for start, stop in EXTENTS_KIB[shape]]
 
 
+def overwrite(shape):
+    if shape == "overwrite-partial":
+        return SPARSE_START, CHILD[SPARSE_START:]
+    if shape == "overwrite-zero":
+        return 0, bytes(128 << 10) + CHILD[128 << 10:]
+    assert shape == "overwrite"
+    return 0, CHILD
+
+
 def actor(kind, path, child_sync, sparse, shape):
     flags = os.O_WRONLY
-    if kind in NEW_FILES:
+    if kind in NEW_FILES and not (kind == "child" and shape in OVERWRITES):
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
-    if kind == "child" and shape:
+    if kind == "child" and shape in OVERWRITES:
+        start, data = overwrite(shape)
+        assert os.pwrite(fd, data, start) == len(data)
+    elif kind == "child" and shape:
         for start, stop in ranges(shape):
             assert os.pwrite(fd, CHILD[start:stop], start) == stop - start
     elif kind == "child" and sparse:
@@ -160,6 +174,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(mnt / "child")
             child_path, root_path = mnt / "child" / "new", mnt / "root"
+            if shape in OVERWRITES:
+                child_path.write_bytes(PREVIOUS)
+                fsync(child_path, os.O_RDONLY)
             if not dual:
                 root_path.write_bytes(b"." * len(ROOT))
                 fsync(root_path, os.O_RDONLY)
@@ -294,7 +311,13 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
-            if shape:
+            if shape in OVERWRITES:
+                start, data = overwrite(shape)
+                with child_path.open("rb", buffering=0) as f:
+                    assert f.read() == PREVIOUS[:start] + data
+                    if shape == "overwrite-zero":
+                        assert os.lseek(f.fileno(), 0, os.SEEK_DATA) == 0
+            elif shape:
                 expected = bytearray(len(CHILD))
                 extents = ranges(shape)
                 for start, stop in extents:
@@ -347,8 +370,8 @@ if __name__ == "__main__":
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
-        geometry.add_argument("--extents", choices=EXTENTS_KIB,
-                              help="write a particular sparse extent layout")
+        geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES),
+                              help="write a sparse extent layout or overwrite an existing file")
         args = parser.parse_args()
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")

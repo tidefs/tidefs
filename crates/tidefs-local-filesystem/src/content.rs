@@ -34,7 +34,7 @@ use crate::object_keys::{
     FilesystemObjectKeyspace,
 };
 use crate::types::*;
-use crate::write_buffer::PinnedNewFileExtents;
+use crate::write_buffer::PinnedWriteExtents;
 use crate::{ContentChunkObject, ContentChunkRef, ContentLayout, ContentManifestObject, Result};
 
 /// Trait abstracting content-store I/O so that mutation functions can accept
@@ -2457,15 +2457,15 @@ impl Drop for WriteChunkWorkers {
 type ChunkPayload = (ObjectKey, Vec<u8>);
 type ChunkDescriptor = (u64, u32, IntegrityDigest64);
 
-pub(crate) struct PreparedNewFile {
+pub(crate) struct PreparedFileChunks {
     batch: Vec<ChunkPayload>,
     descriptors: Vec<ChunkDescriptor>,
 }
 
-impl PreparedNewFile {
+impl PreparedFileChunks {
     pub(crate) fn encode(
         record: &InodeRecord,
-        extents: &PinnedNewFileExtents,
+        extents: &PinnedWriteExtents,
         policy: &ContentCompressionPolicy,
     ) -> Result<Self> {
         let grain = content_chunk_size();
@@ -3188,7 +3188,7 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
-    prepared: Option<PreparedNewFile>,
+    prepared: Option<PreparedFileChunks>,
 ) -> Result<ContentWriteOutcome> {
     if request.store.keyspace() != predecessor.keyspace
         || request.inode_id != predecessor.inode_id
@@ -3201,12 +3201,17 @@ pub(crate) fn write_mounted_content_with_patch_batch(
         });
     }
     if let Some(prepared) = prepared {
-        // Check the committed predecessor before using detached work.
-        if matches!(predecessor.layout(), ContentLayout::Chunked(old)
-            if old.chunks.is_empty() && old.chunk_size == content_chunk_size())
-        {
+        let grain = content_chunk_size();
+        let complete_overwrite = request.old_record.size == request.new_record.size
+            && matches!(request.patches, [patch]
+                if patch.offset == 0 && patch.bytes.len() as u64 == request.new_record.size)
+            && prepared.descriptors.len() as u64 == content_chunk_count(grain, request.new_record.size)?;
+        // A complete overwrite is independent of the old payload. If any
+        // zero chunk was omitted, keep the old path's allocation decision.
+        if matches!(predecessor.layout(), ContentLayout::Chunked(old) if old.chunk_size == grain
+            && ((predecessor.file_size == 0 && old.chunks.is_empty()) || complete_overwrite)) {
             return publish_sparse_patch_batch(
-                content_chunk_size(),
+                grain,
                 request.dedup_index,
                 request.store,
                 request.new_record,

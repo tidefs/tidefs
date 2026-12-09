@@ -3,7 +3,7 @@ From Stdlib Require Import Arith Bool Lia List.
 
 (* The image token denotes one immutable dirty-buffer allocation, not an
    inode revision that might be reused following rollback. The policy token
-   denotes the codec inputs; the base is the selected empty-file version. *)
+   denotes the codec inputs; the base is the selected predecessor version. *)
 Record image_stamp := Stamp {
   incarnation : nat;
   inode : nat;
@@ -222,4 +222,29 @@ Theorem fragmented_sparse_chunk_matches_image base extents offset :
 Proof.
   induction extents as [|e rest IH]; cbn; [reflexivity|].
   now rewrite clipped_extent_recovers_exact_byte, IH.
+Qed.
+
+Definition overwritten_byte (size : nat) (old replacement : nat -> nat) offset :=
+  if offset <? size then replacement offset else old offset.
+
+(* The predecessor is still authenticated at publication. No predecessor
+   payload contributes when the exact captured extent covers the full file. *)
+Theorem complete_overwrite_is_base_independent size old replacement chunk_start offset :
+  chunk_start + offset < size ->
+  overwritten_byte size old replacement (chunk_start + offset) =
+  replacement (chunk_start + offset).
+Proof.
+  intro H. apply Nat.ltb_lt in H. unfold overwritten_byte. now rewrite H.
+Qed.
+
+(* An overwrite can leave a zero chunk allocated depending on the
+   predecessor. Accept detached output only when it omitted no chunks. *)
+Definition detached_batch_covers_file overwrite chunk_count encoded_count :=
+  negb overwrite || Nat.eqb chunk_count encoded_count.
+
+Theorem overwrite_with_omitted_chunk_falls_back chunk_count encoded_count :
+  encoded_count < chunk_count ->
+  detached_batch_covers_file true chunk_count encoded_count = false.
+Proof.
+  intro H. unfold detached_batch_covers_file; cbn. apply Nat.eqb_neq. lia.
 Qed.
