@@ -10,6 +10,12 @@ if [ -f /virtiofs.ko ]; then $bb insmod /virtiofs.ko; fi
 echo 'm4:linux-online'
 read -r action
 case "$action" in
+sync|dsync)
+    $bb mount -t virtiofs tidefs-edit /mnt
+    /bin/probe
+    echo 'm4:file-and-directory-synced'
+    /bin/probe "$action"
+    exit 1;;
 write|inflight|worker-loss)
     $bb mount -t virtiofs tidefs-edit /mnt
     /bin/probe

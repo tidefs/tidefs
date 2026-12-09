@@ -27,7 +27,7 @@ impl Read {
         &self,
         view: &mut AttachedNamespace,
         handles: &file_handles::Handles,
-        owner: (u32, u32),
+        persona: Persona,
         request_owner: (u32, u32),
         node: u64,
     ) -> std::result::Result<Vec<u8>, i32> {
@@ -38,12 +38,15 @@ impl Read {
             read_flags,
             flags,
         } = *self;
+        let owner = persona.owner;
         let mode = handles.mode(node, fh);
         let supplied = flags & 3;
         let flags = if mode == Some(2) && supplied == 2 {
-            handles.abi.normalize(flags & !3)
+            handles
+                .abi
+                .normalize(flags & !3, persona.grant.permits(Grant::WRITE))
         } else {
-            handles.abi.normalize(flags)
+            handles.abi.normalize(flags, false)
         };
         let held = matches!(mode,Some(m @ (0|2)) if m==supplied);
         let refused: Option<i32> = include!("read-gate.inc");

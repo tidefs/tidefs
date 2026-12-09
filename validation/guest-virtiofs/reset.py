@@ -103,6 +103,24 @@ def reset_mounted(opts, dir, console, log, vm, wt, qmp, inflight):
             raise RuntimeError('held write did not drain before the old worker stopped')
 
 
+def cut_after_sync_write(console, log, vm, wt):
+    expected = ['m4:linux-online', 'm4:file-and-directory-synced',
+                'm4:synchronous-write-returned']
+    until(lambda: expected[-1] in lines(console) or
+          any(s.startswith('m4:init-exit=') for s in lines(console)), vm, wt)
+    markers(console, expected)
+    wt.kill()
+    if wt.wait(timeout=8) != -signal.SIGKILL:
+        raise RuntimeError('old worker did not die after the synchronous write')
+    if vm.poll() is None:
+        vm.kill()
+    vm.wait(timeout=8)
+    markers(console, expected)
+    if lines(log):
+        raise RuntimeError('worker exited orderly with a synchronous descriptor held')
+    print('worker killed after synchronous write and readback, before close or explicit sync', flush=True)
+
+
 def lose_worker(opts, member, console, log, vm, wt):
     start = ['m4:linux-online', 'm4:file-and-directory-synced']
     until(lambda: start[-1] in lines(console), vm, wt)
@@ -188,8 +206,9 @@ def scrub_ram(ram):
 def boot_guest(opts, work, member, initrd, tip, action, ram):
     reset = action in ('write', 'inflight')
     loss = action == 'worker-loss'
-    edit = reset or loss or action in ('successor', 'successor-original')
-    name = 'loss' if loss else 'reset' if reset else 'successor' if edit else 'reopen'
+    sync = action in ('sync', 'dsync')
+    edit = reset or loss or sync or action in ('successor', 'successor-original')
+    name = action if sync else 'loss' if loss else 'reset' if reset else 'successor' if edit else 'reopen'
     path, qmp = (work / f'{name}.{tag}' for tag in ('sock', 'qmp'))
     console, log = (opts.out / f'{name}.{tag}' for tag in ('console', 'worker'))
     inflight = action == 'inflight'
@@ -233,6 +252,8 @@ def boot_guest(opts, work, member, initrd, tip, action, ram):
                     until(lambda: online in lines(console), vm, wt)
                     vm.stdin.write((action + '\n').encode())
                     vm.stdin.flush()
+                    if sync:
+                        return cut_after_sync_write(console, log, vm, wt)
                     if loss:
                         return lose_worker(opts, member, console, log, vm, wt)
                     if reset:
@@ -319,7 +340,7 @@ def run(opts, work):
 
     initial = status('initial')
     with guest_ram() as ram:
-        action = 'worker-loss' if opts.worker_loss else 'inflight' if opts.inflight else 'write'
+        action = opts.sync_write or ('worker-loss' if opts.worker_loss else 'inflight' if opts.inflight else 'write')
         cut = boot_guest(opts, work, member, initrd, initial, action, ram)
         tip = status('recovered')
         require_tip(tip, initial['generation'] + 3, 1, SIZE)
@@ -364,10 +385,12 @@ def main():
                       help='kill the worker before writing the payload or after syncing the primary root')
     p.add_argument('--successor', action='store_true',
                    help='reuse scrubbed RAM for a new writable guest after --inflight or --worker-loss')
+    cuts.add_argument('--sync-write', choices=('dsync', 'sync'),
+                      help='kill the worker after a synchronous write returns, before close or explicit sync')
     opts = p.parse_args()
     if opts.successor and not (opts.inflight or opts.worker_loss):
         p.error('--successor requires --inflight or --worker-loss')
-    opts.expected = HELD_EXPECTED if opts.inflight or opts.worker_loss == 'committed' else EXPECTED
+    opts.expected = HELD_EXPECTED if opts.inflight or opts.worker_loss == 'committed' or opts.sync_write else EXPECTED
     opts.out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='tfs-vf.', dir=opts.scratch) as work:
         run(opts, Path(work))

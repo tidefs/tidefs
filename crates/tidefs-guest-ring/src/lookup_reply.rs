@@ -618,7 +618,7 @@ fn ordinary(
             let result = if word(4) == 28 {
                 directory::read(handles, owner, request_owner, node, &raw)
             } else {
-                read.fetch(view, handles, owner, request_owner, node)
+                read.fetch(view, handles, persona, request_owner, node)
             };
             return match result {
                 Ok(bytes) => {
@@ -720,15 +720,18 @@ fn ordinary(
                 } else {
                     handles.release_dir(node, fh).err().unwrap_or(0)
                 }
-            } else if special != 0
-                || handles.access_flags(flags) > 2
-                || (!persona.grant.writable_open() && handles.abi.normalize(flags) != 0)
-            {
-                95
-            } else if handles.mode(node, fh) != Some(handles.access_flags(flags)) {
-                9
             } else {
-                handles.release(node, fh).err().unwrap_or(0)
+                let access = handles.access_flags(flags, persona.grant);
+                if special != 0
+                    || access > 2
+                    || (!persona.grant.writable_open() && handles.abi.normalize(flags, false) != 0)
+                {
+                    95
+                } else if handles.mode(node, fh) != Some(access) {
+                    9
+                } else {
+                    handles.release(node, fh).err().unwrap_or(0)
+                }
             };
             return include!("lookup-negative.inc");
         }

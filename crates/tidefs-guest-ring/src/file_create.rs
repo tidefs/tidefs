@@ -22,8 +22,9 @@ pub(super) fn apply(
     let mask = word(8);
     let access = flags & 3;
     // Linux O_CREAT|O_EXCL. No append, truncate, special files, alternate
-    // permission sets or open flags. The canonical owner-mode profile is fixed.
-    let status = handles.abi.normalize(flags & !(3 | 64 | 128));
+    // permission sets. Synchronous status flags are safe only for a write grant.
+    let sync_write = matches!(access, 1 | 2) && persona.grant.permits(Grant::WRITE);
+    let status = handles.abi.normalize(flags & !(3 | 64 | 128), sync_write);
     const EXCLUSIVE_CREATE: u32 = 64 | 128;
     if flags & EXCLUSIVE_CREATE != EXCLUSIVE_CREATE || status != 0 || access == 3 || word(12) != 0 {
         return Err(95);

@@ -6057,11 +6057,35 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
-**Taken — release integration (b851), synchronous virtiofs writes.**
-Fix `O_DSYNC`/`O_SYNC` admission on the ARM64 virtiofs writer only where a
-successful write already uses the verified, durable publication path. Keep
-other flags and grants strict. Verify both flags from Linux through a cold
-reopen after a write returns but before close or explicit sync.
+### M4: synchronous writes through ARM64 virtiofs
+
+The ARM64 worker now admits `O_DSYNC` and `O_SYNC` on writable regular
+files only under a write grant. Both use the existing write path, which
+confirms publication before replying. This does not grant append, truncate
+or write authority. The installed worker from `4c37c22ac8168f8228eafe6b91cc181d6275d349`
+refused both opens. A focused candidate worker with the same installed CLI
+passed both [synchronous write rows](../validation/guest-virtiofs/README.md#guest-reset-and-host-fuse-reopen)
+on QEMU 8.2.2 and ARM64 Linux 6.8.0-31. Both still refused synchronous
+append. After each successful write and descriptor readback, the runner
+killed the worker before the descriptor closed or the guest explicitly
+synced the write. Fresh virtiofs and pinned Linux 7.0.0 FUSE returned the
+exact updated file; neither read-only attachment changed the member. The
+held-write reset and writable successor control also passed.
+
+The 121 guest-ring library tests passed. Rocq checked `GuestFlags.v`,
+including preservation of access, append and truncate bits, and matched
+its generated guard to Rust. The unchanged acknowledgment rule in
+`PublishCopies.v` was rechecked. This used a focused worker build, not a
+new install of the complete package. It does not qualify physical power
+loss, clustered writes or guest ABIs other than ARM64.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate worker | `19df0db832282e97b310a5a7c7cbb846ab829db2300e9b9c39af8670c51eb390` |
+| Baseline and candidate carrier log | `226fd1dcf28b34b8e0333c85da1534a8610ea05e6ce4b2aa2ab592dbfe0b031d` |
+| Binary and fixture input manifest | `8d4e24a750a6222417330929dffe6ea8ae42a070f02ee7c51d4507a00e3f8da6` |
+| Raw member and console manifest index | `bef9723865e2f5b59b346597622a577cf3cc7e2ae37c8f57dd78979aeece00b6` |
+| Rocq and ARM64 UAPI check log | `67b184952e672e56d864fc5878039487a6ec2fb818223c2736bef177e2ff75bb` |
 
 ### M4: abrupt virtiofs worker loss before the write reply
 
@@ -6080,8 +6104,8 @@ The three virtiofs reset controls and the guest block reset with ublk
 handback also passed. A fresh virtiofs verifier set to expect the old bytes
 rejected the committed cut on payload hash. This is local process loss, not
 physical power loss, clustered fencing or DMA quiescence. The test uses
-an ordinary write: a separate probe hit `EOPNOTSUPP` for `O_SYNC` on this
-installed guest carrier; synchronous-open semantics remain unqualified.
+an ordinary write. The installed worker refused `O_SYNC`; the candidate
+worker's separate synchronous-write checks are recorded above.
 
 | Artifact | SHA-256 |
 | --- | --- |

@@ -13,13 +13,15 @@ pub(super) fn apply(
 ) -> Result<u32, i32> {
     let wide = |i: usize| u64::from_le_bytes(raw[i..i + 8].try_into().unwrap());
     let word = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap());
-    let flags = handles.access_flags(word(32));
+    let flags = handles.access_flags(word(32), persona.grant);
     let held = matches!(handles.mode(node,wide(0)),Some(mode @ (1|2)) if flags==mode);
     // LOCKOWNER carries an opaque owner token; no writeback page or locks are negotiated.
     let (size, write_flags, padding) = (word(16), word(20), word(36));
     if let Some(errno) = include!("write-file-gate.inc") {
         return Err(errno);
     }
+    // A successful write confirms the durable root before copying a success reply
+    // to the ring. O_DSYNC and O_SYNC use this same path, not a second commit.
     view.write(NonZeroU64::new(node).ok_or(9)?, wide(8), data)
         .map_err(|e| match e {
             Error::NoSpace => 28,

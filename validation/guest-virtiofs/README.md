@@ -271,3 +271,11 @@ frames may change besides the descriptor pair. The new writable guest
 checks the selected bytes and syncs a new file. Fresh read-only virtiofs
 and pinned FUSE must both return the exact two-file namespace. This is a
 local process-loss test, not a physical power cut or a DMA test.
+
+Use `--sync-write dsync` or `--sync-write sync` to exercise a writable
+Linux descriptor opened with `O_DSYNC` or `O_SYNC`. The guest first syncs
+the original file and directory. It then checks that synchronous append
+is refused and overwrites 64 bytes through the synchronous descriptor.
+After the write and readback return, the runner kills the worker without
+closing that descriptor or explicitly syncing the second write. Fresh
+read-only virtiofs and pinned FUSE must both return the overwritten bytes.

@@ -24,6 +24,43 @@ Theorem access_preserved a f : N.land (normalized a f) 3=N.land f 3 /\ N.land (n
 Proof. split;apply disjoint_preserved;reflexivity. Qed.
 Theorem directory_bit_preserved a f : N.land (normalized a f) 16384=N.land f 16384.
 Proof. apply disjoint_preserved;reflexivity. Qed.
+(* Accept the ABI's complete sync encodings only. The high bit alone
+   is not O_SYNC. The writer already publishes and confirms each write
+   before a success reply, so both accepted encodings use that floor. *)
+Definition dsync : N := 4096.
+Definition osync : N := 1052672.
+Definition sync_bits f := N.land f osync.
+Definition can_strip a (write:bool) f :=
+  arm a && write && ((sync_bits f =? dsync) || (sync_bits f =? osync)).
+Definition strip a write f := if can_strip a write f then N.ldiff f osync else f.
+Definition open_flags a write f := normalized a (strip a write f).
+
+Theorem no_write_flags_unchanged a f : open_flags a false f = normalized a f.
+Proof. unfold open_flags,strip,can_strip. now destruct a. Qed.
+Theorem strict_write_flags_unchanged f : open_flags Strict true f = f.
+Proof. reflexivity. Qed.
+Theorem exact_sync_modes :
+  open_flags LinuxArm64 true (N.lor mask dsync) = 0 /\
+  open_flags LinuxArm64 true (N.lor mask osync) = 0 /\
+  open_flags LinuxArm64 true (N.ldiff osync dsync) <> 0.
+Proof. vm_compute; intuition discriminate. Qed.
+Theorem other_open_bits_preserved a write f bits :
+  N.land mask bits = 0 -> N.land osync bits = 0 ->
+  N.land (open_flags a write f) bits = N.land f bits.
+Proof.
+  intros M S. unfold open_flags. rewrite disjoint_preserved by assumption.
+  unfold strip. destruct (can_strip a write f); [|reflexivity].
+  apply N.bits_inj; intro n.
+  rewrite !N.land_spec, N.ldiff_spec.
+  pose proof (f_equal (fun v => N.testbit v n) S) as D.
+  change (N.testbit (N.land osync bits) n = false) in D. rewrite N.land_spec in D.
+  destruct (N.testbit f n), (N.testbit osync n), (N.testbit bits n); discriminate || reflexivity.
+Qed.
+Theorem mutation_flags_preserved a w f :
+  N.land (open_flags a w f) 1539 = N.land f 1539.
+Proof. apply other_open_bits_preserved; reflexivity. Qed. (* access, append, truncate *)
+
 Open Scope string_scope.
 Definition number (n:N) := NilZero.string_of_uint (N.to_uint n).
-Redirect "guest-open-flags" Eval vm_compute in ("if matches!(abi, GuestOpenAbi::LinuxArm64) && (flags & "++number mask++") == flags { 0 } else { flags }").
+Redirect "guest-open-flags" Eval vm_compute in
+  ("{ let sync = flags & "++number osync++"; let flags = if arm && write && matches!(sync, "++number dsync++" | "++number osync++") { flags & !"++number osync++" } else { flags }; if arm && (flags & "++number mask++") == flags { 0 } else { flags } }").

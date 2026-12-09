@@ -11,8 +11,8 @@ pub enum GuestOpenAbi {
     LinuxArm64,
 }
 impl GuestOpenAbi {
-    pub(super) fn normalize(self, flags: u32) -> u32 {
-        let abi = self;
+    pub(super) fn normalize(self, flags: u32, write: bool) -> u32 {
+        let arm = matches!(self, Self::LinuxArm64);
         include!("guest-open-flags.inc")
     }
 }
@@ -41,9 +41,10 @@ impl Handles {
         // Reuse the read-only policy for the common flag and credit checks.
         // Never permit append, truncation or arbitrary bits as write access.
         let flags = if persona.grant.writable_open() && matches!(mode, 1 | 2) {
-            self.abi.normalize(flags & !3)
+            self.abi
+                .normalize(flags & !3, persona.grant.permits(super::Grant::WRITE))
         } else {
-            self.abi.normalize(flags)
+            self.abi.normalize(flags, false)
         };
         let denied: Option<i32> = include!("open-gate.inc");
         if let Some(errno) = denied {
@@ -109,8 +110,12 @@ impl Handles {
             _ => None,
         }
     }
-    pub(super) fn access_flags(&self, flags: u32) -> u32 {
-        self.abi.normalize(flags & !3) | (flags & 3)
+    pub(super) fn access_flags(&self, flags: u32, grant: super::Grant) -> u32 {
+        let mode = flags & 3;
+        self.abi.normalize(
+            flags & !3,
+            matches!(mode, 1 | 2) && grant.permits(super::Grant::WRITE),
+        ) | mode
     }
     pub(super) fn holds_dir(&self, node: u64, fh: u64) -> bool {
         self.directory(node, fh).is_some()
@@ -140,6 +145,56 @@ impl Handles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synchronous_status_requires_arm64_and_write_authority() {
+        use super::super::{Grant, Persona};
+        let owner = (1, 2);
+        let mut h = Handles {
+            abi: GuestOpenAbi::LinuxArm64,
+            ..Handles::default()
+        };
+        for sync in [4096, 1052672] {
+            let writer = Persona {
+                owner,
+                grant: Grant::WRITE,
+            };
+            for mode in [1, 2] {
+                let flags = mode | sync | 131072;
+                let fh = h.open(writer, owner, 8, flags, 0, 1).unwrap();
+                assert_eq!(h.mode(8, fh), Some(mode));
+                assert_eq!(h.access_flags(flags, Grant::WRITE), mode);
+                assert!(h.access_flags(flags, Grant::RESIZE) > 2);
+                assert!(h.access_flags(flags | 1024, Grant::WRITE) > 2);
+                assert_eq!(h.release(8, fh), Ok(()));
+            }
+            assert_eq!(h.open(writer, owner, 8, sync | 2 | 512, 0, 1), Err(30));
+            assert_eq!(h.open(writer, owner, 8, sync | 2 | 1024, 0, 1), Err(95));
+            let resizer = Persona {
+                owner,
+                grant: Grant::RESIZE,
+            };
+            assert_eq!(h.open(resizer, owner, 8, sync | 2, 0, 1), Err(95));
+            assert_eq!(
+                Handles::default().open(writer, owner, 8, sync | 2, 0, 1),
+                Err(95)
+            );
+        }
+        assert_eq!(
+            h.open(
+                Persona {
+                    owner,
+                    grant: Grant::WRITE
+                },
+                owner,
+                8,
+                1048576 | 2,
+                0,
+                1
+            ),
+            Err(95)
+        );
+    }
+
     #[test]
     fn final_handle_can_be_released_but_never_reissued() {
         let mut t = Handles {
