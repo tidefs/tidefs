@@ -9150,6 +9150,11 @@ recovery. Reuse the canonical receipt checks where they agree; do not add a
 second owner. Keep native intent, standalone reboot custody and cluster
 admission in their own lanes.
 
+Session 926a is checking the ordinary mounted named ublk receipt selector:
+what a cold owner may serve after one or both selector copies fail, and
+what the same open device must refuse when the second selector sync fails.
+This does not cover the separate raw span selector or standalone custody.
+
 The ordinary mounted Linux ublk trace at `3c5d08e11` recorded 36 backing
 flushes in 12 direct 4 KiB write-and-sync operations: one shared prepare
 and two ordered selector writes per operation. An independent 160-operation
