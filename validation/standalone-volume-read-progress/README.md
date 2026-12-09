@@ -3,7 +3,7 @@
 Run this fixture as root in a disposable Linux 7.0 or newer guest with
 `/dev/ublk-control`, a C compiler, Python 3, and a block-enabled `tidefsctl`.
 The scratch directory must be private and on an ordinary local filesystem.
-The fixture creates and removes only its own file member and ublk devices.
+The fixture creates and removes only its own loop member and ublk devices.
 
 ```sh
 python3 validation/standalone-volume-read-progress/run.py \

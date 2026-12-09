@@ -33,6 +33,7 @@ def actor(label, path):
         print("open", flush=True)
         assert sys.stdin.buffer.read(1) == b"g"
         with mmap.mmap(-1, BLOCK) as buf:
+            print("issuing", flush=True)
             assert os.preadv(fd, [buf], OFFSET) == BLOCK
             assert buf[:] == payload(label)[OFFSET:OFFSET + BLOCK]
         print("verified", flush=True)
@@ -64,14 +65,16 @@ def direct_check(path, data):
 def run(cli, scratch, require_overlap):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
+    if not Path("/dev/ublk-control").is_char_device():
+        raise ValueError("Linux ublk control is required")
     if list(Path("/sys/class/block").glob("ublkb*")):
         raise ValueError("another ublk device is active")
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="53" * 32)
     row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
-    member = row / "member"
-    with member.open("xb") as f:
+    image = row / "member"
+    with image.open("xb") as f:
         f.truncate(256 << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling")
@@ -84,7 +87,7 @@ def run(cli, scratch, require_overlap):
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
         "-o", interposer, Path(__file__).parents[1] / "local-read-progress/stall.c", "-ldl",
     ], check=True, timeout=30, env=clean_env)
-    owner = sibling = first = second = None
+    member = owner = sibling = first = second = None
 
     def ctl(*args):
         return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
@@ -153,13 +156,17 @@ def run(cli, scratch, require_overlap):
     def start_actor(label, path):
         process = sp.Popen([
             sys.executable, __file__, "actor", label, path,
-        ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+        ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         assert select([process.stdout], [], [], 5)[0]
         assert process.stdout.readline() == b"open\n"
         return process
 
     try:
-        ok("pool", "create", pool, "--file-devices", "--no-mount", "--devices", member)
+        member = sp.check_output([
+            "losetup", "--find", "--show", image,
+        ], text=True, timeout=10).strip()
+        sp.run(["udevadm", "settle", "--timeout=10"], check=True, timeout=12)
+        ok("pool", "create", pool, "--no-mount", "--devices", member)
         for volume in volumes:
             ok("volume", "create", targets[volume], "--size", str(VOLUME_BYTES), "--devices", member)
         devices = attach(env, "seed")
@@ -184,12 +191,16 @@ def run(cli, scratch, require_overlap):
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
+        assert select([first.stdout], [], [], 5)[0]
+        assert first.stdout.readline() == b"issuing\n"
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and not held.exists() and first.poll() is None:
             time.sleep(.01)
         assert held.exists() and first.poll() is None, "no held standalone member read"
         second.stdin.write(b"g")
         second.stdin.flush()
+        assert select([second.stdout], [], [], 5)[0]
+        assert second.stdout.readline() == b"issuing\n"
         overlap = bool(select([second.stdout], [], [], 1.5)[0])
         if overlap:
             assert second.stdout.readline() == b"verified\n"
@@ -228,6 +239,8 @@ def run(cli, scratch, require_overlap):
                 process.kill()
                 process.wait(timeout=10)
         os.close(gate)
+        if member is not None:
+            sp.run(["losetup", "--detach", member], check=True, timeout=10)
 
 
 if __name__ == "__main__":
