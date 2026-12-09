@@ -546,10 +546,12 @@ The baseline `5d5984314` waited. Dirty directory sync still withdraws
 views before its commit, and a same-file rewrite still returns only the
 replacement bytes. The namespace and file bytes matched after reopen.
 
-**Taken — clean attached FUSE file sync preserves read views (snajpagent):**
-keep the view through both the adapter's buffer flush and the final sync
-when neither can mutate file or Store state. Verify a later cold read
-during a disjoint member barrier. Keep dirty sync and reclaim unchanged.
+**Clean attached FUSE file sync preserves read views:** after either `fsync`
+or `fdatasync`, the [Linux FUSE regression](../validation/local-read-progress/README.md)
+returned the exact 1 MiB child range at offset 1 MiB while an unrelated
+writer's member barrier was held. On `df8e815b1` both cases waited. The
+same-file rewrite still withdrew its view and returned replacement bytes;
+its untouched sibling read completed. Reopen verified exact contents.
 
 **Mounted ublk payload read without the Pool owner:** a clean read within
 one authenticated span selects its mapping under the owner, then reads the
