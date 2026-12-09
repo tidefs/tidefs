@@ -2016,6 +2016,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, shared plain-group envelope:** extend the quiescent
+partial-read fixture to bind and check the fixed raw envelope without
+fetching other payload units. Do not change production read or scrub.
+
 **One durable placement can carry independently verified plain units.**
 The [shared-placement fixture](../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)
 wrote one 1 MiB Pool object on a Linux file-backed raw singleton. A reopen
