@@ -335,6 +335,16 @@ exercise sparse volume creation and writable clone creation in the same gate.
 The first refusal must write no member sectors. Reopen must show the exact
 prefix of selected names and the source snapshot, but not the refused name.
 
+Add `--mixed-pressure-mirror` to the mounted filesystem snapshot, named
+volume snapshot, sparse create or clone gate to run it on two raw replicas.
+The refusal must leave both members' written-sector counters unchanged.
+With `--mixed-pressure-mirror --mixed-hold-pressure resize`, fill the catalog
+up to its first refusal, then try to shrink a detached 8 MiB sibling while
+the FUSE write is still held. Require `ENOSPC` before any writes to either
+member. After syncing the original FUSE descriptor, attach the sibling and
+check its Linux disk size and the page that the refused shrink would have
+removed. Repeat those checks in the fresh guest.
+
 ## Local import after PID reuse
 
 Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged
