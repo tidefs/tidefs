@@ -6417,6 +6417,11 @@ The reset QEMU cannot restart virtiofs on its stopped connection; the
 runner uses a fresh QEMU and worker. It does not inject a late completion,
 check clustered backing, or substitute for the single-package result above.
 
+**Taken — release integration (b851), local guest block reset on the host-handoff package.**
+Use the installed `598684abd` CLI and its archived fixture for normal and
+held-write Linux guest reset and ublk handback. Recheck the associated queue
+proofs and source correspondence from the same archive.
+
 ### M4: verify a successor write after local guest block reset
 
 The installed `25412ec7b` CLI passed ordinary and held-write QEMU reset on
