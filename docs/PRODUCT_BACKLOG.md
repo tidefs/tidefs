@@ -3398,6 +3398,10 @@ first eviction refill, before the minority test. This is diagnostic
 evidence, not a carrier or performance pass. The instrumentation and
 the ordered RAM cap remain off master.
 
+**Taken — Pool cache delivery, warm witness timing:** measure the existing
+data barrier, selected Pool read, and witness round on exact warm direct
+reads. No changes to quorum, fingerprint verification, or source routing.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
