@@ -672,12 +672,26 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
-**Taken — session eight, singleton immutable placement:** remove hash-ring
-construction when the placement planner has one candidate and requests one
-target. Preserve capacity and health refusal, the exact replay receipt, and
-ordinary close write, barrier and readback behavior. Compare mounted archive
-extraction and exact recovery without changing multi-target placement,
-allocator credit, reclamation, or on-disk format.
+**Do not ship the singleton virtual-ring shortcut.** The Linux default
+candidate `9bd0335d` used the same placement eligibility, selected target,
+receipt, and member barrier as `01022d62`. In three alternating runs each
+on Linux 6.8/ext4, fresh sparse 12 GiB members and the same warm 8,192-file
+Linux 7.0 input, median extraction was 31.93 s on the baseline, 38.17 s on
+the candidate and 0.97 s on OpenZFS 2.2.2 (`sync=standard`). Including
+file and directory fsync, the runs took 80.16/31.89/39.59 s, 135.80/45.68/38.07 s,
+and 1.85/4.49/1.38 s respectively. The overlap and large variation do not
+establish a performance benefit or isolate a regression. The first and warm
+exact byte medians were 8.44/9.07 s, 8.19/6.93 s and 3.72/1.38 s.
+
+Every TideFS run checked 8,597 paths, 31,239,519 file bytes and one symlink
+target twice after immediate owner kill following acknowledged fsyncs, and
+once after clean export/reopen. OpenZFS checked the same input after clean
+export/import rather than an owner failure. The candidate also passed both
+mounted member refusal checks. The Rocq model checks that every position on
+a nonempty singleton ring gives the same decision after eligibility; it does
+not prove media behavior. No runtime change landed, and this does not qualify
+the whole archive or physical power-loss recovery. Comparison log SHA-256:
+`7fd56067680a2a6d8bbe8674730cbc0a9fecc24a61e684ca4fe18b96f52e7e02`.
 
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
