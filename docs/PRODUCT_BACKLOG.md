@@ -7483,6 +7483,12 @@ auxiliary admission policy behind the performance gate. The pack path
 still verifies the member catalog and map before reading cached frames;
 separate that cost from pack I/O before extending it. No runtime change.
 
+**Taken — Pool cache delivery, matched redo-header decode:** read both
+replayable root header copies as before, but decode byte-identical copies
+only once per scan. Check damaged/different copies, exact packed reads on
+canonical ublk, and compare the warm read path against its unchanged build.
+No reuse across scans or change to root selection, recovery or pack policy.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
