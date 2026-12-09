@@ -11022,6 +11022,11 @@ creation:** verify and protect the pending-write credit in the two published
 administrative paths still using singleton-only admission. No bootstrap,
 ordinary POSIX rename, leased owner, or space-reuse changes.
 
+**Taken — session six, ordinary live Pool property refusal:** verify whether
+`pool set` under raw capacity pressure leaks a failed property candidate to
+live reads or later publishes it. Keep the prior selected property and the
+credit for earlier writes. This does not claim per-dataset policy or reclaim.
+
 **Ordinary live catalog rename under pressure.** On the installed baseline
 `b0b2b2640`, ublk hit write-time `ENOSPC` while a FUSE write was pending. An
 idle sibling volume then renamed back and forth 378 times; the next rename
