@@ -216,6 +216,12 @@ fn stalled_range_prefers_member_on_subsequent_direct_reads() {
 
 #[test]
 #[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn unavailable_range_prefers_member_but_rescues_damaged_data() {
+    read_with_s3_reply(MirrorReadTrial::UnavailableRange);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
 fn held_full_mirror_readback_delays_local_pack_install_not_member_reads() {
     read_with_s3_reply(MirrorReadTrial::Full { hold: true });
 }
@@ -229,6 +235,7 @@ fn full_mirror_readback_without_a_hold() {
 #[derive(Clone, Copy)]
 enum MirrorReadTrial {
     HoldRange,
+    UnavailableRange,
     Full { hold: bool },
 }
 
@@ -345,7 +352,11 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                 let mut socket = reader.into_inner();
                 if let Some(range) = range {
                     if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                        stalled = Some(socket);
+                        if matches!(trial, MirrorReadTrial::UnavailableRange) {
+                            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        } else {
+                            stalled = Some(socket);
+                        }
                         continue;
                     }
                     let (lo, hi) = range
@@ -354,7 +365,8 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                         .split_once('-')
                         .unwrap();
                     let (lo, hi) = (lo.parse::<usize>().unwrap(), hi.parse::<usize>().unwrap());
-                    assert!(stalled.is_some() && hi - lo + 1 == 4096);
+                    assert!(hi - lo + 1 == 4096);
+                    assert!(matches!(trial, MirrorReadTrial::UnavailableRange) || stalled.is_some());
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
                     socket.write_all(&bytes[lo..=hi]).unwrap();
                 } else {
@@ -471,6 +483,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     }
     // The same descriptor now opens a pack, proving the map became usable.
     wait_for_pack_read(&packs[0], &mut read_all);
+    let mut healthy_range_count = None;
     if matches!(trial, MirrorReadTrial::Full { .. }) {
         assert_eq!(ranges.load(Ordering::SeqCst), 0);
     } else {
@@ -482,23 +495,47 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             direct.read_exact_at(&mut got.0, 0).unwrap();
             assert_eq!(got.0, expected[..4096]);
         };
+        let damaged_at = matches!(trial, MirrorReadTrial::UnavailableRange).then(|| {
+            use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+            let frame = packs.iter().find_map(|p| {
+                let bytes = fs::read(p).unwrap();
+                bytes[FRAME_BYTES..].chunks_exact(FRAME_BYTES)
+                    .find(|f| f[HEADER_BYTES..] == expected[..MAX_PAYLOAD])
+                    .map(<[u8]>::to_vec)
+            }).unwrap();
+            let image = fs::read(&member).unwrap();
+            let mut offsets = image.chunks_exact(FRAME_BYTES).enumerate()
+                .filter_map(|(i, f)| (f == frame).then_some((FRAME_BYTES * i + HEADER_BYTES) as u64));
+            let at = offsets.next().unwrap();
+            assert!(offsets.next().is_none());
+            at
+        });
         for path in packs {
             fs::remove_file(path).unwrap();
         }
         let start = Instant::now();
         check();
         let first = start.elapsed();
-        assert!(
-            first >= Duration::from_millis(1800),
-            "first read: {first:?}"
-        );
+        if matches!(trial, MirrorReadTrial::HoldRange) {
+            assert!(first >= Duration::from_millis(1800), "first read: {first:?}");
+        }
         assert_eq!(ranges.load(Ordering::SeqCst), 1);
         let start = Instant::now();
         for _ in 0..3 {
             check();
         }
         let following = start.elapsed();
-        assert_eq!(ranges.load(Ordering::SeqCst), 1);
+        let healthy_probes = ranges.load(Ordering::SeqCst);
+        if let Some(at) = damaged_at {
+            let media = OpenOptions::new().write(true).open(&member).unwrap();
+            media.write_all_at(&[expected[0] ^ 1], at).unwrap();
+            check();
+            media.write_all_at(&expected[..1], at).unwrap();
+            media.sync_all().unwrap();
+            assert_eq!(ranges.load(Ordering::SeqCst), healthy_probes + 1);
+        }
+        eprintln!("range requests after four healthy direct reads: {healthy_probes}");
+        healthy_range_count = Some(healthy_probes);
         eprintln!(
             "direct_first_us={} direct_next_three_us={}",
             first.as_micros(),
@@ -517,8 +554,6 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             text.contains("remote_verified_bytes=24576 remote_failures=0"),
             "{text}"
         );
-    } else {
-        assert!(text.contains("s3_frame_reads=0 s3_read_fallbacks=1"), "{text}");
     }
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     assert_eq!(
@@ -529,4 +564,9 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             .unwrap(),
         expected
     );
+    if let Some(probes) = healthy_range_count {
+        assert_eq!(probes, 1, "healthy member should avoid repeat probes; {text}");
+        let hits = usize::from(matches!(trial, MirrorReadTrial::UnavailableRange));
+        assert!(text.contains(&format!("s3_frame_reads={hits} s3_read_fallbacks=1")), "{text}");
+    }
 }
