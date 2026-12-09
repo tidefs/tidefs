@@ -2871,6 +2871,10 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, signed rebake exact-record reader:** test the
+existing member read planner on the staged typed root and a signed
+content dependency. No loader, selector, or production API change.
+
 In two Linux raw-singleton runs (`tidefs/tidefs@471cd97d0`), the signed
 rebake successor inherited a chunk from an unrelated, unchanged file.
 The 131,116-byte stored body was outside the staging batch. Changing one
