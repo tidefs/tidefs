@@ -2911,6 +2911,10 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, signed rebake control credit:** model the cost
+reserved before probing and what a refused read spends. Design and Rocq
+only; no loader or reader change.
+
 Two Linux traces (`tidefs/tidefs@341de0143`) exercised a test-only split
 reader on a staged signed root. With 191 bytes of body credit, it read
 only the receipt (493 returned member bytes). Bad header magic added a
