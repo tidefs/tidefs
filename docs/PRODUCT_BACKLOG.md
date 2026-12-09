@@ -1024,6 +1024,20 @@ Bracket log SHA-256:
 Newer trace summary SHA-256:
 `6623cded40356385c114ee1e618976726c80bbca90a371ed31c3ab1ec4f8b7be`.
 
+**Count both backing sync syscalls.** The earlier trace counted `fdatasync`
+only. On the exact installed `1c70cded`, tracing the identified raw member
+file descriptor captured 2,247 `fdatasync` and 933 `fsync` calls for the
+same 128-file workload. Of the 128 file syncs, 127 issued 24 member sync
+calls each and one issued 27. An independent trace with additional Store
+probes reproduced those counts. The 933 full member syncs had no intervening
+observed write to that member after its previous sync. The calls occur at
+several stages, including before and after lower Store commit work. That
+observation alone does not establish an interchangeable barrier: commit,
+selector, reclaim, and accounting work still have to complete. These counts
+are syscalls, not physical flushes. Both traced runs verified the exact
+slice twice after owner kill and fresh mount. Trace summary SHA-256:
+`3027b22fa2f9d2381259a80563980201010962e557cd45c2957b1c1ae5802a09`.
+
 **Do not use the bounded shared prepare for this mounted path yet.** An
 unshipped draft called the existing raw-singleton shared prepare on all
 135 filesystem root publications in the same 128-file diagnostic. Every
