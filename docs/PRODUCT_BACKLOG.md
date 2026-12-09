@@ -7665,6 +7665,16 @@ carriers. The same package passed `--mixed-resize-pressure` and
 This covers ordinary raw singleton rename, not dataset creation, reclaim,
 rollback, or externally leased catalog changes.
 
+**Taken — session six, initial filesystem publication on the local owner.**
+After sibling ublk write-time `ENOSPC`, the installed `e776d62aa` build
+refused the second `filesystem create --no-mount` but wrote 16 member sectors
+while preparing its initial transaction. The held FUSE write still synced in
+that run. The same probe found no writes on the refused empty volume create.
+Admit the initial filesystem metadata, typed root and catalog checkpoint
+together where the exact raw singleton planner can protect pending write
+credit. Reuse the mixed-carrier pressure gate. This excludes mounted ordinary
+file/directory admission and physical reuse, and does not change the format.
+
 **An accepted write can still sync under sibling pressure.** The installed
 `b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
 16 MiB singleton member with Linux `7.0.0-44-generic`. A held FUSE write
