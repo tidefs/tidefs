@@ -163,12 +163,51 @@ pub fn directory_object_key(inode_id: InodeId) -> ObjectKey {
     ))
 }
 
+// These bytes are durable. Build the literal parts at compile time, then
+// write each u64 field directly into its sixteen-byte destination.
+const HEX_WIDTH: usize = 16;
+const CONTENT_INODE_START: usize = FILESYSTEM_CONTENT_OBJECT_PREFIX.len() + 1;
+const CONTENT_VERSION_START: usize = CONTENT_INODE_START + HEX_WIDTH + 2;
+const CONTENT_NAME_LEN: usize = CONTENT_VERSION_START + HEX_WIDTH;
+const CONTENT_CHUNK_SEPARATOR: &[u8] = b"/chunk/";
+const CONTENT_CHUNK_START: usize = CONTENT_NAME_LEN + CONTENT_CHUNK_SEPARATOR.len();
+const CONTENT_CHUNK_NAME_LEN: usize = CONTENT_CHUNK_START + HEX_WIDTH;
+
+const fn content_name_template<const N: usize>() -> [u8; N] {
+    let mut name = [0; N];
+    let prefix = FILESYSTEM_CONTENT_OBJECT_PREFIX.as_bytes();
+    let mut i = 0;
+    while i < prefix.len() {
+        name[i] = prefix[i];
+        i += 1;
+    }
+    name[CONTENT_INODE_START - 1] = b'/';
+    name[CONTENT_VERSION_START - 2] = b'/';
+    name[CONTENT_VERSION_START - 1] = b'v';
+    if N == CONTENT_CHUNK_NAME_LEN {
+        let mut i = 0;
+        while i < CONTENT_CHUNK_SEPARATOR.len() {
+            name[CONTENT_NAME_LEN + i] = CONTENT_CHUNK_SEPARATOR[i];
+            i += 1;
+        }
+    }
+    name
+}
+
+fn write_content_hex(name: &mut [u8], start: usize, mut value: u64) {
+    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+    for digit in name[start..start + HEX_WIDTH].iter_mut().rev() {
+        *digit = LOWER_HEX[(value & 0xf) as usize];
+        value >>= 4;
+    }
+}
+
 // Review debt TFR-005: data_version is storage key material, not just mtime.
 pub fn content_object_key_for_version(inode_id: InodeId, data_version: u64) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_CONTENT_OBJECT_PREFIX}/{:016x}/v{data_version:016x}",
-        inode_id.get()
-    ))
+    let mut name = const { content_name_template::<CONTENT_NAME_LEN>() };
+    write_content_hex(&mut name, CONTENT_INODE_START, inode_id.get());
+    write_content_hex(&mut name, CONTENT_VERSION_START, data_version);
+    ObjectKey::from_name(&name)
 }
 
 pub fn content_chunk_object_key_for_version(
@@ -176,10 +215,11 @@ pub fn content_chunk_object_key_for_version(
     data_version: u64,
     chunk_index: u64,
 ) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_CONTENT_OBJECT_PREFIX}/{:016x}/v{data_version:016x}/chunk/{chunk_index:016x}",
-        inode_id.get()
-    ))
+    let mut name = const { content_name_template::<CONTENT_CHUNK_NAME_LEN>() };
+    write_content_hex(&mut name, CONTENT_INODE_START, inode_id.get());
+    write_content_hex(&mut name, CONTENT_VERSION_START, data_version);
+    write_content_hex(&mut name, CONTENT_CHUNK_START, chunk_index);
+    ObjectKey::from_name(&name)
 }
 
 pub fn root_slot_object_key(slot: u64) -> ObjectKey {
