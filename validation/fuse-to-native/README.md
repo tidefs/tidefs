@@ -54,3 +54,8 @@ exchange, and same-inode no-op. The fixture holds both inodes across
 replacement, checks a displaced inode both with and without a surviving
 link, and then cuts the VM after sync. Read-only FUSE checks the exact
 post-rename namespace and bytes on the same member.
+
+Use `--native-append` to race two vectored writes through hard links and
+check each open description's offset, `RWF_APPEND`, and short writes at the
+caller and file limits and after a user-buffer fault. After the VM cut,
+read-only FUSE must recover the exact pre-cut append order and bytes.

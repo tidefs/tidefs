@@ -4663,10 +4663,27 @@ establish full-member handback or physical loss.
 
 ### M3: bounded native VFS append
 
-**Taken — release integration agent:** append to existing native regular
-files in the private append-only ext4 profile. Verify whole-call EOF
-selection across separate opens and hard links, short writes at the size
-boundary, and exact cold FUSE recovery. No new media format.
+The installed `8b3b2e2a2807feaf1118a67fe0da1c0b23e7b1b4` candidate passed `--native-append` on
+pinned Linux 7.0.0. Two concurrent 1,500-byte `writev` calls on separate
+`O_APPEND` opens of hard links each landed at one EOF without interleaving.
+The probe checked the per-open offsets, Linux positioned `O_APPEND`,
+`RWF_APPEND`, and exact short counts at `RLIMIT_FSIZE`, on a user-buffer
+fault, and at the 4032-byte file limit. Past the limit the write failed
+without moving the file position. After `fsync` and a VM cut, read-only
+FUSE recovered the exact observed write order, bytes, aliases and inode.
+The predecessor refused the concurrent append with `EOPNOTSUPP`. The
+candidate also passed rename, truncate and both overwrite descriptor-cut
+and writable-handback gates. The Ubuntu kernel build passed append,
+rename and truncate with the prior CLI. No media format change.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b3fabe722d603ba61e8867be2bf7a003031e445defa2a48bdd6dd16cda54fcd1` |
+| Pinned native VFS module | `fea91afc2bcd57c5a38b6bfe0ea38e2087895cd0733d106b15a8f7268d326100` |
+| Pinned append and regression log | `b74723ac7c38fc903723364bd6775abdbfafe339ff1e84ad56c29b25acbfc4f7` |
+| Ubuntu append and regression log | `9d0d4f99ce359627a0f3f2ea6a01dfcc891a7e5213008835d73cb454ee8608a5` |
+| Prior installed negative-control log | `7308ec0de7d3b82ab3d0dca2766ae67198f8ffd82f9664cbf27251070e65c0dd` |
+| Rocq, focused Rust and CLI check | `600f578e307997e06a25ea4bb014780a3a6487c1ea626fb9899bef2c25b45a47` |
 
 ### M3: bounded native VFS rename
 
@@ -4737,8 +4754,8 @@ count. The default read-only handoff, selected and neighboring corruption
 refusals, native block/ublk regressions, Rocq and focused Rust checks passed.
 
 That initial installation only overwrote existing bytes on a clean private
-append-only ext4 file member. The later truncate and rename gates above do
-not add native create, append, dirty-suffix recovery, or physical-loss
+append-only ext4 file member. The later truncate, rename and append gates
+above do not add native create, dirty-suffix recovery, or physical-loss
 qualification.
 
 | Artifact | SHA-256 |
