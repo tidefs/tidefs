@@ -2926,9 +2926,17 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake control envelope:** trace a bounded
-positioned reader on the existing staged-root fixture. Check no-I/O
-refusal and no retries after short or interrupted reads. Diagnostic only.
+A Linux diagnostic (`tidefs/tidefs@4325ca4e9`) exercised a one-shot
+positioned reader on a staged signed root. Exhausted body count and
+insufficient control bytes issued no member reads. An injected `EINTR`
+and a separate 17-byte short return each stopped after one receipt
+request without returning control credit. The success arm requested
+1,402 member bytes in four calls: 1,210 control bytes and 192 body bytes.
+The ordinary signed loader and selector still passed and reopened the
+successor. This bounds requests for the diagnostic, not wall-clock or
+physical I/O, and does not change the production loader. Trace summary
+SHA-256:
+`c018f5f44b0d94e4690dbbde39c550a592c670162ee9e8a95e50f06864442dff`.
 
 Two Linux traces (`tidefs/tidefs@341de0143`) exercised a test-only split
 reader on a staged signed root. With 191 bytes of body credit, it read

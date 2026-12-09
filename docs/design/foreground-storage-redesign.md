@@ -756,6 +756,25 @@ Use the indexed framed sizes to keep the quote tight: charging the maximum
 receipt size on every probe would reject small moves unnecessarily. Keep
 the quote and counters local to an attempt, not in a global admission lock.
 
+The plain raw-singleton diagnostic made one positioned request for each
+receipt, one for the body header, and one for the body and its trailing
+frame. For a receipt frame of `R` bytes, reserve three control submissions
+and `2R + header + footer + integrity trailer` control bytes before the
+first request. Charge the receipt-derived body length separately. The
+body and its trailing frame share one syscall, so count that submission
+in the body class and its trailer bytes in the control class. Use exact
+indexed sizes and checked arithmetic, and refuse a different frame
+layout rather than falling back to an unbounded reader.
+
+In the signed-root fixture, the split was 1,210 control bytes and 192
+body bytes across four requests. Exhausted body count or insufficient
+control bytes issued no member read. An injected interrupted or short
+initial receipt read issued one request, did not retry, and kept its
+control charge. This established the request envelope for one test-only
+reader, not for the whole signed loader, kernel work, or elapsed latency.
+Keep the existing recovery reader's behavior; use the bounded operation
+only in an optional validation attempt that can refuse.
+
 An issued-work debit is not a buffer lease. The provider holds its slot,
 buffer and exact member reference until terminal release and result
 collection, as in the [host executor custody rules](local-fuse-concurrency.md#host-executor-completion-custody).
