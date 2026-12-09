@@ -878,6 +878,40 @@ paths, 4,456,448 file bytes, and the symlink target twice after owner
 loss. This is checker validation, not a TideFS runtime change, a timed
 comparison, or power-loss evidence.
 
+**The same 4,096-file prefix still misses OpenZFS on a replacement guest.**
+Installed signed `91ca5cc3` and OpenZFS 2.2.2 ran in alternating order,
+three times each, on Linux `6.8.0-147-generic`. Each arm used a fresh
+sparse 12 GiB member file on the same ext4 filesystem and the same warmed
+archive and explicit file/directory `fsync`s. OpenZFS used `sync=standard`,
+compression off and atime off, with device flushes and checksums enabled.
+TideFS used the default local FUSE mount. All six arms checked 4,322 names,
+modes and sizes, 18,318,872 file bytes and the symlink target twice.
+
+| Phase, seconds | TideFS runs (median) | OpenZFS runs (median) |
+| --- | ---: | ---: |
+| Extract and explicitly sync | 22.157 / 18.044 / 18.513 (18.513) | 0.727 / 0.664 / 0.728 (0.727) |
+| Fresh mount | 1.721 / 1.497 / 1.512 (1.512) | 0.125 / 0.134 / 0.164 (0.134) |
+| First exact pass | 5.077 / 3.871 / 4.713 (4.713) | 2.577 / 2.211 / 2.707 (2.577) |
+| Warm exact pass | 5.402 / 3.798 / 4.647 (4.647) | 1.244 / 1.248 / 1.274 (1.248) |
+
+TideFS recovered after immediate owner `SIGKILL` following the last
+successful directory `fsync`; OpenZFS reopened after clean export. These
+reopen times do not compare equivalent failures, and ordinary closes still
+have different durability costs. This is diagnostic, not power-loss
+validation, a causal speedup, or grounds to retry the full archive.
+
+In a separate zero-loss trace of the same installed TideFS binary, the
+4,096-file explicit sync loop spent 1.164 s in client `openat`, 1.775 s in
+`fsync`, and 0.547 s in `close` out of 3.784 s. The guest scheduler saw the
+client blocked for 3.011 s and runnable but off-CPU for 0.074 s. Traced
+owner `fdatasync` and `fsync` occupied 0.061 thread-seconds during the loop;
+they do not explain its wall time. This does not attribute the remainder
+between FUSE dispatch, handler work, and return scheduling.
+
+CLI SHA-256: `9a8eff55cfa284454290beaa7d3ccc1a82d7b32ef43be22f8643e62c9da85502`.
+Run log SHA-256: `f2628f728625c572e02cab6fdd63a5b55b761e1770dfe0bc1a16c09ce5d0cc23`.
+Trace summary SHA-256: `bac7762cec746d2398351a7163648548b410bfe4a8e26d4e9b79fb05cfb1ad91`.
+
 **Keep both mounted close failure checks.** The
 [fixture](../validation/mounted-close-member-write-failure/README.md) runs
 on fresh file-backed raw members using the installed default FUSE mount.
