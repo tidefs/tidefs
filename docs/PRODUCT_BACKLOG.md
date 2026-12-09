@@ -831,6 +831,11 @@ up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 FUSE synced while the second member read was held. On `9916df4e3` it waited;
 a one-block hole still makes it wait. Both carriers reopened byte-for-byte.
 
+**Taken — mounted ublk read across one sparse block (snajpagent):**
+release the Pool owner during an exact read spanning two verified allocations
+separated by one hole block in a single leaf. Keep wider gaps and dirty
+overlaps guarded; preserve the existing pins and payload authentication.
+
 **Cold FUSE reads during a clean mounted ublk flush:** retain read views
 when the singleton raw member has no Store work beyond the barrier. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
