@@ -11613,6 +11613,13 @@ leader check and exact-root verification on **each** operation.
 - Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
 - Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
+**Taken — release integration agent, journal boundary data sync.**
+Compare the installed clustered FUSE workload with a diagnostic that
+changes only the temporary voter boundary file's full sync to data sync.
+Keep the atomic replacement and full directory barrier for both append
+and committed-index publication. This does not claim a new journal format
+or the pending clustered ublk journal/transport work.
+
 **Installed clustered filesystem overwrite cost.** The package from
 `b9788312d5f1c6ee0d1203ece2cc0488050198d7` ran three untraced `--mounted --measure-overwrite 96`
 trials on Linux `7.0.0-44-generic`. Each timed 96 six-byte `pwrite` and
