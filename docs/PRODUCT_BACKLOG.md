@@ -3211,9 +3211,16 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, canonical rebake prefix handoff:** inspect the
-encoded prefix at the existing raw write boundary and distinguish the
-speculative Store cursor from the published state. Diagnostic only.
+Two Linux singleton sweeps (`tidefs/tidefs@84aed8110` plus a scratch patch)
+cut the signed publisher just before its 1,532-byte canonical prefix write.
+Store had assigned both births and advanced its in-memory cursor, but the
+old tail was still on media, the selector still named the predecessor, and
+no publisher acknowledged. Fresh read-only open recovered the exact signed
+predecessor and file bytes. Uncut controls wrote the exact staged prefix and
+reopened the successor. This identifies the write boundary; it does not
+test an asynchronous reservation or owner release. No runtime change.
+Result log SHA-256:
+`f90d96a54db5530196dba4a7bc95572c38313bcae0d5c474984839aa740f01ad`.
 
 `RebakeWriteCustody.v` checks separate release of write completion credit
 and append space. The serial append plan is not a reservation outside

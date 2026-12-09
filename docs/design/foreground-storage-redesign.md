@@ -1185,9 +1185,27 @@ not reuse the abandoned range; that is not evidence that recovery can
 safely recycle it. This was a real provider on a file-backed member, not
 kernel cancellation or the canonical rebake append path.
 
-Repeat this test for an exact reservation on the canonical append frontier,
-including the existing process cuts and exact reopen. Keep ordinary Store
-sync and selector repair unchanged.
+The signed singleton fixture located the canonical handoff at Store's
+`flush_prepublication_append_bytes`. The existing buffer held exactly
+1,532 bytes: the framed 719-byte Pool root, its framed 269-byte prepared
+receipt, and the 96-byte zero tail header. In two process cuts just before
+the write, Store's in-memory next birth had already advanced from 171 to
+173, but the old tail was still on media and both selector copies still
+named birth 165. Read-only open recovered the exact signed predecessor and
+file bytes. The uncut controls wrote the exact buffered bytes and reopened
+the signed successor selected by birth 172.
+
+Do not yield the Pool owner with that speculative cursor or index exposed.
+Keep the encoded prefix and its Store bookkeeping private to the pending
+attempt. Competing appends and root encoders must not consume the staged
+frontier as evidence of a complete prefix. After the exact prepare barrier
+and readback, the owner can install that bookkeeping and resume the existing
+selector path. This cut locates the write boundary; it does not exercise a
+posted provider or release the owner. The next carrier test must hold a
+posted canonical prefix, refuse a conflicting append without spending
+another slot, and check that abandoning it leaves the frontier fenced
+after terminal collection. Keep ordinary Store sync and selector repair
+unchanged.
 
 Measure owner hold, foreground sync p95, validated bytes and refusals on
 the mounted carrier at equal durability and protection before comparing
