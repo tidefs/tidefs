@@ -670,6 +670,18 @@ completion, which requires reopen. This handoff does not select a new
 filesystem root. [DetachedReceiptFrontier.v](../../proofs/local-root/DetachedReceiptFrontier.v)
 models the retirement check, not the kernel, raw replay, or caller coverage.
 
+At FUSE ingress, park a file barrier before taking any dirty range or
+changing its ownership. The parked reply holds the exact handle and the
+completion of the current dependency, not an engine lock or a host worker.
+Revalidate the handle and writer authority and take append exclusion on
+resume. A wake is neither proof of durable data nor permission to reuse a
+stale descriptor. An interrupt can discard a parked reply without
+canceling the original append. [MountedBarrierWait.v](../../proofs/local-root/MountedBarrierWait.v)
+models this distinction; it does not model kernel dispatch, cross-mount
+credit or durable sync. Bound outstanding replies across consecutive
+append tickets before enabling the path, and move the actual barrier's
+media phases out of the dispatcher rather than just parking around them.
+
 Raw replay may index a complete locator before it sees the corresponding
 receipt. That location is physical evidence, not read authority. The
 ordinary Pool compatibility fallback must not dereference it, and the

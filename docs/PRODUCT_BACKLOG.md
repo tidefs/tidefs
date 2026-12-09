@@ -2940,11 +2940,26 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
-**Taken — snajpagent, FUSE file barriers at a busy receipt frontier:**
-On the private detached receipt runtime, park mounted file `fsync`,
-`fdatasync`, and `flush` replies on the existing completion instead of
-reporting an I/O failure for contention. Check real ingress, cancellation,
-and exact recovery without changing the append or selector protocol.
+**FUSE file barriers at a busy receipt frontier, private candidate:**
+The Linux singleton runtime `6d3d4d5fd` held one delegated receipt write.
+`fsync`, `fdatasync`, and `close` reached FUSE while it was held. With
+waiting disabled, both sync variants and close returned `EIO`. With
+waiting enabled, requests parked before touching dirty state. Unrelated
+read, lookup and a disjoint body write progressed. Eight requests shared
+one receipt's wait budget, including across root and child mounts. The
+ninth returned `EAGAIN`, and a kernel interrupt freed a slot for another
+request. Syncs completed only through the existing barrier, and their
+file bytes survived reopen. Owner and provider loss both refused parked
+requests and recovered the predecessor. Fixture `547d9487e`; the two
+previous torn-receipt cuts passed on the same runtime.
+
+Keep the runtime off `master`. The bound is per live receipt, not a
+persistent per-Pool queue spanning successive tickets. The child case
+exercised attached barrier ingress; a child body write still took the
+legacy path and returned `EIO` under this hold. The normal barrier still
+executes synchronously after readmission. General `O_SYNC`, `syncfs`,
+no-flush release, same-inode changes and other mutation callers remain
+unqualified.
 
 **Host submission under saturation, private candidate:** Linux FUSE on
 `40deba246` kept serving a cold lookup while a deferred read was parked
