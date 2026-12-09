@@ -3712,6 +3712,12 @@ other hardware, but it does not justify changing witness framing. Keep
 the experiment off master; the fresh quorum check and wire contract
 are unchanged.
 
+**Taken — Pool cache delivery, concurrent canonical witnesses:** let
+independent authenticated block-witness reads share the applied-state
+lock while committed apply and replay remain exclusive. Preserve every
+fresh quorum check, exact grant/root/leaf check, wire shape and source
+lookup; validate overlapping real ublk reads and writer progress.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
