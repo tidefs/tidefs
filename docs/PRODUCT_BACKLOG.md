@@ -660,6 +660,11 @@ the root synced while the encoder for a 64 KiB write at 2 MiB was paused;
 on `d87767953` it waited. The short-predecessor control still waited. Exact
 bytes and the hole survived reopen. Placement and publication are unchanged.
 
+**Taken — detached disjoint sparse FUSE extension (snajpagent):**
+prepare up to four separated dirty extents entirely beyond a chunk-aligned
+old EOF. Leave partial interior chunks guarded and preserve predecessor
+references, holes, and publication order.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
