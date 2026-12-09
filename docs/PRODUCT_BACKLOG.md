@@ -8255,6 +8255,12 @@ sectors with 2 flushes. In the cut arms, native throughput/p95 were
 SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
 The throughput gate still fails. This is not physical-power evidence.
 
+**Taken — release integration (b851), install with the native checkpoint fix.**
+Build the workspace and both modules from one archived revision. Recheck
+native checkpoint, cold native reopen, and cold ublk replay after a VM cut;
+check held native VFS rename on the same install. No comparator or new
+product behavior is part of this check.
+
 ### M3: bound the graph sort stack on native checkpoint
 
 Installed `014b91962` recovered exact bytes through ublk after the
