@@ -7108,6 +7108,32 @@ selected layout pays both the pending claims and the new write. The
 mounted path must not force a buffered prefix to consume the available
 staging before making that decision.
 
+On Linux 7.0.0-44-generic a same-base control at `e776d62aa` and a
+candidate that searches both ends of all descriptor staging gaps reached
+exactly the same mounted outcome: 257,687,552 first-copy bytes and zero
+second-copy bytes on the 256 MiB loop in both FUSE profiles. Repeating the
+control under `strace` found that the changed inode for `blob-055` was
+`cp -f`'s fallback: `openat(O_TRUNC)` returned `ENOSPC`, then `unlinkat`
+and `openat(O_CREAT | O_EXCL)` both succeeded. This is not evidence that a
+successful truncate replaced an inode. Both builds separately refilled
+255,852,544 bytes after unlinking a single large file and idling for five
+seconds, with identical free-space recovery and exact read-only reopen.
+Keep the descriptor candidate off `master`: it has not improved either
+mounted outcome.
+
+The VM-only `session3/refill-dec9-joint-preflight` experiment
+(`776e6eb2c` on `tidefs-dev-6c44`) checks an ordered immutable batch using
+the same body selector as the writer, plus independent marker, receipt,
+publication-control and scan-stop charges. Its scalar mounted admission
+and checkpoint ranking are still unchanged. Both loop profiles preserved
+the first two copies but left one file short in strict and two in
+writeback on copy three. A strict refusal with no competing claim needed
+133,402 charged bytes; the planner reported 130,847 usable even though
+the Pool reported 9,232,016 aggregate free bytes. Do not equate aggregate
+credit, a single placed frame, and a funded complete grant. Session three
+owns exact successor geometry; session five owns initiating the handoff
+with a bounded publication plan before the predecessor loses that option.
+
 `2a2964149` lets the raw member repack a small retained inventory after it
 has selected an untouched append window. It stages the copies and inventory
 in predecessor-free space, preserves held addresses, and only selects an
