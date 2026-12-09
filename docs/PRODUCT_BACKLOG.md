@@ -6734,6 +6734,25 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+With the `9ea34b7` truncate fix, both FUSE profiles exported the 256 MiB
+scratch Pool after the pinned row. Writeback still returned `EIO` during both
+copies, and both profiles refused the companion's immediate 128 KiB write
+after a successful truncate. A diagnostic build without allocator changes
+traced two writeback failures to the immutable Metadata batch. The first
+needed 35,320,985 bytes for placement receipts alone with only 8,012,640
+bytes in the append window. Neither the append head nor the next record birth
+moved. The ordinary create then rolled back the group, including earlier
+acknowledged inodes still referenced by the mount.
+
+A private build moved the operation-count trigger before empty file and
+directory creation. It preserved earlier replies in a fault-injected native
+regression, but on both mounts the unchanged dirty group was too expensive
+to retry: neither pinned run finished within the 285-second bound, and the
+128 KiB probe still failed. Do not ship that threshold-only change. Reject
+an unfunded group before it grows, accounting for the actual framed Metadata
+objects and receipts as well as root publication. A receipt-only lower bound
+can prove a refusal, but it does not prove a grant or furnish reclaimed space.
+
 The pinned row on a disposable split-layout build on Linux 6.8 reached both
 copies and matched expected stdout. It did not pass the correctness gate:
 writeback reported input/output errors during both copies, and both scratch
