@@ -7882,6 +7882,24 @@ file byte-for-byte. This checks reclaim nomination, not that any chunk was
 subsequently reused. On the shipped geometry both modes still wrote zero on
 copy two on a 256 MiB loop member. The exact append-range handoff remains open.
 
+`8c8b6fde7` bounds singleton file retirement planning to eight distinct
+requests at one raw append frontier. It no longer treats a no-fit batch as
+proof that the next batch from the reclaim cursor cannot fit. On a 64 MiB
+Linux loop member, the first batch left the carrier byte-for-byte unchanged;
+the next retired all 12 intended objects without a new append. Read-only
+reopen kept the canonical payload and the object from the declined batch.
+The ordinary named scan still runs at most once per frontier. The current
+flat geometry still wrote zero bytes on copy two in both FUSE profiles.
+
+Two more split-layout variants remain VM-only. Reserving the standby bank
+in successor-free space (`d3095645`) still left eight strict and four
+writeback files short on copy three. Relocating up to three small records
+across adjacent fragments (`16feab99`) left two strict files short on copy
+three; writeback completed copy three but left 24 files short on copy four.
+Neither release candidate meets repeated full-copy acceptance. Prioritize
+the authenticated bounded mapping and exact staged allocation path over
+another adjustment to the checkpoint's gap ranking.
+
 Separately, `e8f7ff84a` makes an online raw checkpoint retryable if a detached
 reader pins the predecessor after planning and installation declines before
 I/O. A deterministic Linux regression failed before the fix. On a 64 MiB
