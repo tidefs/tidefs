@@ -2910,6 +2910,10 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
+**Taken — snajpagent, EC repaired-stripe loss check:** form the projected
+stripe from exact survivors and replacements, then recheck its joint loss
+envelope. Design and model only; no planner or repair change.
+
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
 Only mutually exclusive histories may share reserve by taking their maximum.
