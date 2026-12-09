@@ -1778,6 +1778,10 @@ still requires the exact selected leaf, a clean range, and verification of the
 admitted extent. Retaining metadata does not pin payload extents. No changes
 to the existing FUSE cache, raw installer, or format.
 
+**Taken — adaptive storage, prepared read manifest window:** test validating
+all rows while retaining only the requested window on detached FUSE reads.
+No format, authority, raw installation, or read-view invalidation changes.
+
 **Whole-file manifest work grows even for a fixed read window.** The
 instrumented `tidefs/tidefs@80926ecb1` build repeated the same 8 MiB read
 from byte offset 4 MiB in dense 16, 64, and 256 MiB files. It used singleton
