@@ -13470,13 +13470,24 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Cluster custody, operator services and recovery
 
-**Taken — session nine, clustered block setup:** make initial canonical
-volume voter enrollment recoverable across the journal/member bind and
-reject mismatched custody before serving. Use the existing Pool and voter
-journal authorities; do not make a local plan or a restarted process proof
-of membership. Scope: canonical block startup and enrollment, its identity
-metadata, proof and installed tests. This does not claim FUSE mutations,
-canonical write apply, voter append/commit scheduling, or membership changes.
+**Canonical block enrollment is resumable.** `dbe57aca9` publishes the
+complete local journal before binding the member to its identity. The
+integrated package tested from `05088ffc8` resumed both durable enrollment
+states and refused missing or swapped journals through the installed CLI.
+Separate Linux 7.0.0-44 kernels recovered exact ublk data over software RXE
+after all three voters restarted and kept a successor out until the old
+writer returned. `VolumeEnrollment.v` checks the transitions assuming
+ordered durable publication; the tests did not cut at an individual storage
+instruction or qualify physical RDMA.
+
+**Taken — session nine, clustered block roster:** seal the exact three
+authenticated voter identities at canonical block enrollment. Reopen only
+with the sealed roster, and require the same seal on peer control messages
+before they can reach Raft. Scope: fixed canonical block roster,
+canonical journal startup, peer control binding, proof and installed tests.
+Do not treat an address change as a new member nor editing identities as
+replacement. FUSE, holder admission, append/commit scheduling and dynamic
+membership are outside this slice.
 
 **Taken — release integration agent:** qualify the first quorum-backed
 canonical FUSE mutation and readback. Use the same logical filesystem
