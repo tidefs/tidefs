@@ -294,9 +294,7 @@ def profile(cli, work, replayable, expect_combined):
             if dest:
                 assert counts['pack_header'] + counts['pack_first'] > 0, counts
                 assert counts['pack_body'] + counts['pack_first'] == frames, counts
-                if not expect_combined:
-                    assert counts['pack_first'] == 0, counts
-                elif at == 0 or size > BLOCK:
+                if expect_combined and (at == 0 or size > BLOCK):
                     assert counts['pack_first'] > 0, counts
                 assert counts['arena'] + frames == expected[size, at], counts
             else:

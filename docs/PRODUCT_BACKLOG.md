@@ -7777,12 +7777,16 @@ candidate changed none of those I/O counts. This traces successful 4 KiB
 `pread64` calls, not physical media I/O or time spent verifying metadata.
 No runtime, retention or recovery changes.
 
-**Taken — Pool cache delivery, first auxiliary pack frame:** combine the
-header and first body frame read only when the requested slot is zero.
-Keep the pinned inode check, independent header and frame verification,
-and the member fallback. Verify bytes, corruption refusal and backing read
-counts on canonical ublk; leave all other slots, pack formats, authority and
-retention policy unchanged.
+The auxiliary reader now fetches the header and first body frame together
+when opening a pack for slot zero. It still checks the pinned inode, header
+and exact canonical frame independently. On append-only Linux ublk this
+saved one positioned read at 4 KiB offset zero, none at the two other
+sampled 4 KiB offsets, and two or three at each sampled 128 KiB offset.
+Member read counts and bytes were unchanged. A bad pack header sent both
+requested frames to the member; a bad first body frame sent only that frame.
+The [same-host zvol comparison](../validation/auxiliary-pack-zvol/README.md#first-auxiliary-frame)
+remains below the performance gate; this is a syscall reduction, not a
+latency or tier qualification.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

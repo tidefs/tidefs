@@ -61,6 +61,24 @@ profiles:
 | 4 KiB | 5 | 3 | 1 | 2 |
 | 128 KiB | 37–38 | 4 | 3 | 33–34 |
 
-All counted calls were 4 KiB. The pack removes member payload reads, but
+All calls in that baseline were 4 KiB. The pack removes member payload reads, but
 not the per-request member authority reads. Both replayable builds, with
 and without the mirrored redo decode candidate, had the same counts.
+
+## First auxiliary frame
+
+Add `--expect-combined` to `--trace-reads` to require combined 8 KiB
+reads for opens at pack slot zero. The test also damages the header and
+the first body frame separately and verifies exact member fallback.
+The trace reports each combined call as `pack_first`.
+
+On Linux `7.0.0-44-generic`, the append-only candidate `b659cb609`
+used two pack calls instead of three at 4 KiB offset zero; the other two
+4 KiB offsets were unchanged. At the three 128 KiB offsets, pack calls
+fell from 36/37/36 to 33/35/34. Member calls and exact bytes were unchanged.
+
+The untraced candidate still missed the zvol gate. Each pack round had
+9,490 hits and no fallbacks. At 4 KiB the pack and zvol medians were
+389 vs. 754 IOPS and 6.09 vs. 2.99 ms p95. At 128 KiB they were
+143 vs. 200 IOPS and 35.33 vs. 5.63 ms p95. Guest CPU steal varied;
+this comparison does not establish a latency benefit from coalescing.
