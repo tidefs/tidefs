@@ -972,6 +972,10 @@ zero, adjacent holes and new data all read back exactly before block `fsync`
 and after reopen. Mapping checks and capacity admission still hold the Pool
 lock.
 
+**Taken — mounted ublk zero detection for larger writes (snajpagent):**
+move the request-only zero scan before Pool entry up to 256 KiB without
+changing the 64 KiB private-map planning limit or guarded admission.
+
 ### Local filesystem: repeat the source-tree gate
 
 **Taken — session three, wide directory and multi-GiB mounted scale:** use
