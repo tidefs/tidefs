@@ -163,14 +163,20 @@ impl Volume {
         reader: &MemberReader,
         offset: u64,
         end: u64,
+        checked_manifest: Option<&[u8]>,
     ) -> Result<bool, Error> {
         if self.pages.is_empty() {
-            return Ok(reader.read_frame(&self.manifest)? == encode_leaf(&self.chunks)?);
+            return Ok(match checked_manifest {
+                Some(bytes) => bytes == encode_leaf(&self.chunks)?,
+                None => reader.read_frame(&self.manifest)? == encode_leaf(&self.chunks)?,
+            });
         }
         // The exact decoded graph is held under the owner or reader lock.
         // A missing child is a hole only after checking its parent. The root
         // and every indexed page intersecting this request are authenticated.
-        reader.verify_frame(&self.manifest)?;
+        if checked_manifest.is_none() {
+            reader.verify_frame(&self.manifest)?;
+        }
         if offset < end {
             let first = offset / CHUNK;
             let last = (end - 1) / CHUNK;
