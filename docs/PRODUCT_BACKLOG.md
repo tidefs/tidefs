@@ -1855,12 +1855,48 @@ Run log SHA-256:
 Trace counts and medians SHA-256:
 `453e210cfc48f813752677cb8aa386824b46a65ad4fbf62b88edfa79702772a3`.
 
-**Taken — release integration (b851), physical framing reads at import.**
-Try one bounded read window per raw member framing scan during open, without
-reusing views between admission phases. Keep the existing selector, receipt,
-record and error checks. Measure call count, bytes and untraced readiness on
-fresh and reopened mounts, including corruption refusal. Do not change raw
-inventory selection, allocation, or the live checkpoint scan.
+**Completed — pair raw framing reads at import.** Each Pool-bound PUT may
+read its 16-byte footer, 112-byte intervening integrity trailer, and the next
+96-byte header in a single 224-byte read within the selected span. The trailer
+is not used by the framing scan. On a short or failed pair, retry the exact
+footer; do not use the next header unless the footer validates. Every open and
+span starts with no prefetched header. Exact receipt and object verification,
+the separate admission phases, and the live checkpoint scan are unchanged.
+`proofs/local-root/RawFramingReadPair.v` checks the exact slices on stable
+opened-member bytes, exact fallback, and the span bound (Rocq 9.3.0).
+
+On Linux `7.0.0-44-generic`, the installed `c06d0443c` / `b968f1024`
+comparison used the same exported two-member mirror and the same 512 synced
+4 KiB files, 16 directories, hardlink and symlink. Four alternating untraced
+pairs per access mode checked all bytes and clean exports. Ready medians were
+293.344 → 263.569 ms read-only and 638.685 → 546.940 ms writable (10.2% and
+14.4% less; each four-run spread below 1%). Tracing separately to successful
+FUSE mount, `pread64` calls fell from 96,027 to 61,494 read-only and 259,050
+to 155,451 writable. Bytes returned by those calls rose from 21,781,780 to
+25,649,476 and 42,770,002 to 54,373,090 respectively. Per-member selector
+reads stayed at two read-only and six writable. The earlier unshipped 16 KiB
+window cut warm writable readiness to 468.656 ms but raised those read bytes
+from 42,770,002 to 136,382,176, including payload. The paired path does not
+read ahead into payload. Neither run measures cold physical I/O or clears
+any throughput or xfstests acceptance gate.
+
+The rebased installed source `8c7a35f09` (`tidefsctl` SHA-256
+`e5149300f46a4c36473fc4856d7efcb974b54049908b52d2f4216f38df75aa85`)
+passed 67 raw replay tests and package `cargo check`. The installed FUSE
+path refused the wrong key and a damaged first header or PUT footer on both
+members without changing their bytes; after restoration, a writable mount
+returned the exact fixture and exported. On that same package, nested Linux
+KVM cuts recovered the previous synced FUSE rename and ublk payload across
+a second cut during recovery, surfaced live corruption as EIO and refused a
+corrupt fresh open. A separate ublk cut after durable staging recovered the
+previous range, then committed, exported and cold-read the successor. A
+12 MiB ×2 mirror checked that a filesystem snapshot refusal at capacity
+wrote neither member, an already-held ublk request still synced, and fresh
+boot recovered the exact filesystem, volume and selected snapshot catalog.
+Timing summary SHA-256:
+`12ca342245f7f01522da38919d1aeebd458810e1b5dd15aa9d9e40b1058e6126`.
+Nested-cut log SHA-256:
+`5c4e8bc777483842e4fd568d30c9dbb5f4ebd2dbeeead344240d338b908b9c28`.
 
 **Regular-file Store preflight retains the writable member handles.**
 Ordinary writable Store open checks receipts through duplicates of the
