@@ -131,6 +131,14 @@ file over the only slot in the reader guest. The reader must bypass
 retention, read exact bytes through direct ublk and RXE, and refuse in
 minority.
 
+Run with `--same-dataset-peer-ram --blocks 3 --rxe-root "$rxe"` instead
+to check the per-dataset host limit. Two read-only ublk devices for the
+same Pool and dataset use the same host policy and separate source
+grants. The first retains one block; the second keeps fetching over RXE,
+even after the first returns. A separately enrolled successor takes
+the released allowance after a voter change. The runner checks exact
+direct reads, voter responses, RXE traffic, and committed grant returns.
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer
