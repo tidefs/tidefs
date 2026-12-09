@@ -591,10 +591,13 @@ pub(crate) fn persist_state_with_pool_at_transaction(
     Ok(())
 }
 
-/// Canonical transactions skip keys left by interrupted staging.
 pub(crate) enum TransactionIdentity {
+    /// A snapshot or foreground commit may skip keys left by interrupted staging.
     VacantSnapshotSource(u64),
     VacantRingSuccessor(u64),
+    /// A serial rebake attempt names one identity. Its caller owns any retry.
+    #[cfg(test)]
+    ExactRebakeSuccessor(u64),
 }
 
 /// Persist filesystem transaction objects, then publish the authenticated
@@ -884,8 +887,10 @@ fn stage_state_with_pool_at_transaction(
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
-        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1),
-        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT),
+        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), Some(1)),
+        TransactionIdentity::VacantRingSuccessor(id) => (id, Some(FILESYSTEM_ROOT_SLOT_COUNT)),
+        #[cfg(test)]
+        TransactionIdentity::ExactRebakeSuccessor(id) => (id, None),
     };
     if transaction_id < minimum {
         return Err(FileSystemError::CorruptState {
@@ -921,6 +926,10 @@ fn stage_state_with_pool_at_transaction(
             .pool
             .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())?
         {
+            let stride = stride.ok_or(FileSystemError::Unsupported {
+                operation: "stage exact filesystem transaction",
+                reason: "transaction identity is occupied",
+            })?;
             transaction_id =
                 transaction_id
                     .checked_add(stride)
@@ -2069,10 +2078,41 @@ mod prior_manifest_tests {
         let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
         let tx =
             next_mounted_commit_transaction_id(candidate.generation, &old_root.summary()).unwrap();
+        let occupied = keyspace.transaction_superblock(tx);
+        let earlier = b"earlier interrupted filesystem transaction".to_vec();
+        runtime
+            .pool_mut()
+            .put_prepublication_metadata_batch(&[(occupied, earlier.clone())])
+            .unwrap();
+        let before_refusal = runtime.pool().raw_member_next_records();
+        assert!(matches!(
+            stage_state_with_pool_at_transaction(
+                runtime.pool(),
+                &candidate,
+                TransactionIdentity::ExactRebakeSuccessor(tx),
+                auth,
+                Some(&prior),
+                None,
+                false,
+            ),
+            Err(FileSystemError::Unsupported {
+                operation: "stage exact filesystem transaction",
+                reason: "transaction identity is occupied",
+            })
+        ));
+        assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
+        assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+        assert_eq!(
+            get_pool_transaction_metadata(runtime.pool(), occupied).unwrap(),
+            Some(earlier)
+        );
+
+        // The owner starts a new attempt explicitly; the encoder cannot skip.
+        let tx = tx.checked_add(FILESYSTEM_ROOT_SLOT_COUNT).unwrap();
         let (prepared, pending) = stage_state_with_pool_at_transaction(
             runtime.pool(),
             &candidate,
-            TransactionIdentity::VacantRingSuccessor(tx),
+            TransactionIdentity::ExactRebakeSuccessor(tx),
             auth,
             Some(&prior),
             None,
@@ -2080,6 +2120,7 @@ mod prior_manifest_tests {
         )
         .unwrap();
         let next = prepared.signed;
+        assert_eq!(next.transaction_id, tx);
         let bytes = encode_root_commit(&next);
         let metadata: Vec<_> = pending
             .iter()

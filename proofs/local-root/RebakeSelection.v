@@ -143,3 +143,16 @@ Theorem first_move_refuses_an_intervening_root captured selected current p v cle
 Proof.
   intro Changed. apply Nat.eqb_neq in Changed. now unfold prepare_first_move; rewrite Changed.
 Qed.
+
+(* An exact serial attempt names one transaction identity. Occupancy can
+   refuse that attempt, not silently choose another set of metadata keys. *)
+Definition exact_transaction (requested : nat) (vacant : nat -> bool) : option nat :=
+  if vacant requested then Some requested else None.
+
+Theorem occupied_exact_transaction_refuses requested vacant :
+  vacant requested = false -> exact_transaction requested vacant = None.
+Proof. intro Occupied. now unfold exact_transaction; rewrite Occupied. Qed.
+
+Theorem exact_transaction_cannot_skip requested vacant chosen :
+  exact_transaction requested vacant = Some chosen -> chosen = requested.
+Proof. unfold exact_transaction. destruct (vacant requested); congruence. Qed.

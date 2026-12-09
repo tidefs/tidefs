@@ -2326,9 +2326,12 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — snajpagent, bounded mounted rebake operation:** expose one manual
-owner operation for a verified private chunk on a small attached filesystem.
-No automatic worker, raw custody, retirement, or page-cache policy changes.
+The serial rebake fixture now names one exact transaction identity. On a
+Linux raw singleton, an earlier partial transaction occupied that identity.
+The encoder refused without appending, selecting a root, or changing the
+occupied object. Only an explicit retry at another identity succeeded.
+Ordinary commits still skip occupied slots. This is an internal check; a
+production rebake entry point still needs a matched carrier comparison.
 
 A Linux raw-singleton test drove a signed rebake through an attached
 filesystem owner. It withdrew the old detached read view before selection,
