@@ -15,6 +15,7 @@ import time
 
 CHILD = hashlib.shake_256(b"child complete dirty image").digest(384 << 10)
 SPARSE_START = 160 << 10
+TWO_EXTENTS = {"split": (128 << 10, 288 << 10), "shared-chunk": (160 << 10, 192 << 10)}
 ROOT = hashlib.shake_256(b"root must cross its durability boundary").digest(4096)
 NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
 EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").digest(len(CHILD))
@@ -24,12 +25,16 @@ NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-ne
              "peer-new": PEER}
 
 
-def actor(kind, path, child_sync, sparse):
+def actor(kind, path, child_sync, sparse, two_extents):
     flags = os.O_WRONLY
     if kind in NEW_FILES:
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
-    if kind == "child" and sparse:
+    if kind == "child" and two_extents:
+        first_end, second_start = TWO_EXTENTS[two_extents]
+        assert os.pwrite(fd, CHILD[:first_end], 0) == first_end
+        assert os.pwrite(fd, CHILD[second_start:], second_start) == len(CHILD) - second_start
+    elif kind == "child" and sparse:
         assert os.pwrite(fd, CHILD[SPARSE_START:], SPARSE_START) == len(CHILD) - SPARSE_START
     elif kind in NEW_FILES:
         assert os.write(fd, NEW_FILES[kind]) == len(NEW_FILES[kind])
@@ -51,7 +56,7 @@ def actor(kind, path, child_sync, sparse):
     print("done", flush=True)
 
 
-def scenario(cli, work, mode, child_sync, sparse):
+def scenario(cli, work, mode, child_sync, sparse, two_extents):
     with tempfile.TemporaryDirectory(prefix="tidefs-preparation-", dir=work) as row:
         row = Path(row)
         mnt = row / "mnt"
@@ -99,7 +104,8 @@ def scenario(cli, work, mode, child_sync, sparse):
             raise AssertionError((phase, (row / f"{phase}.log").read_text()))
 
         def start(kind, path):
-            return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync, str(int(sparse))],
+            return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync,
+                             str(int(sparse)), two_extents or ""],
                             stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
 
         def expect(process, token, timeout=8):
@@ -274,7 +280,14 @@ def scenario(cli, work, mode, child_sync, sparse):
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
-            if sparse:
+            if two_extents:
+                first_end, second_start = TWO_EXTENTS[two_extents]
+                with child_path.open("rb", buffering=0) as f:
+                    assert f.read() == CHILD[:first_end] + bytes(second_start - first_end) + CHILD[second_start:]
+                    if two_extents == "split":
+                        assert os.lseek(f.fileno(), first_end, os.SEEK_HOLE) == first_end
+                        assert 256 << 10 <= os.lseek(f.fileno(), first_end, os.SEEK_DATA) <= second_start
+            elif sparse:
                 with child_path.open("rb", buffering=0) as f:
                     assert f.read() == bytes(SPARSE_START) + CHILD[SPARSE_START:]
                     assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 0
@@ -305,7 +318,7 @@ def scenario(cli, work, mode, child_sync, sparse):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1")
+        actor(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1", sys.argv[6])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
@@ -313,8 +326,12 @@ if __name__ == "__main__":
         parser.add_argument("mode", choices=("plain", "serial", "overlap", "ready-serial", "ready-overlap",
                                              "fifo-baseline", "fifo-ordered", "siblings-serial", "siblings-overlap"))
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
-        parser.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
+        geometry = parser.add_mutually_exclusive_group()
+        geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
+        geometry.add_argument("--two-extents", choices=TWO_EXTENTS,
+                              help="write separated extents in distinct chunks or across the same chunk")
         args = parser.parse_args()
-        if (args.child_sync != "close" or args.sparse) and args.mode not in ("plain", "serial", "overlap"):
-            parser.error("--child-sync and --sparse apply to plain, serial, and overlap")
-        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.child_sync, args.sparse)
+        if (args.child_sync != "close" or args.sparse or args.two_extents) and args.mode not in ("plain", "serial", "overlap"):
+            parser.error("--child-sync, --sparse and --two-extents apply to plain, serial, and overlap")
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
+                 args.child_sync, args.sparse, args.two_extents)

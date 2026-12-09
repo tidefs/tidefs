@@ -40,6 +40,23 @@ enum DirtyBytes {
     Pinned(Arc<Vec<u8>>),
 }
 
+type PinnedExtent = (u64, Arc<Vec<u8>>);
+
+pub(crate) struct PinnedNewFileExtents {
+    first: PinnedExtent,
+    second: Option<PinnedExtent>,
+}
+
+impl PinnedNewFileExtents {
+    fn pins(&self) -> impl Iterator<Item = &PinnedExtent> {
+        std::iter::once(&self.first).chain(self.second.iter())
+    }
+
+    pub(crate) fn segments(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.pins().map(|(start, bytes)| (*start, bytes.as_slice()))
+    }
+}
+
 impl DirtyBytes {
     fn make_mut(&mut self) -> &mut Vec<u8> {
         match self {
@@ -253,29 +270,50 @@ impl WriteBuffer {
             .map(|(&offset, bytes)| (offset, &**bytes))
     }
 
-    pub(crate) fn single_extent_ending_at(&self, size: u64) -> Option<u64> {
-        if self.segments.len() != 1 {
+    fn new_file_extent_starts(&self, size: u64, chunk_size: u64) -> Option<(u64, Option<u64>)> {
+        let (&first, first_bytes) = self.segments.first_key_value()?;
+        let (&last, last_bytes) = self.segments.last_key_value()?;
+        if last.checked_add(last_bytes.len() as u64) != Some(size) {
             return None;
         }
-        let (&start, bytes) = self.segments.first_key_value()?;
-        (start.checked_add(bytes.len() as u64) == Some(size)).then_some(start)
+        let first_end = first_bytes.len() as u64;
+        match self.segments.len() {
+            1 => Some((first, None)),
+            // A whole-chunk prefix cannot share a chunk with the later extent.
+            2 if first == 0 && first_end % chunk_size == 0 && first_end < last => {
+                Some((first, Some(last)))
+            }
+            _ => None,
+        }
     }
 
-    pub(crate) fn pin_single_extent(&mut self, size: u64) -> Option<(u64, Arc<Vec<u8>>)> {
-        let start = self.single_extent_ending_at(size)?;
-        let segment = self.segments.get_mut(&start)?;
+    pub(crate) fn can_pin_new_file_extents(&self, size: u64, chunk_size: u64) -> bool {
+        self.new_file_extent_starts(size, chunk_size).is_some()
+    }
+
+    pub(crate) fn pin_new_file_extents(&mut self, size: u64, chunk_size: u64) -> Option<PinnedNewFileExtents> {
+        let (first, second) = self.new_file_extent_starts(size, chunk_size)?;
+        Some(PinnedNewFileExtents {
+            first: self.pin_extent(first),
+            second: second.map(|start| self.pin_extent(start)),
+        })
+    }
+
+    fn pin_extent(&mut self, start: u64) -> PinnedExtent {
+        let segment = self.segments.get_mut(&start).expect("checked dirty extent");
         if let DirtyBytes::Local(bytes) = segment {
             *segment = DirtyBytes::Pinned(Arc::new(std::mem::take(bytes)));
         }
         match segment {
-            DirtyBytes::Pinned(bytes) => Some((start, Arc::clone(bytes))),
+            DirtyBytes::Pinned(bytes) => (start, Arc::clone(bytes)),
             DirtyBytes::Local(_) => unreachable!(),
         }
     }
 
-    pub(crate) fn still_pins(&self, start: u64, pin: &Arc<Vec<u8>>) -> bool {
-        self.segments.len() == 1 && matches!(self.segments.get(&start),
-            Some(DirtyBytes::Pinned(bytes)) if Arc::ptr_eq(bytes, pin))
+    pub(crate) fn still_pins(&self, extents: &PinnedNewFileExtents) -> bool {
+        self.segments.len() == 1 + usize::from(extents.second.is_some())
+            && extents.pins().all(|(start, pin)| matches!(self.segments.get(start),
+                Some(DirtyBytes::Pinned(bytes)) if Arc::ptr_eq(bytes, pin)))
     }
 
     /// Drain all segments, returning `(offset, data)` pairs and resetting
@@ -499,17 +537,17 @@ mod tests {
     fn a_pinned_complete_image_keeps_its_exact_bytes_through_overwrite_and_truncate() {
         let mut buffer = WriteBuffer::new(WriteBufferConfig::default());
         buffer.ingest(b"old bytes", 0);
-        let (start, old) = buffer.pin_single_extent(9).unwrap();
-        assert_eq!(start, 0);
-        assert!(buffer.still_pins(start, &old));
+        let old = buffer.pin_new_file_extents(9, 4).unwrap();
+        assert_eq!(old.first.0, 0);
+        assert!(buffer.still_pins(&old));
 
         buffer.ingest(b"new", 0);
-        assert!(!buffer.still_pins(start, &old));
-        assert_eq!(&old[..], b"old bytes");
-        let (_, new) = buffer.pin_single_extent(9).unwrap();
+        assert!(!buffer.still_pins(&old));
+        assert_eq!(&old.first.1[..], b"old bytes");
+        let new = buffer.pin_new_file_extents(9, 4).unwrap();
         buffer.truncate(3);
-        assert!(!buffer.still_pins(start, &new));
-        assert_eq!(&new[..], b"new bytes");
+        assert!(!buffer.still_pins(&new));
+        assert_eq!(&new.first.1[..], b"new bytes");
         assert_eq!(buffer.drain(), [(0, b"new".to_vec())]);
     }
 

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List.
+From Stdlib Require Import Arith Bool Lia List.
 
 (* The image token denotes one immutable dirty-buffer allocation, not an
    inode revision that might be reused following rollback. The policy token
@@ -127,3 +127,24 @@ Proof. intro H. apply Nat.ltb_lt in H. unfold sparse_byte. now rewrite H. Qed.
 Theorem sparse_payload_uses_captured_bytes start write offset :
   start <= offset -> sparse_byte start write offset = write (offset - start).
 Proof. intro H. apply Nat.ltb_ge in H. unfold sparse_byte. now rewrite H. Qed.
+
+(* The first extent ends at a chunk boundary. Its last chunk is strictly
+   before the first chunk of the second extent. A missing chunk represents
+   the empty predecessor, not unverified data from a different version. *)
+Definition two_extent_byte (first_end second_start : nat)
+    (first second : nat -> nat) (offset : nat) :=
+  if offset <? first_end then first offset else sparse_byte second_start second offset.
+
+Theorem two_extent_keeps_exact_payload_and_hole first_end second_start first second offset :
+  (offset < first_end -> two_extent_byte first_end second_start first second offset = first offset) /\
+  (first_end <= offset < second_start -> two_extent_byte first_end second_start first second offset = 0) /\
+  (first_end <= second_start -> second_start <= offset ->
+   two_extent_byte first_end second_start first second offset = second (offset - second_start)).
+Proof.
+  unfold two_extent_byte. destruct (offset <? first_end) eqn:E.
+  - apply Nat.ltb_lt in E. repeat split; intros; auto; exfalso; lia.
+  - apply Nat.ltb_ge in E. repeat split; intros.
+    + exfalso; lia.
+    + apply sparse_prefix_is_zero. lia.
+    + now apply sparse_payload_uses_captured_bytes.
+Qed.

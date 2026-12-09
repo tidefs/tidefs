@@ -700,7 +700,7 @@ use crate::dirty_page_tracker::DirtyRange;
 use crate::intent_log::*;
 pub use crate::object_keys::*;
 use crate::page_cache::{CachedPage, DirtyPageTracker, PageCache, PageKey};
-use crate::write_buffer::{WriteBuffer, WriteBufferConfig};
+use crate::write_buffer::{PinnedNewFileExtents, WriteBuffer, WriteBufferConfig};
 use crate::writeback::DirtySet;
 
 pub(crate) use crate::persistence::*;
@@ -2464,8 +2464,7 @@ impl SharedPoolOwnerGuard<'_> {
 struct NewFileImage {
     base_version: u64,
     record: InodeRecord,
-    start: u64,
-    bytes: Arc<Vec<u8>>,
+    extents: PinnedNewFileExtents,
     policy: ContentCompressionPolicy,
 }
 
@@ -2830,7 +2829,7 @@ impl SharedPoolDatasetOwner {
             });
         };
         drop(owner);
-        let prepared = PreparedNewFile::encode(&image.record, image.start, &image.bytes, &image.policy);
+        let prepared = PreparedNewFile::encode(&image.record, &image.extents, &image.policy);
         self.scoped_file_change(false, |owner| {
             let prepared = if owner.new_file_image_is_current(inode, &image) {
                 Some(prepared?)
@@ -11118,18 +11117,19 @@ impl PoolDatasetOwner {
         {
             return None;
         }
-        self.filesystem.write_buffers.get(&inode)?.single_extent_ending_at(record.size)?;
-        Some(record.size)
+        self.filesystem.write_buffers.get(&inode)?
+            .can_pin_new_file_extents(record.size, u64::from(content_chunk_size()))
+            .then_some(record.size)
     }
 
     fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
         let size = self.new_file_image_size(inode)?;
-        let (start, bytes) = self.filesystem.write_buffers.get_mut(&inode)?.pin_single_extent(size)?;
+        let extents = self.filesystem.write_buffers.get_mut(&inode)?
+            .pin_new_file_extents(size, u64::from(content_chunk_size()))?;
         Some(NewFileImage {
             base_version: self.filesystem.buffered_write_base_records.get(&inode)?.data_version,
             record: self.filesystem.state.inodes.get(&inode)?.clone(),
-            start,
-            bytes,
+            extents,
             policy: self.filesystem.content_compression_policy.clone(),
         })
     }
@@ -11144,7 +11144,7 @@ impl PoolDatasetOwner {
                     && record.size == image.record.size
             })
             && self.filesystem.write_buffers.get(&inode)
-                .is_some_and(|buffer| buffer.still_pins(image.start, &image.bytes))
+                .is_some_and(|buffer| buffer.still_pins(&image.extents))
     }
 
     fn materialize_write_buffer(

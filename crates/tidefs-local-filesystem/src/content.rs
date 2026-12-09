@@ -34,6 +34,7 @@ use crate::object_keys::{
     FilesystemObjectKeyspace,
 };
 use crate::types::*;
+use crate::write_buffer::PinnedNewFileExtents;
 use crate::{ContentChunkObject, ContentChunkRef, ContentLayout, ContentManifestObject, Result};
 
 /// Trait abstracting content-store I/O so that mutation functions can accept
@@ -2464,8 +2465,7 @@ pub(crate) struct PreparedNewFile {
 impl PreparedNewFile {
     pub(crate) fn encode(
         record: &InodeRecord,
-        start: u64,
-        mut bytes: &[u8],
+        extents: &PinnedNewFileExtents,
         policy: &ContentCompressionPolicy,
     ) -> Result<Self> {
         let chunk_size = content_chunk_size() as usize;
@@ -2480,20 +2480,22 @@ impl PreparedNewFile {
             }
             Ok(())
         };
-        // Omit full leading holes. Only an unaligned first chunk needs
-        // scratch bytes; the remaining input is borrowed.
-        let mut index = start / chunk_size as u64;
-        let prefix = (start % chunk_size as u64) as usize;
-        if prefix != 0 {
-            let count = bytes.len().min(chunk_size - prefix);
-            let mut first = vec![0; prefix + count];
-            first[prefix..].copy_from_slice(&bytes[..count]);
-            add(index, &first)?;
-            index += 1;
-            bytes = &bytes[count..];
-        }
-        for (index, chunk) in (index..).zip(bytes.chunks(chunk_size)) {
-            add(index, chunk)?;
+        // The pins cover separate chunks on an empty base. Skip whole
+        // holes; borrow each payload except for an unaligned first chunk.
+        for (start, mut bytes) in extents.segments() {
+            let mut index = start / chunk_size as u64;
+            let prefix = (start % chunk_size as u64) as usize;
+            if prefix != 0 {
+                let count = bytes.len().min(chunk_size - prefix);
+                let mut first = vec![0; prefix + count];
+                first[prefix..].copy_from_slice(&bytes[..count]);
+                add(index, &first)?;
+                index += 1;
+                bytes = &bytes[count..];
+            }
+            for (index, chunk) in (index..).zip(bytes.chunks(chunk_size)) {
+                add(index, chunk)?;
+            }
         }
         Ok(Self { batch, descriptors })
     }
