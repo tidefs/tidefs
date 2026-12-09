@@ -3783,11 +3783,18 @@ The mounted reservation test also runs with a separately mounted child as
 its competing writer. Both cases check the selected reservation, the synced
 prefix, the zero tail and the competing file on read-only reopen after a
 mount-owner kill, before requiring the full original grant to be writable.
-With a 16 MiB root grant on a 96 MiB member, a child on `1cd3a937` synced
-87 MiB and the root could not sync its first 1 MiB. Deducting the root's
-logical grant from each growing child file claim stopped the child at 72 MiB,
-but the root still synced only 15 MiB. That change was not shipped. The
-admission check needs to fund publication as well as payload.
+File payload admission now protects other filesystems' selected grants and
+any greater unpublished grants. On a 96 MiB member, a separately mounted
+child on `4dc2225a` synced 86 MiB and the root could not sync even the first
+MiB of its grant. With peer grants protected, the root synced all of its
+4 MiB and 8 MiB grants after the child synced 83 MiB and 79 MiB respectively.
+Both files and the reservation ledger were verified after a mount-owner kill.
+This is a lower bound for peer admission, not full funding: with a 16 MiB
+grant, the child synced 72 MiB and the root still stopped after 15 MiB.
+In a comparison that stopped the child at 71 MiB, the root's last 1 MiB
+write and sync appended 1,091,421 bytes in 51 records. Future admission
+must cover durable publication as well as payload. The 16 MiB regression
+still requires the full grant.
 
 On two copies of the same exhausted Pool, 13,254,656 granted bytes remained.
 Truncating the competitor from 64 MiB to zero let the reserved file sync
