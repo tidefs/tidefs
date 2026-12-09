@@ -7438,6 +7438,15 @@ handles open and booting a fresh guest recovered the live volume, clone,
 original snapshot, and file exactly. Only the plain span rollover was
 selected; no compacted inventory or new allocation was observed.
 
+**Taken — session six, accepted cross-carrier write admission.** On the
+installed `b0b2b2640` package, an accepted direct ublk write retained enough
+Pool credit to sync after 512 sibling FUSE commits. In the converse probe, an
+accepted direct FUSE write synced after ublk reached a real write-time
+`ENOSPC` at 803 commits, and export was clean. Replace these ad hoc probes
+with one two-direction Linux gate and cold-reopen exact verification. Scope is
+the ordinary singleton mixed owner; this does not establish reuse, power-loss
+behavior or OpenZFS-class performance.
+
 The integrated [mixed low-space gate](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
 checked a different outcome: clean export after admission refuses. The
 installed default package at `570505e770b82b0f23206f447b00008e5917ad98`
