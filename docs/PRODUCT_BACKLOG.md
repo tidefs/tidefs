@@ -5937,6 +5937,13 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
+**Taken — release integration (b851), abrupt virtiofs worker loss.**
+Kill the installed worker while a Linux guest write has no result: before
+its first payload write and after both root copies are durable. After both
+old processes exit, reuse the scrubbed guest RAM with a new writer, then
+verify the exact original or successor payload through fresh virtiofs and
+FUSE. This is local process loss, not reset drain, cluster fencing or DMA.
+
 ### M4: writable virtiofs reattachment after a held write
 
 The installed CLI and worker from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
