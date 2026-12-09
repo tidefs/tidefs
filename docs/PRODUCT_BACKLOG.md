@@ -6055,6 +6055,12 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
+**Taken — release integration (b851), M2 proof inputs on `598684abd`.**
+Compare the rotation, frame and receipt verification inputs, including the
+replay crates' workspace dependencies, with the verified `4c37c22ac` build.
+Rerun the affected check if the inputs differ. This is separate from changes
+to the frame provider or from on-board acceptance.
+
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
 The installed `598684abd0773b4a650c16e15181009df7646042` CLI passed both
