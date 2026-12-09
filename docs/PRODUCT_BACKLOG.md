@@ -11016,6 +11016,12 @@ on the installed Linux carrier. Use a diagnostic build without any authority,
 deadline, or retry changes. Does not cover witness member execution or the
 separate writer-election wait.
 
+**Taken — session nine:** make the lone-voter refusal check in
+`validation/clustered-ublk-cut` independent of which dead slot supplies the
+last routing error. Require an actual acquisition attempt at the reachable
+voter and no device or socket on the holder. Keep the competing-writer
+check separate; it still needs the exact committed `Busy` reply.
+
 The minority-writer carrier now reports the direct read refusal after the
 writer exits. The consumer still requires Linux `EIO` and an unchanged read
 buffer; the switch still requires correlated voter and holder logs. The
