@@ -12892,6 +12892,13 @@ expiry from voter core and runtime delay; keep the applied read floor,
 transport admission, and all recall/return rules unchanged. This does not
 cover journal storage format or member I/O execution.
 
+**Taken — session nine (within #2735):** make the canonical ublk writer use
+the existing bounded saved-write recovery used by the clustered guest
+writer. Check the same Linux request across a complete interrupted route
+pass, and verify that lost acknowledgments and loss of quorum cannot
+advance to a different operand or release the old grant. This owns block
+write routing, not guest device custody or voter journal changes.
+
 The lone-voter check no longer requires the final route to time out. It
 requires the switch to forward an acquisition handshake and the client's
 half-close to the sole live voter, and the CLI must refuse without serving
