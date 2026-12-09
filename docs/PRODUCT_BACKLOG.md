@@ -7895,6 +7895,18 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
+The December 9, 2026 filesystem unit run on unchanged `61f09acaf` passed
+53 snapshot tests and failed three: neither
+`snapshot_deadlist_snapshot_delete_enqueues_candidates_and_persists_work`
+nor `snapshot_deadlist_clone_delete_enqueues_last_shared_root` observed
+new queue entries, and `safe_reclamation_after_releasing_either_snapshot`
+reported zero tombstoned keys where its fixture expected some. The same
+assertions failed on `87b251933` and the mounted snapshot retention
+candidate. This does not show that live data was lost or that released
+space is reusable. For the existing reclamation work, check exact released
+records and the selected checkpoint to tell already-retired records from
+work that was never nominated. Do not waive the protection or reuse checks.
+
 `aa2479db` makes the raw checkpoint select a write range outside the prior
 inventory, replay prefix, stop header and retained locations. Its two verified
 selector writes precede successor appends; each window has its own record
