@@ -87,6 +87,20 @@ provisioned transport. It is separate from the mounted `tidefsctl` refusal above
 | FUSE recovery and offline rollback log | `1d93dbb1a604d9c55d2e2371a7cc8756f813c0b5fd01437d47b34c737652585d` |
 | TCP client refusal log | `fa3fe2996b3779318956762c2a46e36a69e9ac043587540dd32b71227003836b` |
 
+### Explicit mounted writeback after owner loss
+
+The installed `290339e25` package on Linux `6.8.0-147-generic` mounted
+one loop block member with `--coherency writeback --writeback-cache`.
+Mapped and buffered writes crossed page boundaries and left other bytes
+untouched. After `msync`, file `fdatasync`, and directory `fsync`, the live
+file matched all 28,743 bytes. Killing the owner with the file still open
+left the disconnected descriptor reporting `ENOTCONN` on close. A separate
+recovery invocation on the same member read the exact file; clean export
+and a second read-only mount returned the same bytes and inode. This checks
+acknowledged writes after process loss, not near-full writeback or power loss.
+Recovery log SHA-256:
+`e5587a495d68f0cc01a4dd7e91c81eeeb843f1097986c91b827ac7f252275094`.
+
 **Sparse seek after FUSE owner loss.** On Linux `7.0.0-44-generic`,
 24 live files with 128 KiB chunks reported the expected `SEEK_DATA` and
 `SEEK_HOLE` offsets before and after filling a hole, after owner `SIGKILL`,
@@ -7881,7 +7895,7 @@ power-loss or full mmap coherency qualification.
 | #2736 | Mounted name lookup no longer copies the selected directory's resident children into the inode cache. On Linux FUSE, three alternating runs on the same fixture compared `9741ad70b14e` with its patched child `edb2397a41ad`. For the first `stat` after each fresh mount, the median of run medians was 363 → 84 µs across eight directories with about 1,024 children each, and 84 → 84 µs for one-child directories. The independent `eab1bb97e645` rebuild verified name and hard-link identity, rename, removal and exact readback after export. See [the lookup validation](../validation/single-name-lookup/). The comparison does not measure source-tree extraction, listing throughput, or OpenZFS parity. |
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | `2bc1992` indexed committed extent-map ownership once per inode during recovery. On the independently built `d0b812efe00f`, the focused ownership and checksum rejection test passed. The installed Linux FUSE CLI recovered 24 sparse files after owner `SIGKILL`: every current byte and retained byte, including holes, matched after writable reopen, and another clean export and read-only reopen preserved current inode IDs, bytes and snapshot scrub. See [the sparse recovery validation](../validation/sparse-extent-reopen/). This does not measure mount speed or simulate hardware power loss. |
-| #2744 | **Taken — session six, FUSE adapter test lifetimes only.** Reproduce the reported 36 failures and hang in the adapter test lane. Repair fixture locking or cleanup only where it hides the result of a real FUSE operation; keep explicit-writeback data and capacity failures open for their owning product paths. |
+| #2744 | The adapter test lane no longer hangs on its own page guard (`2cc5c3caa`), and the shared fixture keeps its backing store through adapter drop (`7b7ab205d`). The affected test passes without the false teardown error. The wider adapter library run reached its summary: 2,485 passed, 40 failed, one ignored, with the same 40 failures seen before the timeout. The regression gate stays open; classify the remaining failures against their actual contracts. See the [explicit mounted writeback check](#explicit-mounted-writeback-after-owner-loss). |
 | #2746 | Clean cache eviction now checks the candidate's flags and dirty index without rebuilding indexes for other pages. Bounded eviction and source-tree readback passed; measure other index rebuilds before changing them. |
 | #2755 | Receipt-verified immutable root batch landed in `170a6804`/`ac12689d`; the final Pool-wide prepublication sync stays. On `37750462`, ordinary mounted recovery passed with both writeback settings, and named ublk recovered two same-size pools without crossing their disk identities. |
 | #2759 | Deleted the obsolete mounted journal cleaner in `6acefbb2`. On `425ae9b9`, all seven FUSE lifecycle tests passed; the capacity run preserved 108 MiB of acknowledged files through export and read-only reopen. A separate run on two 64 MiB Linux loop members refused a file fsync with `ENOSPC` after 88 MiB; every acknowledged byte and live integrity passed, and both exports succeeded. At 80 MiB, `statvfs` still reported 47,529,984 available bytes. Reconcile reported capacity with what the pool can actually commit and repeat the two-member journey across exhaustion and recovery. |
