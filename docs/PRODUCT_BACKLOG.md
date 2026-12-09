@@ -8121,23 +8121,36 @@ were omitted. Live and reopened volume bytes matched. This bounds retry
 memory, not remote occupancy or durability; the test used the canonical
 volume owner and signed HTTP requests, not a mounted ublk device.
 
-**Taken — live-packs delivery agent, named retirement witness retention:**
-on the shared raw inventory path, keep exact evidence for held old views
-without retaining every intervening publication or admitting an unselected
-prepare. A local integration on the new receipt selector compacted the
-first inventory, then exhausted the 8 MiB member on write 794 with an old
-view still open. A focused reproduction keeps the old receipt physically
-but drops the link that connects it to the selected chain. This covers
-named retirement evidence, not receipt selection, checkpoint prepare, or
-file-side relocation geometry.
+**Shipped — named volume retirement on one ordinary local raw member.**
+`20716298f` through `fe3ed29e0` let the mounted Pool owner retire obsolete
+named-volume receipt/root pairs using the existing raw reuse planner.
+A bounded scan follows only authenticated selected history and protects the
+current, snapshot, clone, and pending lifecycle graphs. A detached older
+volume view can still defer named retirement. No format or durability change.
 
-On upstream `3c5829cc8`, two fresh Linux guests with a 16 MiB member
-returned `ENOSPC` after 776 synced ublk writes and 97 synced FUSE writes.
-Eight same-range retries with the original file, source, and clone handles
-still open did not free space. In both runs, killing the guest with those
-handles open and booting a fresh guest recovered the live volume, clone,
-original snapshot, and file exactly. Only the plain span rollover was
-selected; no compacted inventory or new allocation was observed.
+The 16 MiB workload on `3c5829cc8` stopped at 776 synced ublk overwrites
+and 97 file rewrites with `ENOSPC`; eight retries on the same ranges failed.
+The integrated release from `ac7de0767` finished 12,288 synced 4 KiB ublk
+writes and 1,536 synced FUSE rewrites, and allocated a previously unwritten
+4 KiB range after write 8,192 through the original open volume. The original
+clone attachment and FUSE file also stayed open. A guest kill and separate
+boot recovered the live volume, read-only clone, original snapshot and
+file byte for byte. Killing the guest before, between and after selector
+updates recovered those same views at on-disk selector epochs 4/4, 4/5 and
+5/5, respectively. Mixed/cut output manifest SHA-256:
+`669601400c2d0faca465194e97f33821d82b695fbacd3fc7a13fd44f7ce6e27e` /
+`a51f280065f07dd9f6896185826072e21e5ee082c0ab87ff2b2643050ab5ab70`.
+
+The shipped runtime source matches the final tested `848af0d0e`; the only
+difference is a backlog update. That exact release included the intervening
+canonical-file `--zero` change, passed the mixed FUSE/ublk between-selector
+cut and exact cold boot on Linux `7.0.0-44-generic`, and passed the named
+retention regression and 17 raw checkpoint tests. Cut output manifest
+SHA-256: `e83d7b0b9a2f5cc0dc2b61241610f13add1bc9037f5088fe1162dc8d07863df1`.
+The checked `PoolCheckpointRetention` model covers retention and refusal,
+not Linux device durability. These were VM kills, not physical power cuts.
+This fix does not establish durable-write parity, pack relocation, S3,
+native kernel reclaim or node/cluster jobs.
 
 **Ordinary live catalog rename under pressure.** On the installed baseline
 `b0b2b2640`, ublk hit write-time `ENOSPC` while a FUSE write was pending. An
@@ -8828,6 +8841,15 @@ write and its sync from each TideFS operation (a calculation, not a measured
 alternative) leaves 10.17–11.01 ms p95. All arms reopened exactly. Timing
 trace manifest SHA-256:
 `58ef3843ee189d9a9ab268907ddc7364de4f065d06379d0352e90ba29d6addec`.
+
+Subtracting only the second selector from every trace sample still leaves
+11.09–11.59 ms p95. Subtracting both selectors but retaining the prepare
+leaves 7.81–8.64 ms p95 and an estimated 197–205 writes/s, below the same
+rounds' OpenZFS 241–306 writes/s. Subtracting the entire prepare and second
+selector still misses throughput (estimated 220–234 writes/s) and p95 in
+two of three rounds. These are bounds from the measured traces with the
+other work held fixed, not measurements of a new implementation. Do not
+repeat a prepare-only or single-selector-only experiment as the parity fix.
 
 Do not port the tentative two-witness variant as the parity fix. A checked
 local model allows a cut to choose the exact old state only while its other
