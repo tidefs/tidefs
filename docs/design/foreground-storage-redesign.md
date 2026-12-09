@@ -251,6 +251,34 @@ budget. The real-carrier trial must account for publication and scrub work,
 preserve exact recovery and corruption refusal, and include first and repeat
 reads. No parity or scale claim follows from the model.
 
+#### Separate verification from placement and batching
+
+Keep 128 KiB as the first plain-data verification unit. A 1 MiB allocation
+or transfer group can carry eight units without making all eight part of
+every read. A selected mapping must bind each unit's ordinal, exact length,
+physical birth and expected digest. Admit only the units that intersect the
+request, verify each complete unit before slicing it, and hold the exact
+source pin through reply delivery. For a request that covers several adjacent
+units, combine I/O where the physical ranges and admission permit it. Do not
+infer that a neighboring unit is verified because it shares a placement.
+
+[AuthenticatedMappingGeometry.v](../../proofs/local-root/AuthenticatedMappingGeometry.v)
+proves which fixed spans a range touches. The
+[raw-singleton fixture](../../crates/tidefs-local-object-store/tests/selected_partial_units.rs)
+checks the boundary with ordinary current receipts after reopen. It does not
+exercise detached physical custody, a production subrange format, or damaged
+media recovery.
+
+**Is this good enough?** Not if eight independent objects require eight
+placement decisions or eight durable publications per group. On a small
+host, keep the unit digests together under one authenticated mapping entry
+and preserve bounded admission even when adjacent requests cannot be batched.
+On wide hosts, coalesce reads and installs without enlarging the verification
+unit or widening the commit that a reader must trust. Test this against the
+buffered control, including unaligned reads and mixed traffic, and charge
+mapping, write and scrub work. A group is not ready to ship until the mounted
+carrier meets the existing gates without requiring `O_DIRECT`.
+
 ### Reuse one authenticated mapping leaf for adjacent reads
 
 Keep at most one decoded leaf per admitted sequential cursor, charged against

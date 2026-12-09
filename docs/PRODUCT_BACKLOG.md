@@ -1985,10 +1985,17 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
-**Taken — snajpagent, selected partial-read units:** verify that a selected
-1 MiB logical group can serve partial reads from independent 128 KiB objects
-through current raw-singleton Pool authority. Test fixture only; no mount,
-allocation, or format change.
+**A selected logical group can verify only the units a read touches.**
+The [partial-read fixture](../crates/tidefs-local-object-store/tests/selected_partial_units.rs)
+selected eight separately receipted 128 KiB objects as one 1 MiB logical
+range on a Linux file-backed raw singleton. After read-only reopen, an
+aligned 128 KiB read returned one unit through the Pool, a read across a
+boundary returned two units, and a full read returned all eight. Every
+slice matched the original bytes. A new valid object at one unit's key
+made the crossing read fail without affecting a read of its neighbor.
+The numbers count payloads returned by the Pool, not member traffic or
+latency. The fixture establishes the read boundary; eight ordinary Pool
+objects are not a proposed mounted layout. No runtime or format change.
 
 **Vectored raw reads cut member calls but did not improve buffered FUSE.**
 Matched Linux release builds from `tidefs/tidefs@e761238d0` repeated three
