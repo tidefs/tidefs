@@ -1899,6 +1899,37 @@ succeeded. Do not add a queue family index or an early return for this workload
 on that evidence. The rotating handoff still needs strict root protection;
 session three owns reducing its cost when there is actual work.
 
+**The signed 32,768-file source bracket still misses OpenZFS.** Three
+alternating runs of installed default TideFS `8636f85c` and OpenZFS 2.2.2
+used fresh 12 GiB sparse members on the same ext4 backing filesystem and
+the same warmed Linux 7.0 archive slice. OpenZFS used `sync=standard`,
+checksums and cache flushes on, and no compression or atime updates. Guest
+caches were not dropped. Both used stock tar, then fsynced all 32,768 files
+and 1,807 directories including the mount root.
+
+| Median phase | TideFS (s) | OpenZFS (s) |
+| --- | ---: | ---: |
+| Extract | 126.876 | 3.527 |
+| File fsyncs | 17.164 | 2.198 |
+| Directory fsyncs | 4.018 | 0.075 |
+| Extract through explicit sync | 150.075 | 5.821 |
+| First list / lstat / byte pass | 7.745 / 6.375 / 29.061 | 5.731 / 2.194 / 10.689 |
+| Second list / lstat / byte pass | 6.294 / 5.179 / 26.802 | 4.791 / 1.071 / 4.909 |
+
+Both passes in all six runs matched all 34,582 paths, types, modes, lengths,
+239,782,833 file bytes, and eight symlink targets. TideFS killed the owner
+immediately after the final directory fsync, observed exit 137, and
+verified from a fresh mount. OpenZFS used clean export and import. The
+times compare the application fsync boundary, not equivalent per-close
+error guarantees or crash recovery. TideFS took 25.8 times as long through
+sync. The full-archive gate stays closed. This does not measure a speedup
+from the raw accounting barrier change.
+
+Bracket log SHA-256:
+`924adfc739926e166ed8cc1c294ef615a28531e8d2306394455b61305cce03fe`.
+Installed TideFS CLI SHA-256:
+`859d9914bf35370e11a746357b926375db33680129807f41323421c6155553c9`.
+
 **Matched OpenZFS comparison on the 32,768-file slice.** The installed
 default TideFS package from master `237594bd` ran between two OpenZFS 2.2.2
 runs on the same guest. Each started with a new 12 GiB file-backed member,
