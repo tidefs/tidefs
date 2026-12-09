@@ -4521,6 +4521,19 @@ establish full-member handback or physical loss.
 | Before-backup | `9c6fd7e62096e1f6123ba11d4fef0bc3b8a21c7b7d2c40e1dec24f90ea9b8165` |
 | Before-primary | `f2cb98410f04c133024ed4852f6b0160e8eff11ccd88df0fdd4b27458539cf4e` |
 
+### M3: bounded native VFS truncate
+
+**Taken — release integration agent:** make an existing linked regular
+file shrink and zero-extend through native VFS on the admitted private
+append-only member. Check inode and hard links through open descriptors and
+cold FUSE after a VM cut. Use the existing shared graph publication and
+retain overwrite bounds, durability and fencing. No new on-disk format.
+
+The existing replayable intent encodes volume dataset plus aligned block
+offset. The cold local importer validates the target as a volume; a file
+mutation cannot borrow that record or its acknowledgment. Native truncate
+will not change that authority or the append-only publication barriers.
+
 ### M3: durable mutations through the canonical native VFS
 
 The Nix install from `9e8aeb8a83e76fdb04acae5296a5295530a11a03` on the pinned Linux 7.0.0
