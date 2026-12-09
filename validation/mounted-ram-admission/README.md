@@ -23,21 +23,23 @@ attachments before enabling, disabling or editing the policy. Never
 replace a slot inode while an owner is running. Recreate the policy before
 mounting after a reboot if `/run` is volatile.
 
-Keep `limit` and every slot on the policy directory's mount. A separately
-mounted entry, including a bind mount from the same filesystem, disables
-retention for a new attachment. A kernel that cannot enforce this check
-also disables retention for a configured policy.
+Keep `cache-ram` on the same mount as `/run/tidefs`, with `limit` and every
+slot on that mount too. A separately mounted directory or entry, including
+a bind mount from the same filesystem, disables retention for a new
+attachment. Admission also bypasses retention if the kernel cannot check
+the mount boundary.
 
 `pool status --json` reports `mounted_cache_host_admission` as `reserved`,
 `bypassed`, or `not_configured`. Valid but full, zero, or broken policy means
 no retention for that mount; reads return authoritative data as before. If
-the policy is absent, existing owner-local limits apply. A live bypassed
-owner does not retake an available slot until remounted. Managed readers
-log admission and use the same zero-retention path when denied. A hash
-collision between different dataset identities can also deny retention;
-it cannot let a second attachment bypass the dataset cap. An explicitly
-zero-frame reader does not reserve anything. Neither admission nor local
-reservation release changes quorum, grant return, or frame validation.
+the policy lookup confirms it is absent, existing owner-local limits apply.
+A bypassed owner does not retake an available slot until remounted.
+Managed readers log admission and use the same zero-retention path when
+denied. A hash collision between different dataset identities can also
+deny retention; it cannot let a second attachment bypass the dataset cap.
+An explicitly zero-frame reader does not reserve anything. Neither
+admission nor local reservation release changes quorum, grant return, or
+frame validation.
 Nonparticipating mount namespaces, older versions, snapshot exports,
 clustered FUSE, rebuild-only mounts, native mounts and other block paths
 are outside this policy. It is not a cluster-wide limit.
@@ -60,9 +62,10 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
-The runner also substitutes a slot by bind mount while one FUSE owner
-holds the original, then binds an alternate `limit` over the real one.
-The next owner must bypass retention in both cases and read exact data.
+The runner separately bind-mounts a replacement policy directory, slot,
+and `limit` file. In each case the next owner must bypass retention and
+read exact data. In the directory case the original slot stays locked
+until its owner exports, and a fresh mount can then reserve it again.
 
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
