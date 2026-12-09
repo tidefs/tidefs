@@ -28612,6 +28612,76 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_keeps_only_the_selected_unheld_receipt_ceiling() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CEILING_RETIREMENT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let ceiling = receipt_generation_high_water_key();
+        pool.put(IoClass::Data, root, b"retained canonical root").unwrap();
+        pool.reserve_placement_receipt_generations(8192).unwrap();
+        pool.reserve_placement_receipt_generations(16384).unwrap();
+        let selected = pool.raw_primary_store().location_of(ceiling).unwrap();
+        let limit = pool.reserved_placement_receipt_generation_through;
+        assert!(pool.raw_primary_store().version_locations(ceiling).len() >= 3);
+
+        let discarded: Vec<_> = (0..14).map(|i| ObjectKey::from_name([i])).collect();
+        let payload = vec![0x4a; 3 << 20];
+        for &key in &discarded {
+            pool.put(IoClass::Data, key, &payload).unwrap();
+        }
+        pool.sync_all().unwrap();
+        for key in discarded {
+            assert!(pool.delete_unreachable_data(key).unwrap());
+        }
+        assert!(pool.has_raw_online_checkpoint_work());
+        let births = pool.raw_member_next_records();
+        let (bytes, retired) = pool.checkpoint_one_raw_member_online_with_retirement(
+            None, &[], |_, _| unreachable!(),
+        ).unwrap();
+        assert!(bytes > 0);
+        assert!(retired.is_empty());
+        assert_eq!(pool.raw_member_next_records(), births);
+        assert_eq!(pool.raw_primary_store().version_locations(ceiling), &[selected]);
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.reserved_placement_receipt_generation_through, limit);
+        assert_eq!(pool.raw_primary_store().version_locations(ceiling), &[selected]);
+        assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"retained canonical root"[..]));
+        let (_, receipt) = pool.put_with_receipt(
+            IoClass::Data, ObjectKey::from_name(b"post-checkpoint payload"), b"new",
+        ).unwrap();
+        assert!(receipt.generation > limit);
+        pool.sync_all().unwrap();
+        let newest = pool.raw_primary_store().location_of(ceiling).unwrap();
+        assert_ne!(selected, newest);
+        drop(pool);
+
+        // The formerly selected marker remains in history after the next
+        // extension; it is not fallback authority for a damaged latest marker.
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
+        let mut byte = [0];
+        file.read_exact_at(&mut byte, newest.payload_offset).unwrap();
+        file.write_all_at(&[byte[0] ^ 0x80], newest.payload_offset).unwrap();
+        file.sync_data().unwrap();
+        assert!(Pool::open(config, properties, &options).is_err());
+    }
+
+    #[test]
     fn raw_checkpoint_declines_geometry_before_reading_tentative_deletions() {
         use std::os::unix::fs::FileExt;
 
