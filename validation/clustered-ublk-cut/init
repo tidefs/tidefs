@@ -95,7 +95,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     # The private switch has a fixed roster. Install only its configured
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
     if [ "$mode" = source ]; then remote=6; else remote=$source; fi
-    if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source"; fi
+    if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     done
@@ -111,8 +111,8 @@ create|reopen|reopen-minority|source)
             set -- "$@" --reader-id $reader_ids --reader-incarnation 1 1 \
                 --reader-certificate /cert/r1.der /cert/r2.der
         else
-            set -- "$@" --reader-id $reader_ids --reader-incarnation 1 1 1 1 \
-                --reader-certificate /cert/r1.der /cert/r2.der /cert/r3.der /cert/r4.der
+            set -- "$@" --reader-id $reader_ids --reader-incarnation 1 1 1 1 1 1 \
+                --reader-certificate /cert/r1.der /cert/r2.der /cert/r3.der /cert/r4.der /cert/r5.der /cert/r6.der
         fi
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
@@ -269,6 +269,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
     fi
     if [ "$mode" = read-same-dataset-ram ]; then
         second_socket=/state/reader4/block.sock
+        successor_socket=/state/reader6/block.sock
         wait_reader() {
             i=0
             until grep -Fq 'managed block endpoint serving' "$2"; do
@@ -291,10 +292,10 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-DATASET-RAM-OWNER'
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
-                READ-OWNER-COLD|READ-OWNER-WARM|READ-RESTARTED-COLD|READ-RESTARTED-WARM)
-                    consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail "exact $action"; }
+                READ-OWNER-COLD|READ-OWNER-WARM|READ-SUCCESSOR-COLD|READ-SUCCESSOR-WARM)
+                    consumer direct-one /dev/ublkb0 "$count" || fail "exact $action"
                     echo "CUT-DATASET-RAM-EXACT $action";;
-                READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN)
+                READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN|READ-CONTENDER-AFTER-SUCCESSOR)
                     consumer direct-one /dev/ublkb1 "$count" || { cat /contender.log; fail "exact $action"; }
                     echo "CUT-DATASET-RAM-EXACT $action";;
                 START-CONTENDER)
@@ -306,13 +307,14 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
                 RETURN-OWNER)
                     stop_reader "$pid" /holder.log "$socket" ublkb0
                     echo 'CUT-DATASET-RAM-OWNER-RETURNED';;
-                RESTART-OWNER)
-                    tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" >/holder.log 2>&1 &
-                    pid=$!
-                    wait_reader "$pid" /holder.log reserved ublkb0
+                START-SUCCESSOR)
+                    mkdir -m 700 /state/reader6
+                    tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$successor_source.json" >/successor.log 2>&1 &
+                    successor=$!
+                    wait_reader "$successor" /successor.log reserved ublkb0
                     echo 'CUT-DATASET-RAM-REUSED';;
                 RETURN-BOTH)
-                    stop_reader "$pid" /holder.log "$socket" ublkb0
+                    stop_reader "$successor" /successor.log "$successor_socket" ublkb0
                     stop_reader "$contender" /contender.log "$second_socket" ublkb1
                     echo 'CUT-DATASET-RAM-DONE'
                     poweroff -f;;
