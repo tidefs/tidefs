@@ -8030,6 +8030,16 @@ recovery guarantee in this run. Log SHA-256:
 unmodified full-copy acceptance test. Session three continues to own the
 shared raw free-space and checkpoint geometry for repeated refill.
 
+`c3ee1a039` chooses checkpoint metadata placement and the no-copy
+successor window together (`0c9b5e19b` regression). The old allocator took
+8 KiB from the widest window even though another predecessor-free gap
+could hold the descriptor and inventory. On a 64 MiB Linux loop member,
+the new allocator recovered the entire window, wrote a new object across a
+specific retired address with a newer birth, and recovered its exact bytes
+and unchanged retained records on read-only reopen. No selected record was
+moved. The unchanged 256 MiB mounted companion still wrote zero bytes on
+copy two in both profiles. This fixes a geometry loss, not mounted refill.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
