@@ -20,8 +20,8 @@ not to a newer build or another carrier. No row qualifies a release yet.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
-| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on `6aa7d8735`. | Repeat sustained reuse and recovery on the combined build. The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 41.1% of OpenZFS throughput and 2.09× its p95 latency. Retest after reducing durable write cost. |
+| Local mounted filesystem | Create and mount, exact sparse reopen and offline snapshot rollback across owner cuts, one-member corruption repair on a mirror, and acknowledged rename recovery after VM cuts. | Close the matched FUSE performance gaps: `generic/001` was 13.14× ext4 RAID1 (limit 1.25×), and the fixed source-tree slice was 29.02× OpenZFS by elapsed medians. Verify near-full progress and repeat recovery on the accepted build. |
+| Local block volume | Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on `6aa7d8735`. | Repeat sustained reuse and recovery on the combined build. The [matched named ublk run](#local-block-volume-and-shared-transaction-owner) reopened exactly but reached 38.3% of OpenZFS throughput and 2.28× its p95 latency. Retest after reducing durable write cost. |
 | Clustered mounted filesystem | A real FUSE holder read exact committed data after leader loss; the small reclaimable voter caught up on its original media. Separate VM cuts checked rename, overwrite, and reopen. | Bound capacity refusal, replay, and fencing across the supported roster; repeat on the combined build. The mounted rename improvement is not matched OpenZFS acceptance. |
 | Clustered block volume | A real Linux ublk holder verified lost-reply recovery, minority refusal, and exact readback on fresh voters. Guest and host handoff has separate evidence. | Resolve the intermittent healthy ublk `EIO` and independently replay sustained I/O and leader/route loss on the combined build. The existing loopback/zvol comparison is not equivalent to physical failure domains and misses performance on both measures. |
 
@@ -80,12 +80,18 @@ restored the earlier snapshot. Two fresh mounts matched the original bytes;
 the first also checked inode numbers, hole boundaries, and the absence of a
 file added after the snapshot. This is not a cut during rollback.
 
-**Taken — session four, offline filesystem rollback cuts:** interrupt the
-installed `snapshot rollback --devices` command on an exported local Pool,
-then mount it fresh. Check the exact old live files before root publication
-and the exact restored files after publication, including holes and retained
-snapshot access. This covers owner termination during restore, not stream
-receive, mounted rollback, volume rollback, or power loss.
+**Offline filesystem rollback: exact recovery across owner cuts.** On the
+installed default package from `tidefs/tidefs@e4876c4c6` (Linux
+`7.0.0-44-generic`), cutting `snapshot rollback --devices` at entry to the
+canonical metadata publisher preserved the old live image. Cutting after
+filesystem close, at entry to Pool export and before the success reply,
+recovered the restored image. An uncut command acknowledged and recovered
+the same restored image. Fresh read-only FUSE opens checked live and retained
+snapshot bytes, inode identity, holes and directory entries in all three
+cases. The [installed replay](../validation/offline-rollback-cut/README.md)
+checks the actual process boundary; it is not a VM or physical power cut or
+a test of stream receive. Log SHA-256:
+`f427f9477d2572335b56c470a4ce73a30f0a3277f23b3c52f1eab6e947c37855`.
 
 The same package's `tidefs-storage-node` client reached its server over TCP
 and reported health. Receive on that connection refused before sending the
@@ -8769,6 +8775,15 @@ full trials, including setup and readback. The flush counts cover only
 the timed writes, not deferred work. This is a bounded block diagnostic,
 not a durability-cut or acceptance pass. Comparison log SHA-256:
 `8632688dbc797c33a453e827000841c9027a145d04a51bae8a0bacf248eb2a62`.
+
+The same six-arm test on the installed `tidefs/tidefs@0ddaf677` included
+`3555b917` and still reopened every byte. TideFS reached 196.25 durable
+writes/s and 7.59 ms p95 against OpenZFS at 512.79 writes/s and 3.32 ms.
+The timed writes still used 480 versus 162 backing flushes per arm. This
+replay missed both performance gates; changes in timing between runs are
+not evidence of a regression across differently loaded guests. Comparison
+log SHA-256:
+`be96b1ebc65a59cc19a873374269c0bf4e2037ffdc779020fe7a0b6dcd32821e`.
 
 **Retain a detached secondary FUSE close failure across export retries.**
 `f25ed83bd` records a failed final close after the secondary carrier has
