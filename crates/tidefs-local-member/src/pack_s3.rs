@@ -23,7 +23,7 @@ pub struct S3Mirror {
 }
 pub(crate) enum RangeReply {
     Frame(Vec<u8>),
-    TimedOut,
+    Unavailable,
 }
 fn bad(reason: &'static str) -> Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason).into()
@@ -122,9 +122,10 @@ impl S3Mirror {
         ])
         .stdin(Stdio::null());
         let (exit, code, got) = Self::response(get, FRAME_BYTES)?;
-        // curl exit 28 is an operation timeout, not an HTTP status.
-        if exit.code() == Some(28) {
-            return Ok(RangeReply::TimedOut);
+        // curl exit 28 is a transport timeout. HTTP 503 also describes
+        // service availability, unlike a missing or invalid object.
+        if exit.code() == Some(28) || code == 503 {
+            return Ok(RangeReply::Unavailable);
         }
         let ok = exit.success();
         if !include!("remote_read_get.in") {

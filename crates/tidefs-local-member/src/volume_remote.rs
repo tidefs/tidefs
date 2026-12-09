@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TIMEOUT_PREFERENCE: Duration = Duration::from_secs(5);
+const UNAVAILABLE_PREFERENCE: Duration = Duration::from_secs(5);
 
 struct Probe {
     cut: Arc<Cut>,
@@ -28,7 +28,7 @@ impl AttachedVolume {
         if v.remote_busy.strong_count() != 0 {
             return v.read(offset, len);
         }
-        let prefer_member = v.remote_timeout.as_ref().is_some_and(|(endpoint, deadline)| {
+        let prefer_member = v.remote_unavailable.as_ref().is_some_and(|(endpoint, deadline)| {
             Instant::now() < *deadline && endpoint.as_ptr() == Arc::as_ptr(remote)
         });
         let probe = match v.read_using(offset, len, prefer_member, |p, root, q, f| {
@@ -55,10 +55,10 @@ impl AttachedVolume {
         let mut v = lock()?;
         let mut bytes = match reply {
             Ok(RangeReply::Frame(bytes)) => Some(bytes),
-            Ok(RangeReply::TimedOut) => {
-                v.remote_timeout = Some((
+            Ok(RangeReply::Unavailable) => {
+                v.remote_unavailable = Some((
                     Arc::downgrade(&probe.remote),
-                    Instant::now() + TIMEOUT_PREFERENCE,
+                    Instant::now() + UNAVAILABLE_PREFERENCE,
                 ));
                 None
             }
