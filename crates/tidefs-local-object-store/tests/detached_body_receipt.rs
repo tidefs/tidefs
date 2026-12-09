@@ -115,10 +115,12 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     rand::rngs::StdRng::seed_from_u64(91).fill_bytes(&mut bytes);
     let body = stable(pool.reserve_plain_raw_body(key, bytes.len() as u64).unwrap().unwrap().submit(&bytes).unwrap());
     assert!(pool.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
-    let receipt = pool.seal_plain_raw_body(&body).unwrap();
+    let overflow = ObjectKey::from_name(b"would bypass the two body slots");
+    assert!(pool.reserve_plain_raw_body(overflow, 4096).unwrap().is_none());
+    let receipt = pool.seal_plain_raw_body(body).unwrap();
     assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.clone(), receipt.clone())));
     assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(b"predecessor".as_slice()));
-    assert!(pool.seal_plain_raw_body(&body).is_err());
+    drop(pool.reserve_plain_raw_body(overflow, 4096).unwrap().unwrap());
     let mut selected = [0; 64];
     selected[..32].copy_from_slice(key.as_bytes());
     selected[32..].copy_from_slice(blake3::hash(&bytes).as_bytes());
@@ -130,11 +132,14 @@ fn receipt_exposes_only_stable_body_and_reopens_without_reuse() {
     assert!(before_release.get_with_current_receipt(IoClass::Data, a).unwrap().is_none());
     drop(before_release);
     release.write_all(b"g").unwrap();
-    drop(stable(pending));
+    let former_owner_body = stable(pending);
     drop(pool);
 
     let mut pool = Pool::open(config.clone(), props.clone(), &options).unwrap();
     assert!(pool.reserve_plain_raw_body(key, bytes.len() as u64).unwrap().is_none());
+    assert!(matches!(pool.seal_plain_raw_body(former_owner_body), Err(tidefs_local_object_store::StoreError::InvalidOptions {
+        reason: "detached body no longer has a fresh raw placement",
+    })));
     assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.clone(), receipt)));
     assert!(pool.get_with_current_receipt(IoClass::Data, a).unwrap().is_none());
     drop(pool);
