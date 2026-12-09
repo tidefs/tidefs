@@ -54,7 +54,19 @@ if mode:
 # under the owner; on the candidate, first witness the actual queue entry.
 owner = path.parents[2] / 'tidefs-local-filesystem/src/lib.rs'
 text = owner.read_text()
-if 'struct VolumePreparationCredits' in text:
+if 'let _permit = permit.unwrap_or_else(|| credits.wait(ticket));' in text:
+    cut = text.index('            let _permit = permit.unwrap_or_else(|| credits.wait(ticket));')
+    hook = '''            if permit.is_none() {
+                if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
+                    let dir = std::path::PathBuf::from(dir);
+                    if dir.join("arm.third").exists() {
+                        std::fs::File::create(dir.join("queued.third")).expect("QA queue marker");
+                    }
+                }
+            }
+'''
+    owner.write_text(text[:cut] + hook + text[cut:])
+elif 'struct VolumePreparationCredits' in text:
     start = text.index('impl VolumePreparationCredits {')
     cut = text.index('        let mut state = self.ready.wait_while', start)
     hook = '''        if state.held == 2 {

@@ -51,22 +51,27 @@ fn cleanup(root: &Path) {
 
 #[test]
 fn preparation_credit_survives_a_slow_waiter_and_ticket_wrap() {
-    let lane = NewFilePreparationLane {
-        tickets: Mutex::new(PreparationTickets { serving: u64::MAX, next: u64::MAX }),
-        ..Default::default()
-    };
-    assert_eq!(lane.reserve(), (u64::MAX, true));
-    let (older, ready) = lane.reserve();
-    assert!(!ready);
-    drop(NewFilePreparationPermit(&lane));
-    let (later, ready) = lane.reserve();
-    assert!(!ready);
-    lane.wait(older); // The earlier notification need not have been observed.
-    drop(NewFilePreparationPermit(&lane));
-    lane.wait(later);
-    drop(NewFilePreparationPermit(&lane));
-    assert_eq!(lane.reserve(), (2, true));
-    drop(NewFilePreparationPermit(&lane));
+    let mut lane = PreparationCredits::new(2);
+    let state = lane.state.get_mut().unwrap();
+    state.serving = u64::MAX;
+    state.next = u64::MAX;
+    let (first_ticket, first) = lane.reserve();
+    assert_eq!(first_ticket, u64::MAX);
+    let first = first.unwrap();
+    let (second_ticket, second) = lane.reserve();
+    assert_eq!(second_ticket, 0);
+    let second = second.unwrap();
+    let (older, permit) = lane.reserve();
+    assert!(permit.is_none());
+    drop(second);
+    let (later, permit) = lane.reserve();
+    assert!(permit.is_none());
+    let older = lane.wait(older); // The earlier notification need not have been observed.
+    drop(first);
+    let later = lane.wait(later);
+    assert_eq!(lane.state.lock().unwrap().held, 2);
+    drop((older, later));
+    assert_eq!(lane.state.lock().unwrap().held, 0);
 }
 
 #[test]

@@ -94,6 +94,27 @@ Proof.
   - apply Nat.eqb_neq. intro E. rewrite <- E in H. exact (Nat.lt_irrefl _ H).
 Qed.
 
+(* Only the head can take a free credit. Issuing a ticket does not pin an
+   image. Releasing a credit does not allow newer tickets to skip the head. *)
+Definition admit_credit (limit head held ticket : nat) : option (nat * nat) :=
+  if served head ticket && (held <? limit) then Some (S head, S held) else None.
+
+Theorem two_attached_images_leave_primary_reserved head :
+  admit_credit 2 head 1 head = Some (S head, 2) /\
+  admit_credit 2 head 2 head = None /\
+  admit_credit 1 head 0 head = Some (S head, 1).
+Proof. unfold admit_credit, served. now rewrite Nat.eqb_refl. Qed.
+
+Theorem ready_credit_respects_bound_and_ticket limit head held ticket head' held' :
+  admit_credit limit head held ticket = Some (head', held') ->
+  ticket = head /\ head' = S head /\ held' <= limit.
+Proof.
+  unfold admit_credit, served. destruct (Nat.eqb head ticket) eqn:E;
+    destruct (held <? limit) eqn:H; cbn; try discriminate.
+  intro granted. inversion granted; subst.
+  apply Nat.eqb_eq in E. apply Nat.ltb_lt in H. auto.
+Qed.
+
 (* A single dirty extent in a new file supplies its covered bytes. The
    unwritten prefix of an empty predecessor is not copied from the device. *)
 Definition sparse_byte (start : nat) (write : nat -> nat) (offset : nat) :=

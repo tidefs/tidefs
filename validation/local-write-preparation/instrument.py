@@ -31,7 +31,7 @@ if len(sys.argv) == 3:
     text = target.read_text()
     start = text.index("    fn flush_open_handle(")
     cut = text.index("drop(owner);\n", start) + len("drop(owner);\n")
-    assert text[cut:].lstrip().startswith(("lane.wait(ticket);", "let permit = lane.lock()"))
+    assert text[cut:].lstrip().startswith(("lane.wait(ticket);", "let permit = lane.wait(ticket);", "let permit = lane.lock()"))
     hook = '''            if let Some(dir) = std::env::var_os("TIDEFS_QA_PREP_CUT") {
                 use std::io::Read as _;
                 let dir = std::path::PathBuf::from(dir);

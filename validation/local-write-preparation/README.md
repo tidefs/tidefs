@@ -37,14 +37,22 @@ zero prefix, the exact nonzero data and the leading hole via `SEEK_HOLE` and
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
 second encoder holds the owner; on the candidate `pool status` still reports
-current counters while both are paused. An extra attached close must wait
-without holding the owner. Release the primary encoder first: its close and
+current counters while both are paused. Release the primary encoder first: its close and
 fsync must finish and expose its exact bytes while the other close is still
 paused. Release the remaining encoder, then verify every file after reopen.
+
+With `--queue-cut` on the instrumenter, run `siblings-overlap`. Hold two
+attached encoders and a third close at its queue entry. The primary still
+syncs. Release the second encoder: it publishes and syncs before the first
+is released. The third close then gets the freed credit while the first is
+still held. Run `siblings-serial` on the one-credit baseline: the second
+attached close must wait, but the primary can still sync. Both cases verify
+the exact files after reopen.
 
 Use the instrumenter's `--queue-cut` option with `fifo-baseline` and
 `fifo-ordered` to pause an older attached close after it drops the Pool
 owner. Release the active encoder, then start a newer eligible close on a
-third child. The baseline lets it pass; the ordered build keeps the credit
+different child. The baseline lets it pass; the ordered build keeps the credit
 for the older waiter. The primary can still sync its own file before the
-waiter resumes. Verify every file after reopen.
+waiter resumes. `fifo-ordered` fills both attached slots before queueing
+the waiter. Verify every file after reopen.

@@ -2469,88 +2469,63 @@ struct NewFileImage {
     policy: ContentCompressionPolicy,
 }
 
-#[derive(Default)]
-struct NewFilePreparationLane {
-    tickets: Mutex<PreparationTickets>,
+struct PreparationCredits {
+    limit: usize,
+    state: Mutex<PreparationState>,
     ready: std::sync::Condvar,
 }
 
 #[derive(Default)]
-struct PreparationTickets {
+struct PreparationState {
     serving: u64,
     next: u64,
-}
-
-impl NewFilePreparationLane {
-    fn reserve(&self) -> (u64, bool) {
-        let mut tickets = self.tickets.lock().unwrap();
-        let ticket = tickets.next;
-        // There is at most one outstanding ticket per FUSE callback.
-        tickets.next = ticket.wrapping_add(1);
-        (ticket, ticket == tickets.serving)
-    }
-
-    fn wait(&self, ticket: u64) {
-        drop(
-            self.ready
-                .wait_while(self.tickets.lock().unwrap(), |tickets| tickets.serving != ticket)
-                .unwrap(),
-        );
-    }
-}
-
-struct NewFilePreparationPermit<'a>(&'a NewFilePreparationLane);
-
-impl Drop for NewFilePreparationPermit<'_> {
-    fn drop(&mut self) {
-        let mut tickets = self.0.tickets.lock().unwrap();
-        tickets.serving = tickets.serving.wrapping_add(1);
-        if tickets.serving != tickets.next {
-            // Only the next ticket can pass, regardless of wakeup order.
-            self.0.ready.notify_all();
-        }
-    }
-}
-
-#[derive(Default)]
-struct VolumePreparationCredits {
-    state: Mutex<VolumePreparationState>,
-    ready: std::sync::Condvar,
-}
-
-#[derive(Default)]
-struct VolumePreparationState {
-    tickets: PreparationTickets,
     held: usize,
 }
 
-impl VolumePreparationCredits {
-    fn acquire(&self) -> VolumePreparationPermit<'_> {
+impl PreparationCredits {
+    fn new(limit: usize) -> Self {
+        Self { limit, state: Mutex::default(), ready: std::sync::Condvar::new() }
+    }
+
+    fn reserve(&self) -> (u64, Option<PreparationPermit<'_>>) {
         let mut state = self.state.lock().unwrap();
-        let ticket = state.tickets.next;
+        let ticket = state.next;
         // One ticket per live callback; outstanding callbacks cannot wrap the queue.
-        state.tickets.next = ticket.wrapping_add(1);
+        state.next = ticket.wrapping_add(1);
+        let permit = (state.serving == ticket && state.held < self.limit)
+            .then(|| self.admit(&mut state));
+        (ticket, permit)
+    }
+
+    fn wait(&self, ticket: u64) -> PreparationPermit<'_> {
+        let state = self.state.lock().unwrap();
         let mut state = self.ready.wait_while(state, |state| {
-            state.tickets.serving != ticket || state.held == 2
+            state.serving != ticket || state.held == self.limit
         }).unwrap();
+        self.admit(&mut state)
+    }
+
+    fn admit(&self, state: &mut PreparationState) -> PreparationPermit<'_> {
         state.held += 1;
-        state.tickets.serving = state.tickets.serving.wrapping_add(1);
-        if state.held < 2 && state.tickets.serving != state.tickets.next {
+        state.serving = state.serving.wrapping_add(1);
+        self.wake_head(state);
+        PreparationPermit(self)
+    }
+
+    fn wake_head(&self, state: &PreparationState) {
+        if state.held < self.limit && state.serving != state.next {
             self.ready.notify_all();
         }
-        VolumePreparationPermit(self)
     }
 }
 
-struct VolumePreparationPermit<'a>(&'a VolumePreparationCredits);
+struct PreparationPermit<'a>(&'a PreparationCredits);
 
-impl Drop for VolumePreparationPermit<'_> {
+impl Drop for PreparationPermit<'_> {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap();
         state.held -= 1;
-        if state.tickets.serving != state.tickets.next {
-            self.0.ready.notify_all();
-        }
+        self.0.wake_head(&state);
     }
 }
 
@@ -2566,8 +2541,8 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
-    new_file_preparation: Arc<[NewFilePreparationLane; 2]>,
-    volume_preparation: Arc<VolumePreparationCredits>,
+    new_file_preparation: Arc<[PreparationCredits; 2]>,
+    volume_preparation: Arc<PreparationCredits>,
     attached: bool,
 }
 
@@ -2602,8 +2577,8 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
-            new_file_preparation: Arc::default(),
-            volume_preparation: Arc::default(),
+            new_file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
+            volume_preparation: Arc::new(PreparationCredits::new(2)),
             attached: false,
             dataset,
         }
@@ -2834,17 +2809,16 @@ impl SharedPoolDatasetOwner {
                 owner.flush_write_buffer(inode)
             });
         }
-        // Keep one bounded image for the primary and one for any attached
-        // mount. A saturated lane must not queue for credit with the owner
+        // Keep one bounded image for the primary and two for attached
+        // mounts. A saturated lane must not queue for credit with the owner
         // held, nor encode inline and block an already prepared close.
         let lane = &self.new_file_preparation[usize::from(self.attached)];
         let (ticket, ready) = lane.reserve();
-        let permit = if ready {
-            NewFilePreparationPermit(lane)
+        let permit = if let Some(permit) = ready {
+            permit
         } else {
             drop(owner);
-            lane.wait(ticket);
-            let permit = NewFilePreparationPermit(lane);
+            let permit = lane.wait(ticket);
             owner = self.lock_selected();
             permit
         };
@@ -2924,7 +2898,9 @@ impl SharedPoolDatasetOwner {
     /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
         if volume.can_prepare_local_flush() {
-            let _permit = self.volume_preparation.acquire();
+            let credits = &self.volume_preparation;
+            let (ticket, permit) = credits.reserve();
+            let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
             // This callback holds the volume exclusively through the wait.
             let prepared = volume.prepare_local_flush().expect("unchanged flush image");
             let mut owner = self.lock_selected();
