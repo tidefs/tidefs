@@ -6094,12 +6094,6 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
-**Taken — release integration (b851), packaged ARM64 virtiofs acceptance.**
-Build and install an exact `master` archive with the synchronous-write fix.
-Repeat both synchronous-open rows and the abrupt worker-loss and drained
-reset controls using only its packaged worker and CLI. This claim does not
-cover other carriers or the final integrated release.
-
 ### M4: synchronous writes through ARM64 virtiofs
 
 The ARM64 worker now admits `O_DSYNC` and `O_SYNC` on writable regular
@@ -6129,6 +6123,29 @@ loss, clustered writes or guest ABIs other than ARM64.
 | Binary and fixture input manifest | `8d4e24a750a6222417330929dffe6ea8ae42a070f02ee7c51d4507a00e3f8da6` |
 | Raw member and console manifest index | `bef9723865e2f5b59b346597622a577cf3cc7e2ae37c8f57dd78979aeece00b6` |
 | Rocq and ARM64 UAPI check log | `67b184952e672e56d864fc5878039487a6ec2fb818223c2736bef177e2ff75bb` |
+
+**Exact-package repeat.** The default Nix package built in a sandbox
+from `598684abd0773b4a650c16e15181009df7646042` and installed offline into a
+fresh profile. Its `tidefsctl` and `tidefs-virtiofs-worker` passed all five
+rows on QEMU 8.2.2, ARM64 Linux 6.8.0-31 and Linux 7.0.0 FUSE. `O_SYNC`
+and `O_DSYNC` writes recovered exactly after worker loss before close or
+an explicit sync of that write; synchronous append remained refused. The
+pre-payload cut preserved the whole member. The post-sync cut selected
+the exact successor without a reply from the old guest. Both abrupt cuts
+and the orderly drain let a replacement guest reuse the scrubbed RAM and
+sync a new file. Fresh read-only virtiofs and FUSE verified the expected
+namespace and left the member unchanged. This covers the local carrier
+rows only, not physical power loss or the cumulative release gate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source archive | `b635aca246565ab59b74d3e1811d333f9702bffb406f606ef4906d9c3d331701` |
+| Nix build output record | `c18c2aa3b7071dce76336621f26eca2624c5363cbdb3e96daf64f60a09cdf50a` |
+| Installed `tidefsctl` | `2e2da143f8042a4f769956e56ecdba926670cffbdaf5ee33c89fc6c47e172c33` |
+| Installed `tidefs-virtiofs-worker` | `05cdbaa4bfeb92986fa37d9a061aedf98ac77d52b8a1119cbb838cb8cfa058c4` |
+| Carrier input manifest | `55fa6a99859b39070e1bed34754e1fbe14a2ca40b10dc2246db8aaaf1629fb02` |
+| Five-row carrier log | `6d738390ee40e7bde637bbd88c853101ee39de06fd9f6db9bb79ba20430cda2d` |
+| Raw member and console manifest index | `d8ab9bb0776dbe80666f9672cbc566dfea774f607b28a5a14315fd5bfc12492c` |
 
 ### M4: abrupt virtiofs worker loss before the write reply
 
