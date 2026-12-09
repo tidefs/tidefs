@@ -7910,11 +7910,13 @@ sizes with and without packs. Forced short backup reads exercised the
 four-sector retry and still returned exact bytes. The [zvol comparison](../validation/auxiliary-pack-zvol/README.md#adjacent-member-root-reads)
 still missed the gate. No format, authority or replayable-root change.
 
-**Taken — Pool cache delivery, interleaved canonical read comparison:**
-use the existing append-only members and OpenZFS fixture to alternate
-the pinned before/after root-read builds within the same rounds. Report
-per-arm and reference variation before drawing either a latency or a
-qualification conclusion. No runtime or cache-policy change.
+The [interleaved canonical read comparison](../validation/auxiliary-pack-zvol/README.md#interleaved-root-read-comparison)
+did not qualify the append-only pack path or resolve the effect of
+coalescing root reads. The unchanged zvol throughput deviated from its
+median by up to 55% at 4 KiB and 60% at 128 KiB, well beyond the 5%
+allowance. All four before/after rounds returned exact data, with 36,758
+pack frame hits and zero fallbacks per packed arm. Use a quieter QA
+environment for another wall-clock comparison. No runtime or policy change.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

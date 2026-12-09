@@ -108,3 +108,36 @@ The untraced candidate still missed the zvol gate. Each pack round had
 597 vs. 1,253 IOPS and 3.99 vs. 3.76 ms p95. At 128 KiB, they were
 784 vs. 1,363 IOPS and 4.05 vs. 3.39 ms p95. These runs do not establish
 an end-to-end latency benefit from reducing the number of root calls.
+
+## Interleaved root-read comparison
+
+Use `--control /absolute/path/to/old-tidefsctl OLD_SHA256` with the
+append-only timing command to include a second pinned pack build. The
+same seeded member, pack settings and zvol are used throughout. Four
+rounds rotate the zvol, member-only, and both packed builds so each arm
+runs once in each position. Each batch checks 1,024 exact direct reads.
+The runner reports individual results, medians, and the largest absolute
+percentage deviation from each median.
+
+The build before coalescing was `b659cb609`, and the build after was
+`267a632d6`. Both were optimized Cargo builds, using the same Linux
+`7.0.0-44-generic` guest and OpenZFS setup as above. Each packed arm
+reported 36,758 verified frame hits, including warm-up, and zero
+fallbacks in each round. The member-only arm used the newer build.
+
+| Arm | Read | Trial IOPS | Trial p95 (ms) |
+| --- | ---: | --- | --- |
+| zvol | 4 KiB | 662 / 1,460 / 1,461 / 1,616 | 2.37 / 1.00 / 2.96 / 2.50 |
+| member | 4 KiB | 354 / 302 / 487 / 497 | 4.08 / 4.92 / 3.79 / 3.77 |
+| pack before | 4 KiB | 1,069 / 242 / 668 / 1,321 | 3.76 / 18.83 / 3.78 / 3.35 |
+| pack after | 4 KiB | 251 / 266 / 423 / 405 | 14.60 / 3.94 / 4.03 / 10.46 |
+| zvol | 128 KiB | 339 / 1,185 / 1,126 / 555 | 3.89 / 0.55 / 3.37 / 3.97 |
+| member | 128 KiB | 143 / 285 / 277 / 303 | 29.17 / 5.90 / 4.47 / 9.82 |
+| pack before | 128 KiB | 324 / 439 / 281 / 301 | 6.01 / 4.11 / 10.00 / 4.43 |
+| pack after | 128 KiB | 181 / 175 / 413 / 261 | 14.76 / 24.25 / 4.27 / 12.86 |
+
+The after-build medians were lower in throughput and higher in p95 at
+both sizes. The unchanged zvol's own maximum deviations were 55%/59%
+for 4 KiB IOPS/p95 and 60%/85% at 128 KiB. CPU steal ranged from 25%
+to 39% across the batches. The run did not isolate a speedup or a
+regression, and does not qualify the cache path against OpenZFS.
