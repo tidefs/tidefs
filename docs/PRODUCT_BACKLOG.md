@@ -5329,6 +5329,12 @@ Run `validation/power-cut/run.py` with `--owner-loss`. This checks pending
 host operations, not guest resets, a lost reply after commit, or the pinned
 release package.
 
+**Taken — release integration (b851), M2 correspondence and recovery on the
+same installed host/guest candidate.** Run the ordinary installed file and
+volume recovery checks, then compare the frame/receipt implementation with
+the checked producer and circuit on that exact source. Preserve raw images
+and do not substitute a simulator for the physical FPGA gate.
+
 ### M2: rerun the recovery prerequisite after receipt reclamation
 
 The exact `4a4910e657c549d993dcca8c2c1c51eb1539ae28` default Nix package
