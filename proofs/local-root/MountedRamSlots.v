@@ -75,3 +75,19 @@ Qed.
 Theorem equal_dataset_not_admitted_twice {Dataset} (cell : Dataset -> nat) left right rest :
   NoDup (map cell (left :: right :: rest)) -> left <> right.
 Proof. simpl; intros Unique Same; subst; inversion Unique; auto with datatypes. Qed.
+
+(* The directory descriptor defines the mount for the policy file and
+   every slot. Crossing a mount cannot establish shared lock custody.
+   This models the kernel's fd-relative open result, not inode equality. *)
+Definition usable_roster policy entries :=
+  forallb (Nat.eqb policy) entries.
+
+Theorem accepted_roster_stays_on_policy_mount policy limit slots :
+  usable_roster policy (limit :: slots) = true ->
+  limit = policy /\ Forall (eq policy) slots.
+Proof.
+  unfold usable_roster. simpl. rewrite Bool.andb_true_iff, Nat.eqb_eq.
+  intros [L S]; split; [symmetry; exact L|].
+  apply Forall_forall. intros id InSlot.
+  apply forallb_forall with (x := id) in S; [now apply Nat.eqb_eq in S | exact InSlot].
+Qed.

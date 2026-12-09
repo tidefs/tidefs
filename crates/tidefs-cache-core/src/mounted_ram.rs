@@ -7,7 +7,7 @@ use std::path::Path;
 
 use nix::fcntl::{fcntl, FcntlArg};
 use nix::libc;
-use rustix::fs::{flock, open, openat, FlockOperation, Mode, OFlags};
+use rustix::fs::{flock, open, openat, openat2, FlockOperation, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 pub(super) enum Admission {
@@ -35,6 +35,18 @@ fn trusted(file: &File, regular: bool) -> io::Result<std::fs::Metadata> {
     Ok(meta)
 }
 
+fn policy_entry(policy: &File, name: &str, access: OFlags) -> io::Result<File> {
+    // A bind mount can alias a different lock inode on the very same
+    // filesystem. Resolve from the locked directory without crossing mounts.
+    Ok(File::from(openat2(
+        policy,
+        name,
+        FLAGS | access,
+        Mode::empty(),
+        ResolveFlags::NO_XDEV,
+    )?))
+}
+
 fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, File, Vec<File>)>> {
     let flags = FLAGS | OFlags::RDONLY;
     let parent = match open(parent, flags | OFlags::DIRECTORY, Mode::empty()) {
@@ -50,7 +62,7 @@ fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, F
     };
     trusted(&policy, false)?;
     flock(&policy, FlockOperation::NonBlockingLockShared)?;
-    let limit = File::from(openat(&policy, "limit", FLAGS | access, Mode::empty())?);
+    let limit = policy_entry(&policy, "limit", access)?;
     let meta = trusted(&limit, true)?;
     if meta.len() > 15 || meta.nlink() != 1 {
         return Err(io::Error::other("expected a cache RAM limit of at most 15 bytes with one name"));
@@ -67,7 +79,7 @@ fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, F
     // Validate the entire roster even when the first slot is free.
     let mut slots = Vec::with_capacity(usize::from(count));
     for i in 0..count {
-        let slot = File::from(openat(&policy, format!("slot-{i}"), FLAGS | access, Mode::empty())?);
+        let slot = policy_entry(&policy, &format!("slot-{i}"), access)?;
         if trusted(&slot, true)?.nlink() != 1 {
             return Err(io::Error::other("cache RAM slot must have exactly one name"));
         }

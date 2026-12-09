@@ -3,7 +3,7 @@
 """Exercise clean-cache RAM admission and replacement on ordinary FUSE mounts."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import errno
 import fcntl
 import json
@@ -143,6 +143,16 @@ def assert_locked(slot, held):
             assert not held, slot
 
 
+@contextmanager
+def bind_entry(source, target):
+    sp.run(['mount', '--bind', source, target], check=True, timeout=10)
+    try:
+        assert target.stat().st_ino == source.stat().st_ino
+        yield
+    finally:
+        sp.run(['umount', '--no-canonicalize', target], check=True, timeout=10)
+
+
 def replacement(cli, scratch, expected):
     # One short and 256 equal-sized whole files. The entry bound is reached
     # before the byte bound. The total distinguishes the actual victim without
@@ -274,6 +284,39 @@ def main(cli, scratch, replacement_expected):
             b.read(reads, 'reserved')
         b.export()
         print('one slot: exact bypass, clean return, killed-owner return, exact reopen', flush=True)
+        # Source and target have the same st_dev; the bind still substitutes
+        # a different lock inode for the slot already held by the first owner.
+        other = RUNTIME / 'other-slot'
+        other.touch(exist_ok=False)
+        assert other.stat().st_dev == slot.stat().st_dev and other.stat().st_ino != slot.stat().st_ino
+        a.mount('original-slot')
+        with ExitStack() as reads:
+            a.read(reads, 'reserved')
+            assert_locked(slot, True)
+            with bind_entry(other, slot):
+                b.mount('bind-slot')
+                try:
+                    with ExitStack() as readers:
+                        b.read(readers, 'bypassed')
+                        assert_locked(slot, False)
+                finally:
+                    b.export()
+            assert_locked(slot, True)
+        a.export()
+        alternate_limit = RUNTIME / 'other-limit'
+        alternate_limit.write_text('1\n')
+        with bind_entry(alternate_limit, policy / 'limit'):
+            b.mount('bind-limit')
+            try:
+                with ExitStack() as reads:
+                    b.read(reads, 'bypassed')
+            finally:
+                b.export()
+        b.mount('roster-restored')
+        with ExitStack() as reads:
+            b.read(reads, 'reserved')
+        b.export()
+        print('bound slot and limit: exact uncached reads; original slot kept and reused', flush=True)
         slot.unlink()
         for case in ('missing', 'invalid', 'zero'):
             (policy / 'limit').unlink()
