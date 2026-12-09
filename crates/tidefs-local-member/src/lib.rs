@@ -92,6 +92,7 @@ pub enum Error {
     InvalidPackTarget,
     InvalidPack,
     StalePackCopy,
+    AnonymousPackQuota(io::Error),
     UnconfirmedPackRetirement,
     InvalidCapacity,
     LabelMismatch {
@@ -249,7 +250,7 @@ impl Error {
     /// Preserve the underlying errno when a transport only returns an I/O status.
     pub fn into_io(self) -> io::Error {
         match self {
-            Self::Io(error) => error,
+            Self::Io(error) | Self::AnonymousPackQuota(error) => error,
             Self::RootCopyUnconfirmed { ref cause, .. } => match cause.as_ref() {
                 Self::Io(error) => match error.raw_os_error() {
                     Some(errno) => io::Error::from_raw_os_error(errno),
@@ -264,7 +265,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => write!(f, "member I/O: {e}"),
+            Self::Io(e) | Self::AnonymousPackQuota(e) => write!(f, "member I/O: {e}"),
             Self::UnconfirmedPackRetirement => {
                 f.write_str("auxiliary pack retirement could not be confirmed")
             }
@@ -313,7 +314,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(e) => Some(e),
+            Self::Io(e) | Self::AnonymousPackQuota(e) => Some(e),
             Self::RootCopyUnconfirmed { cause, .. }
             | Self::RepairUnconfirmed { cause, .. }
             | Self::SnapshotUnconfirmed { cause, .. }

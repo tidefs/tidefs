@@ -177,6 +177,10 @@ impl AttachedVolume {
     }
 }
 impl VolumePackPlan {
+    pub(crate) fn stamp(&self) -> RootStamp {
+        self.cut.root
+    }
+
     /// At most one target pack, or fewer frames when the caller's budget is
     /// smaller. A zero budget makes no progress. The previous map is an input
     /// for repacking only: a row must still match the live manifest exactly.
