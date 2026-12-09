@@ -5407,11 +5407,17 @@ slot after its owner exported and the policy was restored. The check is
 shared with managed clustered readers, but this run did not exercise that
 carrier or coordinate separate policies across mount namespaces.
 
-**Taken — snajpagent, clustered ublk host RAM policy directory:** verify
-that a managed reader bypasses a separately mounted `cache-ram` directory
-while a live local FUSE owner holds the original slot. Use the existing
-Linux ublk/RXE minority fixture to check exact fallback and quorum refusal.
-No change to the reader transport, grant protocol, or cache policy.
+An installed clustered reader also refused a separately mounted whole
+`cache-ram` policy while a live local FUSE owner held the original slot.
+On six nested Linux 7.0 KVM guests, the reader reported bypass, returned
+exact bytes through direct ublk, and fetched every tested block over RXE.
+After both non-source voters stopped, the same ublk descriptor returned
+`EIO` without peer payload. The FUSE owner stayed reserved with exact data;
+the replacement slot stayed free, and the original slot became reusable
+after policy restoration and FUSE export. The reader was stopped in
+minority without claiming a committed grant return. This was software RXE
+on one outer QA host, not timing evidence or a cluster-wide cache limit.
+Installed source `3c103fdd4`; carrier runner `9dc026c0f`.
 
 Two Linux ublk readers for the same Pool and dataset shared one host
 policy. Only the first retained data; the second fetched exact bytes
