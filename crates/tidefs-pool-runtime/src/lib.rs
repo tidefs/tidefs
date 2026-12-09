@@ -29,7 +29,7 @@ use tidefs_local_object_store::pool::{
 };
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
-    ObjectKey, StoreError, StoreOptions,
+    ObjectKey, PlacementReceipt, StoreError, StoreOptions,
 };
 
 mod replicated_volume;
@@ -444,6 +444,16 @@ pub struct DatasetRootRef {
     pub object_key: ObjectKey,
     pub digest: [u8; 32],
     pub semantic_generation: u64,
+}
+
+/// A serial filesystem replacement's exact predecessor. It grants no write
+/// or allocation authority and cannot be carried across Pool reopen.
+pub struct FilesystemRootReplacement {
+    owner: Arc<PendingPayload>,
+    generation: u64,
+    placement_epoch: u64,
+    source: DatasetRootRef,
+    receipt: PlacementReceipt,
 }
 
 /// One immutable semantic root to install with a staged metadata transition.
@@ -1062,6 +1072,123 @@ impl PoolRuntime {
     fn publish_prepared_dataset_root(&mut self, reference: DatasetRootRef) -> Result<()> {
         let next = self.next_dataset_root(reference)?;
         self.publish_root(next)
+    }
+
+    /// Capture the selected filesystem root before preparing a replacement.
+    /// This serial path is local to one writable raw singleton.
+    pub fn capture_filesystem_root_replacement(
+        &self,
+        id: DatasetId,
+    ) -> Result<FilesystemRootReplacement> {
+        self.ensure_publishable()?;
+        if self.pool.is_read_only() || self.protected_ordinary_root_bytes()?.is_none() {
+            return Err(PoolRuntimeError::InvalidFilesystem(
+                "serial replacement requires a local writable raw singleton",
+            ));
+        }
+        validate_catalog_dataset_type(&self.root.catalog, id, DatasetRootKind::Filesystem)?;
+        let source = *self
+            .root
+            .dataset_roots
+            .get(&id)
+            .ok_or(PoolRuntimeError::MissingRoot(id))?;
+        let (bytes, receipt) = self
+            .pool
+            .get_with_current_receipt(DeviceIoClass::Data, canonical_pool_root_key())?
+            .ok_or(PoolRuntimeError::CorruptRoot("missing selected Pool root"))?;
+        if bytes != encode_pool_root(&self.root) {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "Pool owner differs from selected root",
+            ));
+        }
+        Ok(FilesystemRootReplacement {
+            owner: Arc::clone(&self.pending_payload),
+            generation: self.root.generation,
+            placement_epoch: self.pool.placement_epoch(),
+            source,
+            receipt,
+        })
+    }
+
+    /// Select one already verified and staged filesystem-root replacement.
+    /// The caller still owns semantic validation, staging admission, mounted
+    /// view withdrawal, and the lifetime of the predecessor's allocations.
+    /// `Ok(false)` means the capture no longer names this selected owner/root,
+    /// or the replacement no longer has the exact receipt read back at staging.
+    pub fn publish_filesystem_root_replacement(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        replacement: DatasetRootRef,
+        staged_receipt: &PlacementReceipt,
+    ) -> Result<bool> {
+        self.ensure_publishable()?;
+        if !Arc::ptr_eq(&captured.owner, &self.pending_payload)
+            || captured.generation != self.root.generation
+            || captured.placement_epoch != self.pool.placement_epoch()
+            || self.dataset_root(captured.source.dataset_id) != Some(&captured.source)
+        {
+            return Ok(false);
+        }
+        if self.pending_metadata.is_some()
+            || replacement.kind != DatasetRootKind::Filesystem
+            || replacement.dataset_id != captured.source.dataset_id
+            || replacement.semantic_generation <= captured.source.semantic_generation
+        {
+            return Err(PoolRuntimeError::InvalidFilesystem(
+                "replacement must advance only the captured filesystem root",
+            ));
+        }
+        let protected =
+            self.protected_ordinary_root_bytes()?
+                .ok_or(PoolRuntimeError::InvalidFilesystem(
+                    "serial replacement requires a local raw singleton",
+                ))?;
+        let Some((bytes, receipt)) = self
+            .pool
+            .get_with_current_receipt(DeviceIoClass::Data, replacement.object_key)?
+        else {
+            return Ok(false);
+        };
+        if &receipt != staged_receipt {
+            return Ok(false);
+        }
+        if make_dataset_root_ref(
+            replacement.dataset_id,
+            replacement.kind,
+            replacement.semantic_generation,
+            &bytes,
+        ) != replacement
+        {
+            return Err(PoolRuntimeError::InvalidFilesystem(
+                "replacement is not an exact typed root",
+            ));
+        }
+        let mut next = self.next_dataset_root(replacement)?;
+        self.validate_root_publication(&next)?;
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = encode_pool_root(&next).len();
+        let mut started = false;
+        match self.pool.replace_canonical_root_if_current(
+            &captured.receipt,
+            len,
+            protected,
+            &mut started,
+            |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            },
+        ) {
+            Ok(false) => Ok(false),
+            Ok(true) => {
+                self.finish_root_publication(next, len, false)?;
+                Ok(true)
+            }
+            Err(error) if started => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn next_dataset_root(&self, reference: DatasetRootRef) -> Result<CanonicalPoolRoot> {
@@ -6601,6 +6728,136 @@ mod tests {
                 "snapshot source root cannot itself be a snapshot"
             ))
         ));
+    }
+
+    #[test]
+    fn serial_filesystem_replacement_uses_selected_receipts_and_foreground_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([31; 16]);
+        owner
+            .create_dataset_with_root(
+                "filesystem",
+                id,
+                DatasetType::Filesystem,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+                1,
+                b"source semantic root",
+            )
+            .unwrap();
+        let old = *owner.dataset_root(id).unwrap();
+        let snapshot_id = DatasetId::from_bytes([32; 16]);
+        let snapshot = SnapshotRoot::new(1, old).unwrap();
+        owner
+            .create_dataset_with_root(
+                "filesystem@old",
+                snapshot_id,
+                DatasetType::Snapshot,
+                Vec::new(),
+                DatasetFlags::READONLY.union(DatasetFlags::CHECKSUMS),
+                SyncGuarantee::Local,
+                1,
+                &snapshot.encode(),
+            )
+            .unwrap();
+        let stale = owner.capture_filesystem_root_replacement(id).unwrap();
+        let sibling_id = create_volume(&mut owner, "volume", 33);
+        let sibling = *owner.dataset_root(sibling_id).unwrap();
+        let captured = owner.capture_filesystem_root_replacement(id).unwrap();
+        let next = owner
+            .prepare_snapshot_source_root(
+                id,
+                DatasetRootKind::Filesystem,
+                2,
+                b"replacement semantic root",
+            )
+            .unwrap();
+        let readback = |owner: &PoolRuntime| {
+            owner
+                .pool
+                .get_with_current_receipt(DeviceIoClass::Data, next.object_key)
+                .unwrap()
+                .unwrap()
+                .1
+        };
+        let receipt = readback(&owner);
+        let frontiers = owner.pool.raw_member_next_records();
+        assert!(!owner
+            .publish_filesystem_root_replacement(&stale, next, &receipt)
+            .unwrap());
+        assert_eq!(owner.pool.raw_member_next_records(), frontiers);
+
+        // The same bytes at the same staging key do not supply the old receipt.
+        owner
+            .pool
+            .put(
+                DeviceIoClass::Data,
+                next.object_key,
+                b"replacement semantic root",
+            )
+            .unwrap();
+        let current_receipt = readback(&owner);
+        assert_ne!(receipt, current_receipt);
+        let frontiers = owner.pool.raw_member_next_records();
+        assert!(!owner
+            .publish_filesystem_root_replacement(&captured, next, &receipt)
+            .unwrap());
+        assert_eq!(owner.pool.raw_member_next_records(), frontiers);
+
+        let mut sibling_claim = owner.payload_claim();
+        let credit = owner.physical_capacity().unwrap().available_bytes;
+        sibling_claim.replace(&owner, credit, credit).unwrap();
+        assert!(matches!(
+            owner.publish_filesystem_root_replacement(&captured, next, &current_receipt),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(sibling_claim.reserved_bytes(), credit);
+        assert_eq!(owner.pool.raw_member_next_records(), frontiers);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(!owner.publication_requires_reopen());
+        drop(sibling_claim);
+
+        let mut owner = reopen(owner);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(!owner
+            .publish_filesystem_root_replacement(&captured, next, &current_receipt)
+            .unwrap());
+        let captured = owner.capture_filesystem_root_replacement(id).unwrap();
+        #[cfg(feature = "root-sync-fault")]
+        {
+            owner.fail_next_root_sync_for_test(std::io::Error::other(
+                "injected post-publication sync",
+            ));
+            assert!(matches!(
+                owner.publish_filesystem_root_replacement(&captured, next, &current_receipt),
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(_))
+            ));
+            assert!(matches!(
+                owner.publish_filesystem_root_replacement(&captured, next, &current_receipt),
+                Err(PoolRuntimeError::PublicationRequiresReopen)
+            ));
+        }
+        #[cfg(not(feature = "root-sync-fault"))]
+        assert!(owner
+            .publish_filesystem_root_replacement(&captured, next, &current_receipt)
+            .unwrap());
+
+        let owner = reopen(owner);
+        assert_eq!(owner.dataset_root(id), Some(&next));
+        assert_eq!(
+            owner
+                .load_dataset_root(id, DatasetRootKind::Filesystem)
+                .unwrap(),
+            b"replacement semantic root"
+        );
+        assert_eq!(owner.dataset_root(sibling_id), Some(&sibling));
+        assert_eq!(owner.load_snapshot_root(snapshot_id).unwrap(), snapshot);
+        assert_eq!(
+            owner.load_root_reference(old).unwrap(),
+            b"source semantic root"
+        );
     }
 
     #[test]

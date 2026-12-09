@@ -2272,10 +2272,15 @@ snapshot scrub. Separate 5 MiB runs verified inline fallback at a zero
 worker limit and writable recovery with a limit of two after an owner kill
 following a survivor receipt flush. The prototype remains unmerged.
 
-**Taken — snajpagent, typed serial filesystem replacement:** use the exact
-Pool receipt fence on one prepared filesystem-root binding while preserving
-other roots and foreground credit. No write-path cutover, allocation,
-retirement, or background worker changes.
+PoolRuntime can select one staged filesystem root through the existing
+raw singleton receipt fence. It checks the captured owner, Pool root,
+placement epoch, filesystem binding, and exact staged receipt. Root
+publication leaves foreground claims and selected file reservations
+protected. The Linux PoolRuntime test verified stale-source, staged-receipt,
+and credit refusals, plus the retry fence after an injected final sync
+error. Reopen recovered the selected replacement without changing the
+snapshot or sibling volume. The test uses typed Pool roots with fixture
+filesystem bytes; no mounted rebake caller or power-loss result yet.
 
 The [serial rebake fixture](../crates/tidefs-local-object-store/tests/serial_rebake_selection.rs)
 exercises the conditional Pool publisher on a file-backed Linux raw
