@@ -7184,12 +7184,33 @@ This does not extend the media format beyond one payload frame per file.
 | Prior installed negative-control log | `e686337eea67d2d2791d35e92346ab80f36730e0da8c16e50f62ba380576a379` |
 | Rocq, focused Rust and CLI check | `9ba192229fdaac045011c3091e0cc8802f4657a6fb1273a8afc15a7b10da2aad` |
 
-**Taken — release integration (b851), held native VFS descriptor after last unlink.**
-Reproduce the detached write and truncate refusal on the installed native
-module. Check two held descriptors, same-name recreation and cold FUSE
-readback. Model how detached edits can remain visible only through the pin
-without changing the persisted namespace or a retained snapshot. Scope is
-regular files on the bounded writable native VFS, not a new disk format.
+### M3: edit a held native inode after its last link is removed
+
+On the installed `598684abd` module, `pwrite` and `ftruncate` both returned
+`EOPNOTSUPP` after last unlink. With the new module, two held descriptors
+saw the same writes and size changes, including zeroes in a gap after
+shrink and extension. Recreating the old name produced a distinct inode.
+Replacing an occupied name by rename left the victim writable through
+its original descriptor without changing the new occupant. After the VM
+cut at the sync acknowledgment, a fresh read-only FUSE mount saw only the
+expected names, inode identities and bytes. Linked append and truncate
+controls also passed.
+
+The native adapter keeps one private payload per edited detached inode
+until eviction. The first edit verifies the full pinned frame; later
+edits use the same bounded byte-edit rules as linked writes. The detached
+path never calls the graph writer. `NativeDetached.v` checks pin identity,
+refusal, last-reference release and recovery projection. The module was
+built with the pinned Linux 7.0.0 Nix output and tested with the installed
+`598684abd` CLI. The bounded profile still refuses snapshots; this is not
+snapshot interoperability, cross-directory rename, or release acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Prior module refusal log | `4e259c9489b99b12100cc349238af40f8229b04987ad201ae47670b281fa1f29` |
+| Module build and mounted regressions | `ee6e8f3c7989c5d277f7da989a65740e3554dc758077e0d029ac80db33f4973e` |
+| CLI, kernel, module and fixture inputs | `fcfbf3badefa347f6ce0c6220eb41436ef31777ad436ee5860582eec83ae1b2d` |
+| Guest consoles | `acfb4c2284b57fd46019340ddf55df67370bd56a405897e17ef93902596881cf` |
 
 ### M3: bounded native VFS hard link and unlink
 

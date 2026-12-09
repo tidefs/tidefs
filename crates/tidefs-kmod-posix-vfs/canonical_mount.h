@@ -7,6 +7,7 @@
 
 #define TC_NAMES 14 /* floor((4032 - 24) / 272) */
 struct tc_file {
+	u8 *detached; /* private payload; never an on-disk binding */
 	u64 ino, offset, version;
 	u32 size, links;
 	u8 digest[32];
@@ -35,6 +36,7 @@ struct tc_updated { u64 offset, version; u8 digest[32]; };
 extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, int recover, void **out);
 extern void tc_writer_drop(void *state);
 extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, size_t offset, size_t expected_size, struct tc_updated *out);
+extern int tc_detached_edit(u8 *buffer, size_t old_len, const u8 *data, size_t len, size_t offset);
 extern int tc_writer_create(void *state, const u8 *name, size_t len, u64 max_ino,
 			    struct tc_updated *out);
 extern int tc_writer_names(void *state, const u8 *from, size_t from_len,
@@ -171,6 +173,40 @@ int tidefs_canon_bind(void *ctx, u64 ino, u64 offset, u64 version, u32 size, con
 			f->links++;
 	return f->links ? 0 : -EIO;
 }
+/* The inode is pinned and its last unlink/rename is already stable. Start
+ * from the verified old frame, or from the previously installed bytes.
+ * Nothing in this path can append frames, advance a root, or add a name.
+ */
+static int tc_edit_detached(struct tc_job *job)
+{
+	struct tc_mount *m = job->m;
+	struct tc_file *f = job->file;
+	u8 *first = NULL, *bytes = f->detached;
+	int ret;
+
+	if (!bytes) {
+		first = kmalloc(4096, GFP_NOFS);
+		if (!first)
+			return -ENOMEM;
+		ret = tidefs_canon_sector(m, f->offset, first);
+		if (!ret)
+			ret = tidefs_canon_verify(first, m->dataset, f->ino,
+						f->version, f->size, f->digest);
+		if (ret)
+			goto fail;
+		memmove(first, first + 64, f->size);
+		bytes = first;
+	}
+	ret = tc_detached_edit(bytes, f->size, job->bytes, job->len, job->offset);
+	if (ret < 0)
+		goto fail;
+	f->detached = bytes;
+	return 0;
+fail:
+	kfree(first);
+	return ret;
+}
+
 static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -194,10 +230,15 @@ static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 		goto free;
 	}
 	n = min_t(size_t, f->size - iocb->ki_pos, iov_iter_count(to));
-	ret = tidefs_canon_sector(m, f->offset, sector);
-	if (!ret)
-		ret = tidefs_canon_verify(sector, m->dataset, f->ino,
-					f->version, f->size, f->digest);
+	if (f->detached) {
+		memcpy(sector + 64 + iocb->ki_pos, f->detached + iocb->ki_pos, n);
+		ret = 0;
+	} else {
+		ret = tidefs_canon_sector(m, f->offset, sector);
+		if (!ret)
+			ret = tidefs_canon_verify(sector, m->dataset, f->ino,
+						f->version, f->size, f->digest);
+	}
 	if (ret && m->writable)
 		m->fenced = true;
 	mutex_unlock(&m->io);
@@ -256,8 +297,8 @@ static ssize_t tc_write(struct kiocb *iocb, struct iov_iter *from)
 	 * bounded prefix before the lock; no EOF or receipt is chosen yet. */
 	copied = copy_from_iter(buf, n, from);
 	mutex_lock(&m->io);
-	if (m->fenced || !f->links) {
-		ret = m->fenced ? -EIO : -EOPNOTSUPP;
+	if (m->fenced) {
+		ret = -EIO;
 		goto out;
 	}
 	/* Linux checks the task and filesystem size limits. Selecting append
@@ -287,18 +328,21 @@ static ssize_t tc_write(struct kiocb *iocb, struct iov_iter *from)
 	job.bytes = buf;
 	job.offset = start;
 	job.len = accepted;
-	ret = tc_run(&job);
+	ret = f->links ? tc_run(&job) : tc_edit_detached(&job);
 	if (!ret) {
-		f->offset = job.updated.offset;
-		f->version = job.updated.version;
-		memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+		if (f->links) {
+			f->offset = job.updated.offset;
+			f->version = job.updated.version;
+			memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+		}
 		iocb->ki_pos = start + accepted;
 		if (iocb->ki_pos > f->size) {
 			f->size = iocb->ki_pos;
 			i_size_write(inode, f->size);
 		}
 		ret = accepted;
-	} else if (ret != -ENOSPC && ret != -EOVERFLOW) {
+	} else if (ret != -ENOSPC && ret != -EOVERFLOW &&
+		   (f->links || ret != -ENOMEM)) {
 		m->fenced = true;
 	}
 out:
@@ -333,19 +377,20 @@ static int tc_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iatt
 	 * the shared Linux inode size together under the I/O mutex.
 	 */
 	mutex_lock(&m->io);
-	if (!f->links) {
-		err = m->fenced ? -EIO : -EOPNOTSUPP;
-		mutex_unlock(&m->io);
-		return err;
-	}
-	err = m->fenced ? -EIO : tc_run(&job);
+	if (m->fenced)
+		err = -EIO;
+	else
+		err = f->links ? tc_run(&job) : tc_edit_detached(&job);
 	if (!err) {
-		f->offset = job.updated.offset;
-		f->version = job.updated.version;
-		memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+		if (f->links) {
+			f->offset = job.updated.offset;
+			f->version = job.updated.version;
+			memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+		}
 		f->size = job.len;
 		i_size_write(inode, f->size);
-	} else if (err != -ENOSPC && err != -EOVERFLOW) {
+	} else if (err != -ENOSPC && err != -EOVERFLOW &&
+		   (f->links || err != -ENOMEM)) {
 		m->fenced = true;
 	}
 	mutex_unlock(&m->io);
@@ -669,8 +714,11 @@ static void tc_evict(struct inode *inode)
 		mutex_lock(&m->io);
 		/* Linked inodes can be looked up again. A detached slot is not
 		 * reusable while any descriptor/dentry still holds this inode. */
-		if (!f->links)
+		if (!f->links) {
+			kfree(f->detached);
+			f->detached = NULL;
 			WRITE_ONCE(f->ino, 0);
+		}
 		mutex_unlock(&m->io);
 	}
 }

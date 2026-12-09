@@ -77,14 +77,24 @@ int main(int argc, char **argv)
 	MUST(!unlink("extra"), "remove last link");
 	absent("extra");
 	MUST(held(fd, changed, 0) == prior && held(alias, changed, 0) == prior, "last unlink preserves held bytes");
-	MUST(pwrite(fd, "!", 1, 0) == -1 && errno == EOPNOTSUPP, "no detached write");
+	MUST(pwrite(fd, "!", 1, 0) == 1 && held(alias, "!ublished through FUSE\n", 0) == prior,
+	     "both descriptors see a detached write");
+	MUST(!ftruncate(alias, 3) && held(fd, "!ub", 0) == prior, "detached truncate");
+	MUST(pwrite(alias, "end", 3, 5) == 3, "extend detached file through a hole");
+	struct stat detached;
+	char bytes[16];
+	MUST(!fstat(fd, &detached) && detached.st_nlink == 0 && detached.st_size == 8 &&
+	     detached.st_ino == prior && pread(fd, bytes, sizeof(bytes), 0) == 8 &&
+	     !memcmp(bytes, "!ub\0\0end", 8), "hole zeroes and no discarded suffix");
+	MUST(!ftruncate(fd, 3) && !fdatasync(alias) && held(alias, "!ub", 0) == prior,
+	     "detached data barrier and identical inode");
 	MUST(linkat(fd, "", AT_FDCWD, "revived", AT_EMPTY_PATH) == -1 && errno == ENOENT,
 	     "no revival through detached fd");
 	absent("revived");
 	next = open("live", O_CREAT | O_EXCL | O_RDWR | O_APPEND, 0600);
 	later = held(next, "", 1);
 	MUST(later != prior && write(next, "new", 3) == 3 && !link("live", "current"), "new identity at old name");
-	MUST(named("current", "new", 2) == later && held(fd, changed, 0) == prior, "no retargeting old fd");
+	MUST(named("current", "new", 2) == later && held(fd, "!ub", 0) == prior, "no retargeting old fd");
 	parent = open(".", O_RDONLY | O_DIRECTORY);
 	MUST(parent >= 0 && !fsync(parent) && !fsync(next) && !fsync(fd), "sync parent and held inodes");
 	MUST(!close(parent) && !close(next) && !close(alias) && !close(fd), "close probes");

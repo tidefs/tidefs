@@ -44,15 +44,21 @@ The append-only profile verifies the complete retained graph, including
 neighboring filesystems and volumes, before exposing the selected flat
 namespace. It refuses snapshots and remounts.
 
-Add `--overwrite-existing` to permit same-size byte overwrites of linked
-regular files. This mode requires a root-owned, private ext4 member no
-larger than 64 MiB with a clean append suffix, intact mirrored roots, and
-room for an edit. It holds an exclusive file-description lock against
-other TideFS importers until unmount. It does not fence programs that
-ignore that lock or other hosts. Writes publish a verified mirrored root
-before returning success. This mode does not support grow, truncate,
-append, create, or rename. If it refuses admission, it does not fall back
-to the read-only or legacy filesystem.
+Add `--overwrite-existing` to select the bounded writable profile. This
+mode requires a root-owned, private ext4 member no larger than 64 MiB, a
+clean append suffix, intact mirrored roots, and room for an edit. It holds
+an exclusive file-description lock against other TideFS importers until
+unmount. It does not fence programs that ignore that lock or other hosts.
+
+Linked writes, appends, size changes, and flat-directory create, link,
+unlink, and rename publish a verified mirrored root before returning
+success. A descriptor held across last unlink or replacement by rename
+still refers to its original inode. Writes and size changes to that inode
+stay private to the pinned inode. They do not consume disk frames, restore
+its name, or survive loss of the mount. They are visible to other open
+references to that inode. `fsync` and `fdatasync` still check the backing
+writer; they do not republish a detached inode. Admission failure does
+not fall back to read-only or to the legacy filesystem.
 
 Run `validation/fuse-to-native/run.py --help` for the same-member Linux
 read-only handoff and the bounded overwrite, VM cut, and FUSE reopen test.

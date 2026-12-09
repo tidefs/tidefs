@@ -25,6 +25,44 @@ pub struct WriteAt<'a> {
     pub data: &'a [u8],
 }
 
+/// Edits an initialized dense payload in place. The caller chooses whether
+/// to publish the result or keep it private to the held inode.
+pub struct DensePayload<'a> {
+    bytes: &'a mut Sector,
+    old_len: usize,
+}
+
+impl<'a> DensePayload<'a> {
+    pub fn from_verified(bytes: &'a mut Sector, old_len: usize) -> Option<Self> {
+        (old_len <= wire::MAX_PAYLOAD).then_some(Self { bytes, old_len })
+    }
+
+    pub fn write(self, offset: usize, data: &[u8]) -> Option<usize> {
+        let Self { bytes, old_len } = self;
+        if data.is_empty() || offset >= wire::MAX_PAYLOAD || data.len() > wire::MAX_PAYLOAD - offset
+        {
+            return None;
+        }
+        let end = offset + data.len();
+        let size = include!("native_positioned_end.inc");
+        if offset > old_len {
+            bytes[old_len..offset].fill(0);
+        }
+        bytes[offset..end].copy_from_slice(data);
+        Some(size)
+    }
+
+    pub fn resize(self, size: usize) -> Option<usize> {
+        if size > wire::MAX_PAYLOAD {
+            return None;
+        }
+        let old = &mut self.bytes[..self.old_len];
+        let prefix = include!("native_resize_prefix.inc");
+        self.bytes[prefix..size].fill(0);
+        Some(size)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Rename<'a> {
     pub from: &'a [u8],
@@ -556,25 +594,15 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             + 8;
         let [leaf, resize, ..] = &mut *work.map;
         leaf[..len].copy_from_slice(table);
-        let data = match edit {
-            Edit::Write { offset, data, .. } => {
-                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), hash)?;
-                let size = include!("native_positioned_end.inc");
-                resize[..old_len].copy_from_slice(old);
-                if offset > old_len {
-                    resize[old_len..offset].fill(0);
-                }
-                resize[offset..offset + data.len()].copy_from_slice(data);
-                &resize[..size]
-            }
-            Edit::Resize(size) => {
-                let old = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), hash)?;
-                let prefix = include!("native_resize_prefix.inc");
-                resize[..prefix].copy_from_slice(&old[..prefix]);
-                resize[prefix..size].fill(0);
-                &resize[..size]
-            }
-        };
+        let old_payload = read_payload(&edge, scratch, &mut |o, b| self.port.read(o, b), hash)?;
+        resize[..old_len].copy_from_slice(old_payload);
+        let payload = DensePayload::from_verified(resize, old_len).ok_or(OpenError::Unverified)?;
+        let size = match edit {
+            Edit::Write { offset, data, .. } => payload.write(offset, data),
+            Edit::Resize(size) => payload.resize(size),
+        }
+        .ok_or(OpenError::Unverified)?;
+        let data = &resize[..size];
         // No subsequent work on this instance may use the previous view
         // after any write or unconfirmed receipt. Unknown is not success.
         self.fenced = true;

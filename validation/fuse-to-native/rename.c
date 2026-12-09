@@ -141,10 +141,11 @@ int main(int argc, char **argv)
 	missing("absent");
 	MUST(file("target", live, 2) == src && held(a, live, 2) == src &&
 	     held(b, gone, 0) == dst, "replacement identities and held detached bytes");
-	MUST(pwrite(b, "x", 1, 0) == -1 && errno == EOPNOTSUPP, "detached edit not admitted");
+	MUST(pwrite(b, "x", 1, 0) == 1 && !ftruncate(b, 1) && held(b, "x", 0) == dst &&
+	     file("target", live, 2) == src, "edit displaced inode without retargeting the name");
 	MUST(!renameat2(AT_FDCWD, "target", AT_FDCWD, "peer", RENAME_EXCHANGE), "exchange inodes");
 	MUST(file("peer", live, 2) == src && file("alias", live, 2) == src &&
-	     file("target", swap, 2) == peer && held(b, gone, 0) == dst,
+	     file("target", swap, 2) == peer && held(b, "x", 0) == dst,
 	     "exchange preserves held and named identities");
 	survivor = open("peer-link", O_RDWR);
 	MUST(held(survivor, swap, 2) == peer, "held still-linked victim");

@@ -2,8 +2,8 @@
 use super::*;
 use core::{cell::RefCell, ptr::NonNull};
 use fs_graph::clean_writer::{
-    DirectoryEdit, DirectoryEffect, ExclusiveMember, NamespaceWriter, OpenError, Rename, Scratch,
-    WriteAt,
+    DensePayload, DirectoryEdit, DirectoryEffect, ExclusiveMember, NamespaceWriter, OpenError,
+    Rename, Scratch, WriteAt,
 };
 use kernel::{alloc::KBox, error::Error};
 
@@ -157,7 +157,10 @@ unsafe extern "C" fn tc_writer_edit(
     };
     let (candidate, work) = state.mem.work();
     let memo = RefCell::new(digest_memo::Memo::new(
-        state.memo.as_mut().map_or(&mut [], |buf| buf.as_mut_slice()),
+        state
+            .memo
+            .as_mut()
+            .map_or(&mut [], |buf| buf.as_mut_slice()),
     ));
     let digest = |fresh: &[u8]| memo.borrow_mut().hash(fresh, hash);
     let result = if bytes.is_null() {
@@ -189,6 +192,27 @@ unsafe extern "C" fn tc_writer_edit(
         }
         Err(e) => map(e).to_errno(),
     }
+}
+
+/// Modify a mount-private, initialized buffer under the inode's I/O lock.
+/// The write input, if present, must be disjoint from the complete buffer.
+#[no_mangle]
+unsafe extern "C" fn tc_detached_edit(
+    buffer: *mut Sector,
+    old_len: usize,
+    data: *const u8,
+    len: usize,
+    offset: usize,
+) -> c_int {
+    let Some(payload) = DensePayload::from_verified(unsafe { &mut *buffer }, old_len) else {
+        return code::EIO.to_errno();
+    };
+    let size = if data.is_null() {
+        payload.resize(len)
+    } else {
+        payload.write(offset, unsafe { core::slice::from_raw_parts(data, len) })
+    };
+    size.map_or_else(|| code::EIO.to_errno(), |n| n as c_int)
 }
 
 #[no_mangle]
