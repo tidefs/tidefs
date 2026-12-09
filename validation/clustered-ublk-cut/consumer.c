@@ -345,7 +345,6 @@ int main(int argc, char **argv) {
         if (fd < 0) fail("open direct Linux writer", FIRST);
         refuse_direct_read(fd, FIRST);
         if (close(fd)) fail("close direct Linux writer", FIRST);
-        puts("CUT-MINORITY-WRITER-READ-EIO");
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "source-returned"))

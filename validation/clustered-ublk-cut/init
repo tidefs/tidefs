@@ -341,7 +341,8 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         grep -Fq 'unsettled or failed block write' /holder.log || fail 'missing unsettled-write refusal'
         ! grep -q 'writer grant returned' /holder.log || fail 'faulted writer returned its grant'
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'faulted writer left its endpoint or disk'
-        # Report after the kernel error and shutdown have finished logging.
+        # Report after the kernel errors and shutdown have finished logging.
+        echo 'CUT-MINORITY-WRITER-READ-EIO'
         echo 'CUT-MINORITY-WRITE-EIO AND RETIRED'
         poweroff -f
     fi

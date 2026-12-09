@@ -10790,12 +10790,14 @@ this build. Carrier log SHA-256
 failure details SHA-256
 `f4fbb45007e52d71bcb623ef0be63963dc074b245eb6da746e94d8d1f1930bf4`.
 
-**Taken — session nine:** fix the split minority-writer read marker in
-`validation/clustered-ublk-cut`. Keep the actual direct-read refusal, unchanged
-buffer, and correlated voter and holder logs as required evidence. Print the
-success marker only after the refusal and the writer's subsequent retirement;
-repeat the installed fault and unchanged-data restart. This is a harness fix,
-not a change to the RPC path, authority, or timings.
+The minority-writer carrier now reports the direct read refusal after the
+writer exits. The consumer still requires Linux `EIO` and an unchanged read
+buffer; the switch still requires correlated voter and holder logs. The
+repeat with the same timing binary passed: the write was refused, the local
+device retired without returning the grant, and the restarted majority
+refused the competing writer. That row does not read data after restart.
+Carrier log SHA-256
+`7ec1697c6e4736c07292e547c51a04e5667624525c3f8d73c0d43b54e846b770`.
 
 **Taken — session nine (within #2719):** keep an admitted block-writer
 read alive through a short election after recovery of a lost write reply.
