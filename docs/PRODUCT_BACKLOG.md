@@ -7667,18 +7667,23 @@ separate that cost from pack I/O before extending it. No runtime change.
 Keep the matched redo-header decode experiment unmerged. It freshly
 read both sectors and reused the decode only for byte-identical copies.
 The proof and four Linux redo tests passed, including refusal of different
-valid headers for one generation. Both builds completed the warm canonical
-ublk comparison with exact bytes and zero pack fallbacks. Median pack
-throughput and p95 moved from 747 IOPS / 3.99 ms to 495 / 10.37 ms at 4 KiB,
-and from 413 / 6.24 ms to 521 / 4.40 ms at 128 KiB. The control ran first;
-guest CPU steal and reference zvol rates varied. This does not isolate a
-latency effect or qualify the change. Candidate `0501f9923` is on
-`experiment/mirrored-redo-decode`; no runtime change on master.
+valid headers for one generation. The original timing fixture created
+append-only members, so neither binary exercised the changed replayable
+decoder. Discard that comparison as evidence for or against the patch.
+Both builds subsequently returned exact bytes in a traced replayable
+fixture; it measured read counts, not decode time. Candidate `0501f9923`
+is on `experiment/mirrored-redo-decode`; no runtime change on master.
 
-**Taken — Pool cache delivery, canonical pack read counts:** trace the
-backing reads of exact warm 4 KiB and 128 KiB ublk requests, split by
-member root, member arena and auxiliary pack. Compare equivalent
-member-only requests. No runtime, retention or recovery changes.
+The [warm read trace](../validation/auxiliary-pack-zvol/README.md#count-backing-reads)
+separated member root and arena reads from auxiliary pack reads on both
+append-only and replayable members. At 4 KiB, a pack hit saved two member
+payload reads but made three pack reads (one header, two frames). At
+128 KiB, it saved 33–34 member payload reads and made 36–37 pack reads
+(three headers). The four or six member root reads and three or four
+member arena metadata reads remained on every hit. The replayable decode
+candidate changed none of those I/O counts. This traces successful 4 KiB
+`pread64` calls, not physical media I/O or time spent verifying metadata.
+No runtime, retention or recovery changes.
 
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk

@@ -41,3 +41,26 @@ TideFS missed the median throughput and p95 targets at both sizes. Guest
 CPU steal ranged from 17% to 38%, and these were warm file-backed reads,
 not an installed-package, cold-cache, physical NVMe, or durability
 comparison. Do not use this run to qualify new admission policy.
+
+## Count backing reads
+
+Add `--trace-reads` to the same command to skip the zvol and count the
+successful `pread64` calls of the canonical ublk process for three exact,
+warmed requests at each size, with and without packs. This mode requires
+`strace` and starts it before the carrier. It classifies calls within each
+client read interval by file and offset. Add `--replayable` to create a
+fresh replayable member; the default is append-only. Tracing is not a
+latency or physical media measurement.
+
+For the 512 KiB fixture, append-only requests made four root-header reads
+and replayable requests made six. The other reads were identical across
+profiles:
+
+| Request | Member-only arena | Packed: member arena | Pack headers | Pack body |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB | 5 | 3 | 1 | 2 |
+| 128 KiB | 37–38 | 4 | 3 | 33–34 |
+
+All counted calls were 4 KiB. The pack removes member payload reads, but
+not the per-request member authority reads. Both replayable builds, with
+and without the mirrored redo decode candidate, had the same counts.
