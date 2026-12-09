@@ -7965,14 +7965,22 @@ output manifests (SHA-256):
 `af88639bd4377cd328ad01b8bd7b341ad5724627826ff95bb7a216c3e314c361`,
 `8b5ef5cce28aa207a4517b5e6a565f4e16d17b3f17fc528dbc50be29fa5a5cc8`.
 
-**Taken — session 926a, tentative named intent publication study.** Stay
-within ordinary singleton per-dataset ublk intent and the existing Pool
-owner. Check whether an exact untouched previous witness allows a bounded
-intent to share a barrier with a tentative first witness, while retaining
-both witnesses before acknowledging and refusing rollback after a durable
-acknowledgement. No change to checkpoint selectors, filesystem sync,
-other carriers, or their recovery policy; no change to the on-disk format.
-Do not treat one fewer wait as parity.
+In three alternating timing runs on the same Linux ublk and OpenZFS
+carriers, the two selector syncs alone took 4.73–4.94 ms median and
+7.82–9.11 ms p95. The reference's complete write and sync took 2.83–3.25 ms
+median and 6.02–6.72 ms p95. Even subtracting the entire positioned prepare
+write and its sync from each TideFS operation (a calculation, not a measured
+alternative) leaves 10.17–11.01 ms p95. All arms reopened exactly. Timing
+trace manifest SHA-256:
+`58ef3843ee189d9a9ab268907ddc7364de4f065d06379d0352e90ba29d6addec`.
+
+Do not port the tentative two-witness variant as the parity fix. A checked
+local model allows a cut to choose the exact old state only while its other
+witness is untouched. It still needs a second ordered update before replying:
+with only one new witness, loss after success looks like a cut before that
+witness was made durable. An unchanged old record cannot distinguish those
+histories. This does not rule out a qualified atomic operation or separately
+durable freshness evidence. No recovery rule or carrier changed.
 
 On December 8, 2026 the unshipped integrated candidate `4453e0a8c`
 fixed a false `ENOSPC` during an ext4 journal sync at a raw span
