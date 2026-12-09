@@ -135,12 +135,17 @@ def configure(policy):
 
 def assert_locked(slot, held):
     with slot.open('rb') as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            assert held, slot
-        else:
-            assert not held, slot
+        assert_file_locked(f, held)
+
+
+def assert_file_locked(f, held):
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        assert held, f.name
+    else:
+        assert not held, f.name
+        fcntl.flock(f, fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -284,6 +289,33 @@ def main(cli, scratch, replacement_expected):
             b.read(reads, 'reserved')
         b.export()
         print('one slot: exact bypass, clean return, killed-owner return, exact reopen', flush=True)
+        # A complete replacement can substitute both the policy lock and all
+        # slot inodes. Retain the original descriptor under the covering mount.
+        other_policy = RUNTIME / 'other-policy'
+        other_policy.mkdir()
+        (other_policy / 'limit').write_text('1\n')
+        (other_policy / 'slot-0').touch()
+        assert other_policy.stat().st_dev == policy.stat().st_dev
+        a.mount('original-policy')
+        with ExitStack() as reads, slot.open('rb') as original_slot:
+            a.read(reads, 'reserved')
+            assert_file_locked(original_slot, True)
+            with bind_entry(other_policy, policy):
+                b.mount('bind-policy')
+                try:
+                    with ExitStack() as readers:
+                        b.read(readers, 'bypassed')
+                        assert_file_locked(original_slot, True)
+                        assert_locked(other_policy / 'slot-0', False)
+                finally:
+                    b.export()
+            assert_file_locked(original_slot, True)
+        a.export()
+        b.mount('policy-restored')
+        with ExitStack() as reads:
+            b.read(reads, 'reserved')
+        b.export()
+        print('bound policy directory: exact uncached read; original slot kept and reused', flush=True)
         # Source and target have the same st_dev; the bind still substitutes
         # a different lock inode for the slot already held by the first owner.
         other = RUNTIME / 'other-slot'
