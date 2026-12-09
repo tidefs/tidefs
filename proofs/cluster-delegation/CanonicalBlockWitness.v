@@ -53,6 +53,21 @@ Theorem equal_block_gives_equal_fragments frames_at a b : frame_location (reques
  (first (mint frames_at b),second (mint frames_at b)).
 Proof. intro E. unfold mint. rewrite E. now destruct (frames_at (frame_location (requested b))). Qed.
 
+(* Selection binds an immutable placement while the exact reader is open.
+   A successful detached read supplies only that placement's verified block.
+   Completion checks the same offer again, without spending another round. *)
+Definition detached_witness frames_at q initially_open still_open verified :=
+ if initially_open && still_open && verified then Some (mint frames_at q) else None.
+
+Theorem detached_witness_refuses_closed frames_at q initially_open verified :
+ detached_witness frames_at q initially_open false verified = None.
+Proof. now destruct initially_open. Qed.
+
+Theorem detached_witness_matches_locked frames_at q start finish verified w :
+ detached_witness frames_at q start finish verified = Some w ->
+ start = true /\ finish = true /\ verified = true /\ w = mint frames_at q.
+Proof. destruct start, finish, verified; simpl; intros E; try discriminate; now inversion E. Qed.
+
 Definition publish_block h live q w trusted captured :=
  complete_block h (grant_serial q) live (root (requested q)) (admit trusted q w) captured.
 Theorem published_block_has_exact_fragments frames_at h live q sent trusted captured refs :
