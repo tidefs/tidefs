@@ -8423,6 +8423,12 @@ log SHA-256: `3eb463bd2dbb268115c5f50e96b6700b8c120a89a0a67ad2cd4aee7268de04e6`.
 the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
+Within this slice, session six is checking whether a bounded shared
+checkpoint needs both receipt-ceiling observations within the same exclusive
+publication call. Preserve a fresh check before append, every exact receipt
+and dependency readback, both selector barriers, and error fencing. This
+excludes replayable per-dataset intent, native selector work, and reuse.
+
 The canonical checkpoint on an ordinary single synchronous raw member no
 longer updates the private raw commit group. The shared Pool still persists
 and verifies the exact payload before writing its selecting receipt. Neither
