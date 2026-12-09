@@ -868,6 +868,15 @@ padding, and allocation granularity. Even a serial repair needs that joint
 space: each selected replacement remains occupied. Two stripes each needing
 3 GiB do not fit on the same 4 GiB spare. Select concrete destinations, and
 do not count expected frees before the allocator can actually reuse them.
+Charge what the chosen repair path actually rewrites. The Linux raw `2+1`
+Pool regression rebuilt one missing shard but installed all three shard
+records and a replacement receipt. That is 384 KiB of stored payload for
+one 256 KiB logical object, before framing and receipt work. A future
+missing-shard-only path must preserve the exact verified live records and
+publish a receipt that binds them together with the new shard; it cannot
+claim that saving until the mixed old/new receipt survives reopen. The
+current full rewrite is the control, not a higher-domain repair result.
+
 Keep scratch, provider slots, and publication credit separate from these
 payload charges. A space budget cannot establish a repair deadline.
 

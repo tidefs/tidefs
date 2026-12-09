@@ -23180,6 +23180,148 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_read_repair_rewrites_the_stripe_only_with_enough_shards() {
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"raw erasure repair fixture");
+        let payload: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        let locations = |pool: &Pool, receipt: &PlacementReceipt| {
+            receipt
+                .targets
+                .iter()
+                .map(|target| {
+                    let idx = pool.resolve_receipt_target(target).unwrap();
+                    let shard_key = placement_shard_object_key(key, target.shard_index);
+                    (
+                        target.shard_index,
+                        (
+                            target.device_guid,
+                            pool.devices[idx].store().location_of(shard_key),
+                        ),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        for missing in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = PoolConfig {
+                name: "raw-erasure-repair".into(),
+                root_path: dir.path().join("metadata"),
+                devices: (0..3)
+                    .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                    .collect(),
+            };
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let (_, original) = pool.put_with_receipt(class, key, &payload).unwrap();
+            pool.sync_all().unwrap();
+            assert_eq!(original.shard_len, 128 * 1024);
+            let old = locations(&pool, &original);
+            assert_eq!(old.len(), 3);
+            assert_eq!(
+                old.values()
+                    .map(|(guid, _)| guid)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                3
+            );
+            assert!(old.values().all(|(_, location)| location.is_some()));
+            let victim_indices: Vec<_> = original
+                .targets
+                .iter()
+                .take(missing)
+                .map(|t| t.shard_index)
+                .collect();
+            for victim in original.targets.iter().take(missing) {
+                let idx = pool.resolve_receipt_target(victim).unwrap();
+                let shard_key = placement_shard_object_key(key, victim.shard_index);
+                assert!(pool.devices[idx].delete_pool_internal(shard_key).unwrap());
+            }
+            pool.sync_all().unwrap();
+            drop(pool);
+
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            let start = pool.raw_member_next_records();
+            assert_eq!(start.len(), 3);
+            assert_eq!(
+                pool.placement_receipt_for_key(class, key).unwrap().as_ref(),
+                Some(&original)
+            );
+            let degraded = locations(&pool, &original);
+            for (&index, (_, location)) in &degraded {
+                assert_eq!(location.is_none(), victim_indices.contains(&index));
+            }
+            assert!(pool.get_with_current_receipt(class, key).is_err());
+            let repaired = pool.get_erasure_with_repair_receipt(class, key).unwrap();
+            let expected = if missing == 1 {
+                let repaired = repaired.unwrap();
+                assert_eq!(repaired.payload, payload);
+                assert_eq!(
+                    repaired.repair_status,
+                    ErasureReadRepairStatus::ReplacementPublished {
+                        rebuilt_shard_indices: victim_indices,
+                    }
+                );
+                let receipt = repaired.receipt;
+                assert!(receipt.generation > original.generation);
+                assert_eq!(receipt.policy, original.policy);
+                assert_eq!(receipt.epoch, original.epoch);
+                assert_eq!(receipt.payload_digest, original.payload_digest);
+                let new = locations(&pool, &receipt);
+                assert_eq!(new.len(), 3);
+                assert_eq!(
+                    new.values()
+                        .map(|(guid, _)| guid)
+                        .collect::<BTreeSet<_>>()
+                        .len(),
+                    3
+                );
+                let mut stored_payload_bytes = 0;
+                for (&index, (guid, location)) in &new {
+                    let location = location.unwrap();
+                    let old_location = old[&index].1.unwrap();
+                    assert_ne!(
+                        (*guid, location.sequence),
+                        (old[&index].0, old_location.sequence)
+                    );
+                    stored_payload_bytes += location.payload_len;
+                }
+                assert_eq!(stored_payload_bytes, 384 * 1024);
+                assert_ne!(pool.raw_member_next_records(), start);
+                eprintln!("EC_REPAIR missing=1 rebuilt=1 rewritten=3 stored_payload_bytes={stored_payload_bytes}");
+                receipt
+            } else {
+                assert!(repaired.is_none());
+                assert_eq!(pool.raw_member_next_records(), start);
+                assert_eq!(locations(&pool, &original), degraded);
+                eprintln!("EC_REPAIR missing=2 replacement=false append_frontiers_unchanged=true");
+                original
+            };
+            // No extra sync after the repairing call: reopen checks the
+            // receipt returned by that call, not a later manual checkpoint.
+            drop(pool);
+            let pool = Pool::open_read_only_existing(config, properties.clone(), &options).unwrap();
+            assert_eq!(
+                pool.placement_receipt_for_key(class, key).unwrap().as_ref(),
+                Some(&expected)
+            );
+            if missing == 1 {
+                assert_eq!(
+                    pool.get_with_current_receipt(class, key).unwrap(),
+                    Some((payload.clone(), expected))
+                );
+            } else {
+                assert!(pool.get_with_current_receipt(class, key).is_err());
+                assert_eq!(locations(&pool, &expected), degraded);
+            }
+        }
+    }
+
     #[test]
     fn erasure_repairing_read_obeys_committed_deletion() {
         let root = temp_dir("erasure-repairing-read-deleted");

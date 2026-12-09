@@ -2965,9 +2965,15 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
-**Taken — snajpagent, raw EC repair rewrite baseline:** on a file-backed
-2+1 Pool, compare one and two missing shard bodies, account for rewritten
-shard records, and verify cold receipt selection. No repair or topology change.
+The Linux file-backed `2+1` Pool repair regression removes shard bodies
+without removing the selected receipt. After reopen with one missing body,
+the repair read reconstructed one shard but wrote three new shard records:
+384 KiB of stored payload for a 256 KiB object, before framing and receipts.
+Read-only reopen found the replacement receipt and exact bytes with no
+explicit sync after the repair call. With two missing bodies, repair
+returned no result, kept the old receipt and append frontiers, and left
+the stripe unreadable by the strict path. This tests the Pool path, not
+mounted recovery, loss of a member, or rack independence. No runtime change.
 
 The ordinary local erasure Pool defaults to two dedicated parity workers
 for eligible receipt stripes. Encoding and the reconstruction helper calculate
