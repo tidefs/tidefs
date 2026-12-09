@@ -2109,6 +2109,10 @@ last pin dropped, checkpoint advanced and the captured source could no
 longer acquire a pin. This checks physical custody, not reply authority for
 a changed root. No production verifier, allocator, or mount changed.
 
+**Taken — snajpagent, plain-unit publication cost:** compare one 1 MiB
+object and eight 128 KiB objects through ordinary raw-singleton Pool root
+selection and readback. Measure member work; no format or runtime change.
+
 **One durable placement can carry independently verified plain units.**
 The [shared-placement fixture](../crates/tidefs-local-object-store/tests/shared_plain_unit_placement.rs)
 wrote one 1 MiB Pool object on a Linux file-backed raw singleton. A reopen
