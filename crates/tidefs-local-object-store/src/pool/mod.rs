@@ -16619,6 +16619,133 @@ mod tests {
     use std::os::unix::fs::FileExt;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn canonical_batch_refuses_before_append_when_dependencies_fit_without_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::File::create(&image)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let config = PoolConfig {
+            name: "coupled-publication".into(),
+            root_path: dir.path().join("config"),
+            devices: vec![DeviceConfig {
+                path: image.clone(),
+                backing: DeviceBacking::RegularFileDev,
+                class: DeviceClass::Data,
+                kind: DeviceKind::Block { path: image },
+                encryption: None,
+                compression: None,
+                media_class: Default::default(),
+            }],
+        };
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"old".to_vec())
+            .unwrap();
+        pool.sync_all().unwrap();
+        let root = Pool::canonical_root_key();
+        let selected = pool
+            .get_with_current_receipt(IoClass::Data, root)
+            .unwrap()
+            .unwrap();
+        let admit = 96 * 1024;
+        let padding = vec![0x31; 1 << 20];
+        let mut pad = 0u64;
+        loop {
+            let free = pool.devices[0]
+                .store()
+                .pool_member_append_capacity()
+                .unwrap()
+                .1;
+            if free <= admit {
+                break;
+            }
+            let len = (free - admit).min(padding.len() as u64) as usize;
+            let key = ObjectKey::from_name(&pad.to_le_bytes());
+            pool.raw_primary_store_mut()
+                .put_prepublication_pool_internal(key, &padding[..len])
+                .unwrap();
+            pad += 1;
+        }
+        let remaining = pool.devices[0]
+            .store()
+            .pool_member_append_capacity()
+            .unwrap()
+            .1;
+        assert!((88 * 1024..=admit).contains(&remaining));
+        let key = ObjectKey::from_name(b"pending filesystem transaction metadata");
+        let dependency = vec![0x41; 64 * 1024];
+        let frontier = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        started = false;
+        assert!(matches!(
+            pool.put_canonical_root_with_dependencies(
+                &[(key, &dependency)],
+                64 * 1024,
+                None,
+                &mut started,
+                |_| panic!("refusal encoded a root"),
+            ),
+            Err(StoreError::NoSpace)
+        ));
+        assert!(!started);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Metadata, key)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root).unwrap(),
+            Some(selected.clone())
+        );
+        let cold =
+            Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(
+            cold.get_with_current_receipt(IoClass::Data, root).unwrap(),
+            Some(selected.clone())
+        );
+        assert_eq!(
+            cold.get_with_current_receipt(IoClass::Metadata, key)
+                .unwrap(),
+            None
+        );
+        drop(cold);
+        // Negative control: the historical separate metadata submission
+        // consumes space and leaves its receipt current without publishing.
+        pool.put_prepublication_metadata_batch(&[(key, dependency.clone())])
+            .unwrap();
+        assert_ne!(pool.raw_member_next_records(), frontier);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Metadata, key)
+                .unwrap()
+                .unwrap()
+                .0,
+            dependency
+        );
+        assert!(matches!(
+            pool.put_canonical_root_with_dependencies(
+                &[],
+                64 * 1024,
+                None,
+                &mut started,
+                |_| panic!("refusal encoded a root"),
+            ),
+            Err(StoreError::NoSpace)
+        ));
+        assert!(!started);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root).unwrap(),
+            Some(selected)
+        );
+    }
+
     fn temp_dir(label: &str) -> PathBuf {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
