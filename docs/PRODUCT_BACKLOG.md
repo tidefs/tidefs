@@ -2737,6 +2737,10 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
+**Taken — snajpagent, signed rebake metadata admission:** separate the
+newly staged write budget from the metadata validation budget. Verify the
+inherited-entry case and scope the first serial trial. Design only.
+
 The Pool selector does not validate a signed filesystem transaction. On a
 Linux file-backed raw singleton (`tidefs/tidefs@bf6d09aa9`), a diagnostic
 changed and synced one byte in the receipt-backed transaction manifest after
