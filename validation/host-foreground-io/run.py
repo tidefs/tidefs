@@ -40,9 +40,22 @@ if sys.argv[1] == 'direct-writer':
     print('open', flush=True)
     assert sys.stdin.buffer.read(1) == b'g'
     payload = Path(sys.argv[3]).read_bytes()
+    if 'observe-refusal' in sys.argv[4:]:
+        def cancel_write(_signum, _frame):
+            raise InterruptedError(errno.EINTR, 'interrupt parked write')
+        signal.signal(signal.SIGUSR1, cancel_write)
+        signal.siginterrupt(signal.SIGUSR1, True)
     with mmap.mmap(-1, len(payload)) as buffer:
         buffer[:] = payload
-        assert os.pwritev(fd, [buffer], 0) == len(payload)
+        try:
+            assert os.pwritev(fd, [buffer], 0) == len(payload)
+        except OSError as err:
+            if 'observe-refusal' not in sys.argv[4:]:
+                raise
+            print(f'error {err.errno}', flush=True)
+            assert sys.stdin.buffer.read(1) == b'c'
+            os.close(fd)
+            raise SystemExit(0)
         print('write', flush=True)
         if 'before-sync' in sys.argv[4:]:
             assert sys.stdin.buffer.read(1) == b's'
@@ -143,11 +156,15 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut',
                     'detached-file-receipt-barriers', 'detached-file-receipt-barriers-control',
                     'detached-file-receipt-barriers-cut', 'detached-file-receipt-barriers-child',
-                    'detached-file-receipt-barriers-provider-loss')
+                    'detached-file-receipt-barriers-provider-loss',
+                    'detached-file-receipt-saturation', 'detached-file-receipt-saturation-child',
+                    'detached-file-receipt-saturation-cut', 'detached-file-receipt-saturation-control')
 detached_file = scenario.startswith('detached-file')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
+body_saturation = scenario.startswith('detached-file-receipt-saturation')
+saturation_control = scenario == 'detached-file-receipt-saturation-control'
 file_barriers = scenario.startswith('detached-file-receipt-barriers')
 barriers_control = scenario == 'detached-file-receipt-barriers-control'
 barriers_provider_loss = scenario == 'detached-file-receipt-barriers-provider-loss'
@@ -239,7 +256,7 @@ class Pool:
         if detached_file and scenario != 'detached-file-control' and '--read-only' not in flags:
             mount_env['TIDEFS_TEST_DETACHED_FILE_WRITES'] = '1'
             mount_env['TIDEFS_FUSE_OP_DIAGNOSTICS'] = '1'
-            if file_barriers and not barriers_control:
+            if (file_barriers or body_saturation) and not barriers_control:
                 mount_env['TIDEFS_TEST_DEFER_FILE_BARRIERS'] = '1'
         if detached_file:
             mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
@@ -390,7 +407,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert result.returncode == 0, (result.stdout, result.stderr)
                     assert mounted(other_dir)
                 first, other = a.mount / 'held', other_dir / 'other'
-                for path in (first, other):
+                parked_paths = [other_dir / f'queued-{i}' for i in range(3)] if body_saturation else []
+                for path in [first, other, *parked_paths]:
                     path.touch(exist_ok=False)
                     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
                     try:
@@ -400,9 +418,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                 assert first.stat().st_size == 0
                 with first.open('rb') as previous:
                     assert previous.read() == b''
-                def direct_writer(path, payload):
+                def direct_writer(path, payload, *flags):
                     handoff = ['before-sync'] if receipt_hold else []
-                    proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff],
+                    proc = sp.Popen([sys.executable, __file__, 'direct-writer', path, payload, *handoff, *flags],
                                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
                     writers.append(proc)
                     assert select([proc.stdout], [], [], 5)[0] and proc.stdout.readline() == b'open\n'
@@ -444,6 +462,15 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             extra_barriers.append(proc)
                 held = direct_writer(first, row / 'held-data')
                 second = direct_writer(other, row / 'other-data')
+                parked_writers = []
+                parked_payloads = []
+                for i, path in enumerate(parked_paths):
+                    tag = f'qa-detached-saturation-{i}-payload'.encode()
+                    data = tag + random.Random(i + 701).randbytes(65536 - len(tag))
+                    source = row / f'queued-data-{i}'
+                    source.write_bytes(data)
+                    parked_payloads.append(data)
+                    parked_writers.append(direct_writer(path, source, 'observe-refusal'))
                 arm.touch()
                 held.stdin.write(b'g')
                 held.stdin.flush()
@@ -490,6 +517,34 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert start + length <= other_start or other_start + other_length <= start
                     assert not select([held.stdout, second.stdout], [], [], .1)[0], 'receipt wait acknowledged a write'
                     assert other.stat().st_size == 0 and first.stat().st_size == 0
+                    live_queued, canceled, overflow = (parked_writers if body_saturation else (None, None, None))
+                    if body_saturation:
+                        def parked_count():
+                            return a.log.read_bytes().count(b'fuse write parked')
+
+                        live_queued.stdin.write(b'g')
+                        live_queued.stdin.flush()
+                        if saturation_control:
+                            assert select([live_queued.stdout], [], [], 4)[0]
+                            assert live_queued.stdout.readline() == b'error 5\n'
+                            a.kill()
+                            release.write(b'g')
+                            print(f'{scenario}: third eligible writer returned EIO without a slot')
+                            raise SystemExit(0)
+                        until(lambda: parked_count() == 1, live_queued)
+                        canceled.stdin.write(b'g')
+                        canceled.stdin.flush()
+                        until(lambda: parked_count() == 2, canceled)
+                        overflow.stdin.write(b'g')
+                        overflow.stdin.flush()
+                        assert select([overflow.stdout], [], [], 4)[0]
+                        assert overflow.stdout.readline() == b'error 11\n'
+                        canceled.send_signal(signal.SIGUSR1)
+                        assert select([canceled.stdout], [], [], 4)[0]
+                        assert canceled.stdout.readline() == b'error 4\n'
+                        assert all(path.stat().st_size == 0 for path in parked_paths)
+                        with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                            assert all(media.find(data[:64]) < 0 for data in parked_payloads)
                     reader = sp.Popen([sys.executable, __file__, 'read-before-close', a.mount / 'guard', str(len(guard))],
                                       stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
                     writers.append(reader)
@@ -523,9 +578,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         a.export()
                         print(f'{scenario}: provider loss refused parked barriers and preserved predecessors')
                         raise SystemExit(0)
+                    if body_saturation:
+                        assert not select([live_queued.stdout], [], [], .08)[0]
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0 and second.wait(timeout=10) != 0
+                        if body_saturation:
+                            assert select([live_queued.stdout], [], [], 5)[0]
+                            assert live_queued.stdout.readline().startswith(b'error '), 'owner loss acknowledged a waiting writer'
                         if file_barriers:
                             for proc in barrier_clients:
                                 assert select([proc.stdout], [], [], 5)[0]
@@ -567,9 +627,17 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                                     proc.stdin.write(b'c')
                                 out, err = proc.communicate(timeout=6)
                                 assert proc.returncode == 0 and not out, (out, err)
-                        for writer in (held, second):
+                        completed = [held, second]
+                        if body_saturation:
+                            completed.append(live_queued)
+                            for writer in (canceled, overflow):
+                                writer.stdin.write(b'c')
+                                writer.stdin.flush()
+                                out, err = writer.communicate(timeout=6)
+                                assert writer.returncode == 0 and not out, (out, err)
+                        for writer in completed:
                             assert select([writer.stdout], [], [], 8)[0] and writer.stdout.readline() == b'write\n'
-                        for writer in (held, second):
+                        for writer in completed:
                             writer.stdin.write(b's')
                             writer.stdin.flush()
                             out, err = writer.communicate(timeout=10)
@@ -588,6 +656,9 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     if file_barriers and not scenario.endswith('-cut'):
                         for _, path, op in barrier_rows[:2]:
                             assert path.read_bytes() == (row / 'dirty-data').read_bytes(), op
+                    if body_saturation:
+                        expected_third = b'' if scenario.endswith('-cut') else parked_payloads[0]
+                        assert [path.read_bytes() for path in parked_paths] == [expected_third, b'', b'']
                     a.export()
                     print(f'{scenario}: body progress and predecessor reads while the receipt held the frontier')
                     raise SystemExit(0)
