@@ -8567,6 +8567,12 @@ leader check and exact-root verification on **each** operation.
 - Tested package source: `a14a20770b35d7330df3b747d1120a5fb60b35a7` (installed CLI SHA-256 `33042d05e8bd198cac6c96b84cbaa804586c18eae8fa451975044981f9da4e2c`).
 - Logs and kernel events (absolute 1–3, then relative 1–3), SHA-256: `b163dd83452018d007ad6049551f1d88299ae872493f9c7b14c33901c5eb6256`.
 
+**Taken — release integration agent, clustered filesystem byte edit cost:**
+measure durable mounted overwrite, then use the existing bounded software
+publication batch for overwrite and resize. Keep the same canonical graph,
+commit cursor and exact recovery and handback requirements. No journal,
+ordinary local member or clustered volume change.
+
 Clustered filesystem voters now persist the five or six immutable
 rename dependencies in one checked batch, then publish the same backup
 and primary descriptors separately. The applied cursor and new namespace
