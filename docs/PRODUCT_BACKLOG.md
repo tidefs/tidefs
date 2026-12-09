@@ -10710,6 +10710,11 @@ not Linux device durability. These were VM kills, not physical power cuts.
 This fix does not establish durable-write parity, pack relocation, S3,
 native kernel reclaim or node/cluster jobs.
 
+**Taken — session six, raw-mirror catalog rename and initial filesystem
+creation:** verify and protect the pending-write credit in the two published
+administrative paths still using singleton-only admission. No bootstrap,
+ordinary POSIX rename, leased owner, or space-reuse changes.
+
 **Ordinary live catalog rename under pressure.** On the installed baseline
 `b0b2b2640`, ublk hit write-time `ENOSPC` while a FUSE write was pending. An
 idle sibling volume then renamed back and forth 378 times; the next rename
