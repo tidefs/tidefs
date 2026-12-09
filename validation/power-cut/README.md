@@ -132,7 +132,7 @@ before cutting a later write.
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-prefix
 ```
 
-A named Pool owner hosts both an ordinary FUSE mount and a named ublk
+In a KVM guest, a named Pool owner hosts both an ordinary FUSE mount and a named ublk
 volume. Seed and acknowledge both, then cut a second VM before the
 consumer's `fsync` returns. The cut requires a completed member barrier
 for one positioned append containing new dependency/receipt pairs, the

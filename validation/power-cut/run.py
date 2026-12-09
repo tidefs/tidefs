@@ -100,7 +100,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
     dst = opts.artifacts
-    kvm = bool(members) or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = bool(members) or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
