@@ -14,6 +14,16 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — session two: reopen a received filesystem through the Pool.** On
+`10f5b23f`, `changed_record_send_receive_excludes_unlinked_extent_maps`
+reported a successful full receive, then ordinary destination reopen could
+not find `/docs/live.txt`. The receiver verifies its own root slots; the
+filesystem opens the dataset selected by the Pool. Make the storage-node
+receive path publish through that same Pool authority. Before acknowledging
+success, verify the live file, the omitted unlinked file and the retained
+snapshot through the ordinary destination path. A failed or interrupted
+incremental receive must leave the previous selected dataset readable.
+
 **Sparse seek after FUSE owner loss.** On Linux `7.0.0-44-generic`,
 24 live files with 128 KiB chunks reported the expected `SEEK_DATA` and
 `SEEK_HOLE` offsets before and after filling a hole, after owner `SIGKILL`,
