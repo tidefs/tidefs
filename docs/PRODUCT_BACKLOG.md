@@ -1057,6 +1057,13 @@ receipt without changing the selected root or the raw append frontier.
 Rocq checks the abstract ordering, refusal, and clean-evidence reuse;
 it does not verify the Rust implementation or Pool I/O.
 
+**Taken — session three, mounted metadata write tracking:** have the
+filesystem transaction encoder return the exact inode and directory writes
+chosen for the successful staging attempt. Avoid deriving them again by
+probing synthesized keys across the full namespace. Keep on-disk bytes,
+current receipt checks, snapshot protection and Runtime/Pool publication
+unchanged. This does not claim prepared rebake input or manifest page reuse.
+
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
