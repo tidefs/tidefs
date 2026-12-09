@@ -7197,6 +7197,13 @@ This does not extend the media format beyond one payload frame per file.
 | Prior installed negative-control log | `e686337eea67d2d2791d35e92346ab80f36730e0da8c16e50f62ba380576a379` |
 | Rocq, focused Rust and CLI check | `9ba192229fdaac045011c3091e0cc8802f4657a6fb1273a8afc15a7b10da2aad` |
 
+**Taken — release integration (b851), installed native held-inode handoff.**
+Build the CLI and native VFS module from one archived `master` revision.
+Install the workspace package in a fresh profile and run the unlink and
+rename-over VM cuts, plus linked append and truncate controls, on the
+same package and kernel. This does not claim FUSE space-reuse or metadata
+performance work already in progress.
+
 ### M3: edit a held native inode after its last link is removed
 
 On the installed `598684abd` module, `pwrite` and `ftruncate` both returned
