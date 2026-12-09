@@ -35,6 +35,19 @@ if sys.argv[1] == 'actor':
     raise SystemExit(0)
 
 
+if sys.argv[1] == 'direct-writer':
+    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_DIRECT)
+    payload = Path(sys.argv[3]).read_bytes()
+    with mmap.mmap(-1, len(payload)) as buffer:
+        buffer[:] = payload
+        assert os.pwritev(fd, [buffer], 0) == len(payload)
+        print('write', flush=True)
+        os.fsync(fd)
+        print('sync', flush=True)
+    os.close(fd)
+    raise SystemExit(0)
+
+
 cli, service = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
 scenario = sys.argv[3] if len(sys.argv) > 3 else 'write'
 assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
@@ -42,7 +55,9 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'receipt-read', 'receipt-control', 'receipt-corrupt',
                     'manifest-read', 'manifest-control', 'singleton-service-loss',
                     'receipt-overwrite', 'receipt-overwrite-control',
-                    'read-owner-loss', 'read-single-worker')
+                    'read-owner-loss', 'read-single-worker',
+                    'detached-file', 'detached-file-control', 'detached-file-cut')
+detached_file = scenario.startswith('detached-file')
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
@@ -127,10 +142,14 @@ class Pool:
         assert p.returncode == 0, (args, p.stdout, p.stderr)
 
     def start(self, *flags, wait=True):
+        mount_env = env.copy()
+        if detached_file and not scenario.endswith('-control') and '--read-only' not in flags:
+            mount_env['TIDEFS_TEST_DETACHED_FILE_WRITES'] = '1'
+        mount_env['TIDEFS_CONTENT_CHUNK_SIZE'] = '65536'
         with self.log.open('ab') as log:
             self.owner = sp.Popen([cli, 'pool', 'mount', self.name, self.mount,
                                    *flags, '--devices', *self.members],
-                                  env=env, stdout=log, stderr=log)
+                                  env=mount_env, stdout=log, stderr=log)
         if wait:
             until(lambda: mounted(self.mount), self.owner)
 
@@ -237,20 +256,83 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
         if receipt_test:
             service_env.update(TIDEFS_TEST_STALL_RECEIPT=str(selected_receipt))
         sibling = row / 'sibling'
+        if detached_file:
+            tag = b'qa-held-mounted-body-apt2'
+            held_payload = tag + payload[len(tag):65536]
+            other_payload = random.Random(657).randbytes(65536)
+            (row / 'held-data').write_bytes(held_payload)
+            (row / 'other-data').write_bytes(other_payload)
+            service_env.update(TIDEFS_TEST_STALL_WRITE_TAG=tag.decode(),
+                               TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/member'),
+                               TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
         if mirror:
             service_env.update(TIDEFS_TEST_OBSERVE_WRITE_MEMBER=str(row / 'a/replica'),
                                TIDEFS_TEST_OBSERVE_WRITE_DONE=str(sibling))
         worker = sp.Popen([service, directory, '1' if scenario == 'read-single-worker' else '2',
-                           '2' if mirror else '1'], env=service_env)
+                           '2' if mirror or detached_file else '1'], env=service_env)
         pools = []
         writers = []
         try:
             until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
-            for path in ([row / 'a'] if mirror else [row / 'a', row / 'b']):
+            for path in ([row / 'a'] if mirror or detached_file else [row / 'a', row / 'b']):
                 pool = Pool(path, mirrored=mirror)
                 pools.append(pool)
                 pool.start()
                 pool.put('guard', guard)
+            if detached_file:
+                a = pools[0]
+                first, other = (a.mount / name for name in ('held', 'other'))
+                a.put(first.name, b'')
+                a.put(other.name, b'')
+                arm.touch()
+                held = sp.Popen([sys.executable, __file__, 'direct-writer', first, row / 'held-data'],
+                                stdout=sp.PIPE, stderr=sp.PIPE)
+                writers.append(held)
+                until(lambda: ready.exists() and ready.stat().st_size != 0, held)
+                second = sp.Popen([sys.executable, __file__, 'direct-writer', other, row / 'other-data'],
+                                  stdout=sp.PIPE, stderr=sp.PIPE)
+                writers.append(second)
+                if scenario.endswith('-control'):
+                    try:
+                        second.communicate(timeout=1.5)
+                    except sp.TimeoutExpired:
+                        pass
+                    else:
+                        raise AssertionError('serial control let B finish while A held')
+                    assert not sibling.exists(), 'serial control let B reach the member'
+                    release.write(b'g')
+                    for writer in (held, second):
+                        out, err = writer.communicate(timeout=10)
+                        assert writer.returncode == 0 and out == b'write\nsync\n', (out, err)
+                else:
+                    out, err = second.communicate(timeout=8)
+                    assert second.returncode == 0 and out == b'write\nsync\n', (out, err)
+                    assert held.poll() is None, 'A must still be held before its member write'
+                    assert sibling.exists()
+                    start, length = map(int, ready.read_text().split())
+                    other_start, other_length = map(int, sibling.read_text().split())
+                    assert start + length <= other_start or other_start + other_length <= start
+                    assert other.read_bytes() == other_payload and first.read_bytes() == b''
+                    if scenario.endswith('-cut'):
+                        a.kill()
+                        assert held.wait(timeout=10) != 0
+                        a.start('--read-only', wait=False)
+                        assert a.owner.wait(timeout=8) != 0 and not mounted(a.mount)
+                        release.write(b'g')
+                        time.sleep(.25)
+                    else:
+                        release.write(b'g')
+                        out, err = held.communicate(timeout=10)
+                        assert held.returncode == 0 and out == b'write\nsync\n', (out, err)
+                if not scenario.endswith('-cut'):
+                    a.export()
+                a.start('--read-only')
+                a.exact()
+                assert other.read_bytes() == other_payload
+                assert first.read_bytes() == (b'' if scenario.endswith('-cut') else held_payload)
+                a.export()
+                print(f'{scenario}: exact same-member write, sync and reopen boundary passed')
+                raise SystemExit(0)
             if mirror:
                 a = pools[0]
                 arm.touch()
