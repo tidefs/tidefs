@@ -8163,10 +8163,35 @@ checks refusal and retained custody, not return of the faulted grant or
 readback of its failed range. The VMs share a physical host; this does
 not cover physical fencing or sustained clustered ublk load.
 
-**Taken — release integration (b851), clustered guest block on the installed host-handoff package.**
-Use the archived separate-voter fixture with installed `598684abd` for
-minority refusal and leader loss during a withheld write reply. Include
-cold exact readback and guest-to-host ublk-to-guest grant handoff.
+### M5: clustered guest block on the installed host-handoff package
+
+Installed `598684abd0773b4a650c16e15181009df7646042` passed both rows in
+`validation/guest-block/cluster-nodes.py`. The ARM64 Linux guest used
+vhost-user-blk. Three separate Linux 7.0.0 voter VMs held the volume.
+
+The first row acknowledged a write and flush on either side of the leader
+VM kill. A driver rebind and a fresh guest read both exact pages and the
+zero hole. The harness then isolated two voter links before a direct
+write. The write returned `EIO`; after all voters rebooted, the new holder
+was refused because the original grant was still busy. The row did not
+resolve that grant or inspect the failed range after the partition.
+
+The second row withheld the entire second write reply and killed its
+leader VM before reporting the lost reply. The holder completed the
+write and flush through a receipt lookup. The relay counted exactly two
+write submissions total. After the grant returned and all voters cold
+booted, a separate Linux ublk VM read both pages and the hole, wrote and
+synced a third page, and detached after committed grant return. A fresh
+ARM64 guest read all three exact pages and the hole. The voter VMs shared
+one physical host; this is not physical failure-domain or performance
+acceptance.
+
+| Artifact (`clustered-guest-block-packaged.1oXScY`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `2e2da143f8042a4f769956e56ecdba926670cffbdaf5ee33c89fc6c47e172c33` |
+| Two-row gate log | `14607d7ec34ef45b456579718f079bc045ecd4f0cf3cfcd9ec19d064e6801aca` |
+| Gate input list | `1ae6c948ff87a09cb00ae3c9fa66feb156dc5b975eb32f8d671350d025d86dc3` |
+| Console and trace manifest | `87b7ee1970e40b2f4e4148c348b45b273eb887518b1bbbc4f4c34fd2cb794c07` |
 
 ### M5: clustered guest block and host ublk handoff
 
