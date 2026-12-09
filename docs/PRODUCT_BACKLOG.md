@@ -789,6 +789,11 @@ still waits with one more 4 KiB dirty block. Both carriers reopened with
 exact bytes, including the volume's surrounding holes. The two credits,
 live capacity and predecessor checks, and single publisher are unchanged.
 
+**Taken — bounded four-leaf preparation on mounted ublk (snajpagent):**
+prepare up to four dirty leaves with the existing 64 KiB aggregate edit
+limit and two preparation credits. Keep larger maps guarded and leave live
+capacity checks, publication, and acknowledgement order unchanged.
+
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
