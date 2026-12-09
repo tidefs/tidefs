@@ -335,3 +335,17 @@ Proof.
   - now apply Hold.
   - intro H. apply Hready in H. lia.
 Qed.
+
+(* Internal gaps between dirty extents have no prepared row and lie
+   beyond the selected predecessor's last chunk. *)
+Theorem aligned_sparse_extension_preserves_internal_gap {Ref}
+    (ready : list (nat * option Ref)) prior old_eof index :
+  old_eof <= index ->
+  (forall i, old_eof <= i -> prior i = None) ->
+  ~ In index (map fst ready) ->
+  merge_aligned_chunks ready prior index = None.
+Proof.
+  intros Hgap Hold Hnot.
+  rewrite aligned_batch_retains_untouched_reference by exact Hnot.
+  now apply Hold.
+Qed.

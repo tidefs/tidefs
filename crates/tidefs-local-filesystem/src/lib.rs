@@ -11115,7 +11115,9 @@ impl PoolDatasetOwner {
         // extension prepares only the captured range.
         let bytes = if base.size == 0 && buffer.can_pin_write_extents(record.size) {
             record.size
-        } else if base.size != 0 && buffer.has_bounded_extents() {
+        } else if base.size != 0 && buffer.has_bounded_extents()
+            && (base.size == record.size || buffer.can_pin_write_extents(record.size))
+        {
             buffer.segments().try_fold(0_u64, |total, (start, bytes)| {
                 is_detached_replacement_extent(grain, base.size, record.size, start, bytes.len())
                     .then(|| total + bytes.len() as u64)

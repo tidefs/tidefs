@@ -34,7 +34,8 @@ TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 APPENDS = ("append-aligned", "append-unaligned")
 APPEND_BYTES = CHILD[:64 << 10]
-EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned")
+DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
+EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS)
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
@@ -76,6 +77,14 @@ def overwrite(shape):
     return [(0, CHILD)]
 
 
+def extension(shape):
+    tail = (EXTENSION_START, APPEND_BYTES)
+    if shape in DISJOINT_EXTENSIONS:
+        length = (128 if shape == "extend-disjoint" else 64) << 10
+        return [(1 << 20, CHILD[:length]), tail]
+    return [tail]
+
+
 def actor(kind, path, child_sync, sparse, shape):
     flags = os.O_WRONLY
     if kind == "child" and shape in APPENDS:
@@ -86,7 +95,8 @@ def actor(kind, path, child_sync, sparse, shape):
     if kind == "child" and shape in APPENDS:
         assert os.write(fd, APPEND_BYTES) == len(APPEND_BYTES)
     elif kind == "child" and shape in EXTENSIONS:
-        assert os.pwrite(fd, APPEND_BYTES, EXTENSION_START) == len(APPEND_BYTES)
+        for offset, data in extension(shape):
+            assert os.pwrite(fd, data, offset) == len(data)
     elif kind == "child" and shape in OVERWRITES:
         for start, data in overwrite(shape):
             assert os.pwrite(fd, data, start) == len(data)
@@ -157,6 +167,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
                               "overwrite-tail-partial": "2", "append-aligned": "3",
                               "append-unaligned": "2",
                               "extend-sparse": "16", "extend-sparse-unaligned": "16",
+                              "extend-disjoint": "16", "extend-disjoint-partial": "16",
                               "overwrite-large-chunk": "4", "overwrite-disjoint": "4",
                               "overwrite-disjoint-unaligned": "4"}.get(shape)
                 if instrument and gate_chunk:
@@ -373,11 +384,19 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             if shape in APPENDS:
                 assert child_path.read_bytes() == previous + APPEND_BYTES
             elif shape in EXTENSIONS:
+                expected = bytearray(previous)
+                for offset, data in extension(shape):
+                    expected.extend(bytes(offset - len(expected)))
+                    expected.extend(data)
                 with child_path.open("rb", buffering=0) as f:
-                    assert f.read() == previous + bytes(EXTENSION_START - len(previous)) + APPEND_BYTES
+                    assert f.read() == expected
                     hole_start = 512 << 10
                     assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
-                    assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == EXTENSION_START
+                    assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == extension(shape)[0][0]
+                    if shape in DISJOINT_EXTENSIONS:
+                        hole_start = (1 << 20) + (128 << 10)
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == EXTENSION_START
             elif shape in OVERWRITES:
                 expected = bytearray(previous)
                 for start, data in overwrite(shape):

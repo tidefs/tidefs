@@ -3228,13 +3228,9 @@ pub(crate) fn is_detached_replacement_extent(
 ) -> bool {
     let grain = u64::from(grain);
     let len = len as u64;
-    start % grain == 0 && len != 0 && start.checked_add(len).is_some_and(|end| {
-        if base_size == size {
-            end <= size && (end == size || end % grain == 0)
-        } else {
-            base_size % grain == 0 && start >= base_size && end == size
-        }
-    })
+    start % grain == 0 && len != 0
+        && (base_size == size || (base_size % grain == 0 && start >= base_size))
+        && start.checked_add(len).is_some_and(|end| end <= size && (end == size || end % grain == 0))
 }
 
 pub(crate) fn write_mounted_content_with_patch_batch(
@@ -3265,7 +3261,10 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 let first = patch.offset / grain_bytes;
                 first..first + (patch.bytes.len() as u64).div_ceil(grain_bytes)
             });
-            if request.patches.iter().all(|patch| {
+            let reaches_eof = request.patches.last().is_some_and(|patch| {
+                patch.offset.checked_add(patch.bytes.len() as u64) == Some(size)
+            });
+            if (predecessor.file_size == size || reaches_eof) && request.patches.iter().all(|patch| {
                 is_detached_replacement_extent(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
             }) && replaced.eq(prepared.descriptors.iter().map(|row| row.0)) {
                 // Every replaced row is present. Retain the exact old rows

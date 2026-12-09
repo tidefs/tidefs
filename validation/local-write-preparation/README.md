@@ -72,7 +72,11 @@ exact prefix and appended bytes. `--extents extend-sparse` writes 64 KiB at
 2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
 on the candidate. `serial --extents extend-sparse-unaligned` still waits:
 the old short final chunk changes length. Reopen checks the exact prefix,
-the new data, and the gap with `SEEK_HOLE` and `SEEK_DATA`.
+the new data, and the gap with `SEEK_HOLE` and `SEEK_DATA`. Use `serial`
+on the baseline and `overlap` on the candidate with `--extents
+extend-disjoint` to add a second, separated extent at 1 MiB. Both gaps must
+remain sparse on reopen. `serial --extents extend-disjoint-partial` checks
+that a partially written interior chunk still takes the guarded path.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
