@@ -803,10 +803,12 @@ still waits with one more 4 KiB dirty block. Both carriers reopened with
 exact bytes, including the volume's surrounding holes. The two credits,
 live capacity and predecessor checks, and single publisher are unchanged.
 
-**Taken — bounded four-leaf preparation on mounted ublk (snajpagent):**
-prepare up to four dirty leaves with the existing 64 KiB aggregate edit
-limit and two preparation credits. Keep larger maps guarded and leave live
-capacity checks, publication, and acknowledgement order unchanged.
+**Bounded four-leaf preparation on mounted ublk:** up to four dirty leaves
+can pack outside the Pool owner within the existing 64 KiB edit budget. In
+the [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),
+FUSE synced during the held block hash; on `1ede178aa` it waited. The block
+flush did not reply early. Five leaves at the same byte count and two leaves
+over the byte limit still waited. Both carriers reopened with exact bytes.
 
 **Mounted ublk dirty-map copy runs outside the Pool owner:** a write checks
 its mapping and reserves capacity before releasing the owner. In the
