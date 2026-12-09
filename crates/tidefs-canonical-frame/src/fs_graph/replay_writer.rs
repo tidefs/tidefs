@@ -432,7 +432,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             &mut batch,
             work.map,
             scratch,
-            self.volume,
+            (self.volume.id, self.volume.catalog),
             manifest,
             self.request.identity,
             g,

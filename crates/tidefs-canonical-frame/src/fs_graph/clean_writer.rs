@@ -16,6 +16,10 @@ pub use replay_writer::ReplayScratch;
 use replay_writer::{seal, IntentLog};
 use wire::{FrameKey, Kind};
 
+#[path = "namespace_writer.rs"]
+mod namespace_writer;
+pub use namespace_writer::NamespaceWriter;
+
 // A first bounded native writer can carry the full map in one leaf. Every
 // aligned 4 KiB request changes at most two 4032-byte logical chunks: starts
 // advance in 64-byte steps within a chunk, so at least 64 bytes remain.
@@ -533,7 +537,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             &mut batch,
             work.map,
             scratch,
-            volume,
+            (volume.id, volume.catalog),
             manifest,
             self.request.identity,
             g,
@@ -554,7 +558,7 @@ fn stage_roots(
     batch: &mut Batch<'_, impl ExclusiveMember>,
     map: &mut [Sector; VOLUME_SECTORS],
     scratch: &mut Sector,
-    volume: Volume,
+    (dataset, old_catalog): (wire::DatasetId, leaf_wire::Edge),
     manifest: leaf_wire::Edge,
     id: member_label::MemberIdentity,
     g: NonZeroU64,
@@ -564,7 +568,7 @@ fn stage_roots(
 ) -> Result<(leaf_wire::Edge, leaf_wire::Edge, u64), GraphError> {
     let [_, catalog, chunk, ..] = &mut *map;
     let old = read_payload(
-        &volume.catalog,
+        &old_catalog,
         scratch,
         &mut |o, b| batch.port.read(o, b),
         &hash,
@@ -574,7 +578,7 @@ fn stage_roots(
     catalog[..old.len()].copy_from_slice(old);
     let row = catalog[h..old.len()]
         .chunks_exact_mut(Tree::Catalog.stride())
-        .find(|row| row[8..24] == volume.id.0)
+        .find(|row| row[8..24] == dataset.0)
         .ok_or(GraphError::InvalidGraph)?;
     row[32..].copy_from_slice(&leaf_wire::encode_ref(&manifest));
     let parent = batch.stage(

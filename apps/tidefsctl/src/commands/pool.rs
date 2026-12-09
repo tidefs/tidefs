@@ -234,6 +234,9 @@ pub enum PoolCommand {
         /// Exact verified tip digest from pool status after closing FUSE
         #[arg(long)]
         expected_root_digest: blake3::Hash,
+        /// Request durable, same-size overwrites of existing files on a clean private ext4 member.
+        #[arg(long)]
+        overwrite_existing: bool,
     },
 
     /// Run the development FUSE mount harness for an imported pool
@@ -661,6 +664,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             canonical_member,
             filesystem,
             expected_root_digest,
+            overwrite_existing,
         } => {
             if let Err(e) = mount_native(
                 &member_file,
@@ -669,6 +673,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                 canonical_member,
                 filesystem,
                 expected_root_digest,
+                overwrite_existing,
             ) {
                 eprintln!("tidefsctl: native canonical mount: {e}");
                 process::exit(1);
@@ -897,6 +902,7 @@ fn mount_native(
     member: [u8; 16],
     dataset: [u8; 16],
     root: blake3::Hash,
+    overwrite_existing: bool,
 ) -> std::io::Result<()> {
     use rustix::mount::{mount, MountFlags};
     use std::ffi::CString;
@@ -913,7 +919,8 @@ fn mount_native(
     // Preserve the supplied path bytes. Resolving the path here would bypass
     // the kernel's final-component symlink refusal. Never attach a loop device.
     let options = CString::new(format!(
-        "canonical_ro={}/{}/{}/{}",
+        "{}={}/{}/{}/{}",
+        if overwrite_existing { "canonical_overwrite" } else { "canonical_ro" },
         hex16(pool),
         hex16(member),
         hex16(dataset),
@@ -924,7 +931,8 @@ fn mount_native(
         file,
         mountpoint,
         c"tidefs",
-        MountFlags::RDONLY | MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
+        MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC
+            | if overwrite_existing { MountFlags::empty() } else { MountFlags::RDONLY },
         options.as_c_str(),
     )
     .map_err(std::io::Error::from)

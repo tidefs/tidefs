@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-/* Private, read-only canonical superblocks. No legacy global engine context. */
+/* Private canonical superblocks. No legacy global engine context. */
+#include <linux/sched/mm.h>
+#include <linux/workqueue.h>
 #include "canonical_file.h"
 
 #define TC_NAMES 14 /* floor((4032 - 24) / 272) */
@@ -14,6 +16,9 @@ struct tc_name {
 };
 struct tc_mount {
 	struct file *member;
+	struct mutex io;
+	void *writer;
+	bool writable, fenced;
 	u64 capacity;
 	u8 dataset[16];
 	unsigned int names, files;
@@ -25,6 +30,72 @@ int tidefs_canon_name(void *ctx, const u8 *name, size_t len, u64 ino);
 int tidefs_canon_bind(void *ctx, u64 ino, u64 offset, u64 version, u32 size, const u8 *digest);
 extern int tidefs_canon_import(void *ctx, u64 capacity, const u8 *arg, size_t len, u8 *dataset);
 extern int tidefs_canon_verify(const u8 *sector, const u8 *dataset, u64 ino, u64 version, u32 size, const u8 *digest);
+struct tc_updated { u64 offset, version; u8 digest[32]; };
+extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, void **out);
+extern void tc_writer_drop(void *state);
+extern int tc_writer_overwrite(void *state, u64 ino, const u8 *bytes, size_t len, struct tc_updated *out);
+extern int tc_writer_sync(void *state);
+int tc_put(void *ctx, u64 offset, const u8 *sector);
+int tc_sync(void *ctx);
+
+int tc_put(void *ctx, u64 offset, const u8 *sector)
+{
+	struct tc_mount *m = ctx;
+	loff_t pos = offset;
+
+	if (!m->writable || m->capacity < 4096 || offset > m->capacity - 4096 ||
+	    (offset & 4095) || m->capacity != i_size_read(file_inode(m->member)))
+		return -EIO;
+	return kernel_write(m->member, sector, 4096, &pos) == 4096 ? 0 : -EIO;
+}
+
+int tc_sync(void *ctx)
+{
+	struct tc_mount *m = ctx;
+
+	return vfs_fsync(m->member, 1);
+}
+
+struct tc_job {
+	struct work_struct work;
+	struct tc_mount *m;
+	const char *argument;
+	struct tc_file *file;
+	const u8 *bytes;
+	struct tc_updated updated;
+	int err;
+};
+
+/* The request thread retains the superblock, mutex and data until joined.
+ * Walk the graph and issue lower ext4 barriers on a separate kernel stack.
+ */
+static void tc_work(struct work_struct *work)
+{
+	struct tc_job *job = container_of(work, struct tc_job, work);
+	struct tc_mount *m = job->m;
+	unsigned int nofs = memalloc_nofs_save();
+	const struct cred *old = override_creds(m->member->f_cred);
+
+	if (job->argument)
+		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), &m->writer);
+	else if (job->file)
+		job->err = tc_writer_overwrite(m->writer, job->file->ino, job->bytes,
+					       job->file->size, &job->updated);
+	else
+		job->err = tc_writer_sync(m->writer);
+	revert_creds(old);
+	memalloc_nofs_restore(nofs);
+}
+
+static int tc_run(struct tc_job *job)
+{
+	INIT_WORK_ONSTACK(&job->work, tc_work);
+	schedule_work(&job->work);
+	flush_work(&job->work);
+	destroy_work_on_stack(&job->work);
+	return job->err;
+}
+
 
 int tidefs_canon_sector(void *ctx, u64 offset, u8 *sector)
 {
@@ -85,10 +156,14 @@ static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 	sector = kmalloc(4096, GFP_NOFS);
 	if (!sector)
 		return -ENOMEM;
-	ret = tidefs_canon_sector(m, f->offset, sector);
+	mutex_lock(&m->io);
+	ret = m->fenced ? -EIO : tidefs_canon_sector(m, f->offset, sector);
 	if (!ret)
 		ret = tidefs_canon_verify(sector, m->dataset, f->ino,
 					f->version, f->size, f->digest);
+	if (ret && m->writable)
+		m->fenced = true;
+	mutex_unlock(&m->io);
 	if (!ret) {
 		n = min_t(size_t, f->size - iocb->ki_pos, iov_iter_count(to));
 		ret = copy_to_iter(sector + 64 + iocb->ki_pos, n, to);
@@ -100,9 +175,90 @@ static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 	kfree(sector);
 	return ret;
 }
+static int tc_fsync(struct file *file, loff_t start, loff_t end, int data_only)
+{
+	struct tc_mount *m = file_inode(file)->i_sb->s_fs_info;
+	struct tc_job job = { .m = m };
+	int err;
+
+	if (!m->writable)
+		return 0;
+	mutex_lock(&m->io);
+	err = m->fenced ? -EIO : tc_run(&job);
+	if (err)
+		m->fenced = true;
+	mutex_unlock(&m->io);
+	return err;
+}
+
+static ssize_t tc_overwrite(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	struct tc_mount *m = inode->i_sb->s_fs_info;
+	struct tc_file *f = inode->i_private;
+	struct tc_job job = { .m = m, .file = f };
+	size_t n = iov_iter_count(from), copied;
+	u8 *buf;
+	ssize_t ret;
+
+	if (!m->writable)
+		return -EROFS;
+	if (iocb->ki_pos < 0)
+		return -EINVAL;
+	if (!n)
+		return 0;
+	if ((iocb->ki_flags & IOCB_APPEND) || (u64)iocb->ki_pos > f->size ||
+	    n > f->size - iocb->ki_pos)
+		return -EOPNOTSUPP;
+	buf = kmalloc(8192, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+	/* Do not fault in a user page while holding the mount publication lock. */
+	copied = copy_from_iter(buf + 4096, n, from);
+	if (!copied) {
+		ret = -EFAULT;
+		goto free;
+	}
+	mutex_lock(&m->io);
+	ret = m->fenced ? -EIO : tidefs_canon_sector(m, f->offset, buf);
+	if (!ret)
+		ret = tidefs_canon_verify(buf, m->dataset, f->ino, f->version, f->size, f->digest);
+	if (!ret) {
+		memcpy(buf + 64 + iocb->ki_pos, buf + 4096, copied);
+		job.bytes = buf + 64;
+		ret = tc_run(&job);
+	}
+	if (!ret) {
+		f->offset = job.updated.offset;
+		f->version = job.updated.version;
+		memcpy(f->digest, job.updated.digest, sizeof(f->digest));
+		iocb->ki_pos += copied;
+		ret = copied;
+	} else {
+		if (ret != -ENOSPC && ret != -EOVERFLOW)
+			m->fenced = true;
+		iov_iter_revert(from, copied);
+	}
+	mutex_unlock(&m->io);
+free:
+	kfree(buf);
+	return ret;
+}
+
+static int tc_refuse_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iattr *attrs)
+{
+	return -EOPNOTSUPP;
+}
+
+static const struct inode_operations tc_file_iops = {
+	.setattr = tc_refuse_setattr,
+};
+
 static const struct file_operations tc_fops = {
 	.owner = THIS_MODULE,
 	.read_iter = tc_read,
+	.write_iter = tc_overwrite,
+	.fsync = tc_fsync,
 	.llseek = generic_file_llseek,
 };
 static struct dentry *tc_lookup(struct inode *parent, struct dentry *dentry, unsigned int flags)
@@ -124,10 +280,11 @@ static struct dentry *tc_lookup(struct inode *parent, struct dentry *dentry, uns
 			if (!inode)
 				return ERR_PTR(-ENOMEM);
 			if (inode_state_read_once(inode) & I_NEW) {
-				inode->i_mode = S_IFREG | 0400;
+				inode->i_mode = S_IFREG | (m->writable ? 0600 : 0400);
 				inode->i_uid = parent->i_uid;
 				inode->i_gid = parent->i_gid;
 				inode->i_private = f;
+				inode->i_op = &tc_file_iops;
 				inode->i_fop = &tc_fops;
 				i_size_write(inode, f->size);
 				set_nlink(inode, f->links);
@@ -159,10 +316,12 @@ static int tc_iterate(struct file *file, struct dir_context *ctx)
 }
 static const struct inode_operations tc_dir_iops = {
 	.lookup = tc_lookup,
+	.setattr = tc_refuse_setattr,
 };
 static const struct file_operations tc_dir_fops = {
 	.owner = THIS_MODULE,
 	.iterate_shared = tc_iterate,
+	.fsync = tc_fsync,
 	.llseek = generic_file_llseek,
 };
 static const struct super_operations tidefs_canon_sops = {
@@ -179,7 +338,9 @@ static int tidefs_canon_fill(struct super_block *sb, struct fs_context *fc)
 	if (!m)
 		return -ENOMEM;
 	sb->s_fs_info = m;
-	m->member = tidefs_pin_member_file(fc->source);
+	mutex_init(&m->io);
+	m->writable = args->canonical_overwrite;
+	m->member = m->writable ? tidefs_claim_member_file(fc->source) : tidefs_pin_member_file(fc->source);
 	if (IS_ERR(m->member)) {
 		err = PTR_ERR(m->member);
 		m->member = NULL;
@@ -190,7 +351,16 @@ static int tidefs_canon_fill(struct super_block *sb, struct fs_context *fc)
 				 args->canonical, strlen(args->canonical), m->dataset);
 	if (err)
 		return err;
-	sb->s_flags |= SB_RDONLY | SB_NOATIME;
+	if (m->writable) {
+		struct tc_job job = { .m = m, .argument = args->canonical };
+
+		err = tc_run(&job);
+		if (err)
+			return err;
+	} else {
+		sb->s_flags |= SB_RDONLY;
+	}
+	sb->s_flags |= SB_NOATIME;
 	sb->s_magic = 0x54494445;
 	sb->s_blocksize = 4096;
 	sb->s_blocksize_bits = 12;
@@ -210,7 +380,13 @@ static void tidefs_canon_kill(struct super_block *sb)
 {
 	struct tc_mount *m = sb->s_fs_info;
 	kill_anon_super(sb);
-	if (m && m->member)
-		tidefs_unpin_member_file(m->member);
+	if (m && m->writer)
+		tc_writer_drop(m->writer);
+	if (m && m->member) {
+		if (m->writable)
+			fput(m->member);
+		else
+			tidefs_unpin_member_file(m->member);
+	}
 	kfree(m);
 }

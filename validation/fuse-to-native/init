@@ -22,9 +22,6 @@ if [ -f /neighbor-ublk ]; then
     member_bytes=33554432
     volume_bytes=2097152
 fi
-tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes "$member_bytes" --devices "$f"
-tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$f"
-tidefsctl filesystem create "$p/$neighbor" --canonical-member "$m" --devices "$f"
 open_fuse() {
     tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$1" --canonical-edit --devices "$f" &
     pid=$!
@@ -34,6 +31,22 @@ open_fuse() {
         $bb sleep 0.05
     done
 }
+if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+    open_fuse "$ds"
+    [ "$($bb cat /mnt/live)" = 'NATIVEhed through FUSE' ]
+    [ "$($bb cat /mnt/alias)" = 'NATIVEhed through FUSE' ]
+    [ "$($bb stat -c %i /mnt/live)" = "$($bb cat /work/expected-ino)" ]
+    [ "$($bb stat -c %i /mnt/alias)" = "$($bb cat /work/expected-ino)" ]
+    [ "$($bb stat -c %h /mnt/alias)" = 2 ]
+    $bb umount /mnt
+    wait "$pid"
+    echo M3:fuse-recovered-native-overwrite-and-hard-link
+    $bb umount /work
+    exit 0
+fi
+tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes "$member_bytes" --devices "$f"
+tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$f"
+tidefsctl filesystem create "$p/$neighbor" --canonical-member "$m" --devices "$f"
 open_fuse "$neighbor"
 printf 'neighbor dataset bytes\n' > /mnt/unselected
 $bb sync /mnt/unselected
@@ -96,6 +109,23 @@ refuse_native() {
     $bb grep -Fq "(os error $want)" /mount-output || return 1
     ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
 }
+if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
+    printf '%s\n' "$fuse_ino" > /work/expected-ino
+    $bb sync /work/expected-ino
+    $bb sync /work
+    tidefsctl pool mount-native "$p" /native --member-file "$f" --canonical-member "$m" \
+        --filesystem "$ds" --expected-root-digest "$root" --overwrite-existing
+    $bb ln "$f" /work/alias.member
+    if tidefsctl pool mount "$p" /mnt --canonical-member "$m" --filesystem "$ds" \
+            --canonical-edit --devices /work/alias.member >/mount-output 2>&1; then
+        exit 25
+    fi
+    $bb grep -Fq 'MemberBusy' /mount-output || { $bb cat /mount-output; exit 26; }
+    echo M3:native-writer-excludes-hard-link-open
+    /bin/overwrite
+    echo M3:native-overwrite-fsynced
+    while :; do $bb sleep 1; done
+fi
 refuse_native 116 "$f" "$old"
 echo M3:stale-digest-refused
 refuse_native 2 "$f" "$root" 06060606060606060606060606060606

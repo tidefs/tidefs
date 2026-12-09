@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Verify same-member FUSE-to-native read-only handoff in disposable Linux."""
+"""Verify a canonical native handoff and bounded overwrite in disposable Linux."""
 import argparse
 import hashlib
 import os
@@ -27,6 +27,9 @@ def stage(opts, dst):
         (out / 'bin/sh').symlink_to('busybox')
         sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                 HERE / 'corrupt.c', '-o', out / 'bin' / 'corrupt'], check=True)
+        if opts.native_overwrite:
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                    HERE / 'overwrite.c', '-o', out / 'bin' / 'overwrite'], check=True)
         if opts.neighbor_ublk is not None:
             (out / 'neighbor-ublk').touch()
             if opts.neighbor_ublk != 'builtin':
@@ -53,7 +56,11 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     p.add_argument('--neighbor-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
+    p.add_argument('--native-overwrite', action='store_true',
+                   help='cut the VM after an acknowledged native overwrite and reopen via FUSE')
     opts = p.parse_args()
+    if opts.native_overwrite and opts.neighbor_ublk is None:
+        p.error('--native-overwrite also requires --neighbor-ublk')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
@@ -73,6 +80,19 @@ def main():
             '-initrd', dst / 'boot.cpio.gz', '-append', 'console=ttyS0 rdinit=/init loglevel=5 panic=-1',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3-scratch']
+    if opts.native_overwrite:
+        command_line = argv.index('-append') + 1
+        argv[command_line] += ' tidefs_native=overwrite'
+        cut_at_ack = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))['cut_at_ack']
+        cut_at_ack(argv, dst / 'write-cut.console', b'M3:native-overwrite-fsynced',
+                   event_label=b'M3-host: SIGKILL QEMU after native file fsync')
+        cut = (dst / 'write-cut.console').read_text(errors='replace')
+        for marker in ('M3:native-writer-excludes-hard-link-open', 'M3:native-overwrite-fsynced'):
+            if cut.splitlines().count(marker) != 1:
+                raise SystemExit(f'native overwrite missing {marker}')
+        if any(bad in cut for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=')):
+            raise SystemExit('kernel failure or clean exit instead of an abrupt cut')
+        argv[command_line] = argv[command_line].replace('=overwrite', '=recover')
     with console.open('xb') as log:
         sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
     lines = console.read_text(errors='replace').splitlines()
@@ -82,6 +102,8 @@ def main():
     markers += ('M3:created-neighbor-volume',)
     if opts.neighbor_ublk is not None:
         markers += ('M3:ublk-indexed-neighbor-verified', 'M3:unselected-volume-corruption-refused')
+    if opts.native_overwrite:
+        markers = ('M3:fuse-recovered-native-overwrite-and-hard-link', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
@@ -92,6 +114,8 @@ def main():
     print(f'fixture boot through shutdown: {time.monotonic() - start:.3f}s')
     with (dst / 'sha256.txt').open('x') as out:
         inputs = [opts.cli, opts.kernel, opts.module, console]
+        if opts.native_overwrite:
+            inputs.append(dst / 'write-cut.console')
         if isinstance(opts.neighbor_ublk, Path):
             inputs.append(opts.neighbor_ublk)
         for image in inputs:

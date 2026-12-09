@@ -393,7 +393,7 @@ def attribute_trace(lines, console, replayable, aio):
         raise SystemExit(f'backing request trace did not reconcile with diskstat; see {console}')
 
 
-def cut_at_ack(argv, console, marker, checkpoint_error=False):
+def cut_at_ack(argv, console, marker, checkpoint_error=False, event_label=None):
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             console.open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
@@ -410,8 +410,8 @@ def cut_at_ack(argv, console, marker, checkpoint_error=False):
                     vm.kill()
                     if vm.wait(timeout=5) != -signal.SIGKILL:
                         break
-                    event = b'failed checkpoint' if checkpoint_error else b'block flush'
-                    log.write(b'M3B-host: SIGKILL QEMU after ' + event + b'\n')
+                    event = b'M3B-host: SIGKILL QEMU after ' + (b'failed checkpoint' if checkpoint_error else b'block flush')
+                    log.write((event_label or event) + b'\n')
                     return
             raise SystemExit(f'no expected guest marker before whole-VM cut; see {console}')
         finally:

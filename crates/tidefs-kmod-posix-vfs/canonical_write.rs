@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use core::ptr::NonNull;
+use fs_graph::clean_writer::{ExclusiveMember, NamespaceWriter, OpenError, Scratch};
+use kernel::{alloc::KBox, error::Error};
+
+unsafe extern "C" {
+    fn tc_put(ctx: *mut c_void, offset: u64, bytes: *const u8) -> c_int;
+    fn tc_sync(ctx: *mut c_void) -> c_int;
+}
+
+// C owns the lower file and its flock. It joins each work item before
+// releasing the mount mutex, and drops this state before releasing the file.
+struct Port(NonNull<c_void>);
+impl ExclusiveMember for Port {
+    fn held(&self) -> bool {
+        true
+    }
+    fn read(&mut self, offset: u64, out: &mut Sector) -> core::result::Result<(), GraphError> {
+        if unsafe { tidefs_canon_sector(self.0.as_ptr(), offset, out.as_mut_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(GraphError::Io)
+        }
+    }
+    fn put(&mut self, offset: u64, image: &Sector) -> core::result::Result<(), GraphError> {
+        if unsafe { tc_put(self.0.as_ptr(), offset, image.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(GraphError::Io)
+        }
+    }
+    fn sync(&mut self) -> core::result::Result<(), GraphError> {
+        if unsafe { tc_sync(self.0.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(GraphError::Io)
+        }
+    }
+}
+struct Memory {
+    bytes: KVVec<u8>,
+    marks: KVVec<Option<Edge>>,
+}
+impl Memory {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            bytes: KVVec::from_elem(0, (4 + VOLUME_SECTORS) * FRAME_BYTES, GFP_KERNEL)?,
+            marks: KVVec::from_elem(None, MAX_MARKS, GFP_KERNEL)?,
+        })
+    }
+    fn work(&mut self) -> (&mut Sector, Scratch<'_>) {
+        let sectors = self.bytes.as_mut_slice().as_chunks_mut::<FRAME_BYTES>().0;
+        let (candidate, rest) = sectors.split_first_mut().unwrap();
+        let (graph, map) = rest.split_at_mut(3);
+        (
+            candidate,
+            Scratch {
+                graph: Workspace {
+                    sectors: graph.try_into().unwrap(),
+                    marks: self.marks.as_mut_slice(),
+                },
+                map: map.try_into().unwrap(),
+            },
+        )
+    }
+}
+struct State {
+    mem: Memory,
+    owner: NamespaceWriter<Port>,
+}
+
+fn map(e: OpenError) -> Error {
+    match e {
+        OpenError::Graph(GraphError::StaleRoot) => {
+            Error::from_errno(-(kernel::bindings::ESTALE as c_int))
+        }
+        OpenError::Graph(GraphError::MissingFilesystem) => code::ENOENT,
+        OpenError::Graph(GraphError::UnsupportedProfile) | OpenError::ShapeChange => {
+            Error::from_errno(-(kernel::bindings::EOPNOTSUPP as c_int))
+        }
+        OpenError::NotClean => Error::from_errno(-(kernel::bindings::EUCLEAN as c_int)),
+        OpenError::NoSpace => code::ENOSPC,
+        OpenError::Clock => code::EOVERFLOW,
+        _ => code::EIO,
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tc_writer_open(
+    ctx: *mut c_void,
+    capacity: u64,
+    arg: *const u8,
+    len: usize,
+    out: *mut *mut c_void,
+) -> c_int {
+    let run = || -> Result<_> {
+        let req = fs_graph::request(unsafe { core::slice::from_raw_parts(arg, len) })
+            .ok_or(code::EINVAL)?;
+        let mut mem = Memory::new()?;
+        let owner = NamespaceWriter::acquire(
+            Port(NonNull::new(ctx).ok_or(code::EINVAL)?),
+            capacity,
+            req,
+            mem.work().1,
+            hash,
+        )
+        .map_err(map)?;
+        KBox::new(State { mem, owner }, GFP_KERNEL).map_err(Into::into)
+    };
+    match run() {
+        Ok(state) => {
+            unsafe { *out = KBox::into_raw(state).cast() };
+            0
+        }
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tc_writer_drop(state: *mut c_void) {
+    unsafe { drop(KBox::from_raw(state.cast::<State>())) };
+}
+
+#[repr(C)]
+pub(super) struct Updated {
+    offset: u64,
+    version: u64,
+    digest: [u8; 32],
+}
+
+#[no_mangle]
+unsafe extern "C" fn tc_writer_overwrite(
+    state: *mut c_void,
+    ino: u64,
+    bytes: *const u8,
+    len: usize,
+    out: *mut Updated,
+) -> c_int {
+    let state = unsafe { &mut *state.cast::<State>() };
+    let Some(ino) = NonZeroU64::new(ino) else {
+        return code::EINVAL.to_errno();
+    };
+    let bytes = unsafe { core::slice::from_raw_parts(bytes, len) };
+    let (candidate, work) = state.mem.work();
+    match state.owner.overwrite(ino, bytes, work, candidate, hash) {
+        Ok(edge) => {
+            unsafe {
+                *out = Updated {
+                    offset: edge.offset,
+                    version: edge.frame.key.version,
+                    digest: edge.frame.digest,
+                }
+            };
+            0
+        }
+        Err(e) => map(e).to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tc_writer_sync(state: *mut c_void) -> c_int {
+    let state = unsafe { &mut *state.cast::<State>() };
+    state
+        .owner
+        .flush()
+        .map_or_else(|e| map(e).to_errno(), |()| 0)
+}

@@ -177,3 +177,6 @@ unsafe extern "C" fn tidefs_canon_verify(
         code::EIO.to_errno()
     }
 }
+
+#[path = "canonical_write.rs"]
+mod writable;

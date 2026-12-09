@@ -40,12 +40,22 @@ superblock pins that file's inode against writes until unmount. The CLI
 makes one read-only `mount(2)` call; it does not substitute another source or
 start FUSE on failure.
 
-The append-only filesystem-only profile verifies the complete retained
-history before exposing a private, read-only flat namespace. Mixed volume
-catalogs, snapshots, other member profiles, and remounts are refused. This
-path does not change legacy mount behavior, add native writes, or claim
-full POSIX support. See `validation/fuse-to-native/run.py --help` for the
-same-member Linux regression.
+The append-only profile verifies the complete retained graph, including
+neighboring filesystems and volumes, before exposing the selected flat
+namespace. It refuses snapshots and remounts.
+
+Add `--overwrite-existing` to permit same-size byte overwrites of linked
+regular files. This mode requires a root-owned, private ext4 member no
+larger than 64 MiB with a clean append suffix, intact mirrored roots, and
+room for an edit. It holds an exclusive file-description lock against
+other TideFS importers until unmount. It does not fence programs that
+ignore that lock or other hosts. Writes publish a verified mirrored root
+before returning success. This mode does not support grow, truncate,
+append, create, or rename. If it refuses admission, it does not fall back
+to the read-only or legacy filesystem.
+
+Run `validation/fuse-to-native/run.py --help` for the same-member Linux
+read-only handoff and the bounded overwrite, VM cut, and FUSE reopen test.
 
 ## Source Map
 
