@@ -466,3 +466,96 @@ fn snapshot_rollback_restores_spendable_unwritten_extents() {
     assert_eq!(fs::read(&path).unwrap(), expected);
     pool.export();
 }
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn rollback_preserves_the_attached_child_mount() {
+    use std::os::unix::fs::FileExt;
+    const GRANT: u64 = 76 << 20;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "rollbackcover");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(128 << 20)
+        .unwrap();
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "mk", &child]));
+    let child_dir = pool.mount.join("child");
+    let mount_id = || {
+        super::success(
+            Command::new("findmnt")
+                .args(["-rn", "-o", "ID", "--mountpoint"])
+                .arg(&child_dir)
+                .output()
+                .unwrap(),
+        )
+    };
+    let id = mount_id();
+    assert!(!id.is_empty());
+    let reserve = |path: &Path| {
+        let f = File::create(path).unwrap();
+        rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, GRANT).unwrap();
+        f.sync_all().unwrap();
+        f
+    };
+    let target = pool.mount.join("root-grant");
+    let root = reserve(&target);
+    let before = pool.mount.join("before");
+    let after = pool.mount.join("after");
+    fs::write(&before, b"parent").unwrap();
+    File::open(&before).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let snap = format!("{}@before", pool.name);
+    super::success(ctl().args(["snapshot", "create", &snap]).output().unwrap());
+    fs::rename(&before, &after).unwrap();
+    root.set_len(0).unwrap();
+    root.sync_all().unwrap();
+    drop(root);
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let peer = reserve(&child_dir.join("peer-grant"));
+    let witness = child_dir.join("witness");
+    fs::write(&witness, b"child").unwrap();
+    let handle = File::open(&witness).unwrap();
+    handle.sync_all().unwrap();
+    File::open(&child_dir).unwrap().sync_all().unwrap();
+    let verify_child = || {
+        assert_eq!(mount_id(), id);
+        assert_eq!(fs::read(&witness).unwrap(), b"child");
+        let mut got = [0; 5];
+        handle.read_exact_at(&mut got, 0).unwrap();
+        assert_eq!(&got, b"child");
+    };
+    let rollback = || {
+        ctl()
+            .args(["snapshot", "rollback", &snap])
+            .output()
+            .unwrap()
+    };
+    let output = rollback();
+    assert!(
+        !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("no space"),
+        "{output:?}"
+    );
+    verify_child();
+    assert_eq!(fs::metadata(&target).unwrap().len(), 0);
+    assert_eq!(
+        fs::metadata(child_dir.join("peer-grant")).unwrap().blocks() * 512,
+        GRANT
+    );
+    assert!(!before.try_exists().unwrap());
+    assert_eq!(fs::read(&after).unwrap(), b"parent");
+    peer.set_len(0).unwrap();
+    peer.sync_all().unwrap();
+    drop(peer);
+    super::success(rollback());
+    verify_child();
+    assert_eq!(fs::metadata(&target).unwrap().blocks() * 512, GRANT);
+    assert!(!after.try_exists().unwrap());
+    assert_eq!(fs::read(&before).unwrap(), b"parent");
+    drop(handle);
+    pool.export();
+}

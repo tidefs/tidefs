@@ -2529,6 +2529,37 @@ mod tests {
         ));
     }
 
+    #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+    #[test]
+    fn expire_only_requires_a_kernel_offer() {
+        use abi::consts::{FUSE_HAS_EXPIRE_ONLY_FLAGS2, FUSE_INIT_EXT};
+        let bit = FUSE_HAS_EXPIRE_ONLY_FLAGS2;
+        for (major, minor, low, high, offered) in [
+            (7, 37, 0, bit, false),
+            (7, 37, FUSE_INIT_EXT, 0, false),
+            (7, 37, FUSE_INIT_EXT, bit, true),
+            (7, 38, 0, 0, true),
+            (8, 38, FUSE_INIT_EXT, bit, false),
+        ] {
+            let mut data = AlignedData([0u8; 104]);
+            for (offset, value) in [
+                (0, 104u32),
+                (4, 26),
+                (40, major),
+                (44, minor),
+                (52, low),
+                (56, high),
+            ] {
+                data.0[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+            }
+            let req = AnyRequest::try_from(&data[..]).unwrap();
+            let Operation::Init(init) = req.operation().unwrap() else {
+                panic!("expected INIT");
+            };
+            assert_eq!(init.offers_expire_only(), offered);
+        }
+    }
+
     #[test]
     fn mknod() {
         let req = AnyRequest::try_from(&MKNOD_REQUEST[..]).unwrap();
