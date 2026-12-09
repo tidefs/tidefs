@@ -3220,8 +3220,9 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
-// Every touched chunk must be supplied in full. An append must start at
-// the old EOF on a chunk boundary, so all predecessor lengths stay valid.
+// Every touched chunk must be supplied in full. For growth, the old EOF
+// must be aligned so all predecessor chunk lengths stay valid. A gap
+// before the new extent has no rows to encode.
 pub(crate) fn is_detached_replacement_extent(
     grain: u32, base_size: u64, size: u64, start: u64, len: usize,
 ) -> bool {
@@ -3231,7 +3232,7 @@ pub(crate) fn is_detached_replacement_extent(
         if base_size == size {
             end <= size && (end == size || end % grain == 0)
         } else {
-            start == base_size && end == size
+            base_size % grain == 0 && start >= base_size && end == size
         }
     })
 }

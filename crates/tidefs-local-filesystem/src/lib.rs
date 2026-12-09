@@ -11103,7 +11103,7 @@ impl PoolDatasetOwner {
         }
         let buffer = self.filesystem.write_buffers.get(&inode)?;
         // Sparse new files can need zero fill. An aligned replacement or
-        // append prepares only the captured range.
+        // extension prepares only the captured range.
         let bytes = if base.size == 0 && buffer.can_pin_write_extents(record.size) {
             record.size
         } else if base.size != 0 && buffer.has_bounded_extents() {

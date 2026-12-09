@@ -147,6 +147,12 @@ fn detached_append_is_rejected_after_an_overlapping_write() {
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * chunk, &[(3 * chunk, chunk / 2)]);
 }
 
+#[test]
+fn detached_sparse_extension_is_rejected_after_an_overlapping_write() {
+    let chunk = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * chunk, &[(2 << 20, chunk / 2)]);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");

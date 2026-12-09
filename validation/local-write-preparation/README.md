@@ -68,7 +68,11 @@ and file size after reopen. `--extents append-aligned` uses `O_APPEND` to
 add 64 KiB after a chunk boundary. Use `serial` on the baseline and
 `overlap` on the candidate. `serial --extents append-unaligned` still waits
 because that append shares the predecessor's final chunk. Reopen checks the
-exact prefix and appended bytes.
+exact prefix and appended bytes. `--extents extend-sparse` writes 64 KiB at
+2 MiB after a chunk-aligned EOF. Use `serial` on the baseline and `overlap`
+on the candidate. `serial --extents extend-sparse-unaligned` still waits:
+the old short final chunk changes length. Reopen checks the exact prefix,
+the new data, and the gap with `SEEK_HOLE` and `SEEK_DATA`.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

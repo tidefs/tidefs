@@ -320,3 +320,18 @@ Proof.
       (apply Nat.mul_le_mono_r; lia). nia. }
   now rewrite H.
 Qed.
+
+(* The selected layout has no rows past its aligned EOF. A sparse suffix
+   supplies only rows at or after its first dirty chunk. *)
+Theorem aligned_sparse_extension_preserves_gap {Ref} (ready : list (nat * option Ref))
+    prior old_eof first_dirty index :
+  old_eof <= index < first_dirty ->
+  (forall i, old_eof <= i -> prior i = None) ->
+  (forall i, In i (map fst ready) -> first_dirty <= i) ->
+  merge_aligned_chunks ready prior index = None.
+Proof.
+  intros [Hend Hgap] Hold Hready.
+  rewrite aligned_batch_retains_untouched_reference.
+  - now apply Hold.
+  - intro H. apply Hready in H. lia.
+Qed.
