@@ -6536,6 +6536,62 @@ fn raw_filesystem_snapshot_refusal_preserves_admitted_volume_write() {
 }
 
 #[test]
+fn mirrored_raw_filesystem_snapshot_refusal_preserves_admitted_volume_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+    for (image, size) in images.iter().zip([16, 20]) {
+        fs::File::create(image).unwrap().set_len(size << 20).unwrap();
+    }
+    let open = || {
+        LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path().join("meta"), &images, "tidefs",
+            PoolRedundancyPolicy::Replicated { copies: 2 }, options(),
+            RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap()
+    };
+    let mut fs = open();
+    fs.stop_background_scheduler();
+    assert!(fs.store.pool().has_complete_raw_protection_mirror());
+    fs.create_file("/file", 0o644).unwrap();
+    fs.write_file("/file", 0, &[0x31; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    fs.create_snapshot("kept").unwrap();
+    fs.create_volume_dataset(
+        "held", DatasetId::from_bytes([0x42; 16]), 1 << 20,
+        Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+    ).unwrap();
+    let capacity = fs.store.physical_capacity().unwrap().available_bytes;
+    let mut volume = fs.open_pool_volume("held").unwrap();
+    fs.write_pool_volume_blocks(&mut volume, 0, &[0x52; 4096]).unwrap();
+    let claim = capacity - fs.store.physical_capacity().unwrap().available_bytes;
+    assert!(claim > 0);
+    let free = fs.store.pool().pool_stats().available_bytes;
+    let frontier = fs.store.pool().raw_member_next_records();
+    assert_eq!(frontier.len(), 2);
+    let generation = fs.store.generation();
+    fs.set_low_watermark_bytes(free - claim).unwrap();
+
+    let result = fs.create_snapshot("refused");
+    assert!(matches!(result, Err(FileSystemError::Store(StoreError::NoSpace) |
+        FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace)))),
+        "{result:?}; before={frontier:?}, after={:?}", fs.store.pool().raw_member_next_records());
+    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+    assert_eq!(fs.store.generation(), generation);
+    assert!(!fs.store.publication_requires_reopen());
+    assert!(!fs.dataset_catalog().contains("root@refused"));
+    fs.set_low_watermark_bytes(0).unwrap();
+    fs.flush_pool_volume(&mut volume).unwrap();
+    drop(volume);
+    drop(fs);
+
+    let mut fs = open();
+    assert_eq!(fs.extract_snapshot_file_from_open_pool("kept", "/file").unwrap(), [0x31; 4096]);
+    assert!(!fs.dataset_catalog().contains("root@refused"));
+    let volume = fs.open_pool_volume("held").unwrap();
+    assert_eq!(fs.read_pool_volume_blocks(&volume, 0, 1).unwrap(), [0x52; 4096]);
+}
+
+#[test]
 fn safe_reclamation_after_releasing_either_snapshot() {
     let payload = |tag: u8| {
         (0..16384)

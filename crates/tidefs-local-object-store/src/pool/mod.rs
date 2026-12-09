@@ -8863,19 +8863,23 @@ impl Pool {
                 planned.push((key, payload, checksum, placement));
             }
             if let Some(protected) = protected_data {
-                // The exact singleton plan has already charged receipts,
-                // any generation marker, payloads, and selecting-root work.
-                // Ordinary Data work must leave the reserve and other claims.
-                let (capacity, free) = self.devices[0].store().pool_member_append_capacity()
-                    .ok_or(StoreError::InvalidOptions {
-                        reason: "protected checkpoint lost its raw append authority",
-                    })?;
-                let spent = free - credit[&0];
-                let charged = spent.checked_add(protected).ok_or(StoreError::NoSpace)?;
-                if charged > data_append_credit(capacity, free) {
-                    return Err(StoreError::NoSpace);
+                // Each member of a full replica needs the held logical bytes.
+                // The plan has already charged that member's exact costs, so
+                // spare capacity on one member cannot fund the other's copy.
+                let mut max_charged = 0;
+                for (idx, device) in self.devices.iter().enumerate() {
+                    let (capacity, free) = device.store().pool_member_append_capacity()
+                        .ok_or(StoreError::InvalidOptions {
+                            reason: "protected checkpoint lost its raw append authority",
+                        })?;
+                    let spent = free - credit[&idx];
+                    let charged = spent.checked_add(protected).ok_or(StoreError::NoSpace)?;
+                    if charged > data_append_credit(capacity, free) {
+                        return Err(StoreError::NoSpace);
+                    }
+                    max_charged = max_charged.max(charged);
                 }
-                self.check_write_admission(class, charged)?;
+                self.check_write_admission(class, max_charged)?;
             }
             if let Some(protected) = protected_staging {
                 // The ordinary Data plan already charged the reserve, new
@@ -9398,8 +9402,8 @@ impl Pool {
     /// one mutable Pool borrow. The owner encodes the final root with the
     /// prepared member record frontiers at the size used before preparation. Only this
     /// coupled operation may draw commit credit for Data class placement.
-    /// On a raw singleton, `protected_data` makes the whole plan use ordinary
-    /// Data credit, leaving at least the supplied bytes for other owners.
+    /// On a raw singleton or complete raw mirror, `protected_data` makes
+    /// the plan leave the supplied logical Data credit on every copy.
     /// `root_write_started` concerns the mutable root; immutable writes
     /// cannot select the successor on their own.
     pub fn put_canonical_root_with_dependencies(
@@ -9410,9 +9414,11 @@ impl Pool {
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<()> {
-        if protected_data.is_some() && !self.has_single_raw_checkpoint_inventory() {
+        if protected_data.is_some()
+            && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror())
+        {
             return Err(StoreError::InvalidOptions {
-                reason: "protected canonical root append requires a raw singleton",
+                reason: "protected canonical root append requires a raw singleton or complete mirror",
             });
         }
         let root = Self::canonical_root_key();

@@ -1402,12 +1402,14 @@ impl PoolRuntime {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
         }
         if let Some(transaction) = protected_transaction {
-            let protected = self.protected_ordinary_root_bytes()?.ok_or(
-                PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"),
-            )?;
-            // Both classes have the same receipt and placement authority on
-            // this singleton. Price the whole administrative transaction before
-            // immutable staging, leaving the other writers' claims untouched.
+            if !self.can_protect_mounted_snapshot() {
+                return Err(PoolRuntimeError::CorruptRoot(
+                    "protected filesystem transaction lost its Pool authority",
+                ));
+            }
+            let protected = self.held_administrative_payload_bytes()?;
+            // Both classes share this complete replica roster. Price the
+            // whole transaction before staging any immutable dependencies.
             encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
@@ -2665,15 +2667,27 @@ impl PoolRuntime {
         self.external_mutation_deadline.is_none() && self.pool.has_single_raw_checkpoint_inventory()
     }
 
+    /// Mounted snapshots can price their dependencies on a complete mirror as
+    /// well as a raw singleton. This does not widen other administrative paths.
+    pub fn can_protect_mounted_snapshot(&self) -> bool {
+        self.external_mutation_deadline.is_none()
+            && (self.pool.has_single_raw_checkpoint_inventory()
+                || self.pool.has_complete_raw_protection_mirror())
+    }
+
     /// Optional singleton admission for ordinary administrative roots. Keep
     /// credit for pending writes, selected file promises and the raw reserve.
     fn protected_ordinary_root_bytes(&self) -> Result<Option<u64>> {
         if !self.can_protect_ordinary_root() {
             return Ok(None);
         }
-        Ok(Some(self.pending_payload.total()
+        Ok(Some(self.held_administrative_payload_bytes()?))
+    }
+
+    fn held_administrative_payload_bytes(&self) -> Result<u64> {
+        Ok(self.pending_payload.total()
             .checked_add(self.root.file_reservations.total)
-            .ok_or(StoreError::NoSpace)?))
+            .ok_or(StoreError::NoSpace)?)
     }
 
     fn publish_root_with_required_dependencies(

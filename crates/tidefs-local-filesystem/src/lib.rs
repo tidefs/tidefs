@@ -9404,8 +9404,8 @@ impl PoolDatasetOwner {
                 name: String::from_utf8_lossy(&name).into_owned(),
             });
         }
-        let protect_snapshot_append = self.store.can_protect_ordinary_root()
-            && checkpoint_retirement_enabled(self.store.pool());
+        let protect_snapshot_append = self.store.can_protect_mounted_snapshot()
+            && !has_raw_reclaim_fallback_roots(self.store.pool());
         // If the source needs committing, that is a separate durability
         // obligation. Do not run its maintenance on a clean source before
         // admitting a new snapshot.
@@ -9413,6 +9413,7 @@ impl PoolDatasetOwner {
             self.sync_all()?;
         }
         let protect_snapshot_append = protect_snapshot_append
+            && self.store.can_protect_mounted_snapshot()
             && self.mounted_mutation_quiescence_failure().is_none();
         let source_root = self.selected_current_root_summary()?;
         self.begin_mutation("create snapshot")?; // was: let previous_state = self.filesystem.state.clone()
@@ -17148,8 +17149,8 @@ impl PoolDatasetOwner {
         if must_persist {
             self.sync_extent_allocator_to_state()?;
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
-            if !checkpoint_retirement {
-                // Leave the compatibility/non-singleton publication order unchanged.
+            if !checkpoint_retirement && !protect_snapshot_append {
+                // Keep the existing order on paths that cannot couple preflight.
                 self.persist_local_reclaim_queue(false)?;
             }
             let transaction_id = transaction_id.ok_or(FileSystemError::CorruptState {
@@ -17162,7 +17163,7 @@ impl PoolDatasetOwner {
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
-                checkpoint_retirement.then_some(&self.filesystem.reclaim_queue),
+                (checkpoint_retirement || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
