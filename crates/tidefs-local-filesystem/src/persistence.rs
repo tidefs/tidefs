@@ -289,18 +289,13 @@ impl<'a> TransactionManifestIndex<'a> {
     fn content_entries(
         &self,
         inode: &InodeRecord,
-        last_inode_transaction: u64,
+        inode_key: ObjectKey,
         keyspace: FilesystemObjectKeyspace,
-    ) -> Result<Vec<TransactionManifestEntry>> {
-        if inode.size == 0 {
-            return Ok(Vec::new());
-        }
-
+    ) -> Result<&[TransactionManifestEntry]> {
         let content_key = keyspace.scope(content_object_key_for_version(
             inode.inode_id,
             inode.data_version,
         ));
-        let inode_key = keyspace.transaction_inode(last_inode_transaction, inode.inode_id);
         self.content_entries_between(content_key, inode_key)
     }
 
@@ -308,7 +303,7 @@ impl<'a> TransactionManifestIndex<'a> {
         &self,
         content_key: ObjectKey,
         inode_key: ObjectKey,
-    ) -> Result<Vec<TransactionManifestEntry>> {
+    ) -> Result<&[TransactionManifestEntry]> {
         let position =
             self.positions
                 .get(&content_key)
@@ -323,7 +318,6 @@ impl<'a> TransactionManifestIndex<'a> {
             });
         }
 
-        let mut entries = vec![first.clone()];
         let mut cursor = position + 1;
         while self
             .manifest
@@ -331,7 +325,6 @@ impl<'a> TransactionManifestIndex<'a> {
             .get(cursor)
             .is_some_and(|entry| entry.role == TransactionManifestObjectRole::VersionedContentChunk)
         {
-            entries.push(self.manifest.entries[cursor].clone());
             cursor += 1;
         }
 
@@ -349,7 +342,7 @@ impl<'a> TransactionManifestIndex<'a> {
                 reason: "clean inode content entries do not terminate at their owning inode",
             });
         }
-        Ok(entries)
+        Ok(&self.manifest.entries[position..cursor])
     }
 }
 
@@ -918,12 +911,7 @@ fn stage_state_with_pool_at_transaction(
     let prior_index = prior_manifest
         .map(TransactionManifestIndex::new)
         .transpose()?;
-    let content_entries = pool_content_manifest_entries_for_state(
-        pool,
-        state,
-        prior_index.as_ref(),
-        chunk_evidence,
-    )?;
+    let mut chunk_evidence = chunk_evidence;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
         let mut extent_map_write_ids = Vec::new();
@@ -931,7 +919,10 @@ fn stage_state_with_pool_at_transaction(
             &mut batch,
             state,
             transaction_id,
-            &content_entries,
+            ManifestContent::Receipts {
+                pool,
+                chunk_evidence: chunk_evidence.as_deref_mut(),
+            },
             keyspace,
             prior_index.as_ref(),
             false,
@@ -1012,13 +1003,24 @@ pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
             reason: "mounted transaction id precedes filesystem state generation",
         });
     }
-    let content_entries = pool_content_manifest_entries_for_state(pool, state, None, None)?;
+    // This compatibility path writes to the raw store directly. Complete
+    // all content reads before borrowing that mutable writer.
+    let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
+    let content_entries = state
+        .inodes
+        .values()
+        .filter(|inode| inode.is_file_like())
+        .map(|inode| {
+            let entries = checked_pool_content_manifest_entries(pool, inode, keyspace, None, None)?;
+            Ok((inode.inode_id, entries))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let root = persist_transaction_objects_impl(
         pool.raw_primary_store_mut(),
         state,
         transaction_id,
-        &content_entries,
-        FilesystemObjectKeyspace::new(state.dataset_id()),
+        ManifestContent::Prevalidated(&content_entries),
+        keyspace,
         None,
         false,
         &mut Vec::new(),
@@ -1330,55 +1332,6 @@ fn checked_pool_content_manifest_entries(
     Ok(entries)
 }
 
-fn pool_content_manifest_entries_for_state(
-    pool: &Pool,
-    state: &FileSystemState,
-    prior_manifest: Option<&TransactionManifestIndex<'_>>,
-    mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
-) -> Result<BTreeMap<InodeId, Vec<TransactionManifestEntry>>> {
-    let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
-    let mut entries = BTreeMap::new();
-    for inode in state.inodes.values().filter(|inode| inode.is_file_like()) {
-        let prior_clean_transaction = if !state.dirty_content.contains(&inode.inode_id)
-            && !state.dirty_inodes.contains(&inode.inode_id)
-        {
-            if let (Some(prior), Some(last_transaction)) = (
-                prior_manifest,
-                state.last_inode_write_tx.get(&inode.inode_id).copied(),
-            ) {
-                let inode_key = keyspace.transaction_inode(last_transaction, inode.inode_id);
-                let inode_bytes = try_encode_inode(inode)?;
-                prior
-                    .matching_metadata_entry(
-                        inode_key,
-                        TransactionManifestObjectRole::TransactionInode,
-                        &inode_bytes,
-                        "clean inode reference is missing from committed manifest",
-                    )?
-                    .map(|_| last_transaction)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let inode_entries = match (prior_manifest, prior_clean_transaction) {
-            (Some(prior), Some(last_transaction)) => {
-                prior.content_entries(inode, last_transaction, keyspace)?
-            }
-            _ => checked_pool_content_manifest_entries(
-                pool,
-                inode,
-                keyspace,
-                prior_manifest,
-                chunk_evidence.as_deref_mut(),
-            )?,
-        };
-        entries.insert(inode.inode_id, inode_entries);
-    }
-    Ok(entries)
-}
-
 pub(crate) fn fs_io_error(
     operation: &'static str,
     path: &Path,
@@ -1408,13 +1361,15 @@ pub(crate) fn persist_received_transaction_objects(
     state: &FileSystemState,
     source: &CommittedRootSummary,
 ) -> Result<RootCommitRecord> {
-    let content = pool_content_manifest_entries_for_state(pool, state, None, None)?;
     let mut batch = PoolTransactionMetadataBatch::new(pool);
     let root = persist_transaction_objects_impl(
         &mut batch,
         state,
         source.transaction_id,
-        &content,
+        ManifestContent::Receipts {
+            pool,
+            chunk_evidence: None,
+        },
         FilesystemObjectKeyspace::new(state.dataset_id()),
         None,
         true,
@@ -1437,7 +1392,7 @@ fn persist_raw_transaction_objects(
         store,
         state,
         transaction_id,
-        &content_entries,
+        ManifestContent::Prevalidated(&content_entries),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
         None,
         receive_extent_maps,
@@ -1465,85 +1420,111 @@ fn raw_content_manifest_entries_for_state(
     Ok(entries)
 }
 
+// A Pool batch is private until it has checked every selected dependency.
+// Direct raw writers instead check content before borrowing the writer.
+enum ManifestContent<'a> {
+    Receipts {
+        pool: &'a Pool,
+        chunk_evidence: Option<&'a mut PublicationChunkEvidence>,
+    },
+    Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
+}
+
 fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     store: &mut S,
     state: &FileSystemState,
     transaction_id: u64,
-    content_entries: &BTreeMap<InodeId, Vec<TransactionManifestEntry>>,
+    mut content: ManifestContent<'_>,
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&TransactionManifestIndex<'_>>,
     receive_extent_maps: bool,
     extent_map_write_ids: &mut Vec<InodeId>,
 ) -> Result<RootCommitRecord> {
+    use TransactionManifestObjectRole::TransactionInode;
+
     let mut manifest_entries = Vec::new();
     for inode in state.inodes.values() {
-        let is_dirty = state.dirty_inodes.contains(&inode.inode_id);
-        let needs_inode_write =
-            is_dirty || !state.last_inode_write_tx.contains_key(&inode.inode_id);
-
-        if inode.is_file_like() {
-            let entries =
-                content_entries
-                    .get(&inode.inode_id)
-                    .ok_or(FileSystemError::CorruptState {
-                        reason: "mounted transaction is missing prevalidated content entries",
-                    })?;
-            manifest_entries.extend(entries.iter().cloned());
-        }
-
-        if needs_inode_write {
-            let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
-            let inode_bytes = try_encode_inode(inode)?;
-            store.put_transaction_metadata(inode_key, &inode_bytes)?;
-            manifest_entries.push(TransactionManifestEntry {
-                role: TransactionManifestObjectRole::TransactionInode,
-                object_key: inode_key,
-                checksum: checksum64(&inode_bytes),
-            });
+        let current_bytes = try_encode_inode(inode)?;
+        let clean_key = if state.dirty_inodes.contains(&inode.inode_id) {
+            None
         } else {
-            let last_tx = state.last_inode_write_tx[&inode.inode_id];
-            let last_key = keyspace.transaction_inode(last_tx, inode.inode_id);
-            let current_bytes = try_encode_inode(inode)?;
-            if let Some(prior) = prior_manifest {
-                if let Some(entry) = prior.matching_metadata_entry(
-                    last_key,
-                    TransactionManifestObjectRole::TransactionInode,
-                    &current_bytes,
-                    "clean inode reference is missing from committed manifest",
-                )? {
-                    manifest_entries.push(entry);
-                } else {
-                    let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
-                    store.put_transaction_metadata(inode_key, &current_bytes)?;
-                    manifest_entries.push(TransactionManifestEntry {
-                        role: TransactionManifestObjectRole::TransactionInode,
-                        object_key: inode_key,
-                        checksum: checksum64(&current_bytes),
-                    });
+            state
+                .last_inode_write_tx
+                .get(&inode.inode_id)
+                .map(|&tx| keyspace.transaction_inode(tx, inode.inode_id))
+        };
+        let inherited_inode = match (prior_manifest, clean_key) {
+            (Some(prior), Some(key)) => prior.matching_metadata_entry(
+                key,
+                TransactionInode,
+                &current_bytes,
+                "clean inode reference is missing from committed manifest",
+            )?,
+            (None, Some(key)) => {
+                let bytes =
+                    store
+                        .get_transaction_metadata(key)?
+                        .ok_or(FileSystemError::CorruptState {
+                            reason: "clean inode reference points to missing object",
+                        })?;
+                (current_bytes == bytes).then(|| TransactionManifestEntry {
+                    role: TransactionInode,
+                    object_key: key,
+                    checksum: checksum64(&bytes),
+                })
+            }
+            (_, None) => None,
+        };
+        if inode.is_file_like() {
+            match &mut content {
+                ManifestContent::Receipts {
+                    pool,
+                    chunk_evidence,
+                } if inode.size != 0 => {
+                    // The same exact old inode bytes authorize reuse of its
+                    // content span, unless its content needs receipt checks.
+                    match (prior_manifest, inherited_inode.as_ref()) {
+                        (Some(prior), Some(entry))
+                            if !state.dirty_content.contains(&inode.inode_id) =>
+                        {
+                            manifest_entries.extend_from_slice(prior.content_entries(
+                                inode,
+                                entry.object_key,
+                                keyspace,
+                            )?);
+                        }
+                        _ => manifest_entries.extend(checked_pool_content_manifest_entries(
+                            pool,
+                            inode,
+                            keyspace,
+                            prior_manifest,
+                            chunk_evidence.as_deref_mut(),
+                        )?),
+                    }
                 }
-            } else {
-                let existing_bytes = store.get_transaction_metadata(last_key)?.ok_or(
-                    FileSystemError::CorruptState {
-                        reason: "clean inode reference points to missing object",
-                    },
-                )?;
-                if current_bytes != existing_bytes {
-                    let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
-                    store.put_transaction_metadata(inode_key, &current_bytes)?;
-                    manifest_entries.push(TransactionManifestEntry {
-                        role: TransactionManifestObjectRole::TransactionInode,
-                        object_key: inode_key,
-                        checksum: checksum64(&current_bytes),
-                    });
-                } else {
-                    manifest_entries.push(TransactionManifestEntry {
-                        role: TransactionManifestObjectRole::TransactionInode,
-                        object_key: last_key,
-                        checksum: checksum64(&existing_bytes),
-                    });
+                ManifestContent::Receipts { .. } => {}
+                ManifestContent::Prevalidated(entries) => {
+                    manifest_entries.extend_from_slice(entries.get(&inode.inode_id).ok_or(
+                        FileSystemError::CorruptState {
+                            reason: "mounted transaction is missing prevalidated content entries",
+                        },
+                    )?)
                 }
             }
         }
+
+        manifest_entries.push(match inherited_inode {
+            Some(entry) => entry,
+            None => {
+                let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
+                store.put_transaction_metadata(inode_key, &current_bytes)?;
+                TransactionManifestEntry {
+                    role: TransactionInode,
+                    object_key: inode_key,
+                    checksum: checksum64(&current_bytes),
+                }
+            }
+        });
 
         if inode.carries_child_namespace() {
             let directory = state.directories.get(&inode.inode_id).ok_or(
@@ -1850,7 +1831,10 @@ mod prior_manifest_tests {
             &mut batch,
             &state,
             transaction_id,
-            &BTreeMap::new(),
+            ManifestContent::Receipts {
+                pool: &pool,
+                chunk_evidence: None,
+            },
             keyspace,
             None,
             false,
@@ -1921,6 +1905,99 @@ mod prior_manifest_tests {
             .unwrap();
         let entries = batch.into_entries();
         pool.put_prepublication_metadata_batch(&entries).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fused_manifest_keeps_the_content_span_and_refuses_an_unplaced_change() {
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("member.img")];
+        std::fs::File::create(&devices[0])
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let auth = RootAuthenticationKey::demo_key();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path(),
+            &devices,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            StoreOptions::default(),
+            auth,
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs.create_file("/data", 0o640).unwrap();
+        fs.write_file("/data", 0, &vec![0xa7; content_chunk_size() as usize + 1])
+            .unwrap();
+        fs.sync_all().unwrap();
+        fs.create_file("/empty", 0o600).unwrap();
+        fs.sync_all().unwrap();
+
+        let runtime = fs.pool_runtime();
+        let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
+        let mut candidate = fs.filesystem.state.clone();
+        let selected = decode_root_commit(
+            &runtime
+                .load_dataset_root(id, DatasetRootKind::Filesystem)
+                .unwrap(),
+        )
+        .unwrap()
+        .summary();
+        let data = fs.stat("/data").unwrap();
+        let empty = fs.stat("/empty").unwrap();
+        let keyspace = FilesystemObjectKeyspace::new(id);
+        let data_key = keyspace
+            .transaction_inode(candidate.last_inode_write_tx[&data.inode_id], data.inode_id);
+        let empty_key = keyspace.transaction_inode(
+            candidate.last_inode_write_tx[&empty.inode_id],
+            empty.inode_id,
+        );
+        let original = TransactionManifestIndex::new(&prior).unwrap();
+        let old_span = original.content_entries(&data, data_key, keyspace).unwrap();
+        assert!(
+            old_span.len() > 1,
+            "fixture must exercise inherited chunk entries"
+        );
+        let tx = next_mounted_commit_transaction_id(candidate.generation, &selected).unwrap();
+        let stage = |state: &FileSystemState| {
+            stage_state_with_pool_at_transaction(
+                runtime.pool(),
+                state,
+                TransactionIdentity::VacantRingSuccessor(tx),
+                auth,
+                Some(&prior),
+                None,
+                false,
+            )
+        };
+        let (prepared, _) = stage(&candidate).unwrap();
+        let new = TransactionManifestIndex::new(prepared.manifest.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            new.content_entries(&data, data_key, keyspace).unwrap(),
+            old_span
+        );
+        assert_eq!(new.entry(empty_key), original.entry(empty_key));
+
+        let frontier = runtime.pool().raw_member_next_records();
+        let root = *runtime.dataset_root(id).unwrap();
+        let changed = std::sync::Arc::make_mut(&mut candidate.inodes)
+            .get_mut(&data.inode_id)
+            .unwrap();
+        changed.data_version += 1;
+        let missing_key = keyspace.content(changed.inode_id, changed.data_version);
+        // Even a divergent row not flagged dirty may not inherit content.
+        assert!(!candidate.dirty_inodes.contains(&data.inode_id));
+        assert!(
+            matches!(stage(&candidate), Err(FileSystemError::ReceiptAuthorityMissing { object_key, .. }) if object_key == missing_key)
+        );
+        assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        assert_eq!(runtime.dataset_root(id), Some(&root));
     }
 
     #[cfg(target_os = "linux")]
@@ -2608,7 +2685,7 @@ mod prior_manifest_tests {
         let entries = index
             .content_entries_between(content_key, inode_key)
             .expect("reuse exact content span");
-        assert_eq!(entries, manifest.entries[..2]);
+        assert_eq!(entries, &manifest.entries[..2]);
 
         let error = index
             .content_entries_between(content_key, other_inode_key)
