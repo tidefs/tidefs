@@ -10461,6 +10461,13 @@ were omitted. Live and reopened volume bytes matched. This bounds retry
 memory, not remote occupancy or durability; the test used the canonical
 volume owner and signed HTTP requests, not a mounted ublk device.
 
+**Taken — session 926a, standalone named-volume space reuse.** Verify that an
+ordinary `block attach --devices` export on one raw member can reclaim space
+under its existing Pool owner without needing a FUSE mount. Keep the same
+open disk, do not move retirement into the flush path, and verify exact live
+and snapshot data in a separate cold boot. This does not claim FUSE reclaim,
+clustered or native exports, or a change to the durable-write protocol.
+
 **Shipped — named volume retirement on one ordinary local raw member.**
 `20716298f` through `fe3ed29e0` let the mounted Pool owner retire obsolete
 named-volume receipt/root pairs using the existing raw reuse planner.
