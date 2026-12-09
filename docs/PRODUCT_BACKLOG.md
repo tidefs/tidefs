@@ -4922,7 +4922,9 @@ performance gate remains open.
 **Taken — session two, preallocated file under sibling file pressure:**
 exercise a synced unwritten file while another file grows through ordinary
 FUSE. Keep the promised range writable and recover both acknowledged files
-on reopen. This is separate from unconditional fill, reclaim and statfs work.
+on reopen. This is separate from unconditional fill, reclaim and statfs work. The next trial replaces a logical range rather
+than rewriting a whole content chunk and serializing the inode allocator. See
+[the file-range design and comparison gates](design/foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator).
 
 On `4fb60c51`, the mounted regression `sibling_file_cannot_spend_a_synced_reservation`
 reopened a synced 16 MiB reservation on a 96 MiB member, synced 86 MiB to

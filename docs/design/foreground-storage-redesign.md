@@ -602,6 +602,87 @@ metadata or retirement credit. Reserve space for the commit and a durable
 retirement entry before admission. Charge the later drain and recovery work
 when comparing performance at equal guarantees.
 
+### Select file ranges, not a serialized allocator
+
+A mounted 4 KiB write into a synced unwritten reservation should not have to
+rewrite the other 124 KiB of a 128 KiB record, or describe unrelated parts of
+the file again. In one commit late in the 96 MiB member test (16 MiB grant,
+64 MiB competitor already durable), the raw member accepted 298,442 bytes:
+131,340 for content, 122,915 for the extent map and 24,592 for the transaction
+manifest, before counting the remaining records. Paging the serialized extent
+map helped, but a trial still stopped with 9,003,008 granted bytes unwritable.
+These are append costs and a single trial, not live-space usage or a bandwidth
+comparison. Do not select the paged format on that evidence.
+
+The mounted commit currently calls `sync_extent_allocator_to_state`: it
+looks up the whole dirty inode and assigns fresh local IDs to its entries.
+`ExtentMap::serialize` writes the ID-to-range table and the range map.
+`allocator_from_committed_extents` restores the live allocator from the range
+entries. Separately, the content manifest names the frames that supply the
+bytes. Splitting either serialized stream at byte offsets preserves that work.
+Changing the global record size to 4 KiB instead would trade the small-write
+problem for many more placements and receipts on a large sequential write.
+
+**Proposed representation for plain local files.** Use the fixed logical tree
+above. Its selected file root binds size, incarnation and mapping. In a 128 KiB
+span, a dense write can use one immutable frame. An isolated aligned 4 KiB
+write can use one small frame. For a mixed span, a bounded leaf describes up
+to 32 logical units, naming the exact source frame and source offset of data
+and distinguishing holes from charged unwritten ranges. Represent a contiguous
+run once where the source frame, offsets, allocation state and custody permit.
+When packing permits, keep a dense mapping in the existing parent slot;
+materialize the subpage only for a mixed span. The earlier 3,680-byte budget is
+for plain exact references, not this new encoding: count offsets, charged masks,
+edge ranges and envelopes in the encoder before choosing its capacity.
+A reference points straight to data, never to the preceding file version. No
+chain of overlay records to replay, and no global switch to small frames.
+Preserve written zeros as allocated where the operation requires it. Preserve
+byte-exact range ends, including KEEP_SIZE reservations past EOF: slot coverage
+is not permission to round a user's grant outwards. A partial-unit write must
+verify and preserve its unaffected bytes (or establish zeros from the selected
+mapping). A large frame without authenticated subunits still requires whole-
+frame verification to serve a slice. Sharing saves a write, not that read.
+
+Keep one selected source for each fact. The file map owns logical ranges and
+which immutable bytes they name; the Pool owns physical placement, custody
+and capacity. Derive lookup tables and FIEMAP from the selected mapping plus
+legitimate live changes. Do not drop allocation births, sharing, quota,
+reservation or retirement state because a runtime lookup ID is disposable.
+Select changed pages, file size, grant conversion and their Pool accounting
+together under the existing root. Snapshots retain their own paths. A missing
+or damaged selected frame is an integrity failure, not a sparse zero. Do not
+retain both the old manifest and the new map as independently writable truth.
+
+**Space must be usable on each required member.** Fund the durable growth of
+all outstanding grants *and* working space for one safely serialized conversion
+(or the sum for admitted concurrent conversions). Include the new data and
+metadata, receipts, allocator updates, selector, and any relocation needed to
+produce an installable run. Before admitting a sibling or a new snapshot, check
+what it would actually keep pinned. A replaced frame shared by a surviving
+slice, a snapshot or a reader cannot pay for the next conversion. Only verified
+retirement can return credit. A byte total is necessary but not sufficient:
+fragmentation, snapshot pressure and the allocator's progress bound still need
+carrier evidence. This does not reserve worst-case lifetime append traffic for
+every future `fsync`, nor assume that obsolete history is already free.
+
+[FileRangeReplacement.v](../../proofs/local-root/FileRangeReplacement.v) checks
+that splitting a run preserves the predecessor's source offset outside the
+write, reads the replacement inside it, and does not turn a failed verification
+into a hole. It also checks a one-member space inequality **given** a bound on
+permanent growth and separately funded staging space. It does not derive that
+bound, implement a tree, or prove that a reservation can be honored.
+
+Start with the uncompressed singleton carrier: convert one aligned unit in the
+middle of both a reserved run and a dense nonzero frame, select, cold-open,
+and read both neighbors and the retained snapshot. Cut before and after root
+selection; fail on a damaged frame or wrong slot. Exercise partial-unit writes,
+punch, shrink/regrow, and full and incremental receive before switching the
+format. Compare the 4 KiB sync loop **and** the 1 MiB sequential control on the
+same 96 MiB member. Require the whole grant and exact peer data after reopen;
+count total member bytes, pages rewritten, pinned bytes, refill/checkpoint work
+and tail latency. A proof about a slot, a smaller frame, or less work charged
+to the foreground alone is not acceptance.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
