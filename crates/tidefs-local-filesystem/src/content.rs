@@ -3691,37 +3691,12 @@ pub(crate) fn read_chunked_content(
 fn read_chunked_content_with(
     manifest: &ContentManifestObject,
     file_size: u64,
-    mut read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<ContentChunkObject>,
+    read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<ContentChunkObject>,
 ) -> Result<Vec<u8>> {
     let capacity = usize::try_from(file_size).map_err(|_| FileSystemError::SizeOverflow {
         requested: file_size,
     })?;
-    let mut out = Vec::with_capacity(capacity);
-    let chunk_size = manifest.chunk_size as u64;
-    let mut expected_pos: u64 = 0;
-    for chunk_ref in &manifest.chunks {
-        let chunk_start = chunk_ref.chunk_index * chunk_size;
-        if chunk_start > expected_pos {
-            let hole_len = usize::try_from(chunk_start - expected_pos).map_err(|_| {
-                FileSystemError::SizeOverflow {
-                    requested: chunk_start - expected_pos,
-                }
-            })?;
-            out.resize(out.len() + hole_len, 0);
-        }
-        let chunk = read_chunk(manifest.inode_id, chunk_ref)?;
-        out.extend_from_slice(&chunk.bytes);
-        expected_pos = chunk_start + chunk_ref.len as u64;
-    }
-    if expected_pos < file_size {
-        let tail_len = usize::try_from(file_size - expected_pos).map_err(|_| {
-            FileSystemError::SizeOverflow {
-                requested: file_size - expected_pos,
-            }
-        })?;
-        out.resize(out.len() + tail_len, 0);
-    }
-    Ok(out)
+    read_manifest_range(manifest, 0, capacity, read_chunk)
 }
 
 #[cfg(test)]
@@ -3752,7 +3727,7 @@ fn read_content_range_with(
     layout: &ContentLayout,
     offset: u64,
     len: usize,
-    mut read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<ContentChunkObject>,
+    read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<ContentChunkObject>,
 ) -> Result<Vec<u8>> {
     if len == 0 {
         return Ok(Vec::new());
@@ -3773,92 +3748,57 @@ fn read_content_range_with(
             }
             Ok(content.bytes[start..end].to_vec())
         }
-        ContentLayout::Chunked(manifest) => {
-            let mut out = Vec::with_capacity(len);
-            let mut remaining = len;
-            let mut cursor = offset;
-            while remaining > 0 {
-                let chunk_size = manifest.chunk_size as u64;
-                let chunk_index = cursor / chunk_size;
-                let in_chunk = usize::try_from(cursor % chunk_size)
-                    .map_err(|_| FileSystemError::SizeOverflow { requested: cursor })?;
-                let chunk_ref = find_chunk_in_manifest(manifest, chunk_index);
-                if let Some(chunk_ref) = chunk_ref {
-                    let chunk_available = chunk_ref.len as usize;
-                    if chunk_ref.is_hole() {
-                        if in_chunk > chunk_available {
-                            return Err(FileSystemError::CorruptState {
-                                reason: "content range starts beyond hole chunk length",
-                            });
-                        }
-                        let take = remaining.min(chunk_available.saturating_sub(in_chunk));
-                        if take == 0 {
-                            return Err(FileSystemError::CorruptState {
-                                reason: "content range made no progress",
-                            });
-                        }
-                        out.resize(out.len() + take, 0);
-                        remaining -= take;
-                        cursor = cursor.checked_add(take as u64).ok_or(
-                            FileSystemError::SizeOverflow {
-                                requested: u64::MAX,
-                            },
-                        )?;
-                        continue;
-                    }
-
-                    let chunk = read_chunk(manifest.inode_id, chunk_ref)?;
-                    if in_chunk > chunk.bytes.len() {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "content range starts beyond chunk length",
-                        });
-                    }
-                    let take = remaining.min(chunk.bytes.len().saturating_sub(in_chunk));
-                    if take == 0 {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "content range made no progress",
-                        });
-                    }
-                    out.extend_from_slice(&chunk.bytes[in_chunk..in_chunk + take]);
-                    remaining -= take;
-                    cursor =
-                        cursor
-                            .checked_add(take as u64)
-                            .ok_or(FileSystemError::SizeOverflow {
-                                requested: u64::MAX,
-                            })?;
-                } else {
-                    let chunk_start = chunk_index.checked_mul(chunk_size).ok_or(
-                        FileSystemError::SizeOverflow {
-                            requested: u64::MAX,
-                        },
-                    )?;
-                    let chunk_remaining = manifest.file_size.saturating_sub(chunk_start);
-                    let chunk_len = chunk_remaining.min(chunk_size) as usize;
-                    if in_chunk > chunk_len {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "content range starts beyond sparse chunk length",
-                        });
-                    }
-                    let take = remaining.min(chunk_len.saturating_sub(in_chunk));
-                    if take == 0 {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "content range made no progress",
-                        });
-                    }
-                    out.resize(out.len() + take, 0);
-                    remaining -= take;
-                    cursor =
-                        cursor
-                            .checked_add(take as u64)
-                            .ok_or(FileSystemError::SizeOverflow {
-                                requested: u64::MAX,
-                            })?;
-                }
-            }
-            Ok(out)
-        }
+        ContentLayout::Chunked(manifest) => read_manifest_range(manifest, offset, len, read_chunk),
     }
+}
+
+/// The manifest is validated before reaching the reader. A missing interval is
+/// sparse; an error fetching a named frame is never a sparse interval.
+fn read_manifest_range(
+    manifest: &ContentManifestObject,
+    offset: u64,
+    len: usize,
+    mut read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<ContentChunkObject>,
+) -> Result<Vec<u8>> {
+    let end = offset
+        .checked_add(len as u64)
+        .filter(|end| *end <= manifest.file_size)
+        .ok_or(FileSystemError::CorruptState {
+            reason: "content range exceeds manifest size",
+        })?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let grain = u64::from(manifest.chunk_size);
+    let first = manifest.chunks.partition_point(|row| row.chunk_index < offset / grain);
+    let mut out = Vec::with_capacity(len);
+    for row in &manifest.chunks[first..] {
+        let start = row
+            .chunk_index
+            .checked_mul(grain)
+            .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+        if start >= end {
+            break;
+        }
+        if row.is_hole() {
+            continue;
+        }
+        let chunk = read_chunk(manifest.inode_id, row)?;
+        if chunk.bytes.len() != row.len as usize {
+            return Err(FileSystemError::CorruptState {
+                reason: "content frame length differs from manifest",
+            });
+        }
+        let from = offset.saturating_sub(start) as usize;
+        let to = (end - start).min(u64::from(row.len)) as usize;
+        let bytes = chunk.bytes.get(from..to).ok_or(FileSystemError::CorruptState {
+            reason: "content range lies outside the referenced frame",
+        })?;
+        out.resize(start.saturating_sub(offset) as usize, 0);
+        out.extend_from_slice(bytes);
+    }
+    out.resize(len, 0);
+    Ok(out)
 }
 
 pub(crate) fn range_intersects_overlay(
