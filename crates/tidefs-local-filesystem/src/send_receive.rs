@@ -1227,8 +1227,15 @@ pub(crate) fn validate_loaded_state_changed_records(
             // unchanged objects; skip validation when the
             // content key is absent from the stream.
             let content_key = content_object_key_for_version(inode.inode_id, inode.data_version);
-            if is_incremental && !records.contains_key(&content_key) {
-                continue;
+            if is_incremental {
+                // The manifest comparison checks each carried frame. A partial
+                // graph cannot be read in full until the target proves its base.
+                let Some(record) = records.get(&content_key) else { continue };
+                if let ContentLayout::Chunked(layout) = decode_content_layout(&record.payload)? {
+                    if layout.chunks.iter().any(|r| !r.is_hole() && !records.contains_key(
+                        &content_chunk_object_key_for_version(inode.inode_id, r.data_version, r.chunk_index)
+                    )) { continue; }
+                }
             }
             let _ = read_content_from_changed_records(records, inode.inode_id, inode)?;
         }
@@ -1388,8 +1395,11 @@ pub(crate) fn transaction_manifest_entries_for_content_changed_records(
                 chunk_ref.data_version,
                 chunk_ref.chunk_index,
             );
-            let _chunk =
+            if !is_incremental || records.contains_key(&object_key) {
                 read_content_chunk_from_changed_records(records, manifest.inode_id, chunk_ref)?;
+            }
+            // Even when omitted, require the exact key and checksum in the
+            // incoming transaction manifest before consulting a retained base.
             // read_content_chunk_from_changed_records already performs
             // dedup-aware metadata validation (inode_id, data_version,
             // chunk_index checks are skipped for dedup-resolved chunks).
@@ -1562,6 +1572,54 @@ fn validate_omitted_incremental_content_manifest(
         })?;
 
     let _content = MountedContentReadAuthority::new(pool).read_all(inode.inode_id, inode)?;
+    Ok(())
+}
+
+/// Complete a carried content manifest from the *authorized destination snapshot*,
+/// not by looking up arbitrary keys left on the target. Stream byte/record totals
+/// were checked before this step and continue to describe only the transport.
+fn complete_incremental_file_chunks(
+    pool: &Pool,
+    base: &FileSystemState,
+    prepared: &mut PreparedChangedRecordExport,
+) -> Result<()> {
+    let authority = MountedContentReadAuthority::new(pool);
+    let not_in_base = || FileSystemError::CorruptState {
+        reason: "omitted chunk does not match the retained incremental base",
+    };
+    for root in &mut prepared.roots {
+        for inode in root.state.inodes.values().filter(|i| i.is_file_like()) {
+            let id = inode.inode_id;
+            let key = content_object_key_for_version(id, inode.data_version);
+            let Some(record) = root.records.get(&key) else { continue };
+            let ContentLayout::Chunked(layout) = decode_content_layout(&record.payload)? else { continue };
+            let mut retained = None;
+            for row in layout.chunks.iter().filter(|r| !r.is_hole()) {
+                let key = content_chunk_object_key_for_version(id, row.data_version, row.chunk_index);
+                if root.records.contains_key(&key) { continue; }
+                if retained.is_none() {
+                    let old_inode = base.inodes.get(&id).ok_or_else(not_in_base)?;
+                    let ContentLayout::Chunked(old) = authority.read_layout(id, old_inode)? else {
+                        return Err(not_in_base());
+                    };
+                    retained = Some(old);
+                }
+                let rows = &retained.as_ref().unwrap().chunks;
+                let index = rows.binary_search_by_key(&row.chunk_index, |r| r.chunk_index)
+                    .map_err(|_| not_in_base())?;
+                let old = &rows[index];
+                if old.data_version != row.data_version || old.len != row.len || old.checksum != row.checksum {
+                    return Err(not_in_base());
+                }
+                let payload = authority.read_stored_chunk(id, old)?;
+                if checksum64(&payload) != row.checksum { return Err(not_in_base()); }
+                root.records.insert(key, ChangedObjectRecord {
+                    role: ChangedRecordObjectRole::VersionedContentChunk,
+                    object_key: key, checksum: row.checksum, payload,
+                });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2551,7 +2609,7 @@ pub(crate) fn receive_incremental_changed_records(
         });
     }
 
-    let prepared = validate_changed_record_export(export, true)?;
+    let mut prepared = validate_changed_record_export(export, true)?;
 
     // Validate sender authority before staging any object payloads.
     // VFSSEND1 streams are always AbsentLocalOnly and pass through.
@@ -2591,11 +2649,12 @@ pub(crate) fn receive_incremental_changed_records(
         let authorized_base = verify_incremental_base_root_authority(&existing, &audit, from_root)?;
         validate_incremental_content_objects(existing.store.pool(), &prepared, None)?;
         validate_local_incremental_receive_contract(&existing, &audit, &authorized_base, export)?;
-        crate::recovery::load_state_from_transaction_pool(
-            existing.store.pool_mut(),
+        let base_state = crate::recovery::load_state_from_transaction_pool(
+            existing.store.pool(),
             &root_commit_from_summary(&authorized_base),
             root_authentication_key,
         )?;
+        complete_incremental_file_chunks(existing.store.pool(), &base_state, &mut prepared)?;
     }
     let runtime = &mut existing.store;
     let candidate_keys = received_content_candidate_keys(&prepared)?;
