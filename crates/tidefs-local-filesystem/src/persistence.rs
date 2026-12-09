@@ -857,12 +857,20 @@ fn prepare_state_with_pool_at_transaction_inner(
         pool, state, identity, root_authentication_key, prior_manifest, chunk_evidence,
         retain_reclaim_evidence,
     )?;
+    persist_staged_transaction_metadata(pool, &entries)?;
+    Ok(prepared)
+}
+
+fn persist_staged_transaction_metadata(
+    pool: &mut Pool,
+    entries: &[(ObjectKey, Vec<u8>)],
+) -> Result<()> {
     maybe_inject_sync_failure_after_boundary(
         pool.raw_primary_store(),
         FilesystemCommitBoundary::TransactionObjectsWritten,
     )?;
-    pool.put_prepublication_metadata_batch(&entries)?;
-    Ok(prepared)
+    pool.put_prepublication_metadata_batch(entries)?;
+    Ok(())
 }
 
 fn stage_state_with_pool_at_transaction(
@@ -1386,7 +1394,8 @@ pub(crate) fn persist_received_transaction_objects(
         true,
         &mut Vec::new(),
     )?;
-    batch.finish()?;
+    let entries = batch.into_entries();
+    persist_staged_transaction_metadata(pool, &entries)?;
     Ok(root)
 }
 
