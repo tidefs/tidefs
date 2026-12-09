@@ -27,6 +27,14 @@ return exact direct reads while attached and after independent read-only
 reopen. The first worker reports `EDQUOT` on clean detach, not an error
 from the authoritative write path.
 
+The runner then kills a follow owner while its direct descriptor is open
+and its verified pack fills the project. A fresh device must serve the
+member's data with zero pack hits, leave the old pack's inode and bytes
+unchanged, and report `EDQUOT` without crediting a retirement. The other
+attachment stays live and refreshes on its original device. Both members
+must reopen with the latest exact data. This is a process kill, not a
+power cut or a filesystem remount.
+
 This verifies an external allocation boundary on one ext4 configuration.
 It does not configure or attest quotas inside TideFS, measure the effect
 of a saturated shared device, or qualify physical NVMe.
