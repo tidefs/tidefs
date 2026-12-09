@@ -9615,13 +9615,24 @@ impl LocalObjectStore {
         self.ensure_writable("checkpoint raw member inventory")?;
         // A live lease and a new append window may never overlap. Parked
         // plans from the predecessor cannot reacquire after the advance.
-        if self.raw_read_generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            if state & RawReadLease::PIN_MASK != 0 {
-                None
-            } else {
-                state.checked_add(RawReadLease::PIN_MASK + 1)
+        if let Err(state) = self.raw_read_generation.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |state| {
+                (state & RawReadLease::PIN_MASK == 0)
+                    .then(|| state.checked_add(RawReadLease::PIN_MASK + 1))
+                    .flatten()
+            },
+        ) {
+            // A reader may arrive after begin_raw_online_checkpoint. This
+            // pre-I/O refusal says nothing about geometry at this frontier.
+            // Use the state returned by the atomic operation: a second load
+            // could miss a pin that the reader has already released.
+            if state & RawReadLease::PIN_MASK != 0
+                && self.raw_checkpoint_attempt == Some((plan.frontier.1, plan.epoch))
+            {
+                self.raw_checkpoint_attempt = None;
             }
-        }).is_err() {
             return Ok((0, 0));
         }
         let RawCheckpointPlan {
@@ -15017,6 +15028,58 @@ mod block_device_open_tests {
         assert!(owner.retired_raw_births.is_empty());
         assert!(owner.version_locations_of(held).is_empty());
         assert_eq!(owner.get_at_location(new).unwrap(), b"new copy");
+    }
+
+    #[test]
+    fn raw_checkpoint_retries_a_reader_collision_at_the_same_frontier() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let open = || {
+            LocalObjectStore::open_block_device_writable_existing(
+                &image,
+                block_options(48 << 20),
+                id,
+            ).unwrap()
+        };
+        let mut store = open();
+        let guard = ObjectKey::from_name(b"retained through the checkpoint retry");
+        let discarded = ObjectKey::from_name(b"retired before the retry");
+        store.put(discarded, &vec![0xa7; 40 << 20]).unwrap();
+        store.put(guard, b"retained bytes").unwrap();
+        store.delete_and_retire_raw_current(discarded).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+
+        let frontier = (store.current_offset, store.next_sequence);
+        let epoch = store.raw_span.unwrap().epoch();
+        assert!(store.begin_raw_online_checkpoint());
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[]).unwrap().unwrap();
+        // Force the ordering where a detached read pins after the initial
+        // eligibility check. It still owns the original record addresses.
+        let source = store.raw_read_source().unwrap().unwrap();
+        let lease = source.pin_shared().unwrap();
+        let record = source.record(guard).unwrap();
+        let before = std::fs::read(&image).unwrap();
+        assert_eq!(store.install_raw_checkpoint(plan, &mut Vec::new()).unwrap(), (0, 0));
+        assert_eq!((store.current_offset, store.next_sequence), frontier);
+        assert_eq!(store.raw_span.unwrap().epoch(), epoch);
+        assert_eq!(std::fs::read(&image).unwrap(), before);
+        assert!(!store.raw_online_checkpoint_due());
+        assert_eq!(lease.read(&record).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+        drop(lease);
+
+        // No appends or change of protection intervened. The ordinary idle
+        // entry point must be able to retry and publish the free range now.
+        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        assert_eq!(store.next_sequence, frontier.1);
+        assert!(source.pin_shared().is_none());
+        drop(store);
+        let store = open();
+        assert!(store.raw_span.unwrap().epoch() > epoch);
+        assert_eq!(store.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+        assert!(store.version_locations_of(discarded).is_empty());
     }
 
     #[test]
