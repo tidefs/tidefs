@@ -1083,6 +1083,11 @@ numbers do not isolate this change. The focused suite checked inherited
 records, occupied-transaction retry, and signed reopen with a retained
 snapshot. The on-disk format and publication ordering are unchanged.
 
+**Taken — session three, mounted `READDIRPLUS` reply budget:** check wire
+capacity before resolving inode attributes, then account only successful
+reply entries. Cover the Linux FUSE adapter and shared reply builder; keep
+namespace and `FORGET` ordering on ingress. No Pool or mutation changes.
+
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
