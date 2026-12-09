@@ -3015,9 +3015,14 @@ stale decision even if the receipt is unchanged. The model assumes exact
 identities and complete protection evidence for the old stripe. No
 runtime repair, compaction, or reuse behavior changed.
 
-**Taken — snajpagent, raw EC shard pin clearance:** check whether a
-member's logical shard pin holds multiple old births and when release
-can authorize queue drain. File-backed Pool diagnostic only.
+In two Linux raw `2+1` runs (`tidefs/tidefs@28eb6f21c`), one member's
+logical shard pin blocked both superseded records for that shard. An
+unsynced release left both rows queued without examining them. After sync
+and reopen, drain acknowledged both; it freed no blocks. The selected
+stripe still returned exact bytes after read-only reopen. This verifies
+the member's key-level veto, not exact retained-root coverage or physical
+reuse. Log SHA-256:
+`07b16711a21744241a27812b241b7e54da9b3bd7145280af39880f9c6ad56c84`.
 
 In two Linux raw `2+1` runs (`tidefs/tidefs@ffbea035d`), a diagnostic
 deliberately queued all three old shard records, then rewrote one and

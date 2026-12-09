@@ -922,6 +922,17 @@ check again. Releasing a retained view needs a fresh retirement decision.
 The model assumes exact identities and complete protection evidence for
 the candidates; it does not derive that evidence or prove physical reuse.
 
+The raw member's snapshot pin index can veto retirement by shard key, but
+cannot identify a retained physical birth. In a Linux `2+1` diagnostic,
+one pin held two superseded records of the same shard. An in-memory release
+let neither row drain; after the release was synced and reopened, both
+rows were acknowledged, with no blocks freed. Keep this key-level veto.
+An absent pin is not evidence that no retained root references the birth,
+and the member's pin epoch is not a Pool-wide protection revision. If the
+owner cannot account for all retained views, withhold exact clearance and
+keep the pending work charged rather than treating an empty pin lookup as
+a complete answer.
+
 Bound the work by querying the owner's protection index for only the old
 stripe's exact births. Do not scan all retained roots per stripe or add a
 Pool-wide scan to foreground I/O. If the index cannot answer exactly within
