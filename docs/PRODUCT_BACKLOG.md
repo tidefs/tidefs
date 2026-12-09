@@ -7699,6 +7699,13 @@ candidate changed none of those I/O counts. This traces successful 4 KiB
 `pread64` calls, not physical media I/O or time spent verifying metadata.
 No runtime, retention or recovery changes.
 
+**Taken — Pool cache delivery, first auxiliary pack frame:** combine the
+header and first body frame read only when the requested slot is zero.
+Keep the pinned inode check, independent header and frame verification,
+and the member fallback. Verify bytes, corruption refusal and backing read
+counts on canonical ublk; leave all other slots, pack formats, authority and
+retention policy unchanged.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
