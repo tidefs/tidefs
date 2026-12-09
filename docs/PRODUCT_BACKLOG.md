@@ -3493,6 +3493,11 @@ these are not additive. The measurement does not distinguish connection
 setup from scheduling and reply time. Keep the tracing off master. An
 optimization to the voter Pool read alone would not close this gap.
 
+**Taken — Pool cache delivery, warm witness transport timing:** split
+the successful sink witness round into TCP setup, TLS plus peer checks,
+and the authenticated request/reply. Diagnostics only; no changes to
+source error handling, retries, quorum, or connection lifetime.
+
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
 Linux 7.0.0-44-generic. Three monitor/BlueStore guests and the client each
