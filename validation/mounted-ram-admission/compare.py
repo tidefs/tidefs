@@ -16,12 +16,12 @@ import subprocess as sp
 import tempfile
 import time
 
-from run import Pool, RUNTIME, configure, require_private_runtime
+from run import Pool, configure, require_private_runtime
 
 
 WRITES = 24
 READS = 48
-INTERVAL_NS = 50_000_000
+DEFAULT_INTERVAL_MS = 50
 PAGE = os.sysconf('SC_PAGE_SIZE')
 MINCORE = ctypes.CDLL(None, use_errno=True).mincore
 MINCORE.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
@@ -54,11 +54,11 @@ def read_one(fd, mapping, expected, deadline=None):
     return [start, stop]
 
 
-def write_wave(fd, start):
+def write_wave(fd, start, interval_ns):
     samples = []
     for i in range(WRITES):
         data = bytes([i + 1]) * 4096
-        wait_for(start + i * INTERVAL_NS)
+        wait_for(start + i * interval_ns)
         begin = time.monotonic_ns()
         assert os.pwrite(fd, data, 0) == len(data)
         os.fsync(fd)
@@ -105,7 +105,15 @@ def cpu_ticks():
     return sum(fields), fields[7]
 
 
-def compare(cli, row, policy, trace):
+def offered_wait(samples, start, interval_ns):
+    return [end - (start + i * interval_ns) for i, (_, end) in enumerate(samples)]
+
+
+def p95(samples):
+    return sorted(samples)[(95 * len(samples) + 99) // 100 - 1]
+
+
+def compare(cli, row, policy, trace, interval_ns):
     row.mkdir()
     reader = Pool(cli, row / 'reader', b'r')
     writer = Pool(cli, row / 'writer', b'w')
@@ -127,9 +135,9 @@ def compare(cli, row, policy, trace):
                 with trace_origin(reader, trace), ThreadPoolExecutor(max_workers=1) as threads:
                     before, steal_before = cpu_ticks()
                     start = time.monotonic_ns() + 100_000_000
-                    writes = threads.submit(write_wave, sink.fileno(), start)
+                    writes = threads.submit(write_wave, sink.fileno(), start, interval_ns)
                     reads = [read_one(source.fileno(), mapping, reader.payload,
-                                      start + i * (INTERVAL_NS // 2)) for i in range(READS)]
+                                      start + i * (interval_ns // 2)) for i in range(READS)]
                     writes = writes.result(timeout=30)
                     after, steal_after = cpu_ticks()
         reader.assert_status(admission, policy == 'one')
@@ -148,26 +156,34 @@ def compare(cli, row, policy, trace):
         preads = None
     reader_ns = [stop - begin for begin, stop in reads]
     writer_ns = [stop - begin for begin, stop in writes]
-    return dict(policy=policy, traced=trace, origin_preads=preads, fill_ns=fill[1] - fill[0],
+    reader_offered = offered_wait(reads, start, interval_ns // 2)
+    writer_offered = offered_wait(writes, start, interval_ns)
+    fill_ns = fill[1] - fill[0]
+    return dict(policy=policy, traced=trace, origin_preads=preads, fill_ns=fill_ns,
                 start=start, read_spans=reads, write_spans=writes,
                 overlapping_reads=sum(any(w0 < r1 and r0 < w1 for w0, w1 in writes)
                                       for r0, r1 in reads),
                 steal_percent=100 * (steal_after - steal_before) / (after - before),
                 read_median_us=statistics.median(reader_ns) / 1000,
                 write_median_us=statistics.median(writer_ns) / 1000,
-                read_p95_us=sorted(reader_ns)[(95 * READS + 99) // 100 - 1] / 1000,
-                write_p95_us=sorted(writer_ns)[(95 * WRITES + 99) // 100 - 1] / 1000)
+                read_p95_us=p95(reader_ns) / 1000,
+                write_p95_us=p95(writer_ns) / 1000,
+                read_offered_p95_us=p95(reader_offered) / 1000,
+                write_offered_p95_us=p95(writer_offered) / 1000,
+                writer_slots_missed=sum(wait > interval_ns for wait in writer_offered),
+                combined_wait_us=(sum(reader_offered) + sum(writer_offered) + fill_ns) / 1000)
 
 
-def main(cli, scratch, pairs, trace):
+def main(cli, scratch, pairs, trace, interval_ms):
     require_private_runtime()
+    interval_ns = interval_ms * 1_000_000
     work = Path(tempfile.mkdtemp(prefix='retention-comparison-', dir=scratch))
     print(json.dumps(dict(fixture=str(work), kernel=os.uname().release, page=PAGE,
-                          reads=READS, writes=WRITES, writer_interval_ns=INTERVAL_NS)), flush=True)
+                          reads=READS, writes=WRITES, writer_interval_ns=interval_ns)), flush=True)
     for i in range(pairs):
         order = ('zero', 'one') if i % 2 == 0 else ('one', 'zero')
         for policy in order:
-            row = compare(cli, work / f'{i}-{policy}', policy, trace)
+            row = compare(cli, work / f'{i}-{policy}', policy, trace, interval_ns)
             print(json.dumps(dict(pair=i, **row)), flush=True)
 
 
@@ -177,5 +193,8 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--pairs', type=int, choices=range(1, 7), default=4)
     parser.add_argument('--trace', action='store_true', help='count origin reads; timings are diagnostic only')
+    parser.add_argument('--writer-interval-ms', type=int, default=DEFAULT_INTERVAL_MS,
+                        choices=(50, 300, 600, 1200), help='offer one read per half writer interval')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.pairs, args.trace)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.pairs, args.trace,
+         args.writer_interval_ms)

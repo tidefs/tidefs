@@ -3151,9 +3151,11 @@ only two. Each writer recovered its exact final synced bytes after owner
 kill. This measures whole-policy admission versus bypass, not a pure
 payload-cache effect, media reads, or OpenZFS/Ceph parity. No runtime change.
 
-**Taken — adaptive storage, paced FUSE retention:** verify the same
-retention-versus-bypass comparison with a writer that can keep up.
-Validation only; named ublk and runtime policy are unchanged.
+The [paced FUSE follow-up](../validation/mounted-ram-admission/README.md#repeat-at-lower-offered-load)
+completed all writes within their slots in three 1,200 ms pairs. Retention
+improved read service p95 in none of the pairs and combined wait in only
+one. Guest CPU steal remained 20–24%. Do not extend admission
+from these results. No runtime policy changed.
 
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers

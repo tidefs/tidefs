@@ -112,6 +112,43 @@ Evidence SHA-256:
 - Four untraced pairs: `f512eba6061f7df312529e1dbb80f31ccbcb8633b2ad23ee809f8e0e1d06373b`
 - Separate traced pair: `2ac48df3657c0bdf6aa325d99ea083b7935e6c0e3e142b215d492c60e1c1347c`
 
+### Repeat at lower offered load
+
+Set `--writer-interval-ms` to `300`, `600`, or `1200` to keep the request
+counts fixed and space the reads at half the selected write interval. The
+runner counts a write as late if it completes more than one interval after
+its scheduled time. It also reports offered-to-completion p95 for each
+queue and combined wait across both queues, including the initial fill
+once. Treat a pair with a late write in either arm as a backlogged control,
+not as evidence about a writer that keeps up.
+
+The follow-up used the same release CLI and Linux guest as the 50 ms run.
+Each completed arm checked the exact final synced file after owner kill
+and reopen. The counts below show how many complete pairs improved with
+retention; they do not establish which cache component caused a change.
+
+| Write interval | Complete pairs | Pairs with no late writes in either arm | Lower read service p95 | Lower writer offered p95 | Lower combined wait |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 300 ms | 3 | 0 | 2 | 3 | 3 |
+| 600 ms | 4 | 1 | 1 | 1 | 1 |
+| 1,200 ms | 3 | 3 | 0 | 1 | 1 |
+
+The fourth 300 ms pair stopped when the final arm's pre-wave status probe
+returned retryable `owner_busy`; the table excludes that pair. At
+1,200 ms, the median run read service p95 was 4.70 ms with bypass and
+36.73 ms with retention. CPU steal still ranged from 20–24%, and the two
+policies change inode and payload retention together. The slower read tail
+is an observation for this run, not a causal estimate or an OpenZFS/Ceph
+comparison. The result does not justify changing admission. A quieter
+host and separate inode and payload controls would be needed to isolate
+the source of the tail difference.
+
+Paced-run log SHA-256:
+
+- 300 ms, incomplete: `c0aa83dd88c5e003be5ca062a226fe2fc7c6efb87249d58ccd42b05a3f66fe40`
+- 600 ms: `26c1650f05729cc3c2fadc39d7c3c4dfcb2b28be1e250714ad87eb18351a742b`
+- 1,200 ms: `bc0216f6bf828747588aae92551ad09b691d2a491d893ee8693e9c89ec02ba36`
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an
