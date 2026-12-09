@@ -2985,6 +2985,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake preflight carrier:** exercise a
+pre-planner refusal on the existing Linux singleton fixture. Test-only
+credit and stale-quote checks; no selector, sync, or runtime changes.
+
 `RebakeCommitPreflight.v` checks a root-only raw-singleton admission rule.
 With protected append space intact, the model still refuses when one write
 byte or one barrier slot is missing. It also refuses a stale quote or a
