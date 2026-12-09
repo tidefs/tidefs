@@ -142,13 +142,15 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt', 'detached-file-receipt-cut',
                     'detached-file-receipt-prefix-cut', 'detached-file-receipt-pair-cut',
                     'detached-file-receipt-barriers', 'detached-file-receipt-barriers-control',
-                    'detached-file-receipt-barriers-cut')
+                    'detached-file-receipt-barriers-cut', 'detached-file-receipt-barriers-child',
+                    'detached-file-receipt-barriers-provider-loss')
 detached_file = scenario.startswith('detached-file')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
 file_barriers = scenario.startswith('detached-file-receipt-barriers')
 barriers_control = scenario == 'detached-file-receipt-barriers-control'
+barriers_provider_loss = scenario == 'detached-file-receipt-barriers-provider-loss'
 manifest_test = scenario.startswith('manifest-')
 receipt_test = manifest_test or scenario.startswith('receipt-')
 mirror = scenario.startswith('mirror')
@@ -419,14 +421,16 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     (row / 'dirty-data').write_bytes(b'dirty before the receipt held\n')
                     # fsync on the same inode can serialize inside Linux
                     # before reaching FUSE. Use independent requests.
-                    barrier_paths = [a.mount / f'barrier-{i}' for i in range(10)]
+                    barrier_paths = [(other_dir if i % 2 == 0 else a.mount) / f'barrier-{i}'
+                                     for i in range(10)]
                     for path in barrier_paths:
                         path.touch()
-                    fd = os.open(a.mount, os.O_RDONLY | os.O_DIRECTORY)
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
+                    for directory_path in {path.parent for path in barrier_paths}:
+                        fd = os.open(directory_path, os.O_RDONLY | os.O_DIRECTORY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
                     for i, path in enumerate(barrier_paths):
                         op = ('fsync', 'fdatasync', 'close', 'fsync')[i] if i < 4 else 'fsync'
                         data = [row / 'dirty-data'] if i < 4 else []
@@ -501,6 +505,24 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         early = select([p.stdout for p in barrier_clients], [], [], .08)[0]
                         assert not early, [fd.readline() for fd in early]
                         assert (a.mount / 'guard').stat().st_size == len(guard)
+                    if barriers_provider_loss:
+                        worker.kill()
+                        assert worker.wait(timeout=10) == -signal.SIGKILL
+                        for proc in barrier_clients:
+                            assert select([proc.stdout], [], [], 5)[0]
+                            assert proc.stdout.readline() == b'error 5\n'
+                        assert held.wait(timeout=5) != 0 and second.wait(timeout=5) != 0
+                        a.kill()
+                        for endpoint in ('read', 'write'):
+                            (directory / endpoint).unlink()
+                        worker = sp.Popen([service, directory, '2', '2'], env=env)
+                        until(lambda: (directory / 'write').exists() and (directory / 'read').exists(), worker)
+                        a.start('--read-only')
+                        a.exact()
+                        assert first.read_bytes() == other.read_bytes() == b''
+                        a.export()
+                        print(f'{scenario}: provider loss refused parked barriers and preserved predecessors')
+                        raise SystemExit(0)
                     if scenario.endswith('-cut'):
                         a.kill()
                         assert held.wait(timeout=10) != 0 and second.wait(timeout=10) != 0
@@ -558,6 +580,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         assert reader.returncode == 0, (out, err)
                         a.export()
                     a.start('--read-only')
+                    if child:
+                        until(lambda: mounted(other_dir), a.owner)
                     a.exact()
                     assert first.read_bytes() == (b'' if scenario.endswith('-cut') else held_payload)
                     assert other.read_bytes() == (b'' if scenario.endswith('-cut') else other_payload)
