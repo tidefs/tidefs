@@ -17,31 +17,18 @@ pub enum FileRegion {
     Data,
     Hole,
 }
-/// Rename semantics for two names in the same canonical directory.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RenameMode {
-    Replace,
-    NoReplace,
-    Exchange,
-}
-// The pure selector comes from the Rocq rename model; see proofs/local-namespace.
-enum Action {
-    Missing,
-    Exists,
-    Keep,
-    Move,
-    Swap,
-}
-fn rename_action(mode: RenameMode, source: NonZeroU64, target: Option<NonZeroU64>) -> Action {
-    include!("rename_policy.inc")
-}
+pub use namespace_wire::RenameMode;
+use namespace_wire::{EditError, EditNames, RenameEffect};
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
-enum RenameEffect {
-    Keep,
-    Publish(Option<NonZeroU64>),
+struct NameEdit<'a>(&'a mut Names);
+impl EditNames for NameEdit<'_> {
+    fn erase(&mut self, name: &[u8]) -> Result<(), EditError> {
+        self.0.remove(name).map(|_| ()).ok_or(EditError::Missing)
+    }
+    fn bind(&mut self, name: &[u8], ino: NonZeroU64) -> Result<Option<NonZeroU64>, EditError> {
+        Ok(self.0.insert(name.to_vec(), ino))
+    }
 }
-// Only the private PoolEdit directory is mutable here. The emitted edit program
-// returns a last-link candidate, never permission to erase a still-linked inode.
 fn stage_rename(
     names: &mut Names,
     from: &[u8],
@@ -50,7 +37,18 @@ fn stage_rename(
     mode: RenameMode,
 ) -> Result<RenameEffect, Error> {
     let target = names.get(to).copied();
-    include!("rename_edits.inc")
+    namespace_wire::rename(&mut NameEdit(names), from, to, source, target, mode).map_err(|e| match e {
+        EditError::Missing => Error::NameNotFound,
+        EditError::Exists => Error::NameExists,
+        EditError::Invalid => Error::InvalidNamespace,
+    })
+}
+fn submitted(effect: RenameEffect) -> Option<Option<NonZeroU64>> {
+    match effect {
+        RenameEffect::Keep => None,
+        RenameEffect::Move(displaced) => Some(displaced),
+        RenameEffect::Swap => Some(None),
+    }
 }
 type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
 fn plan_rename(
@@ -127,12 +125,7 @@ fn placement(identity: MemberIdentity, edge: Edge) -> FramePlacement {
 fn encode_names(names: &Names) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (name, inode) in names {
-        valid_name(name)?;
-        let mut r = [0; 272];
-        r[..2].copy_from_slice(&(name.len() as u16).to_le_bytes());
-        r[8..8 + name.len()].copy_from_slice(name);
-        r[264..].copy_from_slice(&inode.get().to_le_bytes());
-        rows.extend_from_slice(&r);
+        rows.extend_from_slice(&namespace_wire::encode_name(name, *inode)?);
     }
     Tree::Names.encode(&rows)
 }
@@ -508,7 +501,7 @@ impl PoolView<'_> {
         let (source, _) = s.lookup(from)?;
         let mut names = s.names.clone();
         let mut inodes = s.inodes.clone();
-        let RenameEffect::Publish(displaced) = stage_rename(&mut names, from, to, source, mode)? else {
+        let Some(displaced) = submitted(stage_rename(&mut names, from, to, source, mode)?) else {
             return Ok(None);
         };
         let changed = prune_last_link(&names, &mut inodes, displaced);
@@ -741,7 +734,8 @@ impl LocalPool {
         let mut edit = self.begin_edit()?;
         match plan_rename(&mut edit, id, from, to, mode)? {
             RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
-            RenameEffect::Publish(displaced) => self.publish_names(id, edit, displaced),
+            RenameEffect::Move(displaced) => self.publish_names(id, edit, displaced),
+            RenameEffect::Swap => self.publish_names(id, edit, None),
         }
     }
     fn link_inode(
@@ -840,7 +834,7 @@ impl LocalPool {
         valid_name(to)?;
         let id = current.binding.dataset;
         let mut edit = self.begin_bound_filesystem_edit(current)?;
-        let RenameEffect::Publish(displaced) = plan_rename(&mut edit, id, from, to, mode)? else {
+        let Some(displaced) = submitted(plan_rename(&mut edit, id, from, to, mode)?) else {
             return Err(Error::FilesystemBindingMismatch);
         };
         let s = edit.filesystem(id)?;

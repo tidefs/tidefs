@@ -109,6 +109,17 @@ if $bb grep -qw tidefs_native=handback /proc/cmdline; then
     while :; do $bb sleep 1; done
 fi
 if $bb grep -qw tidefs_native=recover /proc/cmdline; then
+    if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
+        open_fuse "$ds" --read-only
+        /bin/rename-probe verify /mnt
+        [ "$($bb stat -c %i /mnt/peer)" = "$($bb cat /work/expected-ino)" ]
+        [ "$($bb stat -c %i /mnt/target)" = "$($bb cat /work/peer-ino)" ]
+        $bb umount /mnt
+        wait "$pid"
+        echo M3:fuse-recovered-native-rename
+        $bb umount /work
+        exit 0
+    fi
     if $bb grep -qw tidefs_native_resize=1 /proc/cmdline; then
         open_fuse "$ds" --read-only
         /bin/resize-probe verify /mnt
@@ -159,6 +170,15 @@ printf 'published through FUSE\n' > /mnt/staged
 $bb sync /mnt/staged
 $bb mv /mnt/staged /mnt/live
 $bb ln /mnt/live /mnt/alias
+if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
+    printf 'original destination\n' > /mnt/target
+    printf 'exchange bytes\n' > /mnt/peer
+    $bb ln /mnt/peer /mnt/peer-link
+    $bb sync /mnt/target
+    $bb sync /mnt/peer
+    $bb stat -c %i /mnt/peer > /work/peer-ino
+    $bb sync /work/peer-ino
+fi
 $bb sync /mnt
 [ "$($bb cat <&8)" = superseded ]
 exec 8<&-
@@ -226,7 +246,10 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
         IFS= read -r go
         [ "$go" = go ]
     fi
-    if $bb grep -qw tidefs_native_resize=1 /proc/cmdline; then
+    if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
+        /bin/rename-probe rename /native
+        echo M3:native-rename-fsynced
+    elif $bb grep -qw tidefs_native_resize=1 /proc/cmdline; then
         /bin/resize-probe resize /native
         echo M3:native-truncate-fsynced
     else

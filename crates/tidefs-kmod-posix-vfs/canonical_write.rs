@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use core::ptr::NonNull;
-use fs_graph::clean_writer::{ExclusiveMember, NamespaceWriter, OpenError, Scratch};
+use fs_graph::clean_writer::{ExclusiveMember, NamespaceWriter, OpenError, Rename, Scratch};
 use kernel::{alloc::KBox, error::Error};
 
 unsafe extern "C" {
@@ -82,6 +82,8 @@ fn map(e: OpenError) -> Error {
         }
         OpenError::NotClean => Error::from_errno(-(kernel::bindings::EUCLEAN as c_int)),
         OpenError::NoSpace => code::ENOSPC,
+        OpenError::NameMissing => code::ENOENT,
+        OpenError::NameExists => code::EEXIST,
         OpenError::Clock => code::EOVERFLOW,
         _ => code::EIO,
     }
@@ -160,6 +162,47 @@ unsafe extern "C" fn tc_writer_edit(
             };
             0
         }
+        Err(e) => map(e).to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tc_writer_rename(
+    state: *mut c_void,
+    from: *const u8,
+    from_len: usize,
+    to: *const u8,
+    to_len: usize,
+    source: u64,
+    target: u64,
+    mode: c_int,
+) -> c_int {
+    use namespace_wire::{RenameEffect, RenameMode};
+
+    let state = unsafe { &mut *state.cast::<State>() };
+    let (Some(source), mode) = (
+        NonZeroU64::new(source),
+        match mode {
+            0 => RenameMode::Replace,
+            1 => RenameMode::NoReplace,
+            2 => RenameMode::Exchange,
+            _ => return code::EINVAL.to_errno(),
+        },
+    ) else {
+        return code::EINVAL.to_errno();
+    };
+    let edit = Rename {
+        from: unsafe { core::slice::from_raw_parts(from, from_len) },
+        to: unsafe { core::slice::from_raw_parts(to, to_len) },
+        source,
+        target: NonZeroU64::new(target),
+        mode,
+    };
+    let (candidate, work) = state.mem.work();
+    match state.owner.rename(edit, work, candidate, hash) {
+        Ok(RenameEffect::Keep) => 0,
+        Ok(RenameEffect::Move(_)) => 1,
+        Ok(RenameEffect::Swap) => 2,
         Err(e) => map(e).to_errno(),
     }
 }

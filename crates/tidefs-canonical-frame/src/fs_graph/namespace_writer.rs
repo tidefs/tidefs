@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded native edits through the same retained-graph and receipt code as
 //! the native volume path. Linux callbacks own the live namespace cache.
+use super::super::Namespace;
 use super::{super::namespace_wire, *};
+use leaf_wire::Edge;
+use namespace_wire::{EditError, EditNames, RenameEffect, RenameMode};
 
 // Data, inode table, manifest, pool catalog, allocator. Unlike a voter,
 // this edit leaves the unbound Pool lifecycle leaf unchanged.
@@ -10,6 +13,97 @@ const EDIT_FRAMES: u64 = 5;
 enum Edit<'a> {
     Overwrite(&'a [u8]),
     Resize(usize),
+}
+
+#[derive(Clone, Copy)]
+pub struct Rename<'a> {
+    pub from: &'a [u8],
+    pub to: &'a [u8],
+    pub source: NonZeroU64,
+    pub target: Option<NonZeroU64>,
+    pub mode: RenameMode,
+}
+
+// A private, sorted names leaf in existing heap workspace. No intermediate
+// state is visible to the kernel dcache or to another carrier.
+struct Names<'a> {
+    bytes: &'a mut Sector,
+    count: usize,
+    rev: u64,
+}
+impl Names<'_> {
+    const STRIDE: usize = Tree::Names.stride();
+    const HEADER: usize = 24;
+
+    fn rows(&self) -> impl Iterator<Item = Result<(&[u8], NonZeroU64), EditError>> {
+        self.bytes[Self::HEADER..Self::HEADER + self.count * Self::STRIDE]
+            .chunks_exact(Self::STRIDE)
+            .map(|r| namespace_wire::name_row(r, self.rev).map_err(|_| EditError::Invalid))
+    }
+
+    fn lookup(&self, name: &[u8]) -> Result<(usize, Option<NonZeroU64>), EditError> {
+        for (i, row) in self.rows().enumerate() {
+            let (n, ino) = row?;
+            match n.cmp(name) {
+                core::cmp::Ordering::Equal => return Ok((i, Some(ino))),
+                core::cmp::Ordering::Greater => return Ok((i, None)),
+                _ => (),
+            }
+        }
+        Ok((self.count, None))
+    }
+
+    fn linked(&self, ino: NonZeroU64) -> Result<bool, EditError> {
+        for row in self.rows() {
+            if row?.1 == ino {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn payload(&mut self) -> Result<&[u8], GraphError> {
+        self.bytes[..Self::HEADER].copy_from_slice(&row_err(Tree::Names.header(self.count))?);
+        Ok(&self.bytes[..Self::HEADER + self.count * Self::STRIDE])
+    }
+}
+impl EditNames for Names<'_> {
+    fn erase(&mut self, name: &[u8]) -> Result<(), EditError> {
+        let (i, found) = self.lookup(name)?;
+        found.ok_or(EditError::Missing)?;
+        let at = Self::HEADER + i * Self::STRIDE;
+        self.bytes.copy_within(
+            at + Self::STRIDE..Self::HEADER + self.count * Self::STRIDE,
+            at,
+        );
+        self.count -= 1;
+        Ok(())
+    }
+    fn bind(&mut self, name: &[u8], ino: NonZeroU64) -> Result<Option<NonZeroU64>, EditError> {
+        let (i, found) = self.lookup(name)?;
+        let at = Self::HEADER + i * Self::STRIDE;
+        if found.is_none() {
+            if self.count == Tree::Names.limit() {
+                return Err(EditError::Invalid);
+            }
+            self.bytes.copy_within(
+                at..Self::HEADER + self.count * Self::STRIDE,
+                at + Self::STRIDE,
+            );
+            self.count += 1;
+        }
+        let row = namespace_wire::encode_name(name, ino).map_err(|_| EditError::Invalid)?;
+        self.bytes[at..at + Self::STRIDE].copy_from_slice(&row);
+        Ok(found)
+    }
+}
+
+fn map_edit(error: EditError) -> OpenError {
+    match error {
+        EditError::Missing => OpenError::NameMissing,
+        EditError::Exists => OpenError::NameExists,
+        EditError::Invalid => OpenError::Unverified,
+    }
 }
 
 pub struct NamespaceWriter<P> {
@@ -233,16 +327,7 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             &leaf[..len],
             &hash,
         )?;
-        let header = row_err(Tree::FsRoot.header(1))?;
-        let h = header.len();
-        leaf[..h].copy_from_slice(&header);
-        leaf[h..h + 64].copy_from_slice(&leaf_wire::encode_ref(&fs.names));
-        leaf[h + 64..h + 128].copy_from_slice(&leaf_wire::encode_ref(&inodes));
-        let manifest = batch.stage(
-            namespace_wire::meta_key(dataset, Tree::FsRoot, g),
-            &leaf[..h + 128],
-            &hash,
-        )?;
+        let manifest = stage_namespace(&mut batch, leaf, dataset, g, fs.names, inodes, &hash)?;
         let (catalog, alloc, frontier) = stage_roots(
             &mut batch,
             work.map,
@@ -259,16 +344,193 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             &hash,
         )?;
         batch.port.sync()?;
+        self.commit_namespace(
+            work,
+            candidate,
+            old.tip,
+            g,
+            Namespace {
+                names: fs.names,
+                inodes,
+            },
+            catalog,
+            alloc,
+            frontier,
+            &hash,
+        )?;
+        Ok(updated)
+    }
+
+    /// Commit the shared flat-directory rename. A non-linking replacement
+    /// removes the destination inode from the new root only; its old frame
+    /// remains immutable for the predecessor and the Linux open description.
+    #[inline(never)]
+    pub fn rename(
+        &mut self,
+        edit: Rename<'_>,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<RenameEffect, OpenError> {
+        if self.fenced || !self.port.held() {
+            return Err(OpenError::NotExclusive);
+        }
+        let end = self.bytes - LABEL_AREA_BYTES;
+        let old = inspect_namespace(
+            self.bytes,
+            self.request,
+            &mut work,
+            |o, b| self.port.read(o, b),
+            &hash,
+        )?;
+        let View::Filesystem(fs) = old.view else {
+            return Err(OpenError::Unverified);
+        };
+        if !old.mirrored || old.tip != self.tip || old.frontier != self.frontier {
+            self.fenced = true;
+            return Err(OpenError::Unverified);
+        }
+        let Rename {
+            from,
+            to,
+            source,
+            target,
+            mode,
+        } = edit;
+        let [image, readback, scratch] = &mut *work.graph.sectors;
+        let verified = read_payload(&fs.names, scratch, &mut |o, b| self.port.read(o, b), &hash)?;
+        let leaf = &mut work.map[0];
+        leaf[..verified.len()].copy_from_slice(verified);
+        let mut names = Names {
+            bytes: leaf,
+            count: row_err(Tree::Names.rows(verified))?.len(),
+            rev: fs.names.frame.key.version,
+        };
+        if names.lookup(from).map_err(map_edit)?.1 != Some(source)
+            || names.lookup(to).map_err(map_edit)?.1 != target
+        {
+            return Err(OpenError::Unverified);
+        }
+        let effect =
+            namespace_wire::rename(&mut names, from, to, source, target, mode).map_err(map_edit)?;
+        let prune = match effect {
+            RenameEffect::Keep => return Ok(effect),
+            RenameEffect::Move(Some(ino)) if !names.linked(ino).map_err(map_edit)? => Some(ino),
+            _ => None,
+        };
+        let frames = 4 + u64::from(prune.is_some());
+        if end - self.frontier < frames * BLOCK {
+            return Err(OpenError::NoSpace);
+        }
+        let g = old
+            .tip
+            .descriptor
+            .generation
+            .checked_add(1)
+            .ok_or(OpenError::Clock)?;
+        let id = self.request.identity;
+        let dataset = self.request.dataset;
+        self.fenced = true;
+        let mut batch = Batch {
+            port: &mut self.port,
+            next: self.frontier,
+            end,
+            image,
+            readback,
+            redo: None,
+        };
+        let names = batch.stage(
+            namespace_wire::meta_key(dataset, Tree::Names, g),
+            names.payload()?,
+            &hash,
+        )?;
+        let inodes = if let Some(ino) = prune {
+            let table = read_payload(
+                &fs.inodes,
+                scratch,
+                &mut |o, b| batch.port.read(o, b),
+                &hash,
+            )?;
+            let rows = row_err(Tree::Inodes.rows(table))?;
+            let h = row_err(
+                Tree::Inodes.header(rows.len().checked_sub(1).ok_or(GraphError::InvalidGraph)?),
+            )?;
+            leaf[..h.len()].copy_from_slice(&h);
+            let mut used = h.len();
+            for row in rows {
+                if leaf_wire::u64_at(row, 0) != ino.get() {
+                    leaf[used..used + row.len()].copy_from_slice(row);
+                    used += row.len();
+                }
+            }
+            if used + Tree::Inodes.stride() != table.len() {
+                return Err(OpenError::Unverified);
+            }
+            batch.stage(
+                namespace_wire::meta_key(dataset, Tree::Inodes, g),
+                &leaf[..used],
+                &hash,
+            )?
+        } else {
+            fs.inodes
+        };
+        let manifest = stage_namespace(&mut batch, leaf, dataset, g, names, inodes, &hash)?;
+        let (catalog, alloc, frontier) = stage_roots(
+            &mut batch,
+            work.map,
+            scratch,
+            (
+                dataset,
+                super::super::root_edge(id, &old.tip, 0, super::super::ROLES[0]),
+            ),
+            manifest,
+            id,
+            g,
+            end,
+            false,
+            &hash,
+        )?;
+        batch.port.sync()?;
+        self.commit_namespace(
+            work,
+            candidate,
+            old.tip,
+            g,
+            Namespace { names, inodes },
+            catalog,
+            alloc,
+            frontier,
+            &hash,
+        )?;
+        Ok(effect)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn commit_namespace(
+        &mut self,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        before: Record,
+        g: NonZeroU64,
+        expected: Namespace,
+        catalog: Edge,
+        alloc: Edge,
+        frontier: u64,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        let id = self.request.identity;
+        let end = self.bytes - LABEL_AREA_BYTES;
         let descriptor = root_wire::Descriptor {
             generation: g,
-            parent: self.tip.digest,
+            parent: before.digest,
             refs: [
                 reference(catalog, g),
                 reference(alloc, g),
                 self.tip.descriptor.refs[2],
             ],
         };
-        root_wire::encode_into(id, descriptor, candidate, &hash);
+        root_wire::encode_into(id, descriptor, candidate, hash);
         let digest = candidate[root_wire::CHECKSUM..].try_into().unwrap();
         let request = Request {
             root_digest: digest,
@@ -278,9 +540,9 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         let exact = |view: &Inspection| {
             view.mirrored
                 && view.tip.descriptor == descriptor
-                && view.preceding == Some(old.tip)
+                && view.preceding == Some(before)
                 && view.frontier == frontier
-                && matches!(view.view, View::Filesystem(v) if v.names == fs.names && v.inodes == inodes)
+                && matches!(view.view, View::Filesystem(v) if v.names == expected.names && v.inodes == expected.inodes)
         };
         let predicted = inspect_namespace(
             self.bytes,
@@ -294,7 +556,7 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
                     self.port.read(o, out)
                 }
             },
-            &hash,
+            hash,
         )?;
         if !exact(&predicted) {
             return Err(OpenError::Unverified);
@@ -311,7 +573,7 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
             request,
             &mut work,
             |o, b| self.port.read(o, b),
-            &hash,
+            hash,
         )
         .map_err(|_| OpenError::Unverified)?;
         if !exact(&after) {
@@ -321,6 +583,27 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         self.tip = after.tip;
         self.frontier = frontier;
         self.fenced = false;
-        Ok(updated)
+        Ok(())
     }
+}
+
+fn stage_namespace(
+    batch: &mut Batch<'_, impl ExclusiveMember>,
+    leaf: &mut Sector,
+    dataset: wire::DatasetId,
+    g: NonZeroU64,
+    names: Edge,
+    inodes: Edge,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<Edge, GraphError> {
+    let header = row_err(Tree::FsRoot.header(1))?;
+    let h = header.len();
+    leaf[..h].copy_from_slice(&header);
+    leaf[h..h + 64].copy_from_slice(&leaf_wire::encode_ref(&names));
+    leaf[h + 64..h + 128].copy_from_slice(&leaf_wire::encode_ref(&inodes));
+    batch.stage(
+        namespace_wire::meta_key(dataset, Tree::FsRoot, g),
+        &leaf[..h + 128],
+        hash,
+    )
 }

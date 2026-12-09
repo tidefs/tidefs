@@ -5,17 +5,17 @@ Local Open Scope string_scope.
 
 Definition render_key k := match k with FromName => "from" | ToName => "to" end.
 Definition render_value v := match v with SourceId => "source"
-  | TargetId => "target.ok_or(Error::InvalidNamespace)?" end.
+  | TargetId => "target.ok_or(EditError::Invalid)?" end.
 Fixpoint render_code c (previous : string) :=
   match c with
   | Return why => match why with
-      | Absent => "Err(Error::NameNotFound)" | Occupied => "Err(Error::NameExists)"
+      | Absent => "Err(EditError::Missing)" | Occupied => "Err(EditError::Exists)"
       | Unchanged => "Ok(RenameEffect::Keep)"
-      | SubmitNone => "Ok(RenameEffect::Publish(None))"
-      | SubmitPrevious => "Ok(RenameEffect::Publish(" ++ previous ++ "))" end
-  | Erase k next => "names.remove(" ++ render_key k ++ ");
+      | SubmitNone => "Ok(RenameEffect::Swap)"
+      | SubmitPrevious => "Ok(RenameEffect::Move(" ++ previous ++ "))" end
+  | Erase k next => "names.erase(" ++ render_key k ++ ")?;
         " ++ render_code next previous
-  | SetBinding k v next => "let _old = names.insert(" ++ render_key k ++ ".to_vec(), " ++ render_value v ++ ");
+  | SetBinding k v next => "let _old = names.bind(" ++ render_key k ++ ", " ++ render_value v ++ ")?;
         " ++ render_code next "_old"
   end.
 Definition arm a := token a ++ " => {

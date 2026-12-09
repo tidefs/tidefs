@@ -18,7 +18,7 @@ use wire::{FrameKey, Kind};
 
 #[path = "namespace_writer.rs"]
 mod namespace_writer;
-pub use namespace_writer::NamespaceWriter;
+pub use namespace_writer::{NamespaceWriter, Rename};
 
 // A first bounded native writer can carry the full map in one leaf. Every
 // aligned 4 KiB request changes at most two 4032-byte logical chunks: starts
@@ -68,6 +68,8 @@ pub enum OpenError {
     NotExclusive,
     NotClean,
     ShapeChange,
+    NameMissing,
+    NameExists,
     NoSpace,
     Clock,
     Graph(GraphError),

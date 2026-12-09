@@ -18,6 +18,67 @@ impl From<LeafError> for NamespaceError {
     }
 }
 
+/// Rename semantics for two names in the same canonical directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameMode {
+    Replace,
+    NoReplace,
+    Exchange,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditError {
+    Missing,
+    Exists,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameEffect {
+    Keep,
+    Move(Option<NonZeroU64>),
+    Swap,
+}
+
+enum Action {
+    Missing,
+    Exists,
+    Keep,
+    Move,
+    Swap,
+}
+
+fn rename_action(mode: RenameMode, source: NonZeroU64, target: Option<NonZeroU64>) -> Action {
+    include!("rename_policy.inc")
+}
+
+/// Private directory staging. Bind returns the displaced identity, not an
+/// authorization to retire that inode. Observers see no intermediate edit.
+pub trait EditNames {
+    fn erase(&mut self, name: &[u8]) -> Result<(), EditError>;
+    fn bind(&mut self, name: &[u8], ino: NonZeroU64) -> Result<Option<NonZeroU64>, EditError>;
+}
+
+pub fn rename(
+    names: &mut impl EditNames,
+    from: &[u8],
+    to: &[u8],
+    source: NonZeroU64,
+    target: Option<NonZeroU64>,
+    mode: RenameMode,
+) -> Result<RenameEffect, EditError> {
+    include!("rename_edits.inc")
+}
+
+pub fn encode_name(name: &[u8], inode: NonZeroU64) -> Result<[u8; 272], NamespaceError> {
+    valid_name(name)?;
+    let mut row = [0; 272];
+    row[..2].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    row[8..8 + name.len()].copy_from_slice(name);
+    row[264..].copy_from_slice(&inode.get().to_le_bytes());
+    Ok(row)
+}
+
 pub fn valid_name(name: &[u8]) -> Result<(), NamespaceError> {
     if name.is_empty()
         || name.len() > 255

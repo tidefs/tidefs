@@ -35,6 +35,8 @@ struct tc_updated { u64 offset, version; u8 digest[32]; };
 extern int tc_writer_open(void *ctx, u64 capacity, const u8 *arg, size_t len, void **out);
 extern void tc_writer_drop(void *state);
 extern int tc_writer_edit(void *state, u64 ino, const u8 *bytes, size_t len, struct tc_updated *out);
+extern int tc_writer_rename(void *state, const u8 *from, size_t from_len,
+			    const u8 *to, size_t to_len, u64 source, u64 target, int mode);
 extern int tc_writer_sync(void *state);
 int tc_put(void *ctx, u64 offset, const u8 *sector);
 int tc_sync(void *ctx);
@@ -65,10 +67,17 @@ int tc_check_wb_error(void *ctx)
 	return file_check_and_advance_wb_err(m->member);
 }
 
+struct tc_rename_request {
+	const struct qstr *from, *to;
+	u64 source, target;
+	int mode;
+};
+
 struct tc_job {
 	struct work_struct work;
 	struct tc_mount *m;
 	const char *argument;
+	const struct tc_rename_request *rename;
 	struct tc_file *file;
 	const u8 *bytes; /* NULL for resize; otherwise full replacement bytes */
 	size_t len;
@@ -88,7 +97,12 @@ static void tc_work(struct work_struct *work)
 
 	if (job->argument)
 		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), &m->writer);
-	else
+	else if (job->rename) {
+		const struct tc_rename_request *r = job->rename;
+
+		job->err = tc_writer_rename(m->writer, r->from->name, r->from->len,
+					    r->to->name, r->to->len, r->source, r->target, r->mode);
+	} else
 		job->err = tc_writer_edit(m->writer, job->file->ino, job->bytes,
 					  job->len, &job->updated);
 	revert_creds(old);
@@ -234,6 +248,12 @@ static ssize_t tc_overwrite(struct kiocb *iocb, struct iov_iter *from)
 		goto free;
 	}
 	mutex_lock(&m->io);
+	if (!f->links) {
+		ret = m->fenced ? -EIO : -EOPNOTSUPP;
+		iov_iter_revert(from, copied);
+		mutex_unlock(&m->io);
+		goto free;
+	}
 	/* A concurrent truncate may have changed the bound while copying. */
 	if ((u64)iocb->ki_pos > f->size || n > f->size - iocb->ki_pos) {
 		ret = m->fenced ? -EIO : -EOPNOTSUPP;
@@ -292,6 +312,11 @@ static int tc_setattr(struct mnt_idmap *idmap, struct dentry *entry, struct iatt
 	 * the shared Linux inode size together under the I/O mutex.
 	 */
 	mutex_lock(&m->io);
+	if (!f->links) {
+		err = m->fenced ? -EIO : -EOPNOTSUPP;
+		mutex_unlock(&m->io);
+		return err;
+	}
 	err = m->fenced ? -EIO : tc_run(&job);
 	if (!err) {
 		f->offset = job.updated.offset;
@@ -375,8 +400,86 @@ static int tc_refuse_setattr(struct mnt_idmap *idmap, struct dentry *entry, stru
 	return -EOPNOTSUPP;
 }
 
+/* VFS holds the common parent exclusively across rename, versus shared
+ * for lookup/iterate. The I/O mutex also excludes payload edits and sync.
+ * Do not change dcache bindings here: VFS moves/exchanges the dentries.
+ */
+static int tc_rename(struct mnt_idmap *idmap, struct inode *old_dir,
+		     struct dentry *from, struct inode *new_dir,
+		     struct dentry *to, unsigned int flags)
+{
+	struct tc_mount *m = old_dir->i_sb->s_fs_info;
+	struct inode *victim = d_inode(to);
+	struct tc_file *dest = victim ? victim->i_private : NULL;
+	struct tc_rename_request req = {
+		.from = &from->d_name, .to = &to->d_name,
+		.source = d_inode(from)->i_ino, .target = victim ? victim->i_ino : 0,
+	};
+	struct tc_job job = { .m = m, .rename = &req };
+	int src = -1, dst = -1, effect;
+	unsigned int i;
+
+	if (!m->writable)
+		return -EROFS;
+	if (old_dir != new_dir)
+		return -EXDEV;
+	switch (flags) {
+	case 0: req.mode = 0; break;
+	case RENAME_NOREPLACE: req.mode = 1; break;
+	case RENAME_EXCHANGE: req.mode = 2; break;
+	default: return -EOPNOTSUPP;
+	}
+	if (!req.to->len || req.to->len > sizeof(m->name[0].bytes))
+		return -ENAMETOOLONG;
+
+	mutex_lock(&m->io);
+	if (m->fenced) {
+		effect = -EIO;
+		goto out;
+	}
+	for (i = 0; i < m->names; i++) {
+		struct tc_name *n = &m->name[i];
+
+		if (n->len == req.from->len && !memcmp(n->bytes, req.from->name, n->len))
+			src = i;
+		if (n->len == req.to->len && !memcmp(n->bytes, req.to->name, n->len))
+			dst = i;
+	}
+	if (src < 0 || m->name[src].ino != req.source ||
+	    (dst >= 0 ? m->name[dst].ino : 0) != req.target ||
+	    (victim && (!dest || !dest->links))) {
+		m->fenced = true;
+		effect = -EIO;
+		goto out;
+	}
+	effect = tc_run(&job);
+	if (effect == 1) {
+		if (dst < 0) {
+			m->name[src].len = req.to->len;
+			memcpy(m->name[src].bytes, req.to->name, req.to->len);
+		} else {
+			m->name[dst].ino = req.source;
+			memmove(&m->name[src], &m->name[src + 1],
+				(m->names - src - 1) * sizeof(m->name[0]));
+			m->names--;
+			dest->links--;
+			drop_nlink(victim);
+		}
+	} else if (effect == 2) {
+		m->name[src].ino = req.target;
+		m->name[dst].ino = req.source;
+	} else if (effect < 0 && effect != -ENOENT && effect != -EEXIST &&
+		   effect != -ENOSPC && effect != -EOVERFLOW) {
+		m->fenced = true;
+	}
+out:
+	mutex_unlock(&m->io);
+	return effect < 0 ? effect : 0;
+}
+
 static const struct inode_operations tc_dir_iops = {
 	.lookup = tc_lookup,
+	.rename = tc_rename,
 	.setattr = tc_refuse_setattr,
 };
 static const struct file_operations tc_dir_fops = {
@@ -430,7 +533,7 @@ static int tidefs_canon_fill(struct super_block *sb, struct fs_context *fc)
 	if (!root)
 		return -ENOMEM;
 	root->i_ino = 1;
-	inode_init_owner(&nop_mnt_idmap, root, NULL, S_IFDIR | 0500);
+	inode_init_owner(&nop_mnt_idmap, root, NULL, S_IFDIR | (m->writable ? 0700 : 0500));
 	set_nlink(root, 2);
 	root->i_op = &tc_dir_iops;
 	root->i_fop = &tc_dir_fops;
