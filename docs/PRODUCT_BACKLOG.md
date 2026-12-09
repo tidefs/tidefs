@@ -1066,14 +1066,33 @@ are syscalls, not physical flushes. Both traced runs verified the exact
 slice twice after owner kill and fresh mount. Trace summary SHA-256:
 `3027b22fa2f9d2381259a80563980201010962e557cd45c2957b1c1ae5802a09`.
 
-**Taken — session eight, trailing raw commit sync with no accounting work:**
-Check whether the successful synchronous append of the exact local
-commit-group anchor already covers the trailing member sync. Scope this to
-one bound, append-only raw Store member with no replicas or sidecars, and
-keep the trailing sync when accounting writes or an error may intervene.
-The 128-file owner-cut trace saw 263 trailing calls; 135 had no accounting
-append. Do not change anchor retention, selector order, reclaim, or
-accounting. Verify errors and mounted recovery before deciding to ship.
+**Reuse the synchronous raw anchor append when accounting has no work.**
+The bound append-only Store member keeps its initial barrier, anchor append
+and selector order. The trailing member `fsync` can reuse the anchor's own
+successful `fdatasync` only with the same frontier, settled selectors, no
+replicas or sidecars, and no intervening accounting work. Buffered appends,
+accounting writes and accounting errors still take the full barrier.
+
+On installed builds from the same parent with the 128-file Linux source
+slice, member `fsync` fell from 933 to 798; 2,247 `fdatasync` calls and the
+write counts and byte totals were unchanged. Both traces and all six untraced
+runs recovered exact names, attributes and bytes twice after owner kill.
+Untraced pre-cut times were 19.99/12.75/19.86 s before and
+37.06/29.61/5.48 s after. On the 1,024-file slice, times were 173.18/77.53 s
+before and 160.64/57.92 s after, with both passes exact for all 1,064 entries,
+6,195,882 bytes and the symlink. Neither size establishes a repeatable
+wall-time gain; host load varied. This does not meet the OpenZFS target or
+qualify the whole archive.
+
+A mounted injection at the exact raw anchor's `fdatasync` still returned
+`EIO` from file `fsync`. After immediate owner kill, the previously acknowledged
+file was exact on both passes. This tests owner loss, not physical power loss.
+[RawCommitAnchorSync.v](../proofs/local-root/RawCommitAnchorSync.v) checks
+that reuse requires the exact sealed frontier with no later accounting work
+and that append failure never qualifies; it assumes the member sync contract.
+Trace summary SHA-256 before/after:
+`ecedf98f4a233f99d440defda301b812103b5a0d2be5859e972ac67eefe1a4f9` /
+`b77cbee650afb968649e108d63122d367bc494cc89eaf662013a2bd9fc0c185e`.
 
 **Do not use the bounded shared prepare for this mounted path yet.** An
 unshipped draft called the existing raw-singleton shared prepare on all

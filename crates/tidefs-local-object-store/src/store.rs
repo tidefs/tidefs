@@ -964,6 +964,8 @@ pub struct LocalObjectStore {
     #[cfg(test)]
     pub(crate) full_sync_calls: u64,
     #[cfg(test)]
+    trailing_anchor_sync_calls: u64,
+    #[cfg(test)]
     pub(crate) strict_sync_calls: u64,
     /// When true, the store operates directly on a block device instead of
     /// a directory of segment files. Segment files are not created;
@@ -2953,6 +2955,8 @@ impl LocalObjectStore {
             #[cfg(test)]
             full_sync_calls: 0,
             #[cfg(test)]
+            trailing_anchor_sync_calls: 0,
+            #[cfg(test)]
             strict_sync_calls: 0,
             block_device_mode: true,
             pool_bound_block_member: expected_identity.is_some(),
@@ -3316,6 +3320,8 @@ impl LocalObjectStore {
             block_device_tail_terminator_writes: 0,
             #[cfg(test)]
             full_sync_calls: 0,
+            #[cfg(test)]
+            trailing_anchor_sync_calls: 0,
             #[cfg(test)]
             strict_sync_calls: 0,
             block_device_mode: false,
@@ -9036,8 +9042,15 @@ impl LocalObjectStore {
                 // Plain-file persistence is only valid when the store root is
                 // a metadata directory. Raw block-device mode keeps the copy
                 // inside the append-only device log instead.
-                if sidecar_files_unavailable(&self.root) {
-                    let _ = self.put_direct(committed_root_key(), &root_payload)?;
+                let anchor_frontier = if sidecar_files_unavailable(&self.root) {
+                    let synchronous = self.supports_raw_retirement()
+                        && self.has_synchronous_record_appends();
+                    let anchor = self.put_direct(committed_root_key(), &root_payload)?;
+                    if synchronous {
+                        anchor.sequence.checked_add(1)
+                    } else {
+                        None
+                    }
                 } else {
                     let root_path = self.root.join(crate::txg_manager::COMMITTED_ROOT_FILE);
                     fs::write(&root_path, &root_payload)
@@ -9051,7 +9064,8 @@ impl LocalObjectStore {
                     f.sync_all().map_err(|source| {
                         io_error("sync_all committed root", &root_path, source)
                     })?;
-                }
+                    None
+                };
 
                 // Advance the CommitGroupCoordinator so the next commit chains
                 // from this digest.  assign_next() returns the commit_group number
@@ -9063,7 +9077,7 @@ impl LocalObjectStore {
                 // Persist dirty space accounting records alongside the
                 // committed root so per-dataset usage counters survive
                 // crashes.
-                let _ = self.persist_space_accounting();
+                let accounting = self.persist_space_accounting();
 
                 // Persist per-object checksum index for read-path verification (#5273).
                 match write_checksums(&self.segments_dir, &self.checksums) {
@@ -9071,12 +9085,24 @@ impl LocalObjectStore {
                     Err(e) => tracing::warn!("checksum index write failed: {e}"),
                 }
 
-                // Sync the segment file so user data is durable.
-                // is durable alongside the plain-file copy.
-                let seg_path = segment_path(&self.segments_dir, self.current_segment_id);
-                self.current_file
-                    .sync_all()
-                    .map_err(|source| io_error("sync_all after put_direct", &seg_path, source))?;
+                // The exact raw anchor append already synced the record and scan
+                // terminator. Reuse it only on the same bound member/frontier,
+                // with no intervening accounting or other authority work.
+                if !matches!(accounting, Ok(0))
+                    || !anchor_frontier.is_some_and(|frontier| {
+                        self.can_reuse_dependency_barrier(frontier)
+                            && self.raw_selectors_need_no_barrier_work()
+                    })
+                {
+                    let seg_path = segment_path(&self.segments_dir, self.current_segment_id);
+                    self.current_file.sync_all().map_err(|source| {
+                        io_error("sync_all after put_direct", &seg_path, source)
+                    })?;
+                    #[cfg(test)]
+                    {
+                        self.trailing_anchor_sync_calls += 1;
+                    }
+                }
             }
 
             Ok(None) => {
@@ -15004,6 +15030,93 @@ mod block_device_open_tests {
             open().get(key).unwrap().as_deref(),
             Some(b"successor".as_slice())
         );
+    }
+
+    #[test]
+    fn raw_commit_anchor_sync_reuses_only_a_synchronous_append_without_accounting() {
+        for (sync_on_write, accounting) in [(true, false), (false, false), (true, true)] {
+            let dir = tempdir().unwrap();
+            let image = create_block_image(&dir);
+            let id = block_test_identity();
+            let mut options = block_options(raw_span::TARGET);
+            options.sync_on_write = sync_on_write;
+            let open = || {
+                LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                    .unwrap()
+            };
+            let mut store = open();
+            let key = ObjectKey::from_name(b"raw commit anchor payload");
+            let payload = b"payload committed through the normal full Store sync";
+            let dataset = [0x52; 16];
+            store.put(key, payload).unwrap();
+            if accounting {
+                store.sync_dataset_counters(dataset, payload.len() as u64, 0);
+            }
+            store.sync_all().unwrap();
+            assert_eq!(store.full_sync_calls, 1);
+            assert_eq!(
+                store.trailing_anchor_sync_calls,
+                u64::from(!sync_on_write || accounting)
+            );
+            let anchor = store.get(committed_root_key()).unwrap().unwrap();
+            assert!(CommitGroupManager::decode_root_with_digest(&anchor).is_some());
+            drop(store);
+            let mut store = open();
+            assert_eq!(store.get(key).unwrap().as_deref(), Some(&payload[..]));
+            assert_eq!(store.get(committed_root_key()).unwrap(), Some(anchor));
+            if accounting {
+                assert_eq!(store.load_space_accounting().unwrap(), 1);
+                assert_eq!(
+                    store.get_dataset_usage(dataset).unwrap().bytes_used,
+                    payload.len() as u64
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn raw_commit_anchor_sync_reports_a_failed_anchor_write() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let mut options = block_options(raw_span::TARGET);
+        options.sync_on_write = true;
+        let mut store = LocalObjectStore::open_block_device_writable_existing(&image, options, id)
+            .unwrap();
+        let key = ObjectKey::from_name(b"raw commit anchor failure payload");
+        store.put(key, b"unacknowledged").unwrap();
+        assert_eq!(store.get(committed_root_key()).unwrap(), None);
+        // The pre-anchor member sync can still complete on this Linux file
+        // descriptor; the following append cannot write a record header.
+        store.current_file = File::open(&image).unwrap();
+        assert!(matches!(
+            store.sync_all(),
+            Err(StoreError::Io {
+                operation: "write header",
+                ..
+            })
+        ));
+        assert_eq!(store.full_sync_calls, 1);
+        assert_eq!(store.trailing_anchor_sync_calls, 0);
+        assert_eq!(store.get(committed_root_key()).unwrap(), None);
+    }
+
+    #[test]
+    fn raw_commit_anchor_sync_keeps_barrier_when_accounting_cannot_finish() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let mut options = block_options(raw_span::TARGET);
+        options.sync_on_write = true;
+        let mut store = LocalObjectStore::open_block_device_writable_existing(&image, options, id)
+            .unwrap();
+        store.put_named(SPACE_ACCOUNTING_MANIFEST, b"invalid dataset").unwrap();
+        store.sync_dataset_counters([0x52; 16], 17, 0);
+        // Best-effort accounting still retains dirty work on the existing
+        // error path. Its failure must not qualify for anchor reuse.
+        store.sync_all().unwrap();
+        assert_eq!(store.trailing_anchor_sync_calls, 1);
+        assert!(store.space_accounting_dirty());
     }
 
     #[test]
