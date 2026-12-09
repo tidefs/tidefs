@@ -745,23 +745,38 @@ pub fn create_filesystem_dataset_in_pool_runtime(
     sync_guarantee: SyncGuarantee,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<tidefs_pool_runtime::DatasetRootRef> {
-    let state = initial_state_for_dataset(dataset_id);
-    let signed = prepare_initial_filesystem_transaction(
-        runtime.pool_mut(),
-        &state,
+    publish_initial_filesystem(
+        runtime, path, &initial_state_for_dataset(dataset_id), properties, flags,
+        sync_guarantee, root_authentication_key,
+    )
+}
+
+fn publish_initial_filesystem(
+    runtime: &mut PoolRuntime,
+    path: &str,
+    state: &FileSystemState,
+    properties: Vec<u8>,
+    flags: DatasetFlags,
+    sync_guarantee: SyncGuarantee,
+    root_authentication_key: RootAuthenticationKey,
+) -> Result<tidefs_pool_runtime::DatasetRootRef> {
+    let (signed, metadata) = stage_initial_filesystem_transaction(
+        runtime.pool(),
+        state,
         state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
         root_authentication_key,
     )?;
     let root_bytes = encode_root_commit(&signed);
-    Ok(runtime.create_dataset_with_root(
+    Ok(runtime.create_dataset_with_initial_metadata(
         path,
-        dataset_id,
+        state.dataset_id(),
         DatasetType::Filesystem,
         properties,
         flags,
         sync_guarantee,
         signed.generation,
         &root_bytes,
+        &metadata,
     )?)
 }
 
@@ -5770,22 +5785,14 @@ impl PoolDatasetOwner {
                 }
             }
             let state = initial_state();
-            let signed = prepare_initial_filesystem_transaction(
-                store.pool_mut(),
-                &state,
-                state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
-                root_authentication_key,
-            )?;
-            let root_bytes = encode_root_commit(&signed);
-            store.create_dataset_with_root(
+            publish_initial_filesystem(
+                &mut store,
                 "root",
-                tidefs_pool_runtime::ROOT_DATASET_ID,
-                DatasetType::Filesystem,
+                &state,
                 Vec::new(),
                 DatasetFlags::NONE,
                 SyncGuarantee::default(),
-                signed.generation,
-                &root_bytes,
+                root_authentication_key,
             )?;
             (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
         } else {

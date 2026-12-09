@@ -1398,6 +1398,28 @@ impl PoolRuntime {
         semantic_generation: u64,
         semantic_root: &[u8],
     ) -> Result<DatasetRootRef> {
+        self.create_dataset_with_initial_metadata(
+            path, id, dataset_type, properties, flags, sync_guarantee,
+            semantic_generation, semantic_root, &[],
+        )
+    }
+
+    /// Publish an initial transaction and its typed root with the new catalog
+    /// entry. The filesystem supplies exact immutable keyed metadata, not
+    /// placement or admission policy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_dataset_with_initial_metadata(
+        &mut self,
+        path: &str,
+        id: DatasetId,
+        dataset_type: DatasetType,
+        properties: Vec<u8>,
+        flags: DatasetFlags,
+        sync_guarantee: SyncGuarantee,
+        semantic_generation: u64,
+        semantic_root: &[u8],
+        metadata: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<DatasetRootRef> {
         self.ensure_publishable()?;
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
@@ -1419,8 +1441,24 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        self.stage_immutable_dependencies(&[(reference.object_key, semantic_root)])?;
-        self.publish_root(next)?;
+        if let Some(protected) = self.protected_ordinary_root_bytes()?.filter(|_| !self.is_unpublished()) {
+            // In this qualified singleton Metadata and Data resolve to the
+            // same member and receipt authority, so one exact plan can include
+            // the initial metadata, semantic root, and selecting checkpoint.
+            self.validate_root_publication(&next)?;
+            let entries = metadata.iter().map(|(key, bytes)| (*key, bytes.as_slice()))
+                .chain(std::iter::once((reference.object_key, semantic_root)))
+                .collect::<Vec<_>>();
+            self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        } else {
+            // Bootstrap, separate class placement, and external leases keep
+            // their existing ordered publication path.
+            if !metadata.is_empty() {
+                self.pool.put_prepublication_metadata_batch(metadata)?;
+            }
+            self.stage_immutable_dependencies(&[(reference.object_key, semantic_root)])?;
+            self.publish_root(next)?;
+        }
         Ok(reference)
     }
 

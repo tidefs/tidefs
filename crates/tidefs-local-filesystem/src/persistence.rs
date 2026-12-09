@@ -179,26 +179,20 @@ fn get_pool_transaction_metadata(pool: &Pool, key: ObjectKey) -> Result<Option<V
 }
 
 struct PoolTransactionMetadataBatch<'a> {
-    pool: &'a mut Pool,
+    pool: &'a Pool,
     pending: BTreeMap<ObjectKey, Vec<u8>>,
 }
 
 impl<'a> PoolTransactionMetadataBatch<'a> {
-    fn new(pool: &'a mut Pool) -> Self {
+    fn new(pool: &'a Pool) -> Self {
         Self {
             pool,
             pending: BTreeMap::new(),
         }
     }
 
-    fn finish(self) -> Result<()> {
-        maybe_inject_sync_failure_after_boundary(
-            self.pool.raw_primary_store(),
-            FilesystemCommitBoundary::TransactionObjectsWritten,
-        )?;
-        let entries = self.pending.into_iter().collect::<Vec<_>>();
-        self.pool.put_prepublication_metadata_batch(&entries)?;
-        Ok(())
+    fn into_entries(self) -> Vec<(ObjectKey, Vec<u8>)> {
+        self.pending.into_iter().collect()
     }
 }
 
@@ -796,17 +790,17 @@ fn superseded_transaction_metadata(
         .collect()
 }
 
-/// Write and sync a complete filesystem transaction without choosing its
-/// canonical Pool reachability. Dataset creation publishes the returned root
-/// together with its catalog entry. An earlier unselected attempt may have
-/// left prepared objects, including on the first mount of a new Pool.
-pub(crate) fn prepare_initial_filesystem_transaction(
-    pool: &mut Pool,
+/// Encode the initial transaction and find vacant keys without writing.
+/// The Pool runtime publishes these immutable objects before it selects the
+/// new catalog entry and semantic root. An interrupted attempt may have left
+/// occupied keys, including on the first mount of a new Pool.
+pub(crate) fn stage_initial_filesystem_transaction(
+    pool: &Pool,
     state: &FileSystemState,
     transaction_id: u64,
     root_authentication_key: RootAuthenticationKey,
-) -> Result<RootCommitRecord> {
-    prepare_state_with_pool_at_transaction_inner(
+) -> Result<(RootCommitRecord, Vec<(ObjectKey, Vec<u8>)>)> {
+    let (prepared, entries) = stage_state_with_pool_at_transaction(
         pool,
         state,
         TransactionIdentity::VacantRingSuccessor(transaction_id),
@@ -814,8 +808,12 @@ pub(crate) fn prepare_initial_filesystem_transaction(
         None,
         None,
         false,
-    )
-    .map(|prepared| prepared.signed)
+    )?;
+    maybe_inject_sync_failure_after_boundary(
+        pool.raw_primary_store(),
+        FilesystemCommitBoundary::TransactionObjectsWritten,
+    )?;
+    Ok((prepared.signed, entries))
 }
 
 /// Prepare a new snapshot source without using an occupied transaction.
@@ -837,7 +835,7 @@ pub(crate) fn prepare_vacant_snapshot_transaction(
     .map(|prepared| prepared.signed)
 }
 
-// Only constructed after the exact staged batch was sealed by the Pool.
+// The staged transaction stays private until its exact objects are sealed.
 // A cold caller without an authenticated predecessor needs only its signed root.
 struct PreparedFilesystemTransaction {
     signed: RootCommitRecord,
@@ -855,6 +853,27 @@ fn prepare_state_with_pool_at_transaction_inner(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
 ) -> Result<PreparedFilesystemTransaction> {
+    let (prepared, entries) = stage_state_with_pool_at_transaction(
+        pool, state, identity, root_authentication_key, prior_manifest, chunk_evidence,
+        retain_reclaim_evidence,
+    )?;
+    maybe_inject_sync_failure_after_boundary(
+        pool.raw_primary_store(),
+        FilesystemCommitBoundary::TransactionObjectsWritten,
+    )?;
+    pool.put_prepublication_metadata_batch(&entries)?;
+    Ok(prepared)
+}
+
+fn stage_state_with_pool_at_transaction(
+    pool: &Pool,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey,
+    prior_manifest: Option<&TransactionManifestRecord>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
         TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1),
@@ -924,8 +943,10 @@ fn prepare_state_with_pool_at_transaction_inner(
                     .is_some_and(|bytes| checksum64(bytes) == entry.checksum))
                 .cloned().collect()
         } else { Vec::new() };
-        batch.finish()?;
-        return Ok(PreparedFilesystemTransaction { signed, manifest, extent_map_write_ids, sealed_metadata });
+        return Ok((
+            PreparedFilesystemTransaction { signed, manifest, extent_map_write_ids, sealed_metadata },
+            batch.into_entries(),
+        ));
     }
 }
 
@@ -1812,7 +1833,7 @@ mod prior_manifest_tests {
         let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
         let auth = RootAuthenticationKey::demo_key();
         let transaction_id = 8;
-        let mut batch = PoolTransactionMetadataBatch::new(&mut pool);
+        let mut batch = PoolTransactionMetadataBatch::new(&pool);
         let root = persist_transaction_objects_impl(
             &mut batch,
             &state,
@@ -1841,10 +1862,10 @@ mod prior_manifest_tests {
             .unwrap()
             .object_key;
         let exact = batch.pending.remove(&key).unwrap();
-        batch
-            .pool
-            .put_prepublication_metadata_batch(&[(key, exact.clone())])
+        let pending = batch.pending;
+        pool.put_prepublication_metadata_batch(&[(key, exact.clone())])
             .unwrap();
+        let mut batch = PoolTransactionMetadataBatch { pool: &pool, pending };
         assert_eq!(
             get_pool_transaction_metadata(batch.pool, key)
                 .unwrap()
@@ -1886,7 +1907,8 @@ mod prior_manifest_tests {
         batch.pending.insert(key, exact);
         validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior)
             .unwrap();
-        batch.finish().unwrap();
+        let entries = batch.into_entries();
+        pool.put_prepublication_metadata_batch(&entries).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -2166,7 +2188,7 @@ mod prior_manifest_tests {
             get_pool_transaction_metadata(&pool, manifest).unwrap(),
             None
         );
-        let mut batch = PoolTransactionMetadataBatch::new(&mut pool);
+        let mut batch = PoolTransactionMetadataBatch::new(&pool);
         write_transaction_manifest_payload(
             &mut batch,
             manifest,
