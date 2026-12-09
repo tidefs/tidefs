@@ -4055,6 +4055,14 @@ impl Device {
         self.single_raw_receipt_store().is_some()
     }
 
+    pub(crate) fn get_without_body_receipt(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Single(device) if device.store.has_detached_body_arena() => device
+                .read_accounting.observe(device.store.get_without_body_receipt(key)),
+            _ => self.get(key),
+        }
+    }
+
     pub(crate) fn single_raw_receipt_store(&self) -> Option<&LocalObjectStore> {
         match self {
             Self::Single(device) if device.store.supports_raw_retirement() => Some(&device.store),

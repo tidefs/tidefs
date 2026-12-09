@@ -6898,6 +6898,22 @@ impl Pool {
         self.logical_raw_payload_visible_for_policy(indices, key, self.properties.redundancy_policy)
     }
 
+    fn receiptless_payload_visible_for_read(&self, indices: &[usize], key: ObjectKey) -> Result<bool> {
+        if let [member] = indices {
+            if let Some(store) = self.devices[*member].single_raw_receipt_store() {
+                if store.has_detached_body_arena()
+                    && self.properties.redundancy_policy == PoolRedundancyPolicy::replicated(1)
+                {
+                    // There is no other target to consult. A structural
+                    // locator is enough to refuse the strict read; missing
+                    // authority cannot justify inspecting a body range.
+                    return Ok(store.location_of(key).is_some());
+                }
+            }
+        }
+        self.logical_raw_payload_visible(indices, key)
+    }
+
     fn restore_device_objects(&mut self, previous: &[(usize, ObjectKey, Option<Vec<u8>>)]) -> bool {
         let mut restored = true;
         for (idx, key, payload) in previous {
@@ -10171,7 +10187,7 @@ impl Pool {
         }
 
         for idx in self.read_order_for_key(class, key, &indices) {
-            match self.devices[idx].get(key) {
+            match self.devices[idx].get_without_body_receipt(key) {
                 Ok(Some(data)) => return Ok(Some((data, None))),
                 Ok(None) => continue,
                 Err(e) => {
@@ -10893,7 +10909,7 @@ impl Pool {
                 return Ok(None);
             }
             if map_strict_read_object_io(
-                self.logical_raw_payload_visible(indices, key),
+                self.receiptless_payload_visible_for_read(indices, key),
                 "strict read could not establish receiptless raw payload absence",
             )? {
                 return Err(StoreError::InvalidOptions {

@@ -7818,6 +7818,21 @@ impl LocalObjectStore {
     /// Use [`LocalObjectStore::get_verified`] for a one-step read with
     /// content-address verification built in.
     pub fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        self.get_with_body_reference_policy(key, true)
+    }
+
+    pub(crate) fn has_detached_body_arena(&self) -> bool {
+        self.raw_body_arena.is_some()
+    }
+
+    /// An exact locator without a receipt is physically present, but not
+    /// readable through the Pool's compatibility fallback. Do not fetch
+    /// its body just to report that distinction.
+    pub(crate) fn get_without_body_receipt(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        self.get_with_body_reference_policy(key, false)
+    }
+
+    fn get_with_body_reference_policy(&self, key: ObjectKey, allow_body: bool) -> Result<Option<Vec<u8>>> {
         if is_strict_pool_authority_key(key) {
             return self.get_pool_internal_replica_consensus(
                 key,
@@ -7827,7 +7842,7 @@ impl LocalObjectStore {
         }
 
         let result = match self.index_location(&key) {
-            Some(location) => self.read_location(location).map(Some),
+            Some(location) => self.read_location_with_body_policy(location, allow_body).map(Some),
             None => {
                 // Fall back to replicas: try each replica for the key.
                 for replica in &self.replicas {
@@ -11882,8 +11897,15 @@ impl LocalObjectStore {
     }
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
+        self.read_location_with_body_policy(location, true)
+    }
+
+    fn read_location_with_body_policy(&self, location: ObjectLocation, allow_body: bool) -> Result<Vec<u8>> {
         let (payload, compression_algorithm) = self.read_location_stored_payload(location)?;
         if compression_algorithm == RAW_BODY_REFERENCE_ENCODING {
+            if !allow_body {
+                return Err(StoreError::InvalidOptions { reason: "detached body requires a placement receipt" });
+            }
             return self.read_raw_body_reference(location.key, &payload);
         }
         Self::decode_location_payload(location, payload, compression_algorithm)
