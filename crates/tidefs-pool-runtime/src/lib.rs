@@ -3171,8 +3171,15 @@ struct VolumeLeafChanges<'a> {
 pub struct PlannedMountedVolumeWrite<'volume, 'data> {
     volume: &'volume mut PoolVolume,
     start_block: u64,
-    write: ClassifiedVolumeWrite<'data>,
-    planned: Option<Vec<(u64, VolumeLeafChanges<'data>)>>,
+    operation: MountedVolumeWrite<'data>,
+    planned: Option<PrivateVolumeChanges<'data>>,
+}
+
+type PrivateVolumeChanges<'a> = Vec<(u64, VolumeLeafChanges<'a>)>;
+
+enum MountedVolumeWrite<'a> {
+    Data(ClassifiedVolumeWrite<'a>),
+    Zero(u64),
 }
 
 fn plan_volume_leaf_changes<'a>(
@@ -3212,9 +3219,22 @@ impl PlannedMountedVolumeWrite<'_, '_> {
         guard: G,
         runtime: impl FnOnce(&G) -> &PoolRuntime,
     ) -> Result<()> {
-        let edit = self.volume.admit_write(runtime(&guard), self.start_block, self.write, self.planned)?;
+        let runtime = runtime(&guard);
+        let edit = match self.operation {
+            MountedVolumeWrite::Data(write) => Some(self.volume.admit_write(
+                runtime, self.start_block, write, self.planned,
+            )?),
+            MountedVolumeWrite::Zero(count) if self.planned.is_none() => {
+                return self.volume.zero_blocks(runtime, self.start_block, count);
+            }
+            MountedVolumeWrite::Zero(count) => self.volume.admit_zero(
+                runtime, self.start_block, count, self.planned,
+            )?,
+        };
         drop(guard);
-        self.volume.apply_admitted_edit(edit);
+        if let Some(edit) = edit {
+            self.volume.apply_admitted_edit(edit);
+        }
         Ok(())
     }
 }
@@ -3712,36 +3732,55 @@ impl PoolVolume {
         start_block: u64,
         write: ClassifiedVolumeWrite<'data>,
     ) -> PlannedMountedVolumeWrite<'volume, 'data> {
-        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
-        let count = write.payload.len() / BLOCK;
-        let index = start_block / u64::from(BLOCKS);
-        let start = (start_block % u64::from(BLOCKS)) as u16;
-        let planned = if self.export_pin.is_some()
-            && self.root.geometry.block_size_bytes as usize == BLOCK
-            && write.nonzero.is_some() && (1..=PAYLOAD_BLOCKS).contains(&count)
-            && self.check_range(start_block, count as u64).is_ok()
-        {
-            let first = count.min(usize::from(BLOCKS - start));
-            let second = count - first;
-            let ranges = [(index, start, 0, first), (index + 1, 0, first, second)];
-            let ranges = &ranges[..1 + usize::from(second != 0)];
-            // Do not scan a dirty prefix on the speculative route if there
-            // is a fresh leaf that needs the guarded planner anyway.
-            if ranges.iter().all(|&(index, ..)| self.dirty_ranges.contains_key(&index)) {
-                Some(ranges.iter().map(|&(index, start, consumed, count)| {
-                    let leaf = &self.dirty_ranges[&index];
-                    let changes = plan_volume_leaf_changes(leaf, start, count, |i| {
-                        write.block((consumed + i) * BLOCK)
-                    });
-                    (index, changes)
-                }).collect())
-            } else {
-                None
-            }
+        let planned = if write.nonzero.is_some() {
+            self.plan_private_volume_changes(
+                start_block, (write.payload.len() / volume_ranges::BLOCK) as u64,
+                |at| write.block(at),
+            )
         } else {
             None
         };
-        PlannedMountedVolumeWrite { volume: self, start_block, write, planned }
+        PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Data(write), planned }
+    }
+
+    /// Plan bounded zero or discard against the same authenticated private maps.
+    pub fn plan_mounted_zero(
+        &mut self, start_block: u64, block_count: u64,
+    ) -> PlannedMountedVolumeWrite<'_, 'static> {
+        let planned = self.plan_private_volume_changes(start_block, block_count, |_| None);
+        PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Zero(block_count), planned }
+    }
+
+    fn plan_private_volume_changes<'data>(
+        &self, start_block: u64, block_count: u64,
+        mut data: impl FnMut(usize) -> Option<&'data [u8]>,
+    ) -> Option<PrivateVolumeChanges<'data>> {
+        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
+        if self.export_pin.is_none()
+            || self.root.geometry.block_size_bytes as usize != BLOCK
+            || !(1..=PAYLOAD_BLOCKS as u64).contains(&block_count)
+            || self.check_range(start_block, block_count).is_err()
+        {
+            return None;
+        }
+        let count = block_count as usize;
+        let index = start_block / u64::from(BLOCKS);
+        let start = (start_block % u64::from(BLOCKS)) as u16;
+        let first = count.min(usize::from(BLOCKS - start));
+        let second = count - first;
+        let ranges = [(index, start, 0, first), (index + 1, 0, first, second)];
+        let ranges = &ranges[..1 + usize::from(second != 0)];
+        // Check all touched leaves before scanning either one.
+        if !ranges.iter().all(|&(index, ..)| self.dirty_ranges.contains_key(&index)) {
+            return None;
+        }
+        Some(ranges.iter().map(|&(index, start, consumed, count)| {
+            let leaf = &self.dirty_ranges[&index];
+            let changes = plan_volume_leaf_changes(leaf, start, count, |i| {
+                data((consumed + i) * BLOCK)
+            });
+            (index, changes)
+        }).collect())
     }
 
     fn admit_write<'a>(
@@ -3749,7 +3788,7 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         start_block: u64,
         write: ClassifiedVolumeWrite<'a>,
-        planned: Option<Vec<(u64, VolumeLeafChanges<'a>)>>,
+        planned: Option<PrivateVolumeChanges<'a>>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         runtime.ensure_writable_owner("volume write")?;
         let payload = write.payload;
@@ -3767,22 +3806,7 @@ impl PoolVolume {
             .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.check_owner(runtime, self.dataset_id)?;
-        if let Some(planned) = planned {
-            let mut bytes = self.range_append_bytes;
-            let mut paths = self.dirty_ranges.len() as u64;
-            let mut leaves = Vec::with_capacity(planned.len());
-            for (index, changes) in planned {
-                bytes = self.volume_leaf_append_bound(runtime, bytes, &changes)?;
-                let edited = changes.after.0 != 0;
-                paths -= u64::from(!edited);
-                leaves.push(VolumeLeafEdit {
-                    index, fresh: volume_ranges::DirtyLeaf::default(), changes: changes.blocks, edited,
-                });
-            }
-            self.reserve_volume_edit(runtime, bytes, paths, payload.len())?;
-            return Ok(AdmittedVolumeEdit { leaves, append_bytes: bytes });
-        }
-        self.admit_edit(runtime, offset, payload.len(), Some(write))
+        self.admit_edit(runtime, offset, payload.len(), Some(write), planned)
     }
 
     pub fn zero_blocks(
@@ -3791,6 +3815,16 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<()> {
+        if let Some(edit) = self.admit_zero(runtime, start_block, block_count, None)? {
+            self.apply_admitted_edit(edit);
+        }
+        Ok(())
+    }
+
+    fn admit_zero<'a>(
+        &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
+        planned: Option<PrivateVolumeChanges<'a>>,
+    ) -> Result<Option<AdmittedVolumeEdit<'a>>> {
         runtime.ensure_writable_owner("volume zero or discard")?;
         self.check_range(start_block, block_count)?;
         let size = u64::from(self.root.geometry.block_size_bytes);
@@ -3805,11 +3839,9 @@ impl PoolVolume {
         .map_err(|_| PoolRuntimeError::Bounds)?;
         self.claim.check_owner(runtime, self.dataset_id)?;
         if len == 0 {
-            return Ok(());
+            return Ok(None);
         }
-        let edit = self.admit_edit(runtime, offset, len, None)?;
-        self.apply_admitted_edit(edit);
-        Ok(())
+        self.admit_edit(runtime, offset, len, None, planned).map(Some)
     }
 
     /// Authenticate mappings and reserve the successor's append cost before
@@ -3820,10 +3852,24 @@ impl PoolVolume {
         offset: u64,
         len: usize,
         data: Option<ClassifiedVolumeWrite<'a>>,
+        planned: Option<PrivateVolumeChanges<'a>>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         use volume_ranges::{BLOCK, BLOCKS, DirtyLeaf};
         let mut next_bytes = self.range_append_bytes;
         let mut paths = self.dirty_ranges.len() as u64;
+        if let Some(planned) = planned {
+            let mut leaves = Vec::with_capacity(planned.len());
+            for (index, changes) in planned {
+                next_bytes = self.volume_leaf_append_bound(runtime, next_bytes, &changes)?;
+                let edited = changes.after.0 != 0;
+                paths -= u64::from(!edited);
+                leaves.push(VolumeLeafEdit {
+                    index, fresh: DirtyLeaf::default(), changes: changes.blocks, edited,
+                });
+            }
+            self.reserve_volume_edit(runtime, next_bytes, paths, len)?;
+            return Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes });
+        }
         let mut ordinal = offset / BLOCK as u64;
         let mut consumed = 0;
         let mut leaves = Vec::new();
@@ -6273,6 +6319,41 @@ mod tests {
         drop((sibling, volume));
         let pool = reopen(pool);
         assert_eq!(pool.open_volume("beta").unwrap().read_blocks(&pool, boundary - 2, 4).unwrap(), bytes);
+    }
+
+    #[test]
+    fn planned_mounted_zero_keeps_tombstones_but_releases_a_canceled_dirty_leaf() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        volume.write_blocks(&pool, boundary - 1, &[1; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, boundary - 1, &[[2; BLOCK], [3; BLOCK]].concat()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let other = runtime(dir.path());
+        let prior = volume.claim.reserved_bytes();
+        let plan = volume.plan_mounted_zero(boundary - 1, 2);
+        assert_eq!(plan.planned.as_ref().map(Vec::len), Some(2));
+        assert!(matches!(plan.write_releasing_owner(&other, |guard| *guard),
+            Err(PoolRuntimeError::StaleVolumeHandle(_))));
+        assert_eq!(pool.pending_payload.total(), prior);
+        assert_eq!(other.pending_payload.total(), 0);
+        assert_eq!(volume.read_blocks(&pool, boundary - 1, 2).unwrap(), [[2; BLOCK], [3; BLOCK]].concat());
+
+        volume.plan_mounted_zero(boundary - 1, 2).write_releasing_owner(&pool, |guard| *guard).unwrap();
+        assert_eq!(volume.dirty_ranges.len(), 1);
+        assert!(matches!(volume.dirty_ranges[&0].edits.get(&(BLOCKS - 1)), Some(None)));
+        assert!(pool.pending_payload.total() < prior);
+        assert_eq!(volume.read_blocks(&pool, boundary - 1, 2).unwrap(), [0; 2 * BLOCK]);
+        volume.flush(&mut pool).unwrap();
+        assert_eq!(pool.pending_payload.total(), 0);
+        drop(volume);
+        let pool = reopen(pool);
+        assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, boundary - 1, 2).unwrap(), [0; 2 * BLOCK]);
     }
 
     #[test]

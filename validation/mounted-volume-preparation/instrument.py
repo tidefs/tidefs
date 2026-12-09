@@ -7,10 +7,10 @@ import sys
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
-assert mode in ([], ['copy'], ['scan'], ['plan']), 'expected SOURCE [copy|scan|plan]'
+assert mode in ([], ['copy'], ['scan'], ['plan'], ['plan-zero']), 'expected SOURCE [copy|scan|plan|plan-zero]'
 if mode == ['copy']:
     cut = text.index('leaf.edits.insert(block, bytes.map(Box::<[u8]>::from));')
-elif mode == ['plan']:
+elif mode in (['plan'], ['plan-zero']):
     # This scan is under the owner on the baseline and in the shared leaf
     # planner on the candidate. Arm only after staging the first write.
     cut = text.index('let previous_edits = source.edits.len();')
@@ -51,6 +51,18 @@ if mode == ['scan']:
     assert text[cut:].startswith(scan), 'gate must precede the same zero detector'
 indent = text[text.rfind('\n', 0, cut) + 1:cut]
 path.write_text(text[:cut] + hook.replace('\n', '\n' + indent) + text[cut:])
+if mode == ['plan-zero']:
+    backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    body = text.index('        self.ensure_clustered_authority()?;', text.index('    fn zero_blocks('))
+    hook = '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
+            let dir = std::path::PathBuf::from(dir);
+            if dir.join("arm").exists() {
+                std::fs::File::create(dir.join("zero-callback")).expect("QA zero/discard marker");
+            }
+        }
+'''
+    backend.write_text(text[:body] + hook + text[body:])
 if mode:
     sys.exit(0)
 

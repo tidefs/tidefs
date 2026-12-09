@@ -772,12 +772,13 @@ impl PoolVolumeBackend {
                     .map_err(map_pool_runtime_error)
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
+                let zero = volume.plan_mounted_zero(start_block, block_count);
                 let owner = owner.borrow();
                 owner
                     .ensure_mutation_allowed("zero Pool volume blocks")
                     .map_err(map_filesystem_error)?;
-                volume
-                    .zero_blocks(owner.pool_runtime(), start_block, block_count)
+                zero
+                    .write_releasing_owner(owner, |guard| guard.pool_runtime())
                     .map_err(map_pool_runtime_error)
             }
         }

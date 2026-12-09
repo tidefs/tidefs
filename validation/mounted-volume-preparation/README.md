@@ -13,6 +13,14 @@ boundary with pending writes on both sides. `plan-cross-fresh` leaves the
 second leaf clean, so FUSE must still wait. `plan-cross-plain` checks the
 two-dirty-leaf case without instrumentation.
 
+For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
+`-overlap` counterparts on the candidate, instrument with `plan-zero`. The
+fixture checks that Linux `BLKDISCARD` and `BLKZEROOUT` reach the zero/discard
+callback rather than falling back to ordinary writes. FUSE must sync during
+the held leaf scan only on the candidate. `plan-discard-fresh` still waits;
+`plan-discard-plain` repeats the dirty case without instrumentation. Direct
+readback and reopen check the cleared range and adjacent data.
+
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.
 Run the fixture as root in a private mount namespace:

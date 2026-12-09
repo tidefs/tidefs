@@ -3,6 +3,7 @@
 """Observe an ordinary ublk fsync and an independent FUSE fsync."""
 import argparse
 import errno
+import fcntl
 import hashlib
 import mmap
 import os
@@ -11,12 +12,16 @@ import re
 import secrets
 from select import select
 import stat
+import struct
 import subprocess as sp
 import sys
 import tempfile
 import time
 
 BLOCK = 4096
+# Linux _IO(0x12, 119/127); both commands take two native u64 values.
+BLKDISCARD = 0x1277
+BLKZEROOUT = 0x127f
 PREFIX = b'A' * BLOCK
 PAYLOAD = b'C' * (8 * BLOCK)
 SECOND_PAYLOAD = b'D' * (8 * BLOCK)
@@ -129,13 +134,17 @@ def actor(kind, path):
             block_io(fd, CROSS_START, SPAN, write=True)
             if kind == 'plan-cross':
                 block_io(fd, BOUNDARY, PAIR_PREFIX, write=True)
+        elif kind in ('plan-discard', 'plan-zeroout'):
+            # Replace a committed block and stage data over a hole.
+            block_io(fd, 3 * BLOCK, PAYLOAD[:2 * BLOCK], write=True)
         elif kind in ('four-leaves', 'five-leaves'):
             for offset, data in leaf_writes(4 if kind == 'four-leaves' else 5):
                 block_io(fd, offset, data, write=True)
         elif kind in ('cross', 'cross-large'):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
-        elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error', 'plan-fresh'):
+        elif kind not in ('file', 'copy', 'scan', 'scan-large', 'clean', 'clean-error',
+                          'plan-fresh', 'plan-discard-fresh'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -149,6 +158,11 @@ def actor(kind, path):
             block_io(fd, CROSS_START, PLAN_CROSS_PAYLOAD, write=True)
             print('written', flush=True)
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
+        elif kind in ('plan-discard', 'plan-discard-fresh', 'plan-zeroout'):
+            command = BLKZEROOUT if kind == 'plan-zeroout' else BLKDISCARD
+            fcntl.ioctl(fd, command, struct.pack('=QQ', 2 * BLOCK, 3 * BLOCK))
+            print('written', flush=True)
+            block_io(fd, BLOCK, bytes(5 * BLOCK) + DIRTY_BLOCK + bytes(BLOCK))
         elif kind in ('copy', 'scan', 'scan-large'):
             data = PAYLOAD if kind == 'copy' else SCAN_PAYLOAD
             if kind == 'scan-large':
@@ -203,6 +217,7 @@ def scenario(cli, work, mode):
     scan = mode.startswith('scan-')
     plan = mode.startswith('plan-')
     plan_cross = mode.startswith('plan-cross-')
+    plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     large_scan = mode == 'scan-guarded'
     read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
@@ -361,6 +376,9 @@ def scenario(cli, work, mode):
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
                     block_io(fd, 0, PREFIX, write=True)
+                    if plan_zero:
+                        block_io(fd, 2 * BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
+                        block_io(fd, 6 * BLOCK, DIRTY_BLOCK, write=True)
                     if pair_read:
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX, write=True)
                         os.fsync(fd)
@@ -396,7 +414,13 @@ def scenario(cli, work, mode):
             elif copy:
                 block = start('copy', disks['volume'])
             elif plan:
-                if plan_cross:
+                if plan_zero:
+                    zeroout = mode.startswith('plan-zeroout-')
+                    attr = 'write_zeroes_max_bytes' if zeroout else 'discard_max_bytes'
+                    queue = Path('/sys/block') / disks['volume'].name / 'queue'
+                    assert int((queue / attr).read_text()) >= 3 * BLOCK
+                    kind = mode.rsplit('-', 1)[0] if mode != 'plan-discard-fresh' else mode
+                elif plan_cross:
                     kind = 'plan-cross-fresh' if mode == 'plan-cross-fresh' else 'plan-cross'
                 else:
                     kind = 'plan-fresh' if mode == 'plan-fresh' else 'plan-dirty'
@@ -416,6 +440,8 @@ def scenario(cli, work, mode):
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
+                if plan_zero:
+                    assert (row / 'zero-callback').exists(), 'request fell back to an ordinary write'
                 if mixed_read:
                     (row / 'arm.sync').touch(exist_ok=False)
                     go(writer)
@@ -476,6 +502,8 @@ def scenario(cli, work, mode):
                     for edit_offset, data in READ_EDITS.get(read_kind, ()):
                         at = (edit_offset - 2) * BLOCK
                         payload[at:at + BLOCK] = data
+                elif plan_zero:
+                    payload = bytes(4 * BLOCK) + DIRTY_BLOCK
                 elif plan:
                     payload = SCAN_PAYLOAD
                 elif scan:
@@ -565,6 +593,9 @@ if __name__ == '__main__':
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
+                                             'plan-discard-serial', 'plan-discard-overlap',
+                                             'plan-discard-fresh', 'plan-discard-plain',
+                                             'plan-zeroout-serial', 'plan-zeroout-overlap',
                                              'scan-serial', 'scan-overlap', 'scan-guarded'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

@@ -187,3 +187,17 @@ Proof.
   unfold admit_private_pair. destruct live, (reserve (left + right)); cbn;
     split; intros H; try discriminate; auto.
 Qed.
+
+(* A zero/discard keeps a tombstone only when committed data exists at that
+   block. Cancelling an edit over a hole removes it instead. *)
+Definition planned_zero (in_base : bool) : option (option nat) :=
+  if stage_classified_block false in_base then Some None else None.
+
+Theorem planned_zero_preserves_sparse_meaning in_base prior :
+  (planned_zero in_base = Some None <-> in_base = true) /\
+  (match planned_zero in_base with
+   | Some None => 0
+   | Some (Some bytes) => bytes
+   | None => if in_base then prior else 0
+   end) = 0.
+Proof. destruct in_base; cbn; intuition congruence. Qed.
