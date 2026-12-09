@@ -6783,11 +6783,32 @@ runner and is not cumulative M1–M7 evidence.
 
 ### M5: installed snapshot-admission candidate on clustered guest block
 
-**Taken — release integration agent:** replay the leader-cut lost-reply
-and guest/host ublk handback, and the separate minority refusal on the
-installed `b9788312d` candidate. Use the existing independent-voter VM
-fixture with the restored certificate helper. This is separate from the
-clustered ublk load and transport diagnostic.
+The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` candidate passed two histories
+with the fixture from `02b4d4a6948e5cae3f95979b5d67596e304a7ea9`, three Linux 7.0.0 voter VMs,
+and an ARM64 guest:
+
+- The relay withheld the complete second write reply and killed its
+  voter before exposing the loss. The guest completed the write and
+  flush after a receipt lookup, with exactly two write submissions total.
+  After all voters reopened their original media, a separate host read
+  both guest pages and the hole through ublk, wrote and synced a third
+  page, then detached after committed grant return. A fresh guest read
+  all three pages and the unchanged hole.
+- A separate run synced writes across a leader cut and reread both pages
+  and the hole after driver rebind and from a fresh guest. A direct write
+  with one reachable voter returned `EIO`. The healed majority retained
+  the faulted grant and refused a replacement writer.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Input manifest | `96181c9ffd761ee7140b9082bfda83992b05b8f74327c57109c36968d426cebc` |
+| Leader cut and handback log | `c02d8a95b6a30ea8dfa2d3b4e73fec0ec05062fa567aa457da08076dbd28ac8c` |
+| Minority refusal log | `ff82334294ee26c0904b84a4725dde7f431604985a153700d87d82e1b1fd40bf` |
+
+The first cut follows reply formation at the voter. The minority run
+checks refusal and retained custody, not return of the faulted grant or
+readback of its failed range. The VMs share a physical host; this does
+not cover physical fencing or sustained clustered ublk load.
 
 ### M5: clustered guest block and host ublk handoff
 
