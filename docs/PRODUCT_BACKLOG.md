@@ -9151,11 +9151,15 @@ member geometry after a release, not just logical free-space accounting.
 Session five retains the mounted admission path; named-volume owners retain
 their reachability and queue policy.
 
-**Taken — session three, exact raw checkpoint relocation ceiling:** test and
-fix a small predecessor-free staging range that has room for a useful move
-below the next sampled copy budget. Scope: the Store raw checkpoint planner,
-its checked geometry, and a Linux raw-member recovery regression. No
-foreground admission, detached body allocation, or reader protocol change.
+`8c829f320` makes the raw checkpoint mover try the actual remaining
+staging capacity before stopping at a preset copy budget. On a 32 MiB
+Linux loop member, `bc3191b80` moved a 384 KiB live record into a 508 KiB
+staging gap (including checkpoint metadata), then wrote an 8 MiB record
+across the old address. Read-only reopen recovered both boundary records,
+the relocated record, and the replacement byte for byte. The old planner
+left the record in place on the same fixture. All 25 focused checkpoint
+tests passed. Rocq checked the staging bounds, not record I/O. This fixes
+one missed fit; it does not establish sustained full-member reuse.
 
 `837685ddf` charges the full rewritten raw store accounting manifest when new
 dataset IDs join, and no manifest write when membership is unchanged.
