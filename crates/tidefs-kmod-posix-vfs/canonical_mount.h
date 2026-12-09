@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 /* Private canonical superblocks. No legacy global engine context. */
+#include <linux/pagemap.h>
 #include <linux/sched/mm.h>
 #include <linux/workqueue.h>
 #include "canonical_file.h"
@@ -37,6 +38,7 @@ extern int tc_writer_overwrite(void *state, u64 ino, const u8 *bytes, size_t len
 extern int tc_writer_sync(void *state);
 int tc_put(void *ctx, u64 offset, const u8 *sector);
 int tc_sync(void *ctx);
+int tc_check_wb_error(void *ctx);
 
 int tc_put(void *ctx, u64 offset, const u8 *sector)
 {
@@ -54,6 +56,13 @@ int tc_sync(void *ctx)
 	struct tc_mount *m = ctx;
 
 	return vfs_fsync(m->member, 1);
+}
+
+int tc_check_wb_error(void *ctx)
+{
+	struct tc_mount *m = ctx;
+
+	return file_check_and_advance_wb_err(m->member);
 }
 
 struct tc_job {
@@ -78,11 +87,9 @@ static void tc_work(struct work_struct *work)
 
 	if (job->argument)
 		job->err = tc_writer_open(m, m->capacity, job->argument, strlen(job->argument), &m->writer);
-	else if (job->file)
+	else
 		job->err = tc_writer_overwrite(m->writer, job->file->ino, job->bytes,
 					       job->file->size, &job->updated);
-	else
-		job->err = tc_writer_sync(m->writer);
 	revert_creds(old);
 	memalloc_nofs_restore(nofs);
 }
@@ -178,13 +185,12 @@ static ssize_t tc_read(struct kiocb *iocb, struct iov_iter *to)
 static int tc_fsync(struct file *file, loff_t start, loff_t end, int data_only)
 {
 	struct tc_mount *m = file_inode(file)->i_sb->s_fs_info;
-	struct tc_job job = { .m = m };
 	int err;
 
 	if (!m->writable)
 		return 0;
 	mutex_lock(&m->io);
-	err = m->fenced ? -EIO : tc_run(&job);
+	err = m->fenced ? -EIO : tc_writer_sync(m->writer);
 	if (err)
 		m->fenced = true;
 	mutex_unlock(&m->io);

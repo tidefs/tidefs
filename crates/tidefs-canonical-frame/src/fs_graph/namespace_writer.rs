@@ -91,15 +91,21 @@ impl<P: ExclusiveMember> NamespaceWriter<P> {
         })
     }
 
-    pub fn flush(&mut self) -> Result<(), OpenError> {
-        if self.fenced || !self.port.held() {
-            return Err(OpenError::NotExclusive);
-        }
-        self.fenced = self.port.sync().is_err();
-        if self.fenced {
-            Err(GraphError::Io.into())
-        } else {
+    /// Admission synced the prior graph. Each edit stays fenced until its
+    /// exact receipt, so no successful operation queues future writeback.
+    /// Check lower writeback error state under the same exclusive owner.
+    pub fn sync_confirmed(
+        &mut self,
+        check_lower: impl FnOnce(&P) -> bool,
+    ) -> Result<(), OpenError> {
+        let held = self.port.held();
+        let live = !self.fenced;
+        let lower_clean = held && live && check_lower(&self.port);
+        if include!("native_namespace_sync.inc") {
             Ok(())
+        } else {
+            self.fenced = true;
+            Err(GraphError::Io.into())
         }
     }
 

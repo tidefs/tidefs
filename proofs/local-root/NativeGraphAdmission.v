@@ -115,6 +115,24 @@ Theorem native_write_receipt_exact staged dependencies backup primary checked :
     staged=true /\ dependencies=true /\ backup=true /\ primary=true /\ checked=true.
 Proof. unfold write_receipt. rewrite !andb_true_iff. tauto. Qed.
 
+(* The owner lock excludes dirty or in-flight edits: admission synced the
+   exact prior graph and an edit stays fenced until its complete receipt.
+   The adapter still observes lower writeback errors; no new writeback is
+   needed to acknowledge the already-confirmed selected prefix. *)
+Definition native_namespace_sync_with {B} (both : B -> B -> B)
+    (held live lower_clean : B) := both (both held live) lower_clean.
+Definition native_namespace_sync := @native_namespace_sync_with bool andb.
+
+Theorem native_namespace_sync_exact held live lower_clean :
+  native_namespace_sync held live lower_clean = true <->
+    held = true /\ live = true /\ lower_clean = true.
+Proof. unfold native_namespace_sync, native_namespace_sync_with.
+  rewrite !andb_true_iff; tauto. Qed.
+
+Definition native_namespace_sync_code := native_namespace_sync_with
+  (fun a b => a ++ " && " ++ b) "held" "live" "lower_clean".
+Redirect "native-namespace-sync" Eval vm_compute in native_namespace_sync_code.
+
 (* The selected filesystem is a projection of the retained catalog. It does
    not narrow the set of checked trees, including unselected volume maps. *)
 Section MixedCatalog.

@@ -7,6 +7,7 @@ use kernel::{alloc::KBox, error::Error};
 unsafe extern "C" {
     fn tc_put(ctx: *mut c_void, offset: u64, bytes: *const u8) -> c_int;
     fn tc_sync(ctx: *mut c_void) -> c_int;
+    fn tc_check_wb_error(ctx: *mut c_void) -> c_int;
 }
 
 // C owns the lower file and its flock. It joins each work item before
@@ -163,6 +164,6 @@ unsafe extern "C" fn tc_writer_sync(state: *mut c_void) -> c_int {
     let state = unsafe { &mut *state.cast::<State>() };
     state
         .owner
-        .flush()
+        .sync_confirmed(|port| unsafe { tc_check_wb_error(port.0.as_ptr()) } == 0)
         .map_or_else(|e| map(e).to_errno(), |()| 0)
 }
