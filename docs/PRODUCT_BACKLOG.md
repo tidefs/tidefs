@@ -3227,6 +3227,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, canonical rebake frame encoder:** extract the
+ordinary Store frame encoder without changing its bytes, allocation,
+or publication order. No reservation, executor, or selector changes.
+
 Two Linux singleton sweeps (`tidefs/tidefs@399aa9082` plus a scratch patch)
 encoded the canonical root, linked receipt, and tail without changing the
 live cursor or indexes. The encoder refused 1,531 bytes of buffer credit
