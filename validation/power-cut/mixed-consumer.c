@@ -140,6 +140,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     if (catalog && !action) fail("missing catalog pressure action");
     const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
     const int mirror_catalog = catalog && getenv("M2_MIXED_PRESSURE_MIRROR");
+    const int fill_with_sibling = !mirror_catalog || !strcmp(action, "rename");
     const unsigned warm = mirror_catalog ? 128 : 544;
     while (*volumes < warm) {
         const char *stopped = pressure_op(v, *volumes);
@@ -170,7 +171,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     put(held, hold_volume ? 300 : 5, 37251);
     puts("M2:mixed-held-write-accepted"); fflush(stdout);
     const char *stopped = NULL;
-    while (!mirror_catalog && !fs_snapshot && *count < limit) {
+    while (fill_with_sibling && !fs_snapshot && *count < limit) {
         stopped = pressure_op(sibling, *count);
         if (stopped) break;
         ++*count;
@@ -193,7 +194,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     barrier(held);
     printf("M2:mixed-held-write-synced %s %u %u %s\n",
            hold_volume ? "ublk" : "fuse", *volumes, *files,
-           fs_snapshot ? "snapshot-refused" : mirror_catalog ? "catalog-refused" :
+           fs_snapshot ? "snapshot-refused" : !fill_with_sibling ? "catalog-refused" :
            stopped ? "write-refused" : "limit");
 }
 

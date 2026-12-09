@@ -367,9 +367,15 @@ exercise sparse volume creation and writable clone creation in the same gate.
 The first refusal must write no member sectors. Reopen must show the exact
 prefix of selected names and the source snapshot, but not the refused name.
 
-Add `--mixed-pressure-mirror` to the mounted filesystem snapshot, named
-volume snapshot, sparse create or clone gate to run it on two raw replicas.
-The refusal must leave both members' written-sector counters unchanged.
+Run `--mixed-hold-pressure create` to publish an initial filesystem while
+holding a FUSE write. At the first `ENOSPC`, no member sectors may be written.
+After syncing the held write and exporting, the fresh guest verifies the
+exact selected names and mounts the initial control filesystem read-only.
+
+Add `--mixed-pressure-mirror` to the catalog rename, initial filesystem
+create, mounted filesystem snapshot, named volume snapshot, sparse volume
+create or clone gate to run it on two raw replicas. The refusal must leave
+both members' written-sector counters unchanged.
 With `--mixed-pressure-mirror --mixed-hold-pressure resize`, fill the catalog
 up to its first refusal, then try to shrink a detached 8 MiB sibling while
 the FUSE write is still held. Require `ENOSPC` before any writes to either

@@ -185,7 +185,7 @@ create)
         $bb cat /create.log
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /create.log
         if $bb grep -Fiq 'uncertain' /create.log || [ "$before" != "$after" ]; then
-            printf 'M2:mixed-create-refused-with-writes %s before=[%s] after=[%s]\n' \
+            printf 'M2:mixed-create-unexpected-refusal %s before=[%s] after=[%s]\n' \
                 "$i" "$before" "$after"
             exit 1
         fi
@@ -214,7 +214,7 @@ rename)
         # A known admission refusal must not advance the member or fence its owner.
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /rename.log
         if $bb grep -Fiq 'uncertain' /rename.log || [ "$before" != "$after" ]; then
-            printf 'M2:mixed-catalog-refused-with-writes %s %s before=[%s] after=[%s]\n' \
+            printf 'M2:mixed-catalog-unexpected-refusal %s %s before=[%s] after=[%s]\n' \
                 "$from" "$i" "$before" "$after"
             exit 1
         fi

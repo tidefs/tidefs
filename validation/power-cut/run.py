@@ -653,7 +653,10 @@ def main():
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == ((128, 16) if members else (1648, 68))
                           and synced[4:] == ['snapshot-refused'])
-            if members and held in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'resize'):
+            if members and held == 'catalog':
+                enough = (synced[2:4] == [volumes, files] and int(files) == 16
+                          and 128 < int(volumes) < 4096 and synced[4:] == ['write-refused'])
+            if members and held in ('create', 'snapshot', 'volume', 'clone', 'resize'):
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == (128, 16) and synced[4:] == ['catalog-refused'])
             boundary = synced
@@ -672,8 +675,7 @@ def main():
         markers = (roster, 'M2:mixed-pressure-exact ', 'M2:mixed-clean-export')
         if held == 'catalog':
             name = next(line.split()[1] for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
-            expected_stop = 'catalog-refused' if members else 'write-refused'
-            if name not in ('spare', 'spare2') or synced[4:] != [expected_stop]:
+            if name not in ('spare', 'spare2') or synced[4:] != ['write-refused']:
                 raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')
             cmdline += f' tidefs_catalog={name}'
             markers += (f'M2:mixed-catalog-cold-exact {name}',)
