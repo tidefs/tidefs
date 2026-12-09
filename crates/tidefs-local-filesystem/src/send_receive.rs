@@ -3217,52 +3217,131 @@ mod tests {
         let source_key = RootAuthenticationKey::from_bytes32([0xC1; ROOT_AUTHENTICATION_KEY_LEN]);
         let target_key = RootAuthenticationKey::from_bytes32([0xC2; ROOT_AUTHENTICATION_KEY_LEN]);
         let mut source = LocalFileSystem::open_with_root_authentication_key(
-            source_root.path(), options.clone(), source_key,
-        ).unwrap();
+            source_root.path(),
+            options.clone(),
+            source_key,
+        )
+        .unwrap();
         source.create_file("/f", 0o600).unwrap();
         let grain = content_chunk_size() as usize;
         let mut expected = vec![0x31; 3 * grain];
-        expected[grain..2*grain].fill(0x55);
+        expected[grain..2 * grain].fill(0x55);
         source.write_file("/f", 0, &expected).unwrap();
         source.sync_all().unwrap();
         let base = source.create_snapshot("base").unwrap().source_root;
         let full = source.export_changed_records().unwrap();
         LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
-            &target_root, options.clone(), &full, target_key, [0;16], [0;16], None,
-        ).unwrap();
-        let read = || LocalFileSystem::open_with_root_authentication_key(
-            &target_root, options.clone(), target_key,
-        ).unwrap().read_file("/f").unwrap();
-        let selected = || LocalFileSystem::open_with_root_authentication_key(
-            &target_root, options.clone(), target_key,
-        ).unwrap().selected_current_root_summary().unwrap();
+            &target_root,
+            options.clone(),
+            &full,
+            target_key,
+            [0; 16],
+            [0; 16],
+            None,
+        )
+        .unwrap();
+        let read = || {
+            LocalFileSystem::open_with_root_authentication_key(
+                &target_root,
+                options.clone(),
+                target_key,
+            )
+            .unwrap()
+            .read_file("/f")
+            .unwrap()
+        };
+        let selected = || {
+            LocalFileSystem::open_with_root_authentication_key(
+                &target_root,
+                options.clone(),
+                target_key,
+            )
+            .unwrap()
+            .selected_current_root_summary()
+            .unwrap()
+        };
         let old_root = selected();
         let old = read();
         assert_eq!(old, expected);
-        let pos = 2*grain;
-        expected[pos..pos+4096].fill(0x9b);
-        source.write_file("/f", pos as u64, &expected[pos..pos+4096]).unwrap();
+        let pos = 2 * grain;
+        expected[pos..pos + 4096].fill(0x9b);
+        source
+            .write_file("/f", pos as u64, &expected[pos..pos + 4096])
+            .unwrap();
         source.sync_all().unwrap();
         let delta = source.export_incremental_changed_records(&base).unwrap();
-        let current = delta.roots.iter().find(|r| r.source_root.transaction_id == delta.current_root.transaction_id).unwrap();
-        let carried = current.records.iter().filter(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk).count();
-        assert_eq!(carried, 1, "two unchanged chunks should come from the retained base");
+        let current = delta
+            .roots
+            .iter()
+            .find(|r| r.source_root.transaction_id == delta.current_root.transaction_id)
+            .unwrap();
+        let carried = current
+            .records
+            .iter()
+            .filter(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk)
+            .count();
+        assert_eq!(
+            carried, 1,
+            "two unchanged chunks should come from the retained base"
+        );
         // A missing changed child cannot borrow the previous contents at the
         // same offset. Keep wire totals consistent to exercise chunk authority.
         let mut incomplete = delta.clone();
-        let root = incomplete.roots.iter_mut().find(|r| r.source_root.transaction_id == delta.current_root.transaction_id).unwrap();
-        let index = root.records.iter().position(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk).unwrap();
+        let root = incomplete
+            .roots
+            .iter_mut()
+            .find(|r| r.source_root.transaction_id == delta.current_root.transaction_id)
+            .unwrap();
+        let index = root
+            .records
+            .iter()
+            .position(|r| r.role == ChangedRecordObjectRole::VersionedContentChunk)
+            .unwrap();
         let missing = root.records.remove(index);
         incomplete.total_records -= 1;
         incomplete.payload_bytes -= missing.payload.len() as u64;
-        assert!(LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
-            &target_root, options.clone(), &incomplete, target_key, [0;16], [0;16], None, None,
-        ).is_err());
+        // A prepublication copy of those exact bytes may already exist from an
+        // earlier interrupted receive. A current Pool receipt is not a base pin.
+        {
+            let mut pool =
+                LocalFileSystem::default_development_pool(&target_root, &options, None, None).unwrap();
+            pool.ensure_prepublication_data_object_with_receipt(missing.object_key, &missing.payload)
+                .unwrap();
+            pool.sync_all().unwrap();
+        }
+        let error = LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &target_root,
+            options.clone(),
+            &incomplete,
+            target_key,
+            [0; 16],
+            [0; 16],
+            None,
+            None,
+        )
+        .expect_err("exact unselected bytes cannot replace a missing changed stream record");
+        assert!(
+            matches!(
+                error,
+                FileSystemError::CorruptState {
+                    reason: "omitted chunk does not match the retained incremental base"
+                }
+            ),
+            "{error}"
+        );
         assert_eq!(selected(), old_root);
         assert_eq!(read(), old);
         LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
-            &target_root, options.clone(), &delta, target_key, [0;16], [0;16], None, None,
-        ).unwrap();
+            &target_root,
+            options.clone(),
+            &delta,
+            target_key,
+            [0; 16],
+            [0; 16],
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(read(), expected);
     }
 
