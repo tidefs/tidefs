@@ -332,7 +332,9 @@ fn decode_changed_record_metadata(bytes: &[u8]) -> crate::Result<ChangedRecordOb
 fn role_to_object_kind(role: ChangedRecordObjectRole) -> ObjectKind {
     match role {
         ChangedRecordObjectRole::TransactionInode => ObjectKind::Inode,
-        ChangedRecordObjectRole::TransactionDirectory => ObjectKind::Directory,
+        ChangedRecordObjectRole::TransactionDirectory | ChangedRecordObjectRole::DirectoryPage => {
+            ObjectKind::Directory
+        }
         ChangedRecordObjectRole::TransactionExtentMap => ObjectKind::Extent,
         ChangedRecordObjectRole::TransactionSnapshotCatalogEntry => ObjectKind::SnapshotCatalog,
         // VFSSEND2 has no direct equivalents; use DatasetProperty as generic.

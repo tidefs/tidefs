@@ -21,7 +21,7 @@ use crate::{
 use crate::{FileSystemState, LocalFileSystem, Result};
 
 use crate::{
-    encode_directory, encode_superblock, mode_for_kind, root_authentication_record_for_bytes,
+    encode_superblock, mode_for_kind, root_authentication_record_for_bytes,
     root_slot_object_key, transaction_directory_object_key, transaction_inode_object_key,
     transaction_superblock_object_key, try_encode_inode, validate_name,
 };
@@ -362,10 +362,12 @@ impl<'a> CrashMatrixStagingAuthority<'a> {
                         reason: "crash matrix staged directory inode has no directory table",
                     },
                 )?;
-                self.raw_store().put(
-                    transaction_directory_object_key(transaction_id, inode.inode_id),
-                    &encode_directory(inode, directory),
+                let store = self.raw_store();
+                let keyspace = crate::object_keys::FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+                let (bytes, _) = directory.stage_record(inode, transaction_id, keyspace, false, |_| false,
+                    |key, payload| store.put(key, payload).map(drop).map_err(Into::into),
                 )?;
+                store.put(transaction_directory_object_key(transaction_id, inode.inode_id), &bytes)?;
             }
         }
         Ok(())

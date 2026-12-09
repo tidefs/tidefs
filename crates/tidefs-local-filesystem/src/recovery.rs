@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::directory_table::DirectoryTable;
+use crate::directory_table::{directory_inode, load_directory, DirectoryTable};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -1735,6 +1735,7 @@ impl ReclaimEntryEvidence {
         match role {
             TransactionManifestObjectRole::TransactionInode
             | TransactionManifestObjectRole::TransactionDirectory
+            | TransactionManifestObjectRole::DirectoryPage
             | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
             | TransactionManifestObjectRole::TransactionExtentMap => Some(DeviceIoClass::Metadata),
             TransactionManifestObjectRole::VersionedContentChunk => Some(DeviceIoClass::Data),
@@ -4385,6 +4386,7 @@ fn validate_pool_transaction_metadata_entry_with(
         }
         TransactionManifestObjectRole::TransactionInode
         | TransactionManifestObjectRole::TransactionDirectory
+            | TransactionManifestObjectRole::DirectoryPage
         | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
         | TransactionManifestObjectRole::TransactionExtentMap => {
             // Recovery inserts the superblock even when not explicitly listed.
@@ -4587,6 +4589,7 @@ fn read_transaction_candidate_objects(
             }
             TransactionManifestObjectRole::TransactionInode
             | TransactionManifestObjectRole::TransactionDirectory
+            | TransactionManifestObjectRole::DirectoryPage
             | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
             | TransactionManifestObjectRole::TransactionExtentMap => {
                 let bytes = read_candidate_object_by_checksum(
@@ -4990,7 +4993,11 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
                     .ok_or(FileSystemError::CorruptState {
                         reason: "loaded directory inode has no directory table",
                     })?;
-            if encode_directory(inode, directory) != directory_bytes {
+            let (checked, pages) = load_directory(
+                inode, &directory_bytes, root.transaction_id, keyspace,
+                |key| directory_page_bytes(store, candidate_objects, key),
+            )?;
+            if checked != *directory {
                 return Err(FileSystemError::CorruptState {
                     reason: "transaction manifest directory object does not match loaded state",
                 });
@@ -5000,6 +5007,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
                 object_key: directory_key,
                 checksum: checksum64(&directory_bytes),
             });
+            expected.extend(pages);
         }
     }
 
@@ -5104,6 +5112,16 @@ fn recovery_object_bytes(
     }
 }
 
+fn directory_page_bytes(
+    store: &LocalObjectStore,
+    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
+    key: ObjectKey,
+) -> Result<Vec<u8>> {
+    recovery_object_bytes(store, candidate_objects, key)?.ok_or(FileSystemError::CorruptState {
+        reason: "directory root references a page absent from the candidate",
+    })
+}
+
 fn manifest_transaction_object_key_maps(
     store: &LocalObjectStore,
     entries: &[TransactionManifestEntry],
@@ -5130,7 +5148,7 @@ fn manifest_transaction_object_key_maps(
         let inode_id = match entry.role {
             TransactionManifestObjectRole::TransactionInode => decode_inode(&bytes)?.inode_id,
             TransactionManifestObjectRole::TransactionDirectory => {
-                decode_directory_inode_id(&bytes)?
+                directory_inode(&bytes)?
             }
             _ => unreachable!("non-namespace roles were skipped"),
         };
@@ -5304,7 +5322,10 @@ fn load_state_from_superblock_with_content_validation(
                         reason: "directory inode is missing its directory object",
                     },
                 )?;
-                let directory = decode_directory(&dir_bytes)?;
+                let (directory, _) = load_directory(
+                    &inode, &dir_bytes, transaction_id.unwrap_or(inode.metadata_version), keyspace,
+                    |key| directory_page_bytes(store, candidate_objects, key),
+                )?;
                 directories.insert(inode_id, directory);
             }
             inodes.insert(inode_id, inode);

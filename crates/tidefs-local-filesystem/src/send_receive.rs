@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::directory_table::DirectoryTable;
+use crate::directory_table::{directory_inode, load_directory, DirectoryTable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryFrom;
 use std::fs;
@@ -1089,7 +1089,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
                         object: "local filesystem send/receive root",
                         reason: "manifest directory entry is missing from changed-record stream",
                     })?;
-                let dir_inode_id = decode_directory_inode_id(&record.payload)?;
+                let dir_inode_id = directory_inode(&record.payload)?;
                 dir_key_map.insert(dir_inode_id, entry.object_key);
             }
             _ => {}
@@ -1130,10 +1130,8 @@ pub(crate) fn load_state_from_superblock_changed_records(
                             object: "local filesystem send/receive root",
                             reason: "directory inode has no corresponding directory manifest entry",
                         })?;
-                directories.insert(
-                    inode_id,
-                    decode_directory(changed_record_payload(records, directory_key)?)?,
-                );
+                let (directory, _) = load_changed_directory(&inode, records, directory_key, transaction_id)?;
+                directories.insert(inode_id, directory);
             }
             inodes.insert(inode_id, inode);
         }
@@ -1215,6 +1213,25 @@ pub(crate) fn load_state_from_superblock_changed_records(
     Ok((state, inode_key_map, dir_key_map))
 }
 
+fn load_changed_directory(
+    inode: &InodeRecord,
+    records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
+    directory_key: ObjectKey,
+    transaction_id: u64,
+) -> Result<(DirectoryTable, Vec<TransactionManifestEntry>)> {
+    load_directory(
+        inode,
+        changed_record_payload(records, directory_key)?,
+        transaction_id,
+        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        |key| {
+            let record = records.get(&key).filter(|record| record.role == ChangedRecordObjectRole::DirectoryPage)
+                .ok_or(FileSystemError::CorruptState { reason: "stream omits a required directory page" })?;
+            Ok(record.payload.clone())
+        },
+    )
+}
+
 pub(crate) fn validate_loaded_state_changed_records(
     records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
     inodes: &BTreeMap<InodeId, InodeRecord>,
@@ -1279,6 +1296,8 @@ pub(crate) fn validate_transaction_manifest_matches_changed_records(
                 object_key: directory_key,
                 checksum: checksum64(changed_record_payload(records, directory_key)?),
             });
+            let (_, pages) = load_changed_directory(inode, records, directory_key, root.transaction_id)?;
+            expected.extend(pages);
         }
     }
 

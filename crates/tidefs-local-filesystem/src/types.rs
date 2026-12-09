@@ -1430,6 +1430,7 @@ mod replication_types {
         VersionedContentChunk = 6,
         TransactionSnapshotCatalogEntry = 7,
         TransactionExtentMap = 8,
+        DirectoryPage = 9,
     }
 
     impl ChangedRecordObjectRole {
@@ -1447,6 +1448,7 @@ mod replication_types {
                 Self::VersionedContentChunk => "versioned file content chunk",
                 Self::TransactionSnapshotCatalogEntry => "transaction snapshot catalog entry",
                 Self::TransactionExtentMap => "transaction extent map",
+            Self::DirectoryPage => "transaction directory page",
             }
         }
 
@@ -1461,6 +1463,7 @@ mod replication_types {
                     Self::TransactionSnapshotCatalogEntry
                 }
                 TransactionManifestObjectRole::TransactionExtentMap => Self::TransactionExtentMap,
+                TransactionManifestObjectRole::DirectoryPage => Self::DirectoryPage,
             }
         }
 
@@ -1481,6 +1484,7 @@ mod replication_types {
                 Self::TransactionSnapshotCatalogEntry => {
                     Some(TransactionManifestObjectRole::TransactionSnapshotCatalogEntry)
                 }
+                Self::DirectoryPage => Some(TransactionManifestObjectRole::DirectoryPage),
                 Self::TransactionExtentMap => {
                     Some(TransactionManifestObjectRole::TransactionExtentMap)
                 }
@@ -1501,6 +1505,7 @@ mod replication_types {
                 6 => Ok(Self::VersionedContentChunk),
                 7 => Ok(Self::TransactionSnapshotCatalogEntry),
                 8 => Ok(Self::TransactionExtentMap),
+                9 => Ok(Self::DirectoryPage),
                 _ => Err(LocalFilesystemDecodeError::UnknownObjectRole(value)),
             }
         }
@@ -2143,6 +2148,7 @@ pub enum TransactionManifestObjectRole {
     VersionedContentChunk = 5,
     TransactionSnapshotCatalogEntry = 6,
     TransactionExtentMap = 7,
+    DirectoryPage = 8,
 }
 
 impl TransactionManifestObjectRole {
@@ -2159,6 +2165,7 @@ impl TransactionManifestObjectRole {
             Self::VersionedContentChunk => "versioned file content chunk",
             Self::TransactionSnapshotCatalogEntry => "transaction snapshot catalog entry",
             Self::TransactionExtentMap => "transaction extent map",
+            Self::DirectoryPage => "transaction directory page",
         }
     }
 }
@@ -2175,6 +2182,7 @@ impl TryFrom<u16> for TransactionManifestObjectRole {
             5 => Ok(Self::VersionedContentChunk),
             6 => Ok(Self::TransactionSnapshotCatalogEntry),
             7 => Ok(Self::TransactionExtentMap),
+            8 => Ok(Self::DirectoryPage),
             _ => Err(LocalFilesystemDecodeError::UnknownObjectRole(value)),
         }
     }

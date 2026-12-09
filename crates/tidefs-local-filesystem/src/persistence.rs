@@ -485,6 +485,7 @@ fn validate_staged_runtime_successor(
             }
             TransactionManifestObjectRole::TransactionInode
             | TransactionManifestObjectRole::TransactionDirectory
+            | TransactionManifestObjectRole::DirectoryPage
             | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
             | TransactionManifestObjectRole::TransactionExtentMap => {
                 let bytes =
@@ -1545,75 +1546,52 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         }
 
         if inode.carries_child_namespace() {
-            let is_dir_dirty = state.dirty_dirs.contains(&inode.inode_id);
-            let needs_dir_write =
-                is_dir_dirty || !state.last_dir_write_tx.contains_key(&inode.inode_id);
-
-            if needs_dir_write {
-                let directory = state.directories.get(&inode.inode_id).ok_or(
-                    FileSystemError::CorruptState {
-                        reason: "directory inode has no directory table",
-                    },
-                )?;
-                let directory_key = keyspace.transaction_directory(transaction_id, inode.inode_id);
-                let directory_bytes = encode_directory(inode, directory);
-                store.put_transaction_metadata(directory_key, &directory_bytes)?;
-                manifest_entries.push(TransactionManifestEntry {
-                    role: TransactionManifestObjectRole::TransactionDirectory,
-                    object_key: directory_key,
-                    checksum: checksum64(&directory_bytes),
-                });
-            } else {
-                let last_tx = state.last_dir_write_tx[&inode.inode_id];
-                let last_key = keyspace.transaction_directory(last_tx, inode.inode_id);
-                let directory = state.directories.get(&inode.inode_id).ok_or(
-                    FileSystemError::CorruptState {
-                        reason: "directory inode has no directory table",
-                    },
-                )?;
-                let current_bytes = encode_directory(inode, directory);
-                if let Some(prior) = prior_manifest {
-                    if let Some(entry) = prior.matching_metadata_entry(
-                        last_key,
-                        TransactionManifestObjectRole::TransactionDirectory,
-                        &current_bytes,
-                        "clean directory reference is missing from committed manifest",
-                    )? {
-                        manifest_entries.push(entry);
-                    } else {
-                        let directory_key =
-                            keyspace.transaction_directory(transaction_id, inode.inode_id);
-                        store.put_transaction_metadata(directory_key, &current_bytes)?;
-                        manifest_entries.push(TransactionManifestEntry {
-                            role: TransactionManifestObjectRole::TransactionDirectory,
-                            object_key: directory_key,
-                            checksum: checksum64(&current_bytes),
-                        });
+            let directory = state.directories.get(&inode.inode_id).ok_or(
+                FileSystemError::CorruptState { reason: "directory inode has no directory table" },
+            )?;
+            let (bytes, pages) = directory.stage_record(
+                inode, transaction_id, keyspace, receive_extent_maps,
+                |entry| prior_manifest.is_some_and(|prior| prior.entry(entry.object_key) == Some(entry)),
+                |key, bytes| {
+                    if receive_extent_maps {
+                        if let Some(existing) = store.get_transaction_metadata(key)? {
+                            if existing == bytes { return Ok(()); }
+                            return Err(FileSystemError::CorruptState {
+                                reason: "received immutable directory page conflicts with target bytes",
+                            });
+                        }
                     }
-                } else {
-                    let existing_bytes = store.get_transaction_metadata(last_key)?.ok_or(
-                        FileSystemError::CorruptState {
-                            reason: "clean directory reference points to missing object",
-                        },
-                    )?;
-                    if current_bytes != existing_bytes {
-                        let directory_key =
-                            keyspace.transaction_directory(transaction_id, inode.inode_id);
-                        store.put_transaction_metadata(directory_key, &current_bytes)?;
-                        manifest_entries.push(TransactionManifestEntry {
-                            role: TransactionManifestObjectRole::TransactionDirectory,
-                            object_key: directory_key,
-                            checksum: checksum64(&current_bytes),
-                        });
+                    store.put_transaction_metadata(key, bytes)
+                },
+            )?;
+            let role = TransactionManifestObjectRole::TransactionDirectory;
+            let mut retained_root = None;
+            if !state.dirty_dirs.contains(&inode.inode_id) {
+                if let Some(last) = state.last_dir_write_tx.get(&inode.inode_id) {
+                    let key = keyspace.transaction_directory(*last, inode.inode_id);
+                    retained_root = if let Some(prior) = prior_manifest {
+                        prior.matching_metadata_entry(key, role, &bytes,
+                            "clean directory reference is missing from committed manifest")?
                     } else {
-                        manifest_entries.push(TransactionManifestEntry {
-                            role: TransactionManifestObjectRole::TransactionDirectory,
-                            object_key: last_key,
-                            checksum: checksum64(&existing_bytes),
-                        });
-                    }
+                        let existing = store.get_transaction_metadata(key)?.ok_or(
+                            FileSystemError::CorruptState { reason: "clean directory reference points to missing object" },
+                        )?;
+                        (existing == bytes).then(|| TransactionManifestEntry {
+                            role, object_key: key, checksum: checksum64(&bytes),
+                        })
+                    };
                 }
             }
+            let root = match retained_root {
+                Some(root) => root,
+                None => {
+                    let key = keyspace.transaction_directory(transaction_id, inode.inode_id);
+                    store.put_transaction_metadata(key, &bytes)?;
+                    TransactionManifestEntry { role, object_key: key, checksum: checksum64(&bytes) }
+                }
+            };
+            manifest_entries.push(root);
+            manifest_entries.extend(pages);
         }
     }
     let inode_count = state.inodes.len() as u64;

@@ -1271,11 +1271,12 @@ fn write_transaction_directories(
                 .directories
                 .get(&inode.inode_id)
                 .expect("staged directory exists");
+            let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+            let (bytes, _) = directory.stage_record(inode, transaction_id, keyspace, false, |_| false,
+                |key, payload| store.put(key, payload).map(drop).map_err(Into::into),
+            ).expect("write staged directory pages");
             store
-                .put(
-                    transaction_directory_object_key(transaction_id, inode.inode_id),
-                    &encode_directory(inode, directory),
-                )
+                .put(transaction_directory_object_key(transaction_id, inode.inode_id), &bytes)
                 .expect("write staged transaction directory");
         }
     }
@@ -4594,10 +4595,18 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
             b"shared by snapshot and current root",
         )
         .expect("write unchanged file");
+    for index in 0..96 {
+        let path = format!("/docs/{index:03}-{}", "x".repeat(160));
+        source.link_file("/docs/unchanged.txt", &path)
+            .expect("grow indexed directory across several pages");
+    }
+    let changed_name = format!("/docs/000-{}", "x".repeat(160));
     source.sync_all().expect("sync baseline");
     source
         .create_snapshot("baseline")
         .expect("create baseline snapshot");
+    source.rename(&changed_name, "/docs/renamed-baseline-child", true)
+        .expect("edit indexed directory after snapshot");
     let current = vec![0x42; content_chunk_size() as usize * 2 + 9];
     source
         .replace_file("/docs/data.bin", &current)
@@ -4615,6 +4624,14 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
     assert_eq!(export.spec, SEND_RECEIVE_CHANGED_RECORD_SPEC);
     assert_eq!(export.stream_version, SEND_RECEIVE_STREAM_VERSION);
     assert_eq!(export.roots.len(), 2);
+    for root in &export.roots {
+        assert!(root.records.iter().filter(|r| r.role == ChangedRecordObjectRole::DirectoryPage).count() > 2);
+        assert!(root.records.iter().filter(|r| r.role == ChangedRecordObjectRole::DirectoryPage).all(|r| r.payload.len() <= 4096));
+    }
+    let mut missing_page = export.roots[0].clone();
+    let at = missing_page.records.iter().position(|r| r.role == ChangedRecordObjectRole::DirectoryPage).unwrap();
+    missing_page.records.remove(at);
+    assert!(crate::send_receive::prepare_changed_record_root(&missing_page, false).is_err());
     assert!(export.total_records > 0);
     assert!(export.payload_bytes > 0);
     assert!(!export.production_recovery_requires_operator_repair());
@@ -4684,6 +4701,8 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
         b"shared by snapshot and current root".to_vec()
     );
     assert_eq!(received.list_snapshots().len(), 1);
+    assert_eq!(received.read_file("/docs/renamed-baseline-child").unwrap(), b"shared by snapshot and current root");
+    assert!(received.read_file(&changed_name).is_err());
     let rollback = received
         .rollback_to_snapshot("baseline")
         .expect("rollback received snapshot");
@@ -4705,6 +4724,8 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
         received.read_file("/docs/current-only.txt"),
         Err(FileSystemError::NotFound { .. })
     ));
+    assert_eq!(received.read_file(&changed_name).unwrap(), b"shared by snapshot and current root");
+    assert!(received.read_file("/docs/renamed-baseline-child").is_err());
     drop(received);
     drop(source);
     cleanup(&source_root);
@@ -12032,6 +12053,7 @@ fn block_device_reopen_survives_primary_transaction_metadata_loss() {
                 entry.role,
                 TransactionManifestObjectRole::TransactionInode
                     | TransactionManifestObjectRole::TransactionDirectory
+                    | TransactionManifestObjectRole::DirectoryPage
                     | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
                     | TransactionManifestObjectRole::TransactionExtentMap
             )
@@ -12659,11 +12681,10 @@ fn cold_directory_serves_lookup_without_inode_cache_admission() {
     let keys = fs.object_keyspace();
     let record = &fs.filesystem.state.inodes[&dir.inode_id];
     let inode = crate::encoding::try_encode_inode(record).unwrap();
-    let directory = crate::encoding::encode_directory(
-        record,
-        &fs.filesystem.state.directories[&dir.inode_id],
-    );
     let mut store = fs.store.pool_mut().primary_store_mut();
+    let (directory, _) = fs.filesystem.state.directories[&dir.inode_id].stage_record(
+        record, record.metadata_version, keys, false, |_| false, |key, payload| store.put(key, payload).map(drop).map_err(Into::into),
+    ).unwrap();
     store.put(keys.inode(dir.inode_id), &inode).unwrap();
     store.put(keys.directory(dir.inode_id), &directory).unwrap();
     Arc::make_mut(&mut fs.filesystem.state.inodes).remove(&dir.inode_id);

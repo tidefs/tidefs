@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::directory_table::DirectoryTable;
 use std::collections::{BTreeMap, BTreeSet};
 use tidefs_local_object_store::{checksum64, IntegrityDigest64, ObjectKey};
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind};
 
 use crate::constants::*;
 use crate::error::FileSystemError;
-use crate::helpers::{kind_bits, validate_name, validate_snapshot_name};
+use crate::helpers::validate_snapshot_name;
 use crate::records::SnapshotKind;
 use crate::types::*;
 use crate::Result;
@@ -879,7 +878,10 @@ mod replication_encoding {
                 decode_inode(payload)?;
             }
             ChangedRecordObjectRole::TransactionDirectory => {
-                decode_directory(payload)?;
+                crate::directory_table::validate_root_record(payload)?;
+            }
+            ChangedRecordObjectRole::DirectoryPage => {
+                crate::directory_table::validate_page_record(payload)?;
             }
             ChangedRecordObjectRole::VersionedContent => {
                 if payload.starts_with(&CONTENT_MANIFEST_MAGIC)
@@ -1164,97 +1166,6 @@ fn decode_xattrs(decoder: &mut Decoder) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
         xattrs.insert(name, value);
     }
     Ok(xattrs)
-}
-
-pub(crate) fn encode_directory(
-    inode: &InodeRecord,
-    directory: &DirectoryTable,
-) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&DIRECTORY_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-    push_u16(&mut out, 0); // reserved
-    push_u64(&mut out, inode.inode_id.get());
-    push_u64(&mut out, inode.metadata_version);
-    push_u64(&mut out, directory.len() as u64);
-    for entry in directory.values() {
-        push_u32(&mut out, entry.name.len() as u32);
-        out.extend_from_slice(&entry.name);
-        push_u64(&mut out, entry.inode_id.get());
-        push_u64(&mut out, entry.generation.get());
-        push_u32(&mut out, entry.kind().as_u32());
-    }
-    out
-}
-
-pub(crate) fn decode_directory(bytes: &[u8]) -> Result<DirectoryTable> {
-    let mut decoder = Decoder::new("local filesystem directory", bytes);
-    decoder.expect_magic(DIRECTORY_MAGIC)?;
-    let version = decoder.read_u16()?;
-    if version != FILESYSTEM_FORMAT_VERSION {
-        return Err(FileSystemError::Decode {
-            object: "local filesystem directory",
-            reason: "unsupported format version",
-        });
-    }
-    if decoder.read_u16()? != 0 {
-        return Err(FileSystemError::Decode {
-            object: "local filesystem directory",
-            reason: "reserved field is non-zero",
-        });
-    }
-    let _directory_inode_id = decoder.read_u64()?;
-    let _directory_version = decoder.read_u64()?;
-    let count = decoder.read_count()?;
-    let mut entries = DirectoryTable::new();
-    for _ in 0..count {
-        let name_len = decoder.read_name_len()?;
-        let name = decoder.read_bytes(name_len)?.to_vec();
-        validate_name(&name)?;
-        let inode_id = InodeId::new(decoder.read_u64()?);
-        let generation = Generation::new(decoder.read_u64()?);
-        let kind_raw = decoder.read_u32()?;
-        let kind = NodeKind::try_from(kind_raw).map_err(|_| FileSystemError::Decode {
-            object: "local filesystem directory",
-            reason: "unknown node kind",
-        })?;
-        let entry = NamespaceEntry {
-            name: name.clone(),
-            inode_id,
-            generation,
-            facets: kind.to_facets(),
-            mode: kind_bits(kind),
-        };
-        if entries.insert(name, entry).is_some() {
-            return Err(FileSystemError::Decode {
-                object: "local filesystem directory",
-                reason: "duplicate directory entry",
-            });
-        }
-    }
-    decoder.finish()?;
-    Ok(entries)
-}
-
-/// Decode only the inode_id from a directory payload.
-///
-/// This is a fast-path extraction used during send/receive manifest
-/// validation to map directory object keys to their owning inodes
-/// without paying the cost of full directory decoding.
-pub(crate) fn decode_directory_inode_id(bytes: &[u8]) -> Result<InodeId> {
-    let mut decoder = Decoder::new("local filesystem directory (inode_id only)", bytes);
-    decoder.expect_magic(DIRECTORY_MAGIC)?;
-    let version = decoder.read_u16()?;
-    if version != FILESYSTEM_FORMAT_VERSION {
-        return Err(FileSystemError::Decode {
-            object: "local filesystem directory",
-            reason: "unsupported format version",
-        });
-    }
-    let _reserved = decoder.read_u16()?;
-    let directory_inode_id_value = decoder.read_u64()?;
-    let _directory_version = decoder.read_u64()?;
-    Ok(InodeId::new(directory_inode_id_value))
 }
 
 /// Split inline content bytes into body and optional checksum.
@@ -1774,7 +1685,7 @@ impl<'a> Decoder<'a> {
         Ok(count)
     }
 
-    fn read_name_len(&mut self) -> Result<usize> {
+    pub(crate) fn read_name_len(&mut self) -> Result<usize> {
         let value = self.read_u32()?;
         let len = usize::try_from(value).map_err(|_| FileSystemError::Decode {
             object: self.object,
@@ -1789,7 +1700,7 @@ impl<'a> Decoder<'a> {
         Ok(len)
     }
 
-    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+    pub(crate) fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
         let end = self
             .offset
             .checked_add(len)

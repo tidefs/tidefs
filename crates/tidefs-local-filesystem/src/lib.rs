@@ -297,7 +297,7 @@ mod dedup;
 mod dedup_refcount;
 pub mod dirty_page_tracker;
 mod directory_table;
-use directory_table::DirectoryTable;
+use directory_table::{load_directory, DirectoryTable};
 pub mod encoding;
 mod error;
 pub mod export;
@@ -7604,6 +7604,32 @@ impl PoolDatasetOwner {
         }
         self.persist_local_reclaim_queue(true)?;
 
+        let batch = {
+            let q = self.filesystem.reclaim_queue.lock().unwrap();
+            let limit = limit.min(LOCAL_RECLAIM_BATCH);
+            let after = if rotate {
+                self.filesystem.mounted_reclaim_cursor.as_ref()
+            } else {
+                None
+            };
+            let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
+            let mut batch = q.dequeue_batch_matching(after, limit, ordinary);
+            if after.is_some() && batch.is_empty() {
+                batch = q.dequeue_batch_matching(None, limit, ordinary);
+            }
+            batch
+        };
+        if rotate {
+            // Mounted slices share a cursor so protected keys near the head
+            // cannot indefinitely hide eligible keys later in the queue.
+            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+        }
+        if batch.is_empty() {
+            // Durable metadata-only debt is handled by checkpoint retirement.
+            // The ordinary drain cannot retire it, regardless of protection.
+            return Ok(ReclaimDrainStats { entries_drained: 0 });
+        }
+
         // Protect every root the mounted recovery/retention authority can
         // select, including recursively retained snapshot and clone roots.
         let synchronous_protection;
@@ -7628,26 +7654,6 @@ impl PoolDatasetOwner {
             &synchronous_protection
         };
 
-        let batch = {
-            let q = self.filesystem.reclaim_queue.lock().unwrap();
-            let limit = limit.min(LOCAL_RECLAIM_BATCH);
-            let after = if rotate {
-                self.filesystem.mounted_reclaim_cursor.as_ref()
-            } else {
-                None
-            };
-            let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
-            let mut batch = q.dequeue_batch_matching(after, limit, ordinary);
-            if after.is_some() && batch.is_empty() {
-                batch = q.dequeue_batch_matching(None, limit, ordinary);
-            }
-            batch
-        };
-        if rotate {
-            // Mounted slices share a cursor so protected keys near the head
-            // cannot indefinitely hide eligible keys later in the queue.
-            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
-        }
         let mut entries_drained = 0;
 
         // A mounted singleton can retry plain objects in the next exact
@@ -18561,7 +18567,12 @@ impl PoolDatasetOwner {
                     reason: "directory inode is missing its directory object in store",
                 },
             )?;
-            Some(decode_directory(&dir_bytes)?)
+            let (directory, _) = load_directory(&inode, &dir_bytes, inode.metadata_version, self.object_keyspace(), |key| {
+                self.store.pool().primary_store().get(key)?.ok_or(FileSystemError::CorruptState {
+                    reason: "cold directory is missing a directory page",
+                })
+            })?;
+            Some(directory)
         } else {
             None
         };
@@ -18691,7 +18702,11 @@ impl PoolDatasetOwner {
                     .ok_or(FileSystemError::CorruptState {
                         reason: "directory inode is missing its directory object in store",
                     })?;
-            let directory = decode_directory(&dir_bytes)?;
+            let (directory, _) = load_directory(&inode, &dir_bytes, inode.metadata_version, self.object_keyspace(), |key| {
+                self.store.pool().raw_primary_store().get(key)?.ok_or(FileSystemError::CorruptState {
+                    reason: "cold directory is missing a directory page",
+                })
+            })?;
             Arc::make_mut(&mut self.filesystem.state.directories).insert(inode_id, directory);
         }
         Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, inode);
@@ -23150,14 +23165,17 @@ mod orphan_index_integration_tests {
             .state
             .directories
             .get(&inode_id)
-            .map(|directory| encode_directory(&inode, directory));
+            .cloned();
         {
             let mut store = fs.store.pool_mut().primary_store_mut();
             let raw_store = store.raw_store_mut();
             raw_store
                 .put(inode_object_key(inode_id), &inode_bytes)
                 .expect("write fallback fixture inode");
-            if let Some(bytes) = directory_bytes {
+            if let Some(directory) = directory_bytes {
+                let (bytes, _) = directory.stage_record(&inode, inode.metadata_version, FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID), false, |_| false,
+                    |key, payload| raw_store.put(key, payload).map(drop).map_err(Into::into),
+                ).expect("stage fallback directory pages");
                 raw_store
                     .put(directory_object_key(inode_id), &bytes)
                     .expect("write fallback fixture directory");

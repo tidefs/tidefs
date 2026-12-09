@@ -1,5 +1,105 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List.
+From Stdlib Require Import Arith Bool List.
+Import ListNotations.
+
+(* Rows are decoded directory entries. References stand for full, scoped
+   digests over serialized immutable pages. The resolver supplies bytes only
+   after the expected identity and framing have been checked. *)
+Section Directory.
+Context {Row Ref : Type}.
+Variable encoded_size : list Row -> nat.
+Variable identity : list Row -> Ref.
+Variable ref_eq : forall a b : Ref, {a = b} + {a <> b}.
+Variable resolve : Ref -> option (list Row).
+
+Inductive representation := Inline (rows : list Row) | Indexed (leaves : list Ref).
+
+Definition select_representation inline_limit rows refs :=
+  if encoded_size rows <=? inline_limit then Inline rows else Indexed refs.
+
+Definition read_leaf page_limit r :=
+  match resolve r with
+  | Some rows =>
+      if ref_eq (identity rows) r then
+        if (0 <? length rows) && (encoded_size rows <=? page_limit)
+        then Some rows else None
+      else None
+  | None => None
+  end.
+
+Fixpoint read_leaves page_limit refs :=
+  match refs with
+  | [] => Some []
+  | r :: rest =>
+      match read_leaf page_limit r, read_leaves page_limit rest with
+      | Some rows, Some tail => Some (rows ++ tail)
+      | _, _ => None
+      end
+  end.
+
+Definition recover inline_limit page_limit directory :=
+  match directory with
+  | Inline rows => if encoded_size rows <=? inline_limit then Some rows else None
+  | Indexed refs => read_leaves page_limit refs
+  end.
+
+Theorem small_view_has_no_page_dependency inline_limit page_limit rows refs :
+  encoded_size rows <= inline_limit ->
+  recover inline_limit page_limit (select_representation inline_limit rows refs) = Some rows.
+Proof.
+  intros Bound. apply Nat.leb_le in Bound. unfold select_representation.
+  rewrite Bound. simpl. now rewrite Bound.
+Qed.
+
+Theorem large_view_cannot_choose_inline inline_limit rows refs :
+  inline_limit < encoded_size rows ->
+  select_representation inline_limit rows refs = Indexed refs.
+Proof. intros Bound. apply Nat.leb_gt in Bound. unfold select_representation. now rewrite Bound. Qed.
+
+Theorem complete_partition_recovers_its_exact_order page_limit (pages : list (list Row)) :
+  Forall (fun rows => resolve (identity rows) = Some rows /\
+                      0 < length rows /\ encoded_size rows <= page_limit) pages ->
+  read_leaves page_limit (map identity pages) = Some (concat pages).
+Proof.
+  intro Exists. induction Exists as [|rows rest [Found [Nonempty Bounded]] _ IH]; simpl.
+  - reflexivity.
+  - unfold read_leaf. rewrite Found.
+    destruct (ref_eq (identity rows) (identity rows)); [|contradiction].
+    apply Nat.ltb_lt in Nonempty. apply Nat.leb_le in Bounded.
+    now rewrite Nonempty, Bounded, IH.
+Qed.
+
+Theorem selected_view_refuses_a_missing_or_wrong_page inline_limit page_limit refs r :
+  In r refs -> (forall rows, resolve r = Some rows -> identity rows <> r) ->
+  recover inline_limit page_limit (Indexed refs) = None.
+Proof.
+  simpl. induction refs as [|current rest IH]; simpl; [tauto|].
+  intros [Same|Member] Wrong.
+  - subst. unfold read_leaf. destruct (resolve r) as [rows|] eqn:Found; [|reflexivity].
+    destruct (ref_eq (identity rows) r) as [Exact|]; [|reflexivity].
+    exfalso. exact (Wrong rows eq_refl Exact).
+  - rewrite (IH Member Wrong). now destruct (read_leaf page_limit current).
+Qed.
+
+(* Final selection, not completing a write, changes which view may recover.
+   Staging must not overwrite any reference in the retained predecessor. *)
+Theorem unselected_pages_do_not_change_predecessor page_limit lookup before :
+  (forall r, In r before -> lookup r = read_leaf page_limit r) ->
+  fold_right (fun r result =>
+    match lookup r, result with Some a, Some b => Some (a ++ b) | _, _ => None end)
+    (Some []) before = recover 0 page_limit (Indexed before).
+Proof.
+  intros Same. simpl. induction before as [|r rest IH]; simpl; [reflexivity|].
+  rewrite (Same r (or_introl eq_refl)), IH; [reflexivity|].
+  intros k Member. apply Same. now right.
+Qed.
+End Directory.
+
+Print Assumptions small_view_has_no_page_dependency.
+Print Assumptions large_view_cannot_choose_inline.
+Print Assumptions complete_partition_recovers_its_exact_order.
+Print Assumptions selected_view_refuses_a_missing_or_wrong_page.
+Print Assumptions unselected_pages_do_not_change_predecessor.
 
 Section OrderedWindows.
 Context {Row : Type}.

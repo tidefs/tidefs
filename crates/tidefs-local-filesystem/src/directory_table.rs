@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Ordered namespace view. Only nodes on the edited path (and bounded nearby
 //! nodes during rebalancing) may be copied while an older view is retained.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+mod disk;
+pub(crate) use disk::{directory_inode, load_directory};
+#[cfg(feature = "replication-io")]
+pub(crate) use disk::{validate_page_record, validate_root_record};
 
 use crate::types::NamespaceEntry;
 
@@ -34,6 +39,7 @@ impl Default for View {
 
 #[derive(Clone, Debug, Default)]
 struct Leaf {
+    seal: PageSeal,
     rows: Vec<NamespaceEntry>,
     bytes: usize,
 }
@@ -46,6 +52,7 @@ impl Leaf {
 
     fn insert(&mut self, row: NamespaceEntry) -> Option<NamespaceEntry> {
         let at = self.search(&row.name);
+        self.seal.clear();
         self.bytes += row_bytes(&row);
         match at {
             Ok(at) => {
@@ -61,6 +68,7 @@ impl Leaf {
     }
 
     fn remove(&mut self, at: usize) -> NamespaceEntry {
+        self.seal.clear();
         let row = self.rows.remove(at);
         self.bytes -= row_bytes(&row);
         row
@@ -75,11 +83,29 @@ impl Leaf {
         }
         let rows = self.rows.split_off(at);
         let right = Self {
+            seal: PageSeal::default(),
             rows,
             bytes: self.bytes - bytes,
         };
         self.bytes = bytes;
         right
+    }
+}
+
+// A seal is a staging memo, not protection or write admission. A writer may
+// reuse it only when the exact key/checksum is in its selected predecessor.
+#[derive(Debug, Default)]
+struct PageSeal(Mutex<Option<disk::PageBinding>>);
+
+impl PageSeal {
+    fn clear(&mut self) {
+        *self.0.get_mut().unwrap() = None;
+    }
+}
+
+impl Clone for PageSeal {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(*self.0.lock().unwrap()))
     }
 }
 
@@ -91,6 +117,7 @@ enum Node {
 
 #[derive(Clone, Debug)]
 struct Branch {
+    seal: PageSeal,
     left: Arc<Node>,
     right: Arc<Node>,
     // First name in right. By construction both children are nonempty.
@@ -144,6 +171,7 @@ impl Node {
 
     fn branch(left: Arc<Self>, right: Arc<Self>) -> Arc<Self> {
         Arc::new(Self::Branch(Branch {
+            seal: PageSeal::default(),
             pivot: right.first().to_vec(),
             height: 1 + left.height().max(right.height()),
             count: left.count() + right.count(),
@@ -227,7 +255,11 @@ impl Node {
                     let bytes = left.bytes + right.bytes;
                     if bytes <= LEAF_MAX {
                         let rows = left.rows.iter().chain(&right.rows).cloned().collect();
-                        Arc::new(Self::Leaf(Leaf { rows, bytes }))
+                        Arc::new(Self::Leaf(Leaf {
+                            seal: PageSeal::default(),
+                            rows,
+                            bytes,
+                        }))
                     } else {
                         Self::branch(Arc::clone(&b.left), Arc::clone(&b.right))
                     }
@@ -267,6 +299,7 @@ impl DirectoryTable {
                 if root.bytes() <= INLINE_RETURN {
                     let rows = Rows::at(root, 0).cloned().collect();
                     self.view = View::Inline(Leaf {
+                        seal: PageSeal::default(),
                         rows,
                         bytes: root.bytes(),
                     });
