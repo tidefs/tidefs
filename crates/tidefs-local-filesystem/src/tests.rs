@@ -89,9 +89,9 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     .unwrap();
     fs.create_file("/file", 0o600).unwrap();
     let inode = fs.stat("/file").unwrap().inode_id;
-    let start = 288 << 10;
+    let start = 192 << 10;
     let mut bytes = vec![0; 384 << 10];
-    let prefix = content_chunk_size() as usize;
+    let prefix = 160 << 10;
     bytes[..prefix].fill(0x24);
     bytes[start..].fill(0x31);
     fs.write_file_by_inode(inode, 0, &bytes[..prefix]).unwrap();

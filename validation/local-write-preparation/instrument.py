@@ -13,7 +13,10 @@ assert "TIDEFS_QA_PREP_CUT" not in text
 hook = '''    if let Some(dir) = std::env::var_os("TIDEFS_QA_PREP_CUT") {
         use std::io::Read as _;
         let dir = std::path::PathBuf::from(dir);
-        if std::fs::rename(dir.join("arm"), dir.join("claimed")).is_ok() {
+        let target = std::env::var("TIDEFS_QA_PREP_CHUNK").ok();
+        if target.as_deref().is_none_or(|value| value.parse::<u64>().ok() == Some(chunk_index))
+            && std::fs::rename(dir.join("arm"), dir.join("claimed")).is_ok()
+        {
             let suffix = std::fs::read_to_string(dir.join("claimed")).expect("QA arm contents");
             let mut gate = std::fs::File::open(dir.join(format!("release{suffix}"))).expect("QA release FIFO");
             std::fs::File::create(dir.join(format!("held{suffix}"))).expect("QA held marker");

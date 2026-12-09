@@ -128,9 +128,8 @@ Theorem sparse_payload_uses_captured_bytes start write offset :
   start <= offset -> sparse_byte start write offset = write (offset - start).
 Proof. intro H. apply Nat.ltb_ge in H. unfold sparse_byte. now rewrite H. Qed.
 
-(* The first extent ends at a chunk boundary. Its last chunk is strictly
-   before the first chunk of the second extent. A missing chunk represents
-   the empty predecessor, not unverified data from a different version. *)
+(* The two extents cover disjoint byte ranges on an empty predecessor.
+   A missing chunk or an untouched byte inside a chunk represents zero. *)
 Definition two_extent_byte (first_end second_start : nat)
     (first second : nat -> nat) (offset : nat) :=
   if offset <? first_end then first offset else sparse_byte second_start second offset.
@@ -147,4 +146,26 @@ Proof.
     + exfalso; lia.
     + apply sparse_prefix_is_zero. lia.
     + now apply sparse_payload_uses_captured_bytes.
+Qed.
+
+(* Two slices in one chunk are assembled into one image. Its relative
+   offsets must reconstruct exactly the same bytes as the file image. *)
+Theorem shared_sparse_chunk_matches_image chunk_start first_end second_start first second offset :
+  chunk_start <= first_end -> first_end <= second_start ->
+  two_extent_byte (first_end - chunk_start) (second_start - chunk_start)
+    (fun local => first (chunk_start + local)) second offset =
+  two_extent_byte first_end second_start first second (chunk_start + offset).
+Proof.
+  intros Hstart Hgap. unfold two_extent_byte, sparse_byte.
+  destruct (offset <? first_end - chunk_start) eqn:E;
+    destruct (chunk_start + offset <? first_end) eqn:F;
+    try (apply Nat.ltb_lt in E; apply Nat.ltb_ge in F; lia);
+    try (apply Nat.ltb_ge in E; apply Nat.ltb_lt in F; lia).
+  - reflexivity.
+  - destruct (offset <? second_start - chunk_start) eqn:G;
+      destruct (chunk_start + offset <? second_start) eqn:J;
+      try reflexivity;
+      try (apply Nat.ltb_lt in G; apply Nat.ltb_ge in J; lia);
+      try (apply Nat.ltb_ge in G; apply Nat.ltb_lt in J; lia).
+    f_equal. lia.
 Qed.

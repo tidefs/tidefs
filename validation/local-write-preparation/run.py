@@ -15,7 +15,11 @@ import time
 
 CHILD = hashlib.shake_256(b"child complete dirty image").digest(384 << 10)
 SPARSE_START = 160 << 10
-TWO_EXTENTS = {"split": (128 << 10, 288 << 10), "shared-chunk": (160 << 10, 192 << 10)}
+TWO_EXTENTS = {
+    "split": (128 << 10, 288 << 10),
+    "shared-chunk": (160 << 10, 192 << 10),
+    "partial-separated": (160 << 10, 288 << 10),
+}
 ROOT = hashlib.shake_256(b"root must cross its durability boundary").digest(4096)
 NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
 EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").digest(len(CHILD))
@@ -78,6 +82,7 @@ def scenario(cli, work, mode, child_sync, sparse, two_extents):
             releases[suffix] = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
         env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
         env.pop("TIDEFS_QA_PREP_CUT", None)
+        env.pop("TIDEFS_QA_PREP_CHUNK", None)
         env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
         owner = child = root = extra = later = peer = None
 
@@ -90,8 +95,11 @@ def scenario(cli, work, mode, child_sync, sparse, two_extents):
 
         def mount(phase, instrument):
             with (row / f"{phase}.log").open("xb") as log:
+                mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
+                if instrument and two_extents == "shared-chunk":
+                    mounted_env["TIDEFS_QA_PREP_CHUNK"] = "1"
                 process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
-                                   env=dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env,
+                                   env=mounted_env,
                                    stdout=log, stderr=sp.STDOUT)
             deadline = time.monotonic() + 15
             while process.poll() is None and time.monotonic() < deadline:

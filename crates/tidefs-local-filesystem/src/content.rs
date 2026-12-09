@@ -2480,18 +2480,30 @@ impl PreparedNewFile {
             }
             Ok(())
         };
-        // The pins cover separate chunks on an empty base. Skip whole
-        // holes; borrow each payload except for an unaligned first chunk.
-        for (start, mut bytes) in extents.segments() {
+        // Skip whole holes and borrow complete chunks. When both extents
+        // touch one chunk, defer the first extent's tail to the second pass.
+        let mut extents = extents.segments().peekable();
+        let mut shared_prefix = &[][..];
+        while let Some((start, mut bytes)) = extents.next() {
             let mut index = start / chunk_size as u64;
             let prefix = (start % chunk_size as u64) as usize;
             if prefix != 0 {
                 let count = bytes.len().min(chunk_size - prefix);
                 let mut first = vec![0; prefix + count];
+                debug_assert!(shared_prefix.is_empty() || shared_prefix.len() < prefix);
+                first[..shared_prefix.len()].copy_from_slice(shared_prefix);
                 first[prefix..].copy_from_slice(&bytes[..count]);
                 add(index, &first)?;
                 index += 1;
                 bytes = &bytes[count..];
+            }
+            if let Some(&(next_start, _)) = extents.peek() {
+                // Eligibility requires a non-final partial chunk to be shared.
+                let tail = bytes.len() % chunk_size;
+                if tail != 0 {
+                    debug_assert_eq!(next_start / chunk_size as u64, index + (bytes.len() / chunk_size) as u64);
+                    (bytes, shared_prefix) = bytes.split_at(bytes.len() - tail);
+                }
             }
             for (index, chunk) in (index..).zip(bytes.chunks(chunk_size)) {
                 add(index, chunk)?;

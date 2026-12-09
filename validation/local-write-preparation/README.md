@@ -37,10 +37,11 @@ zero prefix, the exact nonzero data and the leading hole via `SEEK_HOLE` and
 Run `serial --two-extents split` on the baseline and `overlap --two-extents
 split` on the candidate. A whole-chunk prefix and a later extent share no
 chunk. The root must sync before the held child encoder is released only
-on the candidate. `serial --two-extents shared-chunk` checks that the
-candidate still takes the guarded path when the two extents share a chunk.
-Check both files after reopen, including the intervening hole in the split
-case.
+on the candidate. Use `--two-extents shared-chunk` with `serial` on the
+baseline and `overlap` on the candidate to hold the encoder on the shared
+chunk itself. `serial --two-extents partial-separated` checks that a partial
+first chunk separated from the second extent by a chunk boundary still uses
+the guarded path. Reopen checks both files, including the split case's hole.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

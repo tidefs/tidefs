@@ -279,8 +279,10 @@ impl WriteBuffer {
         let first_end = first_bytes.len() as u64;
         match self.segments.len() {
             1 => Some((first, None)),
-            // A whole-chunk prefix cannot share a chunk with the later extent.
-            2 if first == 0 && first_end % chunk_size == 0 && first_end < last => {
+            // A partial prefix chunk is only prepared if the second extent
+            // completes that same chunk. Otherwise keep the guarded path.
+            2 if first == 0 && first_end < last
+                && (first_end % chunk_size == 0 || first_end / chunk_size == last / chunk_size) => {
                 Some((first, Some(last)))
             }
             _ => None,
