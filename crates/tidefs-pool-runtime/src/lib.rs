@@ -3330,7 +3330,8 @@ impl PoolVolume {
     }
 
     /// Select up to two committed payloads in an unedited range. A read may
-    /// cross one leaf boundary if each side is covered by one allocation.
+    /// cross one leaf boundary with one allocation on each side and at most
+    /// one hole block between them.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -3401,7 +3402,12 @@ impl PoolVolume {
         }
 
         let Some(left) = spans.last() else { return Ok(None); };
-        if left.end() != volume_ranges::BLOCKS || usize::from(left.start) * BLOCK > within {
+        let left_end = usize::from(left.end()) * BLOCK;
+        if left_end <= within || usize::from(left.start) * BLOCK > within {
+            return Ok(None);
+        }
+        let left_gap = VOLUME_CHUNK_SIZE - left_end;
+        if left_gap > BLOCK {
             return Ok(None);
         }
         let right_len = len - first_len;
@@ -3409,7 +3415,9 @@ impl PoolVolume {
             return Ok(None);
         };
         let Some(right) = next.first() else { return Ok(None); };
-        if right.start != 0 || usize::from(right.count) * BLOCK < right_len
+        let right_start = usize::from(right.start) * BLOCK;
+        let gap = left_gap + right_start;
+        if gap > BLOCK || right_start >= right_len || usize::from(right.end()) * BLOCK < right_len
             || left.reference.object_key == right.reference.object_key
         {
             return Ok(None);
@@ -3426,8 +3434,8 @@ impl PoolVolume {
         let second = usize::from(right.offset) * BLOCK;
         Ok(Some(VolumeReadPlan {
             plan,
-            first: first..first + first_len,
-            second: Some((0, second..second + right_len)),
+            first: first..first + left_end - within,
+            second: Some((gap, second..second + right_len - right_start)),
         }))
     }
 
@@ -7810,6 +7818,31 @@ mod tests {
         assert!(volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().is_none());
         volume.write_blocks(&pool, boundary - 1, &[6; BLOCK]).unwrap();
         assert!(volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_across_leaves_joins_one_hole_block() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        volume.write_blocks(&pool, boundary - 1, &[1; BLOCK]).unwrap();
+        volume.write_blocks(&pool, boundary + 1, &[2; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 1, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [2; BLOCK]].concat());
+        assert!(volume.prepare_local_export_read(&pool, boundary - 1, 2).unwrap().is_none());
+
+        volume.write_blocks(&pool, boundary - 2, &[3; BLOCK]).unwrap();
+        volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.prepare_local_export_read(&pool, boundary - 2, 4).unwrap().is_none());
+        volume.write_blocks(&pool, boundary, &[4; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let read = volume.prepare_local_export_read(&pool, boundary - 2, 3).unwrap().unwrap();
+        assert_eq!(read.read().unwrap().unwrap(), [[3; BLOCK], [0; BLOCK], [4; BLOCK]].concat());
     }
 
     #[test]

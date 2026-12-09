@@ -107,15 +107,17 @@ Qed.
 
 (* The export fixes the dirty overlay during the read. Each side of the
    boundary must have a verified allocation and no overlapping edit. *)
-Definition read_across_volume_leaves (left_clean right_clean : bool)
+Definition read_across_volume_leaves block gap (left_clean right_clean : bool)
     (left right : option (list nat)) : option (list nat) :=
-  if left_clean && right_clean then read_volume_pair 0 0 left right else None.
+  if left_clean && right_clean then read_volume_pair block gap left right else None.
 
-Theorem cross_leaf_read_requires_both_exact_clean_slices lc rc left right bytes :
-  read_across_volume_leaves lc rc left right = Some bytes ->
-  exists a b, lc = true /\ rc = true /\ left = Some a /\ right = Some b /\ bytes = a ++ b.
+Theorem cross_leaf_read_requires_both_exact_clean_slices block gap lc rc left right bytes :
+  read_across_volume_leaves block gap lc rc left right = Some bytes ->
+  exists a b, lc = true /\ rc = true /\ (gap = 0 \/ gap = block) /\
+    left = Some a /\ right = Some b /\ bytes = a ++ repeat 0 gap ++ b.
 Proof.
-  destruct lc, rc; cbn; try discriminate.
-  destruct left as [a|], right as [b|]; try discriminate.
-  intro H. exists a, b. repeat split. now injection H.
+  unfold read_across_volume_leaves.
+  destruct lc, rc; try discriminate.
+  intro H. apply volume_pair_returns_both_in_order in H as [a [b H]].
+  now exists a, b.
 Qed.

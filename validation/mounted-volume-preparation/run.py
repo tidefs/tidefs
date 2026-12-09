@@ -52,9 +52,9 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
-    if kind in ('read-cross-leaf', 'read-cross-leaf-gap', 'read-cross-leaf-dirty'):
+    if kind.startswith('read-cross-leaf'):
         dirty = kind == 'read-cross-leaf-dirty'
-        gap = bytes(BLOCK) if kind == 'read-cross-leaf-gap' else b''
+        gap = bytes(BLOCK * {'read-cross-leaf-gap': 1, 'read-cross-leaf-wide-gap': 2}.get(kind, 0))
         fd = os.open(path, (os.O_RDWR if dirty else os.O_RDONLY) | os.O_DIRECT)
         try:
             if dirty:
@@ -165,13 +165,14 @@ def scenario(cli, work, mode):
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
     leaf_read = mode.startswith('block-read-leaves-')
-    leaf_gap = bytes(BLOCK) if mode == 'block-read-leaves-gap' else b''
+    leaf_gap = bytes(BLOCK * (2 if mode == 'block-read-leaves-wide-gap'
+                              else int(mode.startswith('block-read-leaves-gap'))))
     leaf_dirty = mode == 'block-read-leaves-dirty'
     gap = bytes(BLOCK * (2 if mode == 'block-read-pair-wide-gap'
                          else int(mode.startswith('block-read-pair-gap'))))
     cross = mode.startswith('cross-')
     leaves = (5 if mode == 'leaves-guarded' else 4) if mode.startswith('leaves-') else 0
-    gated = mode not in ('plain', 'leaves-plain', 'block-read-pair-gap-plain', 'block-read-leaves-plain')
+    gated = not mode.endswith('plain')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
     large_scan = mode == 'scan-guarded'
@@ -349,7 +350,8 @@ def scenario(cli, work, mode):
                 kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
                 block = start(kind, disks['volume'])
             elif leaf_read:
-                kind = 'read-cross-leaf-gap' if leaf_gap else 'read-cross-leaf-dirty' if leaf_dirty else 'read-cross-leaf'
+                kind = {BLOCK: 'read-cross-leaf-gap', 2 * BLOCK: 'read-cross-leaf-wide-gap'}.get(
+                    len(leaf_gap), 'read-cross-leaf-dirty' if leaf_dirty else 'read-cross-leaf')
                 block = start(kind, disks['volume'])
             elif block_read:
                 kind = 'read-dirty-volume' if dirty_read else 'read-volume'
@@ -507,7 +509,9 @@ if __name__ == '__main__':
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',
                                              'block-read-pair-wide-gap', 'block-read-pair-gap-plain',
                                              'block-read-leaves-serial', 'block-read-leaves-overlap',
-                                             'block-read-leaves-gap', 'block-read-leaves-dirty',
+                                             'block-read-leaves-gap', 'block-read-leaves-gap-overlap',
+                                             'block-read-leaves-wide-gap', 'block-read-leaves-gap-plain',
+                                             'block-read-leaves-dirty',
                                              'block-read-leaves-plain',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
