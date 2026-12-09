@@ -2965,6 +2965,10 @@ exact costs; it does not find an assignment, restore data, or establish
 a deadline. Check topology separately on the same assignment. No planner
 or repair behavior changed.
 
+**Taken — snajpagent, EC receipt birth diagnostic:** on a raw `2+1` Pool,
+check whether an old receipt accepts an identical new shard record at the
+same target before any receipt publication. No repair or format change.
+
 The Linux file-backed `2+1` Pool repair regression removes shard bodies
 without removing the selected receipt. After reopen with one missing body,
 the repair read reconstructed one shard but wrote three new shard records:
