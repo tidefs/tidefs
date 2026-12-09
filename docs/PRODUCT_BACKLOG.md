@@ -536,6 +536,11 @@ the root synced while the child's shared chunk encoder was held; on
 `bd6156b98` it waited. The unshared partial-prefix case stayed guarded.
 Exact bytes survived reopen. Credits and Pool publication are unchanged.
 
+**Taken — bounded fragmented sparse new-file preparation (snajpagent):**
+prepare up to four sparse write-buffer extents on an empty predecessor
+outside the FUSE Pool owner. Borrow whole chunks, preserve holes, and keep
+larger extent sets guarded. Do not change credits or publication order.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
