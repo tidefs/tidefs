@@ -5866,11 +5866,34 @@ carriers backed by a quorum.
 | Guest block reset | `9fe03d1814a16d6a6bb3bd6fdd56e083a48215b0f94923607100431c4a7948fe` |
 | Guest virtiofs reset | `f75b667857e8aa911a00d25355ba10b548e3ffb40fc7587a6e3478787dc6b54a` |
 
-**Taken — release integration (b851), separate-VM clustered FUSE minority.**
-Use the exact packaged CLI on three raw voters and a separate FUSE client.
-Keep the write handle after a successful edit; kill two voters and check
-read, write and sync refusal, then cold-restart the original media and
-check exact readback, grant return and no unauthorized edit.
+### M5: clustered FUSE minority and cold recovery on the ARM64 virtiofs package
+
+The installed `tidefsctl` from `598684abd0773b4a650c16e15181009df7646042`
+passed the separate-VM minority test and the warm lost-reply control. The
+voters ran Linux 7.0.0 with separate raw virtio members. After Linux
+acknowledged one overwrite and file sync, the harness killed two voters.
+The retained writable file descriptor returned `EIO` for read, overwrite,
+and file sync. The retained directory descriptor also returned `EIO` for
+sync. The failed read left the caller's buffer unchanged.
+
+The harness killed the last voter and cold-booted all three on their
+original disks without restarting the FUSE client. The old descriptor
+and a fresh open read the exact bytes with the same inode identity. The
+holder returned its grant, and a replacement verified the bytes and
+returned its grant. Each original raw member and its reopened journal
+verified exactly one committed edit, the acknowledged overwrite at
+index 3. In the control, the second durable reply was withheld on an
+already-used TLS edit stream. The retained descriptor recovered through
+the surviving quorum, and cold verification found exactly two edits on
+each voter. These tests use distinct guest kernels on one physical host;
+they do not qualify physical failure domains or power cuts.
+
+| Artifact (`clustered-fuse-minority.nUu5z9`) | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `2e2da143f8042a4f769956e56ecdba926670cffbdaf5ee33c89fc6c47e172c33` |
+| Two-row gate log | `1c13b846f0172ae8a839425df09f51abfab70d9c9063670d78fb610c4bb4e67a` |
+| Gate input list | `2665a3224dae88949d478fd7d5989204a92cc3600d6597edb39290db2e3a487d` |
+| Raw media and console manifest | `e48d566939eb9d040c4382117a466bff336d2313e5ec6e0e413fbe739e51d593` |
 
 ### M5: clustered FUSE on the installed mirror-rebuild candidate
 

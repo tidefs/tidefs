@@ -57,13 +57,24 @@ static void marker(const char *msg)
     fflush(stdout);
 }
 
+static int rejected(const char *op, ssize_t rc)
+{
+    const int error = errno;
+    if (rc == -1 && error == EIO)
+        return 0;
+    fprintf(stderr, "minority %s: expected EIO, got result %zd with errno %d\n", op, rc, error);
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
-                                      && strcmp(argv[3], "warm-reply")))
+                                      && strcmp(argv[3], "warm-reply")
+                                      && strcmp(argv[3], "minority")))
         return 2;
     int reuse = argc == 4 && !strcmp(argv[3], "reuse");
     int warm_reply = argc == 4 && !strcmp(argv[3], "warm-reply");
+    int minority = argc == 4 && !strcmp(argv[3], "minority");
     enum edit operation = RENAME;
     if (argc >= 3 && !strcmp(argv[2], "overwrite"))
         operation = OVERWRITE;
@@ -84,7 +95,10 @@ int main(int argc, char **argv)
     if (fd < 0 || content(fd, RENAME))
         return 5;
     int syncfd = operation == RENAME ? open("/mnt", O_RDONLY | O_DIRECTORY) : fd;
-    if (syncfd < 0)
+    if (syncfd < 0 || (minority && (operation != OVERWRITE || lost)))
+        return 5;
+    int dir = minority ? open("/mnt", O_RDONLY | O_DIRECTORY) : -1;
+    if (minority && dir < 0)
         return 5;
     marker("FS-READY-WRITE");
     if (reuse) {
@@ -121,7 +135,17 @@ int main(int argc, char **argv)
             return 6;
         marker("FS-ACKED-EDIT");
     }
-    if (require_command("CHECK\n") || fsync(syncfd))
+    if (minority) {
+        char byte = 'X';
+        if (require_command("MINORITY\n")
+            || rejected("pread", pread(fd, &byte, 1, AT)) || byte != 'X'
+            || rejected("pwrite", pwrite(fd, "BROKEN", 6, AT))
+            || rejected("fsync(file)", fsync(fd))
+            || rejected("fsync(directory)", fsync(dir)))
+            return 13;
+        marker("FS-MINORITY-REFUSED");
+    }
+    if (require_command("CHECK\n") || fsync(syncfd) || (minority && fsync(dir)))
         return 7;
     if (lost && operation == RESIZE) {
         errno = 0;
@@ -131,7 +155,8 @@ int main(int argc, char **argv)
     if (after_edit(fd, operation))
         return 7;
     marker("FS-SURVIVING-QUORUM-EXACT");
-    if (require_command("CHECK\n") || after_edit(fd, operation) || fsync(syncfd) || (syncfd != fd && close(syncfd)) || close(fd))
+    if (require_command("CHECK\n") || after_edit(fd, operation) || fsync(syncfd)
+        || (dir >= 0 && close(dir)) || (syncfd != fd && close(syncfd)) || close(fd))
         return 8;
     marker("FS-COLD-QUORUM-EXACT");
     return 0;

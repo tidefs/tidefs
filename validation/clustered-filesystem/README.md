@@ -177,6 +177,14 @@ return, and replacement writer readback. The offline check uses copies of
 the disks to verify each member/journal pair contains exactly one committed
 mutation. These are VM cuts on a shared physical host, not physical power cuts.
 
+Use `--raw-members --overwrite --minority` to stop two voters after an
+acknowledged overwrite and sync. The original file and directory
+handles must refuse I/O (`EIO` on read, write, and both syncs). Stop the
+last voter, then boot all three on their original media without restarting
+the holder. The retained file handle and a fresh open must see the exact
+bytes and inode. After grant return and replacement readback, verify each
+cold member and journal contains only the acknowledged edit.
+
 Use `--raw-members --replay-cut` for a second crash during recovery. The
 first cut stops one follower before the catalog-changing backup descriptor
 write. Its original journal already contains the committed edit, while the

@@ -273,7 +273,8 @@ class Machines:
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)} '
                     f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut} '
-                    f'tfs_reuse={int(self.opts.reuse_cut)} tfs_warm_reply={int(self.opts.warm_reply_cut)}',
+                    f'tfs_reuse={int(self.opts.reuse_cut)} tfs_warm_reply={int(self.opts.warm_reply_cut)} '
+                    f'tfs_minority={int(self.opts.minority)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -690,18 +691,33 @@ def workload(opts):
                 print(f'first mutation: {opts.member_mib} MiB device; leader {leader} read {read_bytes} bytes', flush=True)
                 if opts.expect_bounded:
                     require(read_bytes < 1 << 20, 'leader read the raw append suffix again on its first mutation')
-            m.stop(leader, cut=True)
-            print(f'killed leader VM {leader} after Linux mutation and fsync returned', flush=True)
+            if not opts.minority:
+                m.stop(leader, cut=True)
+                print(f'killed leader VM {leader} after Linux mutation and fsync returned', flush=True)
         others = tuple(i for i in VOTERS if i != leader)
-        m.wait('surviving majority', lambda: m.quorum(others))
+        if opts.minority:
+            for slot in others:
+                m.stop(slot, cut=True)
+            require(set(m.active) == {leader, 4}, 'minority did not isolate one voter')
+            m.send(4, 'MINORITY')
+            m.wait('minority read, write, file sync and directory sync refusal',
+                   lambda: m.heard(4, 'FS-MINORITY-REFUSED'), 65)
+            print(f'Linux refused read, write and both syncs with only voter {leader} alive', flush=True)
+            m.stop(leader, cut=True)
+            for slot in VOTERS:
+                m.start(slot, 'cold')
+            m.wait('cold majority', lambda: m.quorum(VOTERS), 45)
+        else:
+            m.wait('surviving majority', lambda: m.quorum(others))
         m.send(4, 'CHECK')
-        m.wait('open descriptor and exact bytes from surviving majority',
+        m.wait('open descriptor and exact bytes from a majority',
                lambda: m.heard(4, 'FS-SURVIVING-QUORUM-EXACT'))
-        for slot in others:
-            m.stop(slot, cut=True)
-        for slot in VOTERS:
-            m.start(slot, 'cold')
-        m.wait('cold majority', lambda: m.quorum(VOTERS), 45)
+        if not opts.minority:
+            for slot in others:
+                m.stop(slot, cut=True)
+            for slot in VOTERS:
+                m.start(slot, 'cold')
+            m.wait('cold majority', lambda: m.quorum(VOTERS), 45)
         m.send(4, 'CHECK')
         m.wait('cold read and clean holder return', lambda: 4 not in m.active)
         require(m.heard(4, 'FS-COLD-QUORUM-EXACT'), 'cold readback marker missing')
@@ -740,6 +756,8 @@ def main():
                    help='drop the protected edit reply and kill that voter before its delivery')
     p.add_argument('--warm-reply-cut', action='store_true',
                    help='require the lost overwrite reply on an already-used TLS edit flow')
+    p.add_argument('--minority', action='store_true',
+                   help='leave one voter alive after an acknowledged overwrite and verify refusal')
     p.add_argument('--replay-cut', action='store_true',
                    help='cut before the raw follower backup root, then before the primary during cold replay')
     p.add_argument('--raw-members', action='store_true',
@@ -770,6 +788,9 @@ def main():
         p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.warm_reply_cut and (not args.reply_cut or args.operation != 'overwrite'):
         p.error('--warm-reply-cut requires --reply-cut --overwrite')
+    if args.minority and (args.operation != 'overwrite' or args.reply_cut or args.replay_cut
+                          or args.measure_raw_frontier):
+        p.error('--minority requires --overwrite and its own cut scenario')
     if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
         p.error('--replay-cut requires raw members and its own cut/counter scenario')
     if args.reuse_cut and (not args.replay_cut or args.operation != 'overwrite' or args.repair_full_window
