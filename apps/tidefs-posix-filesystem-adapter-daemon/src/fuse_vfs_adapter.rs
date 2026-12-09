@@ -5704,7 +5704,7 @@ impl FuseVfsAdapter {
     fn begin_host_write(&self, ctx: &RequestCtx, ino: u64, fh: u64, offset: i64,
         data: &[u8], flags: WriteDispatchFlags,
     ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno> {
-        if !self.host_foreground_reads || self.read_only || offset != 0 || flags.write != 0
+        if !self.host_foreground_reads || self.read_only || offset != 0 || flags.write & !FUSE_WRITE_LOCKOWNER != 0
             || data.is_empty() || self.deferred_writes.len() >= 2
             || self.deferred_writes.iter().any(|entry| entry.ino == ino)
             || self.block_volume.lock().unwrap().is_some()
