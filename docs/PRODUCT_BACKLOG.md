@@ -622,6 +622,11 @@ it waited. Exact contents survived reopen: allocated zeros still reported as
 data, and zeros written over a hole left it unallocated. Partial chunks
 remain guarded. Placement, retirement, and sync order are unchanged.
 
+**Taken — detached short EOF-chunk FUSE overwrite (snajpagent):**
+prepare same-size overwrites that supply every byte of the final short chunk
+from an aligned offset. Keep writes that leave any predecessor bytes in that
+chunk guarded. Do not change placement, retirement, or durability.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
