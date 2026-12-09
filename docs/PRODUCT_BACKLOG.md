@@ -10805,6 +10805,12 @@ this build. Carrier log SHA-256
 failure details SHA-256
 `f4fbb45007e52d71bcb623ef0be63963dc074b245eb6da746e94d8d1f1930bf4`.
 
+**Taken — session nine (within #2735):** trace failed voter calls by
+transport phase and correlate them with writer and cold-source read refusals
+on the installed Linux carrier. Use a diagnostic build without any authority,
+deadline, or retry changes. Does not cover witness member execution or the
+separate writer-election wait.
+
 The minority-writer carrier now reports the direct read refusal after the
 writer exits. The consumer still requires Linux `EIO` and an unchanged read
 buffer; the switch still requires correlated voter and holder logs. The
