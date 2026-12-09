@@ -1872,6 +1872,10 @@ size. No runtime, format, or default changed. Timing log SHA-256:
 trace log SHA-256:
 `c063b076b4ae5790ecf929a0ea574b38392f39b23ed4f5345096383b7e359e57`.
 
+**Taken — snajpagent, verified plain range copy:** test borrowing a plain
+chunk payload through mounted range extraction, without a second full chunk
+copy. Keep all existing receipt, checksum, transform, and clipping checks.
+
 **Aligned direct reads avoid the buffered whole-chunk amplification.**
 The `tidefs/tidefs@d7974619a` Linux FUSE build read the same 64 MiB file
 using 64 aligned 1 MiB `preadv` calls. One buffered and one `O_DIRECT`
