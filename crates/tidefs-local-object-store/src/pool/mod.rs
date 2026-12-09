@@ -14853,7 +14853,11 @@ impl Pool {
         {
             return Ok(None);
         }
-        let Some(receipt) = self.load_current_placement_receipt_strict(&[0], root)? else {
+        // The same owner holds the observation through selection. The
+        // strict verifier can reuse only a target's exact sole-slot read.
+        let (Some(receipt), exact_targets) =
+            self.observe_current_placement_receipt_strict(&[0], root, true)?
+        else {
             return Ok(None);
         };
         if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
@@ -14862,7 +14866,7 @@ impl Pool {
             return Ok(None);
         }
         self.ensure_receipt_replay_authority(&receipt)?;
-        self.verify_strict_receipt_target_copies(&receipt)?;
+        self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
         // Unlike import, this must not fall back to append history: an
         // unreceipted replacement is precisely when that history is required.
         match self.devices[0].get(root) {
