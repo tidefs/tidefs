@@ -424,7 +424,9 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 None
             };
             fs::write(gate.join("release"), []).unwrap();
-            held.expect("two exact member payload reads did not reach the gate");
+            if held.is_err() {
+                return None;
+            }
             let progress = early.is_some();
             let outcome = match early {
                 Some(result) => result,
@@ -436,11 +438,26 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                 "same-voter recall reply before releasing both reads"
             );
             println!("recall reply before releasing both witness reads: {progress}");
+            Some(())
         };
-        let (one, two, ()) = tokio::join!(
+        let second = async {
+            timeout(Duration::from_secs(2), async {
+                while !gate.join("held").exists() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .map_err(std::io::Error::other)?;
+            b.canonical_block_witness(new, &readers[1], rb, block).await
+        };
+        let (one, two, control) = tokio::join!(
             a.canonical_block_witness(new, &readers[0], ra, block),
-            b.canonical_block_witness(new, &readers[1], rb, block),
+            second,
             control
+        );
+        assert!(
+            control.is_some(),
+            "both reads must reach the gate: {one:?}, {two:?}"
         );
         assert_eq!(one.unwrap(), two.unwrap());
         assert_eq!(nodes[&new].metrics().current_term, term);
