@@ -28759,6 +28759,92 @@ mod tests {
     }
 
     #[test]
+    fn raw_inventory_budget_allows_near_tail_canonical_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "inventory-budget", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], 3, None, &mut started, |_| b"old".to_vec())
+            .unwrap();
+        pool.sync_all().unwrap();
+        assert!(
+            pool.compact_retaining(&[root], &[])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+
+        let budget = 48 << 10;
+        let padding = vec![0x31; 1 << 20];
+        for index in 0_u64..64 {
+            let free = pool
+                .raw_primary_store()
+                .pool_member_append_capacity()
+                .unwrap()
+                .1;
+            if free <= budget {
+                break;
+            }
+            let len = (free - budget).min(padding.len() as u64) as usize;
+            pool.raw_primary_store_mut()
+                .put_prepublication_pool_internal(
+                    ObjectKey::from_name(index.to_le_bytes()),
+                    &padding[..len],
+                )
+                .unwrap();
+        }
+        let free = pool
+            .raw_primary_store()
+            .pool_member_append_capacity()
+            .unwrap()
+            .1;
+        assert!(((46 << 10)..=budget).contains(&free));
+        let frontier = pool.raw_member_next_records();
+        let key = ObjectKey::from_name(b"inventory-budget dependency");
+        started = false;
+        assert!(matches!(
+            pool.put_canonical_root_with_dependencies(
+                &[(key, &padding[..64 << 10])],
+                3,
+                None,
+                &mut started,
+                |_| panic!("a clean refusal must not encode a root"),
+            ),
+            Err(StoreError::NoSpace)
+        ));
+        assert!(!started);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(
+            pool.get(IoClass::Data, root).unwrap().as_deref(),
+            Some(b"old".as_slice())
+        );
+
+        let payload = vec![0x41; 32 << 10];
+        pool.put_canonical_root_with_dependencies(
+            &[(key, &payload)],
+            3,
+            None,
+            &mut started,
+            |_| b"new".to_vec(),
+        )
+        .expect("inventory-bounded publication must fit without fictitious seal gaps");
+        assert!(started);
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(
+            cold.get(IoClass::Data, root).unwrap().as_deref(),
+            Some(b"new".as_slice())
+        );
+        assert_eq!(
+            cold.get(IoClass::Data, key).unwrap().as_ref(),
+            Some(&payload)
+        );
+    }
+
+    #[test]
     fn raw_checkpoint_retains_payload_with_caller_owned_side_effects() {
         let dir = tempfile::tempdir().unwrap();
         let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
