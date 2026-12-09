@@ -11,9 +11,9 @@ use tidefs_local_filesystem::{
     content_chunk_size, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem,
     RootAuthenticationKey, DEFAULT_FILE_PERMISSIONS,
 };
-use tidefs_local_object_store::{host_foreground_io::Client, StoreOptions};
+use tidefs_local_object_store::{host_foreground_io::Client, ObjectKey, StoreOptions};
 use tidefs_posix_semantics::O_WRONLY;
-use tidefs_vfs_engine::{RequestCtx, VfsEngine, VfsEngineStatFs};
+use tidefs_vfs_engine::{FileBarrierAdmission, RequestCtx, VfsEngine, VfsEngineStatFs};
 
 struct Host(Child);
 
@@ -24,9 +24,15 @@ impl Drop for Host {
     }
 }
 
-#[test]
-#[ignore = "requires root for host I/O peer check and TIDEFS_HOST_IO_TEST_BINARY"]
-fn completed_body_with_changed_predecessor_does_not_enter_the_filesystem() {
+struct Fixture {
+    _dir: tempfile::TempDir,
+    _host: Host,
+    member: PathBuf,
+    metadata: PathBuf,
+    options: StoreOptions,
+}
+
+fn fixture() -> Fixture {
     let binary = PathBuf::from(std::env::var_os("TIDEFS_HOST_IO_TEST_BINARY").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let socket_dir = dir.path().join("host");
@@ -50,6 +56,13 @@ fn completed_body_with_changed_predecessor_does_not_enter_the_filesystem() {
     let member = dir.path().join("member");
     File::create(&member).unwrap().set_len(128 << 20).unwrap();
     let metadata = dir.path().join("metadata");
+    Fixture { _dir: dir, _host: host, member, metadata, options }
+}
+
+#[test]
+#[ignore = "requires root for host I/O peer check and TIDEFS_HOST_IO_TEST_BINARY"]
+fn completed_body_with_changed_predecessor_does_not_enter_the_filesystem() {
+    let Fixture { _dir, _host, member, metadata, options } = fixture();
     let mut fs = LocalFileSystem::open_with_block_devices(
         &metadata, std::slice::from_ref(&member), options.clone(), RootAuthenticationKey::demo_key(),
     ).unwrap();
@@ -93,4 +106,68 @@ fn completed_body_with_changed_predecessor_does_not_enter_the_filesystem() {
         metadata, &[member], options, RootAuthenticationKey::demo_key(),
     ).unwrap();
     assert_eq!(fs.read_file("/file").unwrap(), zeros);
+}
+
+#[test]
+#[ignore = "requires root for host I/O peer check and TIDEFS_HOST_IO_TEST_BINARY"]
+fn parked_file_reply_credit_outlives_the_receipt_notifier() {
+    let Fixture { _dir, _host, member, metadata, options } = fixture();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        &metadata, std::slice::from_ref(&member), options, RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    assert!(fs.pool_runtime_mut("reserve test arena").unwrap().pool_mut()
+        .establish_plain_raw_body_arena(4 << 20).unwrap());
+    let file = fs.create_file("/file", DEFAULT_FILE_PERMISSIONS).unwrap();
+    fs.sync_inode(file.inode_id).unwrap();
+    let engine = VfsLocalFileSystem::new(fs);
+    let ctx = RequestCtx { uid: 0, gid: 0, pid: std::process::id(), umask: 0, groups: vec![0] };
+    let handle = engine.open(file.inode_id, O_WRONLY, &ctx).unwrap();
+    let owner = engine.shared_pool_owner();
+    let prepare_body = |name| {
+        let reservation = owner.borrow_mut().pool_runtime_mut("test body")
+            .unwrap().pool_mut().reserve_plain_raw_body(ObjectKey::from_name(name), 4096)
+            .unwrap().unwrap();
+        let mut pending = reservation.submit(&[0x97; 4096]).unwrap();
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(body) = pending.poll().unwrap() { break body; }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let first = prepare_body(b"first synthetic locator");
+    let second = prepare_body(b"second synthetic locator");
+    let mut first = owner.borrow_mut().pool_runtime_mut("first test receipt").unwrap().pool_mut()
+        .prepare_plain_body_receipt(first).unwrap().submit().unwrap();
+    let FileBarrierAdmission::Wait(old) = engine.admit_file_barrier(&handle).unwrap() else { panic!("first frontier isn't busy"); };
+    let mut permits: Vec<_> = (0..8).map(|_| old.try_reserve_reply().unwrap()).collect();
+    assert!(old.try_reserve_reply().is_none());
+    let end = Instant::now() + Duration::from_secs(8);
+    let result = loop {
+        if let Some(result) = first.poll().unwrap() { break result; }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let second = {
+        let mut fs = owner.borrow_mut();
+        let pool = fs.pool_runtime_mut("new test receipt").unwrap().pool_mut();
+        pool.complete_plain_body_receipt(result).unwrap();
+        pool.prepare_plain_body_receipt(second).unwrap()
+    };
+    let FileBarrierAdmission::Wait(new) = engine.admit_file_barrier(&handle).unwrap() else { panic!("second frontier isn't busy"); };
+    assert_ne!(old.completion_fd(), new.completion_fd());
+    drop(old);
+    assert!(new.try_reserve_reply().is_none(), "rolled ticket minted a second reply budget");
+    drop(permits.pop());
+    assert!(new.try_reserve_reply().is_some(), "dropped reply did not return exactly one slot");
+    let mut second = second.submit().unwrap();
+    let end = Instant::now() + Duration::from_secs(8);
+    let result = loop {
+        if let Some(result) = second.poll().unwrap() { break result; }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    owner.borrow_mut().pool_runtime_mut("complete second test receipt").unwrap().pool_mut()
+        .complete_plain_body_receipt(result).unwrap();
+    assert!(matches!(engine.admit_file_barrier(&handle).unwrap(), FileBarrierAdmission::Run(_)));
 }
