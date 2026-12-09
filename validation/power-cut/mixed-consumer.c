@@ -139,8 +139,14 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     const char *action = catalog ? getenv("M2_CATALOG_ACTION") : NULL;
     if (catalog && !action) fail("missing catalog pressure action");
     const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
-    while (*volumes < 544) {
-        if (pressure_op(v, *volumes)) fail("pressure before held write");
+    const int mirror_snapshot = fs_snapshot && getenv("M2_MIXED_PRESSURE_MIRROR");
+    const unsigned warm = mirror_snapshot ? 128 : 544;
+    while (*volumes < warm) {
+        const char *stopped = pressure_op(v, *volumes);
+        if (stopped) {
+            fprintf(stderr, "M2:mixed-warm-refused ublk-%s %u %u\n", stopped, *volumes, *files);
+            fail("pressure before held write");
+        }
         if (++*volumes % 8 == 0) {
             if (pressure_op(f, *files)) fail("pressure before held write");
             ++*files;
@@ -150,7 +156,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     // this same descriptor. Snapshot attempts, not thousands of FUSE fsyncs,
     // then drive the mixed owner to its first administrative refusal.
     if (fs_snapshot) {
-        while (*volumes < 1648) {
+        const unsigned prefill = mirror_snapshot ? warm : 1648;
+        while (*volumes < prefill) {
             if (pressure_op(v, *volumes)) fail("pressure before held volume write");
             ++*volumes;
         }

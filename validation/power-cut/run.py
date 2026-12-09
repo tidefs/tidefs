@@ -51,7 +51,7 @@ def stage(opts, dst):
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
         if opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
-            if opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss:
+            if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             if opts.mixed_hold_pressure in ('catalog', 'create', 'snapshot', 'volume', 'clone', 'filesystem-snapshot'):
@@ -372,6 +372,8 @@ def main():
     p.add_argument('ublk', nargs='?', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
+    p.add_argument('--mixed-pressure-mirror', action='store_true',
+                   help='run mounted snapshot pressure against a two-member raw mirror')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
@@ -437,6 +439,8 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
+    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure != 'filesystem-snapshot':
+        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure filesystem-snapshot')
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
@@ -540,7 +544,9 @@ def main():
                      f'M2:volume-fragment-base-fetches {loads} matched', 'M2:mixed-clean-export'))
         return
     if opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure:
-        disk = dst / 'singleton.raw'
+        disk = dst / ('mirror-a.raw' if opts.mixed_pressure_mirror else 'singleton.raw')
+        members = (dst / 'mirror-b.raw',) if opts.mixed_pressure_mirror else ()
+        roster = 'M2:mixed-layout replicated=2 2' if members else 'M2:mixed-layout single 1'
         resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
         markers = ('M2:mixed-resize-refused-without-writes',) if resize else ()
         if held:
@@ -554,11 +560,13 @@ def main():
                 markers += (f'M2:mixed-{held}-refused-without-writes ',)
             elif held in ('volume', 'clone'):
                 markers += (f'M2:mixed-provision-refused-without-writes {held} ',)
-        with disk.open('xb') as image:
-            image.truncate(16 << 20)
+        for member in (disk, *members):
+            with member.open('xb') as image:
+                image.truncate((12 if members else 16) << 20)
         mode = f'pressure-hold-{held}' if held else 'pressure-resize' if resize else 'pressure-fill'
         seen = boot(opts, f'mixed-{mode}:volume-first', disk,
-                    expect=('M2:mixed-pressure-exact ', 'M2:mixed-clean-export',
+                    members=members,
+                    expect=(roster, 'M2:mixed-pressure-exact ', 'M2:mixed-clean-export',
                             'M2:mixed-pressure-exported-label', *markers))
         exact = next(line for line in seen if line.startswith('M2:mixed-pressure-exact '))
         _, volumes, files = exact.split()
@@ -572,7 +580,8 @@ def main():
                            or (sibling == limit and synced[4:] == ['limit'])))
             if held == 'filesystem-snapshot':
                 enough = (synced[2:4] == [volumes, files]
-                          and v == 1648 and f == 68 and synced[4:] == ['snapshot-refused'])
+                          and (v, f) == ((128, 16) if members else (1648, 68))
+                          and synced[4:] == ['snapshot-refused'])
             boundary = synced
         else:
             boundary = [line.split()[1:] for line in seen if line.startswith('M2:mixed-pressure-refused ')]
@@ -586,7 +595,7 @@ def main():
             raise RuntimeError(f'unexpected pressure boundary: {boundary}, prefix {volumes}/{files}')
         reopen = f'pressure-reopen-{carrier}' if held else 'pressure-reopen'
         cmdline = f'tidefs_pressure={volumes}:{files}'
-        markers = ('M2:mixed-pressure-exact ', 'M2:mixed-clean-export')
+        markers = (roster, 'M2:mixed-pressure-exact ', 'M2:mixed-clean-export')
         if held == 'catalog':
             name = next(line.split()[1] for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
             if name not in ('spare', 'spare2') or synced[4:] != ['write-refused']:
@@ -620,7 +629,7 @@ def main():
             cmdline += f' tidefs_catalog=provision-{count}'
             markers += (f'M2:mixed-catalog-cold-exact provision-{count}',)
         reopened = boot(opts, f'mixed-{reopen}:volume-first', disk, expect=markers,
-                        extra_cmdline=cmdline)
+                        members=members, extra_cmdline=cmdline)
         if exact not in reopened:
             raise RuntimeError('the acknowledged mixed prefix changed on reopen')
         return

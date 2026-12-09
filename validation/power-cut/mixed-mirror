@@ -272,6 +272,7 @@ elif [ "$pressure_seed" = yes ]; then
     pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone)
         M2_CATALOG_ACTION=${mode#pressure-hold-} m2-consumer pressure-hold-catalog "$order";;
     pressure-hold-filesystem-snapshot)
+        if [ "$redundancy" = replicated=2 ]; then export M2_MIXED_PRESSURE_MIRROR=1; fi
         M2_CATALOG_ACTION=filesystem-snapshot m2-consumer "$mode" "$order";;
     pressure-resize) m2-consumer pressure-fill "$order";;
     *) m2-consumer "$mode" "$order";;

@@ -3,6 +3,11 @@
 set -eu
 bb=/bin/busybox
 pool=mirrorcut
+snapshot_member_sectors() {
+    for member in $snapshot_members; do
+        $bb awk '{print $7}' "/sys/block/$member/stat" || return
+    done
+}
 other() { case "$1" in spare) echo spare2;; spare2) echo spare;; *) exit 2;; esac; }
 list_catalog() {
     attempts=0
@@ -113,21 +118,29 @@ snapshot|filesystem-snapshot)
         snapshot) source="$pool/spare"; kind=volume;;
         filesystem-snapshot) source="$pool"; kind=filesystem;;
     esac
+    snapshot_members=vda
+    if [ "${M2_MIXED_PRESSURE_MIRROR:-}" = 1 ]; then snapshot_members='vda vdb'; fi
     i=0
     while [ "$i" -lt 256 ]; do
-        $bb sync /dev/vda
-        before=$($bb awk '{print $7}' /sys/block/vda/stat)
+        for member in $snapshot_members; do $bb sync "/dev/$member"; done
+        before=$(snapshot_member_sectors)
         rc=0
         tidefsctl snapshot create "$source@new$i" > /snapshot.log 2>&1 || rc=$?
         if [ "$rc" = 0 ]; then
             i=$((i + 1))
+            if [ "${M2_MIXED_PRESSURE_MIRROR:-}" = 1 ] && [ "$((i % 32))" = 0 ]; then
+                echo "M2:mixed-mirror-snapshots-selected $i"
+            fi
             continue
         fi
-        after=$($bb awk '{print $7}' /sys/block/vda/stat)
+        after=$(snapshot_member_sectors)
         $bb cat /snapshot.log
         [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /snapshot.log
         if $bb grep -Fiq 'uncertain' /snapshot.log || [ "$before" != "$after" ]; then
-            echo "M2:mixed-$action-refused-with-writes $i $before $after"; exit 1
+            printf 'M2:mixed-%s-refused-with-writes %s before=[%s] after=[%s]\n' \
+                "$action" "$i" "$(printf '%s' "$before" | $bb tr '\n' /)" \
+                "$(printf '%s' "$after" | $bb tr '\n' /)"
+            exit 1
         fi
         verify_snapshots "$i" "$kind"
         echo "M2:mixed-$action-refused-without-writes $i"
