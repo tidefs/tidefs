@@ -7008,6 +7008,23 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+A guarded foreground retry on the existing allocator settled the truncate
+but still refused the first aligned 128 KiB write in both 256 MiB loop-backed
+FUSE profiles. The checkpoint considered all 15 obsolete pairs. Its largest
+candidate was 7,413,760 bytes, below the 7,703,734-byte predecessor tail.
+Both are below the 8 MiB ordinary-write reserve, so accepting the smaller
+window would not grant the write either. No checkpoint was selected or
+recovery check reached. Keep this retry off `master`.
+
+For the range handoff, the mounted side must describe the ordered framed
+content and its required publication records before enrolling the request.
+The allocator must find complete placements and preserve the next checkpoint
+workspace. A clean no-fit leaves the selected frontier and prior accepted
+work unchanged; an uncertain selection fences mutation. After a verified
+handoff, admit against the successor, not the predecessor's quote. The
+third-copy failures in the split-layout companion below show why neither
+an aggregate byte count nor the first successful refill is sufficient.
+
 With the `9ea34b7` truncate fix, both FUSE profiles exported the 256 MiB
 scratch Pool after the pinned row. Writeback still returned `EIO` during both
 copies, and both profiles refused the companion's immediate 128 KiB write
