@@ -8052,32 +8052,46 @@ mod tests {
 
     #[test]
     fn raw_catalog_rename_refuses_without_spending_an_admitted_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut owner = runtime(dir.path());
-        let spare = create_volume(&mut owner, "spare", 11);
-        create_volume(&mut owner, "held", 12);
-        let mut held = owner.open_volume("held").unwrap();
-        held.write_blocks(&owner, 0, &[0x52; 4096]).unwrap();
-        let claim = held.claim.reserved_bytes();
-        let free = owner.pool().pool_stats().available_bytes;
-        let births = owner.pool().raw_member_next_records();
-        owner.pool_mut().set_low_watermark_bytes(free - claim);
-        assert!(matches!(
-            owner.rename_dataset("spare", "renamed"),
-            Err(PoolRuntimeError::Store(StoreError::NoSpace))
-        ));
-        assert_eq!(owner.pool().raw_member_next_records(), births);
-        assert_eq!(owner.dataset_catalog().lookup("spare").unwrap(), spare);
-        assert!(owner.dataset_catalog().lookup("renamed").is_err());
-        assert!(!owner.publication_requires_reopen());
-        assert_eq!(owner.pending_payload.total(), claim);
-        owner.pool_mut().set_low_watermark_bytes(0);
-        held.flush(&mut owner).unwrap();
-        assert_eq!(owner.rename_dataset("spare", "renamed").unwrap(), spare);
+        let singleton = tempfile::tempdir().unwrap();
+        let mirror = tempfile::tempdir().unwrap();
+        let images = [mirror.path().join("member-a.img"), mirror.path().join("member-b.img")];
+        for (image, size) in images.iter().zip([16, 20]) {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(size << 20).unwrap();
+        }
+        let replicated = PoolRuntime::open_block_devices(
+            mirror.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        assert!(replicated.pool().has_complete_raw_protection_mirror());
+        for (mut owner, copies) in [(runtime(singleton.path()), 1), (replicated, 2)] {
+            let spare = create_volume(&mut owner, "spare", 11);
+            create_volume(&mut owner, "held", 12);
+            let mut held = owner.open_volume("held").unwrap();
+            held.write_blocks(&owner, 0, &[0x52; 4096]).unwrap();
+            let claim = held.claim.reserved_bytes();
+            assert!(claim > 0);
+            let free = owner.pool().pool_stats().available_bytes;
+            let births = owner.pool().raw_member_next_records();
+            assert_eq!(births.len(), copies);
+            owner.pool_mut().set_low_watermark_bytes(free - claim);
+            let result = owner.rename_dataset("spare", "renamed");
+            assert!(matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))),
+                "{copies} copies: {result:?}");
+            assert_eq!(owner.pool().raw_member_next_records(), births);
+            assert_eq!(owner.dataset_catalog().lookup("spare").unwrap(), spare);
+            assert!(owner.dataset_catalog().lookup("renamed").is_err());
+            assert!(!owner.publication_requires_reopen());
+            assert_eq!(owner.pending_payload.total(), claim);
+            owner.pool_mut().set_low_watermark_bytes(0);
+            held.flush(&mut owner).unwrap();
+            drop(held);
+            assert_eq!(owner.rename_dataset("spare", "renamed").unwrap(), spare);
 
-        let owner = reopen(owner);
-        assert_eq!(owner.dataset_catalog().lookup("renamed").unwrap(), spare);
-        assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x52; 4096]);
+            let owner = reopen(owner);
+            assert_eq!(owner.dataset_catalog().lookup("renamed").unwrap(), spare);
+            assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x52; 4096]);
+        }
     }
 
     #[test]
