@@ -2931,13 +2931,25 @@ files and the guard. The original body-hold, child-mount and body-cut rows
 also passed. The first receipt-hold candidate let idle reclaim mistake a
 busy frontier for a failure; the passing version leaves that debt queued.
 
+The private `af4de2dd0` release forced two more cuts in the real member
+write: after a complete locator but before its placement receipt, and
+after the complete pair but before the filesystem could accept the write.
+The interposer synced the intended bytes, then held the provider before
+completion. Owner and provider loss at either cut recovered both previous
+files and the guard exactly. In the locator-only Pool test, raw replay
+found the locator. Disabling the compatibility guard made `Pool::get`
+return the detached body with no receipt. With the guard, it returned no
+object and the strict read refused without following the locator, including
+after damage to the body. Seven mounted rows and three Pool tests passed.
+These are controlled process cuts, not power-loss results.
+
 Keep the runtime off `master`. It stages one aligned 64 KiB `O_DIRECT`
 write into an empty file on a plain singleton with a fixed, non-reused
 arena. The worker installs and verifies the ordinary locator and receipt;
 that is not canonical root selection, which still does synchronous I/O.
-Legacy mutations can refuse a busy frontier instead of parking. Receiptless
-read handling after a torn append, buffered and overlapping writes,
-retained-root reuse, and matched performance remain unqualified.
+Legacy mutations can refuse a busy frontier instead of parking. Buffered
+and overlapping writes, retained-root reuse and matched performance remain
+unqualified.
 
 Keep the shared V2 integrity prefix experiment unmerged. It forks the
 BLAKE3 state after the common fields and still hashes the entire payload

@@ -670,6 +670,15 @@ completion, which requires reopen. This handoff does not select a new
 filesystem root. [DetachedReceiptFrontier.v](../../proofs/local-root/DetachedReceiptFrontier.v)
 models the retirement check, not the kernel, raw replay, or caller coverage.
 
+Raw replay may index a complete locator before it sees the corresponding
+receipt. That location is physical evidence, not read authority. The
+ordinary Pool compatibility fallback must not dereference it, and the
+strict Pool read can refuse an indexed locator without opening its body.
+Keep exact-location reads separate for authenticated recovery and
+inspection. Even if the complete pair survives a cut, it does not select
+a file version without the canonical filesystem root. The mounted
+process cuts exercised both boundaries on the plain raw singleton.
+
 [DetachedBodyReference.v](../../proofs/local-root/DetachedBodyReference.v)
 checks the exact-reference predicate under an already selected authority.
 It does not prove that the filesystem selects the right ready set, that
