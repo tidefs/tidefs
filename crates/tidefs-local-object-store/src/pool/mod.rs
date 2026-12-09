@@ -22312,6 +22312,8 @@ mod tests {
         failure.write_failure_probability = 1.0;
         pool.devices[1].store_mut().enable_fault_injection(failure);
         assert!(pool.put_prepublication_data_batch(&batch).is_err());
+        assert!(matches!(pool.receipt_generation_authority_state, ReceiptGenerationAuthorityState::ReservationPending { .. }));
+        assert!(pool.mutation_requires_reopen());
         assert_eq!(pool.next_placement_receipt_generation, 1);
         for device in &pool.devices {
             assert!(device.get(key).unwrap().is_none());
@@ -22321,6 +22323,7 @@ mod tests {
                 .is_none());
         }
         pool.devices[1].store_mut().disable_fault_injection();
+        assert!(pool.mutation_requires_reopen());
         assert!(pool.put_prepublication_data_batch(&batch).is_err());
         assert_eq!(pool.next_placement_receipt_generation, 1);
         sync_receipt_generation_high_water_devices(&mut pool.devices).unwrap();
