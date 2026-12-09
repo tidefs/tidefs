@@ -8139,6 +8139,12 @@ allowance. All four before/after rounds returned exact data, with 36,758
 pack frame hits and zero fallbacks per packed arm. Use a quieter QA
 environment for another wall-clock comparison. No runtime or policy change.
 
+**Taken — Pool cache delivery, bounded auxiliary-pack spans:** batch
+adjacent, currently authorized frames within one auxiliary pack and one
+canonical ublk read. Preserve per-frame verification and exact member
+fallback; test read counts and damage within a batch. No change to pack
+admission, retention, filesystem or clustered paths.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
