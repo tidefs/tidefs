@@ -2500,6 +2500,18 @@ new body allocations after reopen and does not recycle a completed address even
 before reopen. Keep it off `master`: it does not recover the selected extent
 map, reopen body admission, or qualify mounted writes or performance.
 
+The next private Linux fixture (`f72f52ec5`) recovered two exact body
+references from one digest-bound leaf selected by the real Pool receipt.
+After writable reopen, it overwrote the exact address of a fully written but
+unselected body with a new birth, then allocated past both the live and
+retained reference. Both protected bodies read back byte-for-byte, also
+after a control append, checkpoint, and second reopen. A selected leaf with
+a duplicate birth, and damage to a selected body, both left body admission
+closed. Two targeted checks and 16 checkpoint regressions passed. The two
+roles in the leaf are fixture data, not a walk of filesystem snapshots or
+clones. Keep the prototype off `master`: it does not restore allocation
+in the ordinary mounted owner, admit a general map, or qualify performance.
+
 A second Linux release test (`ccad5ddef`, landed as `2c08389fb`) used the
 existing Pool root receipt to select a 96-byte test mapping after installing,
 syncing and verifying the exact detached frame. The raw sequence and old
