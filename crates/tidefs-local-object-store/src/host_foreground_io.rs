@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::Duration;
 
-use rustix::fs::{memfd_create, MemfdFlags};
+use rustix::fs::{fcntl_add_seals, fcntl_get_seals, memfd_create, MemfdFlags, SealFlags};
 use rustix::net::{
     connect, recvmsg, sendmsg, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
@@ -24,12 +24,16 @@ const RANGE: usize = 16;
 const MAX_RANGES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const INLINE_BYTES: usize = 1024;
+const FRAME_META: usize = 8 + 32;
+const WITNESS_BYTES: usize = 8 + 32 * 3;
+const MAX_FRAME_INPUT: usize = 256 * 1024 + 44;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 enum Lane {
     Read,
     Write,
+    Frame,
 }
 
 impl Lane {
@@ -37,6 +41,7 @@ impl Lane {
         match self {
             Self::Read => "read",
             Self::Write => "write",
+            Self::Frame => "frame",
         }
     }
 }
@@ -123,6 +128,7 @@ pub struct Client {
     directory: PathBuf,
     fence: Arc<Mutex<Option<File>>>,
     write_uncertain: Arc<AtomicBool>,
+    frame_compute: bool,
 }
 
 impl Client {
@@ -140,9 +146,18 @@ impl Client {
             let probe = connect_lane(directory, lane, true)?;
             require_root(&probe)?;
         }
+        let frame_compute = match directory.join(Lane::Frame.name()).symlink_metadata() {
+            Ok(meta) if meta.file_type().is_socket() && meta.uid() == 0 && meta.mode() & 0o077 == 0 => {
+                require_root(&connect_lane(directory, Lane::Frame, true)?)?;
+                true
+            }
+            Ok(_) => return Err(invalid("host frame endpoint must be a private root socket")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
         Ok(Some(Self {
             directory: directory.to_path_buf(), fence: Arc::new(Mutex::new(Some(fence()?))),
-            write_uncertain: Arc::new(AtomicBool::new(false)),
+            write_uncertain: Arc::new(AtomicBool::new(false)), frame_compute,
         }))
     }
 
@@ -237,13 +252,46 @@ impl Client {
         self.begin_positioned_write(file, offset, bytes, true)
     }
 
+    pub(crate) fn has_frame_compute(&self) -> bool { self.frame_compute }
+
+    pub(crate) fn begin_frame_compute(&self, key: crate::ObjectKey, birth: u64, payload: &[u8]) -> io::Result<PendingFrame> {
+        if payload.is_empty() || payload.len() > MAX_FRAME_INPUT || birth == 0 {
+            return Err(invalid("raw body frame input is outside the bound"));
+        }
+        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+        let input = File::from(memfd_create("tidefs-frame-input", flags)?);
+        let output = File::from(memfd_create("tidefs-frame-output", flags)?);
+        input.write_all_at(payload, 0)?;
+        seal_frame(&input)?;
+        let mut frame = RequestFrame::new(&[(0, payload.len())]);
+        frame.bytes[frame.len..frame.len + 8].copy_from_slice(&birth.to_le_bytes());
+        frame.bytes[frame.len + 8..frame.len + FRAME_META].copy_from_slice(key.as_bytes());
+        frame.len += FRAME_META;
+        let stream = try_submit(&self.directory, Lane::Frame, &[input.as_fd(), output.as_fd()], &frame, || {})?;
+        let handoff = match stream {
+            Some(stream) => FrameHandoff::Posted(stream),
+            None => FrameHandoff::Parked { input, request: frame, retry: RetryClock::new()? },
+        };
+        let frame_len = crate::LocalObjectStore::checked_record_total_len_u64(payload.len() as u64);
+        Ok(PendingFrame { directory: self.directory.clone(), handoff, output: Some(output), frame_len,
+            completion: StatusRead::default() })
+    }
+
+    pub(crate) fn begin_computed_write(&self, file: &File, offset: u64, frame: ComputedFrame) -> io::Result<PendingWrite> {
+        self.begin_positioned_input(file, offset, frame.output, frame.len as usize, true)
+    }
+
     fn begin_positioned_write(&self, file: &File, offset: u64, bytes: &[u8], stable: bool) -> io::Result<PendingWrite> {
         self.write_allowed()?;
-        let ranges = [(offset, bytes.len())];
-        range_batch_len(&ranges)?;
-        // Preparation of the input is separate from the nonblocking post.
+        range_batch_len(&[(offset, bytes.len())])?;
         let input = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC)?);
         input.write_all_at(bytes, 0)?;
+        self.begin_positioned_input(file, offset, input, bytes.len(), stable)
+    }
+
+    fn begin_positioned_input(&self, file: &File, offset: u64, input: File, len: usize, stable: bool) -> io::Result<PendingWrite> {
+        let ranges = [(offset, len)];
+        range_batch_len(&ranges)?;
         let mut frame = RequestFrame::new(&ranges);
         if stable {
             frame.bytes[4..8].copy_from_slice(&(1 | STABLE_WRITE).to_le_bytes());
@@ -264,6 +312,66 @@ impl Client {
             self.begin_write(file, start, chunk)?.wait()?;
         }
         Ok(())
+    }
+}
+
+fn frame_seals() -> SealFlags {
+    SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
+}
+
+fn seal_frame(file: &File) -> io::Result<()> {
+    fcntl_add_seals(file, frame_seals())?;
+    Ok(())
+}
+
+pub(crate) struct ComputedFrame {
+    output: File,
+    len: u64,
+    pub(crate) witness: [u8; WITNESS_BYTES],
+}
+
+enum FrameHandoff {
+    Parked { input: File, request: RequestFrame, retry: RetryClock },
+    Posted(UnixStream),
+}
+
+pub(crate) struct PendingFrame {
+    directory: PathBuf,
+    handoff: FrameHandoff,
+    output: Option<File>,
+    frame_len: u64,
+    completion: StatusRead,
+}
+
+impl PendingFrame {
+    pub(crate) fn fd(&self) -> i32 {
+        use std::os::fd::AsRawFd;
+        match &self.handoff {
+            FrameHandoff::Parked { retry, .. } => retry.0.as_raw_fd(),
+            FrameHandoff::Posted(stream) => stream.as_raw_fd(),
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> io::Result<Option<ComputedFrame>> {
+        let Some(output) = self.output.as_ref() else { return Ok(None); };
+        let stream = match &mut self.handoff {
+            FrameHandoff::Parked { input, request, retry } => {
+                if !retry.expired()? { return Ok(None); }
+                match try_submit(&self.directory, Lane::Frame, &[input.as_fd(), output.as_fd()], request, || {})? {
+                    Some(stream) => self.handoff = FrameHandoff::Posted(stream),
+                    None => { retry.arm()?; return Ok(None); }
+                }
+                return self.poll();
+            }
+            FrameHandoff::Posted(stream) => stream,
+        };
+        if !self.completion.poll(stream)? { return Ok(None); }
+        if !fcntl_get_seals(output)?.contains(frame_seals()) || output.metadata()?.len() != self.frame_len + WITNESS_BYTES as u64 {
+            return Err(invalid("raw frame output is unsealed or has the wrong length"));
+        }
+        let mut witness = [0; WITNESS_BYTES];
+        output.read_exact_at(&mut witness, self.frame_len)?;
+        Ok(Some(ComputedFrame { output: self.output.take().unwrap(), len: self.frame_len, witness }))
     }
 }
 
@@ -550,6 +658,30 @@ fn execute(stream: &mut UnixStream, lane: Lane, bytes: &mut Vec<u8>) -> io::Resu
             usize::try_from(len).map_err(|_| invalid("positioned I/O length overflow"))?);
     }
     let total = range_batch_len(ranges)?;
+    if matches!(lane, Lane::Frame) {
+        let [input, output] = files.as_slice() else { return Err(invalid("frame compute takes only input and output")); };
+        if count != 1 || ranges[0].0 != 0 || total > MAX_FRAME_INPUT
+            || input.metadata()?.len() != total as u64
+            || !fcntl_get_seals(input)?.contains(frame_seals())
+            || !fcntl_get_seals(output)?.is_empty() || output.metadata()?.len() != 0
+        {
+            return Err(invalid("invalid raw frame compute buffers"));
+        }
+        let mut meta = [0; FRAME_META];
+        stream.read_exact(&mut meta)?;
+        let birth = u64::from_le_bytes(meta[..8].try_into().unwrap());
+        if birth == 0 { return Err(invalid("zero raw frame birth")); }
+        let key = crate::ObjectKey::from_bytes32(meta[8..].try_into().unwrap());
+        bytes.resize(total, 0);
+        input.read_exact_at(bytes, 0)?;
+        let (frame, witness) = crate::store::compute_raw_body_frame(key, birth, bytes)
+            .map_err(|_| invalid("raw frame preparation failed"))?;
+        output.write_all_at(&frame, 0)?;
+        output.write_all_at(&witness, frame.len() as u64)?;
+        seal_frame(output)?;
+        return Ok(0);
+    }
+
     match (lane, files.as_slice()) {
         (Lane::Read, [file, output]) => {
             let mut at = 0;
@@ -623,21 +755,29 @@ fn serve(listener: &UnixListener, lane: Lane) -> io::Result<()> {
 
 /// The listeners are shared; a waiting connection belongs to neither a
 /// mount nor a worker. Each worker accepts and completes one bounded job.
-pub fn run(directory: &Path, read_workers: usize, write_workers: usize) -> io::Result<()> {
+pub fn run(directory: &Path, read_workers: usize, write_workers: usize, frame_workers: usize) -> io::Result<()> {
     if rustix::process::geteuid().as_raw() != 0 {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "host I/O requires root"));
     }
     check_directory(&directory.symlink_metadata()?)?;
-    if !(1..=16).contains(&read_workers) || !(1..=16).contains(&write_workers) {
-        return Err(invalid("host I/O worker limits must be 1..=16"));
+    if !(1..=16).contains(&read_workers) || !(1..=16).contains(&write_workers) || frame_workers > 16 {
+        return Err(invalid("host I/O worker limits are 1..=16 (frame may be disabled)"));
     }
-    let read = UnixListener::bind(directory.join(Lane::Read.name()))?;
-    let write = UnixListener::bind(directory.join(Lane::Write.name()))?;
-    for lane in [Lane::Read, Lane::Write] {
-        std::fs::set_permissions(directory.join(lane.name()), std::fs::Permissions::from_mode(0o600))?;
+    let mut listeners = Vec::new();
+    for (lane, width) in [(Lane::Read, read_workers), (Lane::Write, write_workers), (Lane::Frame, frame_workers)] {
+        if width == 0 { continue; }
+        let path = directory.join(lane.name());
+        let listener = UnixListener::bind(&path)?;
+        if matches!(lane, Lane::Frame) {
+            // Fixed host admission envelope. An unsubmitted compute request
+            // remains owned by its two-slot Pool, outside either media lane.
+            rustix::net::listen(&listener, 8)?;
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        listeners.push((lane, listener, width));
     }
     let mut workers = Vec::new();
-    for (lane, listener, width) in [(Lane::Read, read, read_workers), (Lane::Write, write, write_workers)] {
+    for (lane, listener, width) in listeners {
         for id in 0..width {
             let listener = listener.try_clone()?;
             workers.push(std::thread::Builder::new().name(format!("tidefs-{}-{id}", lane.name()))

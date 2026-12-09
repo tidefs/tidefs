@@ -12881,88 +12881,131 @@ pub struct RawBodyWrite {
     birth: u64,
 }
 
-impl RawBodyWrite {
-    fn encode(&self, payload: &[u8]) -> Result<(Vec<u8>, InventoryInstall)> {
-        let Self { reservation, key, birth } = self;
-        let (key, birth) = (*key, *birth);
-        let destination = ObjectLocation {
-            key,
-            segment_id: 0,
-            record_offset: reservation.range.start,
-            payload_offset: reservation.range.start + RECORD_HEADER_LEN_U64,
-            payload_len: reservation.payload_len,
-            sequence: birth,
-            payload_checksum: checksum64(payload),
-        };
-        let record = RecordHeader {
-            format_version: RECORD_FORMAT_VERSION,
-            raw_window_epoch: 0,
-            raw_receipt_parent: None,
-            raw_receipt_prepared: false,
-            kind: RecordKind::Put,
-            sequence: birth,
-            key,
-            payload_len: destination.payload_len,
-            payload_checksum: destination.payload_checksum,
-            compression_algorithm: 0,
-        };
-        LocalObjectStore::encode_inventory_only_put(destination, record, payload)
-    }
+#[cfg(any(target_os = "linux", test))]
+fn encode_raw_body_frame(key: ObjectKey, birth: u64, offset: u64, payload: &[u8]) -> Result<(Vec<u8>, InventoryInstall)> {
+    let destination = ObjectLocation {
+        key, segment_id: 0, record_offset: offset,
+        payload_offset: offset + RECORD_HEADER_LEN_U64,
+        payload_len: payload.len() as u64, sequence: birth,
+        payload_checksum: checksum64(payload),
+    };
+    let record = RecordHeader {
+        format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0, raw_receipt_parent: None,
+        raw_receipt_prepared: false, kind: RecordKind::Put, sequence: birth, key,
+        payload_len: destination.payload_len, payload_checksum: destination.payload_checksum,
+        compression_algorithm: 0,
+    };
+    LocalObjectStore::encode_inventory_only_put(destination, record, payload)
+}
 
-    /// Submit the exact reserved frame to the shared write lane. This job
-    /// owns no Pool lock. Its completion includes barrier and readback.
+/// The exact encoder above does not include physical address in the
+/// transcript. The compute provider receives no member or import handle.
+#[cfg(target_os = "linux")]
+pub(crate) fn compute_raw_body_frame(key: ObjectKey, birth: u64, payload: &[u8]) -> Result<(Vec<u8>, [u8; 104])> {
+    let (frame, install) = encode_raw_body_frame(key, birth, 0, payload)?;
+    let read = ObjectDigest::compute(payload, &DomainTag::ReadVerify.derive_key());
+    let mut witness = [0; 104];
+    witness[..8].copy_from_slice(&install.destination.payload_checksum.get().to_le_bytes());
+    witness[8..40].copy_from_slice(&install.digest.as_bytes32());
+    witness[40..72].copy_from_slice(read.as_bytes());
+    witness[72..104].copy_from_slice(blake3::hash(payload).as_bytes());
+    Ok((frame, witness))
+}
+
+impl RawBodyWrite {
+    /// A frame compute completion is not media evidence. Only the mounted
+    /// continuation can hand its exact reservation to the separate writer.
     #[cfg(target_os = "linux")]
     pub fn submit(self, payload: &[u8]) -> Result<PendingRawBody> {
-        let (bytes, witness) = self.encode(payload)?;
+        if payload.len() as u64 != self.reservation.payload_len {
+            return Err(StoreError::InvalidOptions { reason: "raw body input length changed after admission" });
+        }
         let host = self.reservation.host.as_ref().ok_or(StoreError::InvalidOptions {
             reason: "detached body installation requires host write workers",
         })?;
-        let path = self.reservation.path.clone();
-        let pending = host.begin_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
-            .map_err(|source| io_error("submit reserved raw body", &path, source))?;
-        let sealed = SealedRawBody {
-            reserved_range: Arc::clone(&self.reservation.range),
-            reference: RawBodyRef {
-                member: self.reservation.member, location: witness.destination, digest: witness.digest,
-            },
-            read_checksum: ObjectDigest::compute(payload, &DomainTag::ReadVerify.derive_key()),
-            logical_digest: *blake3::hash(payload).as_bytes(),
+        let error = |source| io_error("submit reserved raw body", &self.reservation.path, source);
+        let phase = if host.has_frame_compute() {
+            RawBodyPhase::Preparing(host.begin_frame_compute(self.key, self.birth, payload).map_err(error)?)
+        } else {
+            let (bytes, witness) = compute_raw_body_frame(self.key, self.birth, payload)?;
+            let pending = host.begin_stable_write(&self.reservation.file, self.reservation.range.start, &bytes)
+                .map_err(error)?;
+            RawBodyPhase::Writing(pending, witness)
         };
-        Ok(PendingRawBody { pending, sealed: Some(sealed), reservation: self.reservation })
+        Ok(PendingRawBody { phase, job: self })
     }
 
     #[cfg(test)]
     fn install(self, payload: &[u8]) -> Result<InstalledRawBody> {
-        let (bytes, witness) = self.encode(payload)?;
+        if payload.len() as u64 != self.reservation.payload_len {
+            return Err(StoreError::InvalidOptions { reason: "raw body input length changed after admission" });
+        }
         let reservation = self.reservation;
+        let (bytes, witness) = encode_raw_body_frame(self.key, self.birth, reservation.range.start, payload)?;
         reservation.file.write_all_at(&bytes, reservation.range.start)
             .map_err(|source| io_error("write reserved raw body", &reservation.path, source))?;
         Ok(InstalledRawBody { reservation, witness })
     }
 }
 
-/// One reserved body in the shared write lane. Dropping a possibly posted
-/// request does not stop the device or allow a later owner to acquire it.
+#[cfg(target_os = "linux")]
+enum RawBodyPhase {
+    Preparing(crate::host_foreground_io::PendingFrame),
+    Writing(crate::host_foreground_io::PendingWrite, [u8; 104]),
+    Done,
+}
+
+/// One reserved body spanning compute and the independent media write.
+/// Dropping compute alone neither writes media nor grants publication.
 #[cfg(target_os = "linux")]
 pub struct PendingRawBody {
-    pending: crate::host_foreground_io::PendingWrite,
-    sealed: Option<SealedRawBody>,
-    reservation: RawBodyReservation,
+    phase: RawBodyPhase,
+    job: RawBodyWrite,
 }
 
 #[cfg(target_os = "linux")]
 impl PendingRawBody {
-    /// Register the current notification descriptor for this continuation.
     pub fn readiness(&self, out: &mut Vec<i32>) {
-        self.pending.readiness(out);
+        match &self.phase {
+            RawBodyPhase::Preparing(pending) => out.push(pending.fd()),
+            RawBodyPhase::Writing(pending, _) => pending.readiness(out),
+            RawBodyPhase::Done => {}
+        }
     }
 
-    /// Consume an exact stable result once, or leave the request parked.
     pub fn poll(&mut self) -> Result<Option<SealedRawBody>> {
-        if self.pending.poll().map_err(|source| io_error("poll reserved raw body", &self.reservation.path, source))? {
-            return Ok(self.sealed.take());
-        }
-        Ok(None)
+        let raw = &self.job.reservation;
+        let error = |source| io_error("poll reserved raw body", &raw.path, source);
+        let witness = match &mut self.phase {
+            RawBodyPhase::Preparing(pending) => {
+                let Some(frame) = pending.poll().map_err(error)? else { return Ok(None); };
+                let witness = frame.witness;
+                let write = raw.host.as_ref().expect("admitted frame provider")
+                    .begin_computed_write(&raw.file, raw.range.start, frame).map_err(error)?;
+                self.phase = RawBodyPhase::Writing(write, witness);
+                return Ok(None);
+            }
+            RawBodyPhase::Writing(pending, witness) => {
+                if !pending.poll().map_err(error)? { return Ok(None); }
+                *witness
+            }
+            RawBodyPhase::Done => return Ok(None),
+        };
+        self.phase = RawBodyPhase::Done;
+        Ok(Some(SealedRawBody {
+            reserved_range: Arc::clone(&raw.range),
+            reference: RawBodyRef {
+                member: raw.member,
+                location: ObjectLocation {
+                    key: self.job.key, segment_id: 0, record_offset: raw.range.start,
+                    payload_offset: raw.range.start + RECORD_HEADER_LEN_U64, payload_len: raw.payload_len,
+                    sequence: self.job.birth, payload_checksum: IntegrityDigest64(u64::from_le_bytes(witness[..8].try_into().unwrap())),
+                },
+                digest: ProductionIntegrityDigest::from_bytes32(witness[8..40].try_into().unwrap()),
+            },
+            read_checksum: ObjectDigest(witness[40..72].try_into().unwrap()),
+            logical_digest: witness[72..104].try_into().unwrap(),
+        }))
     }
 }
 
