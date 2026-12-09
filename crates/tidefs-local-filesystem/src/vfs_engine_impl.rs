@@ -5144,7 +5144,6 @@ impl PoolDatasetOwner {
                         "independent filesystem typed snapshot root does not match snapshot state",
                 });
             }
-            let _ = crate::snapshot::snapshot_record_traversal_root(record)?;
             let captured_root = crate::root_commit_from_summary(&record.root);
             let captured_state =
                 crate::load_state_from_transaction_pool_admitting_pending_device_lifecycle(
@@ -5308,16 +5307,6 @@ impl PoolDatasetOwner {
                     });
                 }
 
-                let previous_traversal_root =
-                    crate::snapshot::snapshot_record_traversal_root(&previous_record)?;
-                let next_traversal_root =
-                    crate::snapshot::snapshot_record_traversal_root(&next_record)?;
-                self.lifecycle.unpin_root(previous_traversal_root);
-                self.lifecycle.pin_root(next_traversal_root).map_err(|_| {
-                    FileSystemError::CorruptState {
-                        reason: "device lifecycle snapshot successor pin set is full",
-                    }
-                })?;
                 crate::snapshot::reconcile_snapshot_record_catalog_entry(
                     self.dataset_catalog_mut()?,
                     &next_record,

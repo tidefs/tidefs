@@ -100,7 +100,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline=""):
     dst = opts.artifacts
-    kvm = bool(members) or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_ublk_prefix or opts.mixed_export or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.volume_fragment_reads or opts.mixed_loss or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -417,6 +417,8 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-fuse-snapshots', action='store_true',
+                       help='cut after eight acknowledged mounted snapshots, then delete one and reopen')
     modes.add_argument('--ordinary-fuse-pressure', type=int, choices=(64, 96),
                        help='exercise clean refusal, export and cold reopen on 64 MiB plus the selected member size')
     modes.add_argument('--ordinary-first-publication', action='store_true',
@@ -437,7 +439,8 @@ def main():
         p.error('mixed receipt and erasure options require --mixed-mirror')
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
-    opts.ordinary_fuse |= receipt_damage or opts.ordinary_first_publication or bool(opts.ordinary_fuse_pressure)
+    opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
+                           opts.ordinary_fuse_snapshots or bool(opts.ordinary_fuse_pressure))
     if not opts.ordinary_fuse and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
@@ -446,6 +449,14 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.ordinary_fuse_snapshots:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'fuse-snapshot-seed', disk, cut_when=('M2:fuse-snapshot-eight-acked',))
+        boot(opts, 'fuse-snapshot-delete', disk, expect=('M2:fuse-snapshot-deleted-and-exported',))
+        boot(opts, 'fuse-snapshot-reopen', disk, expect=('M2:fuse-snapshot-seven-exact',))
+        return
     if opts.ordinary_fuse_pressure:
         disks = [dst / f'member-{n}.raw' for n in range(2)]
         for disk, size in zip(disks, (64, opts.ordinary_fuse_pressure)):

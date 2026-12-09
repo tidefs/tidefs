@@ -6268,11 +6268,6 @@ impl PoolDatasetOwner {
             &store,
             FilesystemObjectKeyspace::new(mounted_dataset_id),
         )?;
-        // Reconstruct snapshot GC pins from the durable snapshot catalog.
-        // Each snapshot root is pinned by full TraversalRoot identity so the GC
-        // treats its object graph as reachable. Without this step, snapshot
-        // reachability is lost across process restarts because the in-memory
-        // GC pin set starts empty.
         let selected_id = store.dataset_catalog().lookup(dataset_path).map_err(|_| {
             FileSystemError::CorruptState {
                 reason: "canonical Pool root has no selected filesystem dataset",
@@ -6284,17 +6279,12 @@ impl PoolDatasetOwner {
             });
         }
 
-        let mut lifecycle = DatasetLifecycle::new();
+        // The selected snapshot records retain their verified typed roots.
         let mut expected_snapshot_catalog_names = BTreeSet::new();
         for record in state.snapshots.values() {
             if !snapshot::snapshot_record_retains_data(record) {
                 continue;
             }
-            lifecycle
-                .pin_root(snapshot::snapshot_record_traversal_root(record)?)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "snapshot authority lifecycle pin set is full during reopen",
-                })?;
             let catalog_name =
                 snapshot::snapshot_record_catalog_name_for_dataset(record, dataset_path);
             if !snapshot::snapshot_catalog_entry_matches(
@@ -6428,7 +6418,7 @@ impl PoolDatasetOwner {
             ),
             auto_compaction_waste_threshold: DEFAULT_AUTO_COMPACTION_WASTE_THRESHOLD,
             orphan_index: Arc::new(Mutex::new(orphan_index_inner)),
-            lifecycle,
+            lifecycle: DatasetLifecycle::new(),
             #[cfg(feature = "data-policy")]
             compression_policy_source: CompressionPolicySource::Default,
             feature_flags: FeatureFlags::new(),
@@ -9402,8 +9392,6 @@ impl PoolDatasetOwner {
         }
         self.sync_all()?;
         let source_root = self.selected_current_root_summary()?;
-        let traversal_root =
-            snapshot::lifecycle_traversal_root(source_root.transaction_id, source_root.generation)?;
         self.begin_mutation("create snapshot")?; // was: let previous_state = self.filesystem.state.clone()
         let created_at_generation = self.bump_generation();
         let record = SnapshotRecord {
@@ -9428,14 +9416,6 @@ impl PoolDatasetOwner {
                     &source_dataset_path,
                     source_dataset_id,
                 )
-            })
-            .and_then(|_| {
-                self.filesystem
-                    .lifecycle
-                    .pin_root(traversal_root)
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "snapshot authority lifecycle pin set is full",
-                    })
             });
         if let Err(error) = authority_transition {
             self.rollback_mutation_delta();
@@ -9445,8 +9425,8 @@ impl PoolDatasetOwner {
         self.mark_dir_dirty(ROOT_INODE_ID);
         // Snapshot creation changes the canonical Pool composition, not just
         // ordinary mounted metadata.  The caller must not observe success
-        // until the filesystem root, catalog entry, lifecycle pin, and typed
-        // snapshot root are durably published together, even when mounted I/O
+        // until the filesystem root, catalog entry and typed snapshot root
+        // are durably published together, even when mounted I/O
         // uses deferred commit batching.
         self.force_commit(summary)
     }
@@ -9492,9 +9472,6 @@ impl PoolDatasetOwner {
             self.rollback_mutation_delta();
             return Err(error);
         }
-        self.filesystem
-            .lifecycle
-            .unpin_root(snapshot::snapshot_record_traversal_root(&record)?);
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
         // Logical snapshot removal is an authority transition.  Publish the

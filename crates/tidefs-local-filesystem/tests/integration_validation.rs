@@ -25,7 +25,6 @@ use tidefs_local_filesystem::{
     LocalFileSystem, DEFAULT_DIRECTORY_PERMISSIONS, DEFAULT_FILE_PERMISSIONS,
 };
 use tidefs_local_object_store::{LocalObjectStore, StoreOptions};
-use tidefs_types_dataset_lifecycle_core::TraversalRootType;
 
 // ---------------------------------------------------------------------------
 // TestHarness
@@ -1105,175 +1104,33 @@ mod snapshot_lifecycle {
     }
 
     #[test]
-    fn delete_snapshot_unpins_gc_pin_set() {
-        let mut h = TestHarness::mount("snap_del_unpin");
+    fn retained_snapshots_survive_reopen_and_deletion_beyond_traversal_slots() {
+        let mut h = TestHarness::mount("snapshot_roots_beyond_traversal_slots");
         h.create_file("/f.txt", DEFAULT_FILE_PERMISSIONS);
-        h.write_file("/f.txt", 0, b"data");
-
-        // Create snapshot — this pins the SnapshotCatalog root in the gc-pin-set
-        let snap = h.fs_mut().create_snapshot("s1").expect("create s1");
-        assert_eq!(snap.name, "s1");
-
-        // Verify SnapshotCatalog is pinned after creation
-        assert!(
-            h.fs()
-                .lifecycle()
-                .gc_pin_set()
-                .is_pinned_by_type(TraversalRootType::SnapshotCatalog),
-            "SnapshotCatalog root should be pinned after snapshot creation"
-        );
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 1);
-
-        // Delete the snapshot — this unpins the SnapshotCatalog root
-        h.fs_mut().delete_snapshot("s1").expect("delete s1");
-
-        // Verify pin set is empty after deletion
-        assert!(
-            !h.fs()
-                .lifecycle()
-                .gc_pin_set()
-                .is_pinned_by_type(TraversalRootType::SnapshotCatalog),
-            "SnapshotCatalog root should be unpinned after snapshot deletion"
-        );
-        assert!(h.fs().lifecycle().gc_pin_set().is_empty());
-    }
-
-    #[test]
-    fn create_multiple_snapshots_pins_once() {
-        let mut h = TestHarness::mount("snap_pin_once");
-        h.create_file("/f.txt", DEFAULT_FILE_PERMISSIONS);
-        h.write_file("/f.txt", 0, b"data");
-
-        // First snapshot pins SnapshotCatalog with a distinct root identity.
-        let summary1 = h.fs_mut().create_snapshot("s1").expect("create s1");
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 1);
-        assert!(h
-            .fs()
-            .lifecycle()
-            .gc_pin_set()
-            .is_pinned_by_type(TraversalRootType::SnapshotCatalog));
-
-        // Second snapshot — distinct root identity, occupies a separate slot.
-        let summary2 = h.fs_mut().create_snapshot("s2").expect("create s2");
-        // Two distinct snapshot roots now pinned.
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 2);
-        assert_eq!(
-            h.fs()
-                .lifecycle()
-                .gc_pin_set()
-                .count_by_type(TraversalRootType::SnapshotCatalog),
-            2
-        );
-
-        // Verify the two roots have different block pointers (generation
-        // or transaction_id differs).
-        assert_ne!(
-            summary1.source_transaction_id, summary2.source_transaction_id,
-            "two snapshots should have distinct committed-root identities"
-        );
-
-        // Deleting s2 unpins only s2's root; s1's root remains protected.
-        h.fs_mut().delete_snapshot("s2").expect("delete s2");
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 1);
-        assert!(h
-            .fs()
-            .lifecycle()
-            .gc_pin_set()
-            .is_pinned_by_type(TraversalRootType::SnapshotCatalog));
-
-        // s1 still present in catalog and still GC-pinned.
-        let snaps = h.fs().list_snapshots();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].name, "s1");
-    }
-
-    #[test]
-    fn delete_one_snapshot_keeps_other_protected() {
-        let mut h = TestHarness::mount("snap_del_protect");
-        h.create_file("/f.txt", DEFAULT_FILE_PERMISSIONS);
-        h.write_file("/f.txt", 0, b"data");
-
-        // Create two snapshots
-        let s1 = h.fs_mut().create_snapshot("s1").expect("create s1");
-        let s2 = h.fs_mut().create_snapshot("s2").expect("create s2");
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 2);
-        assert_ne!(
-            s1.source_transaction_id, s2.source_transaction_id,
-            "distinct snapshots must have distinct committed-root identities"
-        );
-
-        // Both roots should be pinned by identity
-        assert!(h
-            .fs()
-            .lifecycle()
-            .gc_pin_set()
-            .is_pinned_by_type(TraversalRootType::SnapshotCatalog));
-        assert_eq!(
-            h.fs()
-                .lifecycle()
-                .gc_pin_set()
-                .count_by_type(TraversalRootType::SnapshotCatalog),
-            2
-        );
-
-        // Delete s2 only
-        h.fs_mut().delete_snapshot("s2").expect("delete s2");
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 1);
-        assert!(
-            h.fs()
-                .lifecycle()
-                .gc_pin_set()
-                .is_pinned_by_type(TraversalRootType::SnapshotCatalog),
-            "s1's snapshot root must remain GC-protected after s2 deletion"
-        );
-
-        // s1 must still exist in the catalog
-        let snaps = h.fs().list_snapshots();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].name, "s1");
-    }
-
-    #[test]
-    fn reopen_reconstructs_snapshot_pins_from_durable_catalog() {
-        let mut h = TestHarness::mount("snap_reopen");
-        h.create_file("/f.txt", DEFAULT_FILE_PERMISSIONS);
-        h.write_file("/f.txt", 0, b"data");
-
-        // Create two snapshots before remount
-        h.fs_mut().create_snapshot("s1").expect("create s1");
-        h.fs_mut().create_snapshot("s2").expect("create s2");
-        assert_eq!(h.fs().lifecycle().gc_pin_set().count(), 2);
-        assert!(h
-            .fs()
-            .lifecycle()
-            .gc_pin_set()
-            .is_pinned_by_type(TraversalRootType::SnapshotCatalog));
-
-        // Remount: pins are lost in-memory, must be reconstructed from catalog
+        let mut transactions = std::collections::BTreeSet::new();
+        for i in 0..8u8 {
+            h.write_file("/f.txt", 0, &[i; 4096]);
+            let summary = h.fs_mut().create_snapshot(format!("s{i}")).unwrap();
+            assert!(transactions.insert(summary.source_transaction_id));
+        }
+        h.write_file("/f.txt", 0, &[9; 4096]);
+        h.unmount();
         h.remount();
-
-        // Both snapshot roots must be re-pinned from the durable catalog
-        assert_eq!(
-            h.fs().lifecycle().gc_pin_set().count(),
-            2,
-            "snapshot GC pins must be reconstructed from durable catalog after remount"
-        );
-        assert!(h
-            .fs()
-            .lifecycle()
-            .gc_pin_set()
-            .is_pinned_by_type(TraversalRootType::SnapshotCatalog));
-        assert_eq!(
-            h.fs()
-                .lifecycle()
-                .gc_pin_set()
-                .count_by_type(TraversalRootType::SnapshotCatalog),
-            2
-        );
-
-        // The snapshots must still be accessible
-        let snaps = h.fs().list_snapshots();
-        assert_eq!(snaps.len(), 2);
+        h.fs_mut().delete_snapshot("s3").unwrap();
+        h.fs_mut().safe_reclaim_unprotected_objects().unwrap();
+        h.unmount();
+        h.remount();
+        assert_eq!(h.fs().list_snapshots().len(), 7);
+        assert!(h.fs().snapshot_summary("s3").is_err());
+        for i in (0..8u8).filter(|i| *i != 3) {
+            assert_eq!(
+                h.fs_mut()
+                    .extract_snapshot_file_from_open_pool(format!("s{i}"), "/f.txt")
+                    .unwrap(),
+                [i; 4096]
+            );
+        }
+        assert_eq!(h.fs().read_file("/f.txt").unwrap(), [9; 4096]);
     }
     // ───────────────────────────────────────────────────────────────
     // GC retention matrix: snapshot data survives reclaim;

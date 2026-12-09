@@ -36,7 +36,7 @@ impl DeadlistReleasedRoot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeadlistLiveRootSource {
     CurrentCommittedDatasetRoot,
-    LifecyclePin { traversal_root: TraversalRoot },
+    RetainedSnapshot,
     Explicit,
 }
 
@@ -57,10 +57,10 @@ impl DeadlistLiveRoot {
     }
 
     #[must_use]
-    pub fn lifecycle_pin(root: CommittedRootSummary, traversal_root: TraversalRoot) -> Self {
+    pub fn retained_snapshot(root: CommittedRootSummary) -> Self {
         Self {
             root,
-            source: DeadlistLiveRootSource::LifecyclePin { traversal_root },
+            source: DeadlistLiveRootSource::RetainedSnapshot,
         }
     }
 
@@ -157,7 +157,6 @@ pub fn derive_released_root_deadlist_candidates_with(
     mut object_keys_for_root: impl FnMut(&CommittedRootSummary) -> Result<BTreeSet<ObjectKey>>,
 ) -> Result<DeadlistDerivationReport> {
     validate_released_root(&input.released)?;
-    validate_live_roots(&input.live_roots)?;
 
     let released_keys = object_keys_for_root(&input.released.root)?;
     let mut live_keys = BTreeSet::new();
@@ -211,7 +210,7 @@ impl LocalFileSystem {
     }
 
     /// Build the local live-root set from the current committed root plus
-    /// lifecycle snapshot/clone pins, then derive released-root candidates.
+    /// retained snapshot/clone roots, then derive released-root candidates.
     pub fn derive_released_root_deadlist_candidates_against_local_live_roots(
         &mut self,
         released: DeadlistReleasedRoot,
@@ -222,33 +221,18 @@ impl LocalFileSystem {
 
     /// Enumerate roots that must be protected by local deadlist derivation.
     pub fn deadlist_local_live_roots(&mut self) -> Result<Vec<DeadlistLiveRoot>> {
+        self.ensure_snapshot_authority_consistent()?;
         let mut live_roots = vec![DeadlistLiveRoot::current_committed(
             self.selected_current_root_summary()?,
         )];
 
-        for pinned_root in self.lifecycle.gc_pin_set().pinned_roots() {
-            let mut matching_roots = Vec::new();
-            for record in self
-                .state
+        live_roots.extend(
+            self.state
                 .snapshots
                 .values()
                 .filter(|record| crate::snapshot::snapshot_record_retains_data(record))
-            {
-                let root = crate::snapshot::snapshot_record_traversal_root(record)?;
-                if root.same_identity(*pinned_root) {
-                    matching_roots.push(record.root.clone());
-                }
-            }
-            if matching_roots.is_empty() {
-                return Err(FileSystemError::CorruptState {
-                    reason: "deadlist derivation found a lifecycle pin without a snapshot root",
-                });
-            }
-            for root in matching_roots {
-                live_roots.push(DeadlistLiveRoot::lifecycle_pin(root, *pinned_root));
-            }
-        }
-
+                .map(|record| DeadlistLiveRoot::retained_snapshot(record.root.clone())),
+        );
         Ok(live_roots)
     }
 }
@@ -267,20 +251,6 @@ fn validate_released_root(released: &DeadlistReleasedRoot) -> Result<()> {
         return Err(FileSystemError::CorruptState {
             reason: "released deadlist root does not match its traversal root",
         });
-    }
-    Ok(())
-}
-
-fn validate_live_roots(live_roots: &[DeadlistLiveRoot]) -> Result<()> {
-    for live_root in live_roots {
-        if let DeadlistLiveRootSource::LifecyclePin { traversal_root } = live_root.source {
-            if !traversal_root.same_identity(snapshot_traversal_root_for_summary(&live_root.root)?)
-            {
-                return Err(FileSystemError::CorruptState {
-                    reason: "deadlist live lifecycle root does not match its traversal root",
-                });
-            }
-        }
     }
     Ok(())
 }
@@ -372,16 +342,12 @@ mod tests {
     }
 
     #[test]
-    fn root_still_pinned_by_clone_returns_no_candidates() {
+    fn root_still_retained_by_clone_returns_no_candidates() {
         let released = summary(10, 7);
         let shared_clone = released.clone();
-        let traversal_root = snapshot_traversal_root_for_summary(&shared_clone).unwrap();
         let input = DeadlistDerivationInput::new(
             DeadlistReleasedRoot::snapshot_or_clone(released.clone()).unwrap(),
-            vec![DeadlistLiveRoot::lifecycle_pin(
-                shared_clone.clone(),
-                traversal_root,
-            )],
+            vec![DeadlistLiveRoot::retained_snapshot(shared_clone)],
         );
         let roots = BTreeMap::from([(released.transaction_id, keys(&[1, 2, 3]))]);
 
@@ -393,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn current_root_and_pins_are_subtracted_from_released_root() {
+    fn current_and_retained_roots_are_subtracted_from_released_root() {
         let released = summary(10, 7);
         let current = summary(20, 8);
         let pinned = summary(30, 6);
@@ -401,10 +367,7 @@ mod tests {
             DeadlistReleasedRoot::snapshot_or_clone(released.clone()).unwrap(),
             vec![
                 DeadlistLiveRoot::current_committed(current.clone()),
-                DeadlistLiveRoot::lifecycle_pin(
-                    pinned.clone(),
-                    snapshot_traversal_root_for_summary(&pinned).unwrap(),
-                ),
+                DeadlistLiveRoot::retained_snapshot(pinned.clone()),
             ],
         );
         let roots = BTreeMap::from([

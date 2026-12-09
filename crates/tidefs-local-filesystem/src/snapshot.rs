@@ -263,6 +263,11 @@ pub(crate) fn snapshot_record_typed_root_for_dataset(
     record: &SnapshotRecord,
     source_dataset_id: DatasetId,
 ) -> Result<tidefs_pool_runtime::SnapshotRoot> {
+    if record.root.transaction_id == 0 {
+        return Err(FileSystemError::CorruptState {
+            reason: "snapshot committed root has a zero transaction id",
+        });
+    }
     tidefs_pool_runtime::SnapshotRoot::new(
         record.created_at_generation,
         snapshot_record_source_reference_for_dataset(record, source_dataset_id),
@@ -293,10 +298,6 @@ pub(crate) fn lifecycle_traversal_root(
         root_identity,
         0,
     ))
-}
-
-pub(crate) fn snapshot_record_traversal_root(record: &SnapshotRecord) -> Result<TraversalRoot> {
-    lifecycle_traversal_root(record.root.transaction_id, record.root.generation)
 }
 
 pub(crate) fn snapshot_catalog_entry_matches(
@@ -409,7 +410,6 @@ impl LocalFileSystem {
         let source_dataset_path = self.mounted_dataset_path();
         let source_dataset_id = DatasetId::from_bytes(self.mounted_dataset_id());
         let mut expected_catalog_names = Vec::new();
-        let mut expected_roots = Vec::<(TraversalRoot, u32)>::new();
 
         for record in self.state.snapshots.values() {
             if !snapshot_record_retains_data(record) {
@@ -432,15 +432,6 @@ impl LocalFileSystem {
                 record,
                 source_dataset_path,
             ));
-            let root = snapshot_record_traversal_root(record)?;
-            if let Some((_existing, count)) = expected_roots
-                .iter_mut()
-                .find(|(existing_root, _count)| existing_root.same_identity(root))
-            {
-                *count = count.saturating_add(1);
-            } else {
-                expected_roots.push((root, 1));
-            }
         }
 
         expected_catalog_names.sort();
@@ -459,30 +450,6 @@ impl LocalFileSystem {
             {
                 return Err(FileSystemError::CorruptState {
                     reason: "snapshot authority catalog contains an orphan snapshot entry",
-                });
-            }
-        }
-
-        let expected_pin_total = expected_roots
-            .iter()
-            .map(|(_root, count)| *count)
-            .sum::<u32>();
-        if self
-            .lifecycle
-            .gc_pin_set()
-            .pin_count_by_type(TraversalRootType::SnapshotCatalog)
-            != expected_pin_total
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "snapshot authority lifecycle pin count does not match snapshot state",
-            });
-        }
-
-        for (root, expected_count) in expected_roots {
-            if self.lifecycle.gc_pin_set().pin_count(root) != expected_count {
-                return Err(FileSystemError::CorruptState {
-                    reason:
-                        "snapshot authority lifecycle pin refcount does not match snapshot state",
                 });
             }
         }
@@ -508,16 +475,6 @@ impl LocalFileSystem {
             });
         }
         self.ensure_snapshot_record_typed_root(record)?;
-        if self
-            .lifecycle
-            .gc_pin_set()
-            .pin_count(snapshot_record_traversal_root(record)?)
-            == 0
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "snapshot authority lifecycle pin is missing for snapshot record",
-            });
-        }
         Ok(())
     }
 
@@ -550,25 +507,6 @@ impl LocalFileSystem {
         Ok(())
     }
 
-    fn pin_snapshot_record_root(&mut self, record: &SnapshotRecord) -> Result<()> {
-        if !snapshot_record_retains_data(record) {
-            return Ok(());
-        }
-        self.lifecycle
-            .pin_root(snapshot_record_traversal_root(record)?)
-            .map_err(|_| FileSystemError::CorruptState {
-                reason: "snapshot authority lifecycle pin set is full",
-            })
-    }
-
-    fn unpin_snapshot_record_root(&mut self, record: &SnapshotRecord) -> Result<()> {
-        if snapshot_record_retains_data(record) {
-            self.lifecycle
-                .unpin_root(snapshot_record_traversal_root(record)?);
-        }
-        Ok(())
-    }
-
     pub(crate) fn enqueue_released_snapshot_deadlist(
         &mut self,
         record: &SnapshotRecord,
@@ -579,21 +517,15 @@ impl LocalFileSystem {
         }
 
         let snapshot_id = snapshot_record_display_name(record);
-        let released_traversal_root = snapshot_record_traversal_root(record)?;
-        if self
-            .lifecycle
-            .gc_pin_set()
-            .pin_count(released_traversal_root)
-            > 0
-        {
-            return self.release_snapshot_extent_pins_after_deadlist_queue(&snapshot_id);
-        }
-
         let deletion_generation = self.state.generation;
         let dataset_uuid = self.mounted_dataset_id();
         let released = DeadlistReleasedRoot::snapshot_or_clone(record.root.clone())?;
-        let report =
-            self.derive_released_root_deadlist_candidates_against_local_live_roots(released)?;
+        let live_roots = self.deadlist_local_live_roots()?;
+        if live_roots.iter().any(|live| live.root == released.root) {
+            return self.release_snapshot_extent_pins_after_deadlist_queue(&snapshot_id);
+        }
+        let input = crate::deadlist::DeadlistDerivationInput::new(released, live_roots);
+        let report = self.derive_released_root_deadlist_candidates(input)?;
 
         if !report.candidates.is_empty() {
             let candidates = report.candidates.iter().map(|candidate| {
@@ -652,7 +584,7 @@ impl LocalFileSystem {
         self.ensure_snapshot_authority_consistent()?;
 
         // Verify the source snapshot exists and is protected by the snapshot
-        // catalog plus lifecycle-pin authority before sharing its root.
+        // catalog and typed snapshot authority before sharing its root.
         let source_record = self
             .state
             .snapshots
@@ -712,8 +644,7 @@ impl LocalFileSystem {
                     &source_dataset_path,
                     source_dataset_id,
                 )
-            })
-            .and_then(|_| self.pin_snapshot_record_root(&record));
+            });
         if let Err(error) = authority_transition {
             self.rollback_mutation_delta();
             return Err(error);
@@ -776,7 +707,6 @@ impl LocalFileSystem {
             self.rollback_mutation_delta();
             return Err(error);
         }
-        self.unpin_snapshot_record_root(&record)?;
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
         // Publish typed-root and catalog removal before deadlist derivation or
@@ -1366,8 +1296,8 @@ impl LocalFileSystem {
             .collect()
     }
 
-    /// List snapshot metadata only after validating its complete Pool,
-    /// catalog, and lifecycle-pin authority.
+    /// List snapshot metadata only after validating the Pool catalog and
+    /// typed root references that retain each snapshot.
     pub fn list_snapshots_extended_checked(&self) -> Result<Vec<SnapshotDescriptor>> {
         self.ensure_snapshot_authority_consistent()?;
         Ok(self.list_snapshots_extended())
@@ -1506,7 +1436,6 @@ mod tests {
     use std::env;
     use tidefs_reclaim_queue_core::DeadObjectReclaimQueue;
     use tidefs_recovery_loop::RecoveryPolicy;
-    use tidefs_types_dataset_lifecycle_core::TraversalRootType;
     use tidefs_types_reclaim_queue_core::ObjectKey as ReclaimObjectKey;
 
     fn setup_auth_env() {
@@ -1563,18 +1492,8 @@ mod tests {
         snapshot_record_root_id(record)
     }
 
-    fn snapshot_catalog_pin_count(fs: &LocalFileSystem) -> u32 {
-        fs.lifecycle().stats().per_root_pins[TraversalRootType::SnapshotCatalog.to_u8() as usize]
-    }
-
-    #[cfg(feature = "replication-io")]
-    fn snapshot_root(summary: &SnapshotSummary) -> TraversalRoot {
-        TraversalRoot::new(
-            TraversalRootType::SnapshotCatalog,
-            LifecycleRootIdentityV1::new(summary.source_transaction_id, summary.source_generation)
-                .unwrap(),
-            0,
-        )
+    fn retained_snapshot_count(fs: &mut LocalFileSystem) -> usize {
+        fs.deadlist_local_live_roots().expect("verified live roots").len() - 1
     }
 
     fn receipt_bound_dead_object_queue_keys(fs: &LocalFileSystem) -> BTreeSet<ReclaimObjectKey> {
@@ -1658,14 +1577,14 @@ mod tests {
         assert_eq!(snap.name, "snap1");
         assert!(fs.dataset_catalog().contains("root@snap1"));
         assert!(!catalog_clone_flag(&fs, "snap1"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 1);
+        assert_eq!(retained_snapshot_count(&mut fs), 1);
 
         let clone = fs.create_clone("clone1", "snap1").expect("create clone");
         assert_eq!(clone.origin, "snap1");
         assert_eq!(clone.name, "clone1");
         assert!(fs.dataset_catalog().contains("root@clone1"));
         assert!(catalog_clone_flag(&fs, "clone1"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 2);
+        assert_eq!(retained_snapshot_count(&mut fs), 2);
 
         // Verify clone appears in extended listing
         let ext = fs.list_snapshots_extended();
@@ -1681,11 +1600,11 @@ mod tests {
         assert_eq!(summary.name, "clone1");
         assert!(!fs.dataset_catalog().contains("root@clone1"));
         assert!(fs.dataset_catalog().contains("root@snap1"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 1);
+        assert_eq!(retained_snapshot_count(&mut fs), 1);
 
         // Clone gone but snapshot remains
         assert!(fs.delete_snapshot("snap1").is_ok());
-        assert_eq!(snapshot_catalog_pin_count(&fs), 0);
+        assert_eq!(retained_snapshot_count(&mut fs), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1717,7 +1636,7 @@ mod tests {
             let summary = fs.delete_snapshot("dead-snap").expect("delete snapshot");
             assert_eq!(summary.name, "dead-snap");
             assert!(!fs.dataset_catalog().contains("root@dead-snap"));
-            assert_eq!(snapshot_catalog_pin_count(&fs), 0);
+            assert_eq!(retained_snapshot_count(&mut fs), 0);
             let after_delete_queue_keys = receipt_bound_dead_object_queue_keys(&fs);
             let delete_enqueued_queue_keys = after_delete_queue_keys
                 .difference(&before_delete_queue_keys)
@@ -1758,7 +1677,7 @@ mod tests {
             let mut reopened = reopen_fs(&dir);
             reopened.stop_background_scheduler();
             assert!(!reopened.dataset_catalog().contains("root@dead-snap"));
-            assert_eq!(snapshot_catalog_pin_count(&reopened), 0);
+            assert_eq!(retained_snapshot_count(&mut reopened), 0);
             assert!(persisted_dead_object_queue_exists(&reopened));
         }
 
@@ -1775,13 +1694,13 @@ mod tests {
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("live-clone", "origin").expect("clone");
         let baseline_queue_depth = receipt_bound_dead_object_queue_depth(&fs);
-        assert_eq!(snapshot_catalog_pin_count(&fs), 2);
+        assert_eq!(retained_snapshot_count(&mut fs), 2);
 
         let deleted = fs.delete_snapshot("origin").expect("delete origin");
         assert_eq!(deleted.name, "origin");
         assert!(!fs.dataset_catalog().contains("root@origin"));
         assert!(fs.dataset_catalog().contains("root@live-clone"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 1);
+        assert_eq!(retained_snapshot_count(&mut fs), 1);
         assert_eq!(
             receipt_bound_dead_object_queue_depth(&fs),
             baseline_queue_depth
@@ -1810,7 +1729,7 @@ mod tests {
         let deleted = fs.delete_clone("final-clone").expect("delete clone");
         assert_eq!(deleted.name, "final-clone");
         assert!(!fs.dataset_catalog().contains("root@final-clone"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 0);
+        assert_eq!(retained_snapshot_count(&mut fs), 0);
         assert!(
             receipt_bound_dead_object_queue_depth(&fs) > baseline_queue_depth,
             "last shared-root delete must enqueue released-root candidates"
@@ -1837,7 +1756,7 @@ mod tests {
             FileSystemError::SnapshotHeld { hold_count: 1, .. }
         ));
         assert!(fs.dataset_catalog().contains("root@held"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 1);
+        assert_eq!(retained_snapshot_count(&mut fs), 1);
         assert_eq!(
             receipt_bound_dead_object_queue_depth(&fs),
             baseline_queue_depth
@@ -1857,13 +1776,13 @@ mod tests {
         let clone = fs.create_clone("myclone", "origin").expect("clone");
         assert_eq!(clone.origin, "origin");
         assert!(catalog_clone_flag(&fs, "myclone"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 2);
+        assert_eq!(retained_snapshot_count(&mut fs), 2);
 
         // Promote
         let report = fs.promote_clone("myclone").expect("promote");
         assert_eq!(report.previous_origin, "origin");
         assert!(!catalog_clone_flag(&fs, "myclone"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 2);
+        assert_eq!(retained_snapshot_count(&mut fs), 2);
 
         // Now it's a regular snapshot
         let ext = fs.list_snapshots_extended();
@@ -1876,9 +1795,9 @@ mod tests {
 
         // Can delete both now
         fs.delete_snapshot("myclone").expect("delete promoted");
-        assert_eq!(snapshot_catalog_pin_count(&fs), 1);
+        assert_eq!(retained_snapshot_count(&mut fs), 1);
         fs.delete_snapshot("origin").expect("delete origin");
-        assert_eq!(snapshot_catalog_pin_count(&fs), 0);
+        assert_eq!(retained_snapshot_count(&mut fs), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2120,24 +2039,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(feature = "replication-io")]
-    #[test]
-    fn send_export_rejects_snapshot_pin_authority_mismatch() {
-        let dir = temp_dir();
-        let mut fs = new_fs(&dir);
-
-        seed_file(&mut fs, "/data.bin", b"pin-mismatch");
-        let snap = fs.create_snapshot("snap1").expect("snapshot");
-        fs.lifecycle_mut()
-            .expect("access dataset lifecycle")
-            .unpin_root(snapshot_root(&snap));
-
-        let err = fs.export_changed_records().unwrap_err();
-        assert_snapshot_authority_error(err);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn clone_rejects_duplicate_name() {
         let dir = temp_dir();
@@ -2310,7 +2211,7 @@ mod tests {
     }
 
     #[test]
-    fn retention_prune_removes_dataset_catalog_entry_and_snapshot_pin() {
+    fn retention_prune_removes_catalog_entry_and_retained_root() {
         let dir = temp_dir();
         let mut fs = new_fs(&dir);
 
@@ -2321,7 +2222,7 @@ mod tests {
         assert!(fs.dataset_catalog().contains("root@old"));
         assert!(fs.dataset_catalog().contains("root@middle"));
         assert!(fs.dataset_catalog().contains("root@new"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 3);
+        assert_eq!(retained_snapshot_count(&mut fs), 3);
 
         let report = fs
             .prune_snapshots(SnapshotRetentionPolicy::retain_latest(2))
@@ -2332,16 +2233,16 @@ mod tests {
         assert!(!fs.dataset_catalog().contains("root@old"));
         assert!(fs.dataset_catalog().contains("root@middle"));
         assert!(fs.dataset_catalog().contains("root@new"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 2);
+        assert_eq!(retained_snapshot_count(&mut fs), 2);
         fs.sync_all().expect("sync pruned snapshot state");
         drop(fs);
 
-        let fs = reopen_fs(&dir);
+        let mut fs = reopen_fs(&dir);
         assert!(fs.snapshot_summary("old").is_err());
         assert!(!fs.dataset_catalog().contains("root@old"));
         assert!(fs.dataset_catalog().contains("root@middle"));
         assert!(fs.dataset_catalog().contains("root@new"));
-        assert_eq!(snapshot_catalog_pin_count(&fs), 2);
+        assert_eq!(retained_snapshot_count(&mut fs), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

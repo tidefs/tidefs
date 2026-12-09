@@ -24,7 +24,49 @@ export_pool() {
     wait "$owner"
     if mounted; then exit 1; fi
 }
+check_snapshots() {
+    for i in 0 1 2 3 4 5 6 7; do
+        selector="$pool@s$i"
+        if [ "$1" = deleted ] && [ "$i" = 3 ]; then
+            if tidefsctl snapshot scrub "$selector" --json > /scrub.json; then exit 1; fi
+            $bb grep -Eq '"pass":[[:space:]]*false' /scrub.json
+            $bb grep -q "snapshot not found: s3" /scrub.json
+            continue
+        fi
+        tidefsctl snapshot extract "$selector" marker -o /retained
+        printf 'snapshot %s\n' "$i" > /expected
+        $bb cmp /retained /expected
+        $bb rm /retained
+        tidefsctl snapshot scrub "$selector" --json > /scrub.json
+        $bb grep -Eq '"pass":[[:space:]]*true' /scrub.json
+    done
+    printf 'live\n' > /expected
+    $bb cmp /mnt/marker /expected
+}
 case "$1" in
+fuse-snapshot-seed)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    mount_pool
+    for i in 0 1 2 3 4 5 6 7; do
+        printf 'snapshot %s\n' "$i" > /mnt/marker
+        tidefsctl snapshot create "$pool@s$i"
+        echo "M2:fuse-snapshot-acked $i"
+    done
+    printf 'live\n' | $bb dd of=/mnt/marker conv=fsync
+    echo M2:fuse-snapshot-eight-acked
+    while :; do $bb sleep 1; done;;
+fuse-snapshot-delete)
+    mount_pool
+    check_snapshots all
+    tidefsctl snapshot destroy "$pool@s3"
+    check_snapshots deleted
+    export_pool
+    echo M2:fuse-snapshot-deleted-and-exported;;
+fuse-snapshot-reopen)
+    mount_pool --read-only
+    check_snapshots deleted
+    export_pool
+    echo M2:fuse-snapshot-seven-exact;;
 fuse-pressure-fill)
     [ -b /dev/vdb ]
     tidefsctl pool create "$pool" --no-mount --redundancy single --devices /dev/vda /dev/vdb

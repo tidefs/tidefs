@@ -258,6 +258,19 @@ export to fail, then attach by name in the same boot. The new disk sequence
 must differ; the new disk must return the last synced page and its unchanged
 guard, and the next export must succeed.
 
+## Mounted filesystem snapshot retention
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-fuse-snapshots
+```
+
+On an ordinary raw-member Pool, create eight snapshots containing distinct file
+contents, sync a newer live version, then kill the KVM guest. A fresh writable
+mount must extract and scrub all eight before deleting one and exporting. A
+fresh read-only mount must extract and scrub the seven survivors, refuse the
+deleted name, and read the exact live version. This gate does not fill the Pool
+or simulate loss of device cache contents.
+
 ## Named volume snapshot scrub
 
 ```sh
