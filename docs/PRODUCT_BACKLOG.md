@@ -3538,6 +3538,10 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
+**Taken — snajpagent, signed rebake final-seal failure:** compare the
+serial and private shared-provider paths after selector verification. Test
+live acknowledgment and strict cold recovery separately; no runtime changes.
+
 The prepared successor design keeps one immutable encoded input and a
 private owner continuation through selector verification and Runtime seal.
 `PreparedSuccessorBoundary.v` checks exact terminal collection and delayed
