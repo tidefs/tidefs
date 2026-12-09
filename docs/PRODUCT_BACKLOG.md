@@ -4391,6 +4391,14 @@ setup from the hot path, and does not qualify performance or physical loss.
 | Device mapper cold recovery | `8b0672ffb0a82edbe3a79328a0c23497bca344d3f4a2a840f01a9d53f54bb35a` |
 | Matched diagnostic rerun | `20ce4408a2b5602be478b35e4d2929ee8e163dfee2615f4a862b61e8b6f76379` |
 
+### M3: native VFS cuts during descriptor publication
+
+**Taken — release integration agent:** cut KVM immediately before either
+native overwrite descriptor copy reaches backing storage. Verify the raw
+copy state and selected root through a cold FUSE reopen. Use the installed
+module without fault branches, and keep the result distinct from physical
+power loss and from the cut after acknowledged `fsync`.
+
 ### M3: durable mutations through the canonical native VFS
 
 The Nix install from `9e8aeb8a83e76fdb04acae5296a5295530a11a03` on the pinned Linux 7.0.0
