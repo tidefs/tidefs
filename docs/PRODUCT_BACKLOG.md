@@ -7278,11 +7278,25 @@ power-loss or full mmap coherency qualification.
 
 ### Local pool lifecycle, retention and jobs
 
-**Taken — release integration agent:** repeat both local missing-mirror
-rebuild owner cuts with the same `25412ec7b` installed package as the M2–M4
-handoffs. Check honest pending status and access, replacement identity, and
-exact live and retained readback. This is the two-way local mirror only, not
-EC repair or clustered placement.
+The installed `25412ec7b` CLI passed both
+[missing-mirror rebuild cuts](../validation/missing-mirror-rebuild/) on Linux
+`7.0.0-44-generic`. Neither interrupted command acknowledged completion.
+The recovery FUSE mount reported `Degraded` and `ReadOnly`, returned the
+exact live file, and refused a different blank candidate without changing
+any of the three supplied files. Retry used the persisted replacement GUID
+and verified all 36 receipts. A normal mount reported `Online` and
+`ReadWrite`, extracted the exact retained snapshot, passed scrub, and
+preserved a new write after export and reopen.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Input manifest | `276fe1413f00949575297855b80b8c653d5df9896e30df2661cdda1730ee1fde` |
+| Before first candidate write | `96e5fe19c26bfa84100af39d3652eb336450be7c4fe7194fb2cde80566b587ef` |
+| During receipt rebuild | `e10bbc5a1d79ae6030102a8bcb467b5c7615bc64fcb0f83ca4e9471e79d08b81` |
+
+These are owner cuts against the same CLI as the M2–M4 VM handoffs, on the
+Ubuntu test kernel. They do not qualify physical power loss or clustered
+or erasure-coded rebuild.
 
 `0858221f` checks local erasure support before automatic pool creation.
 On Linux, ordinary creation and `--zero` both refused `erasure=3+1` in a
