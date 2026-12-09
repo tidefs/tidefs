@@ -8270,6 +8270,64 @@ mod tests {
     }
 
     #[test]
+    fn standalone_block_read_shares_member_pins_and_preserves_guarded_results() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "first", 5);
+        create_volume(&mut pool, "second", 6);
+        let mut first = pool.open_volume_export("first").unwrap();
+        let mut second = pool.open_volume_export("second").unwrap();
+        for (volume, byte) in [(&mut first, 0x31), (&mut second, 0x52)] {
+            volume.write_blocks(&pool, 0, &[byte; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+        }
+
+        let LocalExportBlockRead::Detached(a) =
+            first.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("first export did not obtain a shared member pin");
+        };
+        let LocalExportBlockRead::Detached(b) =
+            second.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("second export did not obtain a shared member pin");
+        };
+        let LocalExportBlockRead::Complete(guarded) =
+            first.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("third read exceeded the shared member pin limit");
+        };
+        assert_eq!(guarded, [0x31; BLOCK]);
+        assert_eq!(a.read().unwrap().unwrap(), [0x31; BLOCK]);
+        assert_eq!(b.read().unwrap().unwrap(), [0x52; BLOCK]);
+
+        for block in [1, u64::from(BLOCKS)] {
+            let reads = || pool.pool().stats().total_read_ops;
+            let before = reads();
+            let ordinary = first.read_blocks(&pool, block, 1).unwrap();
+            let cost = reads() - before;
+            let before = reads();
+            let LocalExportBlockRead::Complete(bytes) =
+                first.prepare_local_export_block_read(&pool, block).unwrap()
+            else {
+                panic!("hole should finish from its authenticated selection");
+            };
+            assert_eq!(bytes, ordinary);
+            assert_eq!(bytes, [0; BLOCK]);
+            assert_eq!(reads() - before, cost);
+        }
+
+        first.write_blocks(&pool, 0, &[0x73; BLOCK]).unwrap();
+        let LocalExportBlockRead::Complete(dirty) =
+            first.prepare_local_export_block_read(&pool, 0).unwrap()
+        else {
+            panic!("dirty leaf should use the existing guarded overlay");
+        };
+        assert_eq!(dirty, [0x73; BLOCK]);
+    }
+
+    #[test]
     fn prepared_committed_reads_share_two_pins_and_keep_the_exact_old_root() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
