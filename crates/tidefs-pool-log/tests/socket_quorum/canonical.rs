@@ -70,7 +70,7 @@ pub(super) fn seed(dir: &Path, dataset: [u8; 16]) -> (Domain, PathBuf) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
-    canonical_journey(false).await;
+    canonical_journey(false, None).await;
 }
 
 #[cfg(all(
@@ -81,10 +81,33 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 #[ignore = "requires an active native RC provider on port 1; run inside the private RXE guest"]
 async fn canonical_block_crosses_native_rdma() {
-    canonical_journey(true).await;
+    canonical_journey(true, None).await;
 }
 
-async fn canonical_journey(_native: bool) {
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the private witness-gate preload and scratch directory"]
+fn canonical_witness_executor_progress() {
+    let workers = std::env::var("TIDEFS_TEST_VOTER_THREADS")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(matches!(workers, 2 | 4));
+    assert!(std::env::var_os("TIDEFS_TEST_WITNESS_GATE").is_some());
+    let runtime = |threads| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    // Keep all three voters independent and let the client drive the gate
+    // even if both workers of the selected voter cease polling.
+    let voters = std::array::from_fn(|_| runtime(workers));
+    runtime(2).block_on(canonical_journey(false, Some(&voters)));
+}
+
+async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runtime; 3]>) {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -161,16 +184,18 @@ async fn canonical_journey(_native: bool) {
                 )
                 .unwrap();
                 let journal = dir.join(format!("voter-{i}"));
-                let node = Voter::open_canonical(
-                    &journal,
-                    d.clone(),
-                    slot,
-                    net.clone(),
-                    owner(dir, &members[i]),
-                    "vol".to_owned(),
-                    create,
-                )
-                .await;
+                let runtime = voters
+                    .map_or_else(tokio::runtime::Handle::current, |v| v[i].handle().clone());
+                let (domain, network, pool) = (d.clone(), net.clone(), owner(dir, &members[i]));
+                let node = runtime
+                    .spawn(async move {
+                        Voter::open_canonical(
+                            &journal, domain, slot, network, pool, "vol".to_owned(), create,
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap();
                 if reject_last && i == 2 {
                     let err = node.err().expect("foreign receipt did not fence the voter");
                     assert!(err.to_string().contains("history differs"), "{err}");
@@ -202,8 +227,8 @@ async fn canonical_journey(_native: bool) {
                 .unwrap();
                 nodes.insert(slot, v.clone());
                 let control = v.clone();
-                tasks.push(tokio::spawn(async move { net.serve(l, control).await }));
-                tasks.push(tokio::spawn(server.serve(s, v)));
+                tasks.push(runtime.spawn(async move { net.serve(l, control).await }));
+                tasks.push(runtime.spawn(server.serve(s, v)));
             }
             let services_copy = services.clone();
             let client = Client::new(
@@ -369,7 +394,57 @@ async fn canonical_journey(_native: bool) {
     assert_eq!(ra.view.root_digest, result.root);
     let block = at / 4096;
     #[cfg(target_os = "linux")]
-    if let Some(gate) = std::env::var_os("TIDEFS_TEST_WITNESS_GATE") {
+    if voters.is_some() {
+        let gate = PathBuf::from(std::env::var_os("TIDEFS_TEST_WITNESS_GATE").unwrap());
+        let expect_progress = match std::env::var("TIDEFS_TEST_WITNESS_PROGRESS").as_deref() {
+            Ok("progress") => true,
+            Ok("starved") => false,
+            _ => panic!("expected TIDEFS_TEST_WITNESS_PROGRESS=progress or starved"),
+        };
+        let recall = || a.poll_recall(new, &readers[0], ra.serial);
+        assert!(matches!(recall().await.unwrap(), RecallPoll::NoRecall));
+        let term = nodes[&new].metrics().current_term;
+        assert!(["held", "held2", "release"].iter().all(|p| !gate.join(p).exists()));
+        for arm in ["armed", "armed2"] {
+            fs::hard_link(&members[new as usize - 1], gate.join(arm)).unwrap();
+        }
+        let control = async {
+            let held = timeout(Duration::from_secs(2), async {
+                while !gate.join("held").exists() || !gate.join("held2").exists() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            let mut poll = std::pin::pin!(recall());
+            let early = if held.is_ok() {
+                // Release well below the configured election floor; this is
+                // a scheduling comparison, not a leader-change experiment.
+                timeout(Duration::from_millis(250), &mut poll).await.ok()
+            } else {
+                None
+            };
+            fs::write(gate.join("release"), []).unwrap();
+            held.expect("two exact member payload reads did not reach the gate");
+            let progress = early.is_some();
+            let outcome = match early {
+                Some(result) => result,
+                None => poll.await,
+            };
+            assert!(matches!(outcome.unwrap(), RecallPoll::NoRecall));
+            assert_eq!(
+                progress, expect_progress,
+                "same-voter recall reply before releasing both reads"
+            );
+            println!("recall reply before releasing both witness reads: {progress}");
+        };
+        let (one, two, ()) = tokio::join!(
+            a.canonical_block_witness(new, &readers[0], ra, block),
+            b.canonical_block_witness(new, &readers[1], rb, block),
+            control
+        );
+        assert_eq!(one.unwrap(), two.unwrap());
+        assert_eq!(nodes[&new].metrics().current_term, term);
+    } else if let Some(gate) = std::env::var_os("TIDEFS_TEST_WITNESS_GATE") {
         // The preloaded gate arms only this voter's exact member inode.
         // Both independently authenticated clients address the same voter.
         let gate = Path::new(&gate);
