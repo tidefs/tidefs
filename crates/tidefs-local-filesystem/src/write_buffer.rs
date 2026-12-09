@@ -268,11 +268,12 @@ impl WriteBuffer {
             .map(|(&offset, bytes)| (offset, &**bytes))
     }
 
-    pub(crate) fn covers_complete_file(&self, size: u64) -> bool {
-        self.segments.len() == 1
-            && self.segments.first_key_value().is_some_and(|(&start, bytes)| {
-                start == 0 && bytes.len() as u64 == size
-            })
+    pub(crate) fn single_extent(&self) -> Option<(u64, &[u8])> {
+        if self.segments.len() == 1 {
+            self.segments().next()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn can_pin_write_extents(&self, size: u64) -> bool {
@@ -282,8 +283,8 @@ impl WriteBuffer {
             })
     }
 
-    pub(crate) fn pin_write_extents(&mut self, size: u64) -> Option<PinnedWriteExtents> {
-        if !self.can_pin_write_extents(size) {
+    pub(crate) fn pin_write_extents(&mut self) -> Option<PinnedWriteExtents> {
+        if self.segments.is_empty() || self.segments.len() > MAX_PREPARED_EXTENTS {
             return None;
         }
         let mut pins = [const { None }; MAX_PREPARED_EXTENTS];
@@ -524,14 +525,14 @@ mod tests {
     fn a_pinned_complete_image_keeps_its_exact_bytes_through_overwrite_and_truncate() {
         let mut buffer = WriteBuffer::new(WriteBufferConfig::default());
         buffer.ingest(b"old bytes", 0);
-        let old = buffer.pin_write_extents(9).unwrap();
+        let old = buffer.pin_write_extents().unwrap();
         assert_eq!(old.segments().next(), Some((0, &b"old bytes"[..])));
         assert!(buffer.still_pins(&old));
 
         buffer.ingest(b"new", 0);
         assert!(!buffer.still_pins(&old));
         assert_eq!(old.segments().next(), Some((0, &b"old bytes"[..])));
-        let new = buffer.pin_write_extents(9).unwrap();
+        let new = buffer.pin_write_extents().unwrap();
         buffer.truncate(3);
         assert!(!buffer.still_pins(&new));
         assert_eq!(new.segments().next(), Some((0, &b"new bytes"[..])));

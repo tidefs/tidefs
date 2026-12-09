@@ -46,7 +46,10 @@ overwrite` on the candidate. A 384 KiB overwrite of an existing file must
 let the root sync before release only on the candidate. `serial --extents
 overwrite-partial` and `serial --extents overwrite-zero` keep encoding
 under the owner. Reopen checks the exact prefix or zero chunk, including
-that the previously allocated zero chunk still reports data.
+that the previously allocated zero chunk still reports data. Use
+`--extents overwrite-chunk` to test an aligned interior chunk instead of
+the whole file. Reopen checks the untouched prefix and suffix too. Use
+`serial --extents overwrite-chunk-zero` for an aligned zero-chunk control.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's

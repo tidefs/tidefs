@@ -3185,6 +3185,15 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     write_chunked_content_with_patch_batch_from_layout(request, &old_layout)
 }
 
+// Whole-file replacement (including a short tail), or one full chunk
+// within an unchanged file. Neither requires predecessor payload bytes.
+pub(crate) fn is_detached_overwrite_extent(grain: u32, size: u64, start: u64, len: usize) -> bool {
+    let grain = u64::from(grain);
+    let len = len as u64;
+    (start == 0 && len == size)
+        || (start % grain == 0 && len == grain && start.checked_add(len).is_some_and(|end| end <= size))
+}
+
 pub(crate) fn write_mounted_content_with_patch_batch(
     request: WriteChunkedContentPatchBatch<'_, FilesystemContentWriteStore<PoolStoreMut<'_>>>,
     predecessor: &MountedPatchPredecessor,
@@ -3200,22 +3209,39 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             reason: "mounted patch predecessor no longer matches the write authority",
         });
     }
-    if let Some(prepared) = prepared {
+    if let (Some(prepared), ContentLayout::Chunked(old)) = (prepared, predecessor.layout()) {
         let grain = content_chunk_size();
-        let complete_overwrite = request.old_record.size == request.new_record.size
-            && matches!(request.patches, [patch]
-                if patch.offset == 0 && patch.bytes.len() as u64 == request.new_record.size)
-            && prepared.descriptors.len() as u64 == content_chunk_count(grain, request.new_record.size)?;
-        // A complete overwrite is independent of the old payload. If any
-        // zero chunk was omitted, keep the old path's allocation decision.
-        if matches!(predecessor.layout(), ContentLayout::Chunked(old) if old.chunk_size == grain
-            && ((predecessor.file_size == 0 && old.chunks.is_empty()) || complete_overwrite)) {
+        let inherited = if old.chunk_size != grain {
+            None
+        } else if predecessor.file_size == 0 && old.chunks.is_empty() {
+            Some(BTreeMap::new())
+        } else if let [patch] = request.patches {
+            let size = request.new_record.size;
+            if request.old_record.size == size
+                && is_detached_overwrite_extent(grain, size, patch.offset, patch.bytes.len())
+                && prepared.descriptors.len() as u64 == content_chunk_count(grain, patch.bytes.len() as u64)?
+            {
+                // Every replaced row is present (no zero chunks omitted).
+                // Publication merges the new rows over the exact old ones.
+                let first = patch.offset / u64::from(grain);
+                let end = first + prepared.descriptors.len() as u64;
+                Some(old.chunks.iter()
+                    .filter(|chunk| !(first..end).contains(&chunk.chunk_index))
+                    .map(|chunk| (chunk.chunk_index, chunk.clone()))
+                    .collect())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(inherited) = inherited {
             return publish_sparse_patch_batch(
                 grain,
                 request.dedup_index,
                 request.store,
                 request.new_record,
-                BTreeMap::new(),
+                inherited,
                 prepared.batch,
                 prepared.descriptors,
                 #[cfg(feature = "quorum-write")]

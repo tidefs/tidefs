@@ -28,7 +28,7 @@ EXTRA = hashlib.shake_256(b"an eligible image without an attached credit").diges
 LATER = hashlib.shake_256(b"an attached close arriving after an older waiter").digest(len(CHILD))
 PEER = hashlib.shake_256(b"another attached preparation credit").digest(len(CHILD))
 PREVIOUS = hashlib.shake_256(b"existing file before a bounded overwrite").digest(len(CHILD))
-OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero")
+OVERWRITES = ("overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk", "overwrite-chunk-zero")
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
              "peer-new": PEER}
 
@@ -42,6 +42,10 @@ def overwrite(shape):
         return SPARSE_START, CHILD[SPARSE_START:]
     if shape == "overwrite-zero":
         return 0, bytes(128 << 10) + CHILD[128 << 10:]
+    if shape == "overwrite-chunk":
+        return 128 << 10, CHILD[128 << 10:256 << 10]
+    if shape == "overwrite-chunk-zero":
+        return 128 << 10, bytes(128 << 10)
     assert shape == "overwrite"
     return 0, CHILD
 
@@ -115,7 +119,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
         def mount(phase, instrument):
             with (row / f"{phase}.log").open("xb") as log:
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
-                gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2"}.get(shape)
+                gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2",
+                              "overwrite-chunk": "1", "overwrite-chunk-zero": "1"}.get(shape)
                 if instrument and gate_chunk:
                     mounted_env["TIDEFS_QA_PREP_CHUNK"] = gate_chunk
                 process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
@@ -314,9 +319,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape):
             if shape in OVERWRITES:
                 start, data = overwrite(shape)
                 with child_path.open("rb", buffering=0) as f:
-                    assert f.read() == PREVIOUS[:start] + data
-                    if shape == "overwrite-zero":
-                        assert os.lseek(f.fileno(), 0, os.SEEK_DATA) == 0
+                    assert f.read() == PREVIOUS[:start] + data + PREVIOUS[start + len(data):]
+                    if shape in ("overwrite-zero", "overwrite-chunk-zero"):
+                        assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
             elif shape:
                 expected = bytearray(len(CHILD))
                 extents = ranges(shape)

@@ -248,3 +248,17 @@ Theorem overwrite_with_omitted_chunk_falls_back chunk_count encoded_count :
 Proof.
   intro H. unfold detached_batch_covers_file; cbn. apply Nat.eqb_neq. lia.
 Qed.
+
+(* One whole logical chunk is replaced. Every other row, including a hole,
+   retains its exact predecessor reference. The dirty pin/selected base
+   and successful seal obligations remain those of [publish]. *)
+Definition merge_chunk {Ref : Type} replaced (ready : Ref) (prior : nat -> Ref) index :=
+  if Nat.eqb index replaced then ready else prior index.
+
+Theorem aligned_overwrite_selects_only_replaced_chunk {Ref} replaced (ready : Ref) prior index :
+  merge_chunk replaced ready prior replaced = ready /\
+  (index <> replaced -> merge_chunk replaced ready prior index = prior index).
+Proof.
+  unfold merge_chunk. split; [now rewrite Nat.eqb_refl|].
+  intro H. apply Nat.eqb_neq in H. now rewrite H.
+Qed.

@@ -11131,16 +11131,20 @@ impl PoolDatasetOwner {
             return None;
         }
         let buffer = self.filesystem.write_buffers.get(&inode)?;
-        if base.size != 0 && (base.size != record.size || !buffer.covers_complete_file(record.size)) {
-            return None;
-        }
-        buffer.can_pin_write_extents(record.size).then_some(record.size)
+        let eligible = if base.size == 0 {
+            buffer.can_pin_write_extents(record.size)
+        } else {
+            base.size == record.size && buffer.single_extent().is_some_and(|(start, bytes)| {
+                is_detached_overwrite_extent(content_chunk_size(), record.size, start, bytes.len())
+            })
+        };
+        eligible.then_some(record.size)
     }
 
     fn pin_detached_file(&mut self, inode: InodeId) -> Option<DetachedFileImage> {
-        let size = self.detached_file_image_size(inode)?;
+        self.detached_file_image_size(inode)?;
         let extents = self.filesystem.write_buffers.get_mut(&inode)?
-            .pin_write_extents(size)?;
+            .pin_write_extents()?;
         let base = self.filesystem.buffered_write_base_records.get(&inode)?;
         Some(DetachedFileImage {
             base_version: base.data_version,
