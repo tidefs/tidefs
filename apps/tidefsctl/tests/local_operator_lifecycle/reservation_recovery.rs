@@ -568,3 +568,74 @@ fn rollback_preserves_the_attached_child_mount() {
     drop(handle);
     pool.export();
 }
+
+#[test]
+#[ignore = "requires isolated Linux FUSE and writable Pool runtime directories"]
+fn available_space_excludes_file_grants_across_mounts_and_reopen() {
+    const CAP: u64 = 128 << 20;
+    const GRANT: u64 = 76 << 20;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "freegrant");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(CAP)
+        .unwrap();
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["fs", "mk", &child]));
+    let observe = |pool: &Pool<'_>, held| {
+        let check = |available| {
+            if held {
+                assert!(
+                    available <= CAP - GRANT,
+                    "promised space reported free: {available}"
+                );
+            } else {
+                assert!(available > GRANT, "unpromised space missing: {available}");
+            }
+        };
+        for (dir, name) in [
+            (pool.mount.clone(), &pool.name),
+            (pool.mount.join("child"), &child),
+        ] {
+            let stats = rustix::fs::statvfs(&dir).unwrap();
+            check(stats.f_bavail * stats.f_frsize);
+            check(
+                json(ctl().args(["fs", "get", name, "space.available"]))["value"]
+                    .as_u64()
+                    .unwrap(),
+            );
+        }
+        check(
+            json(ctl().args(["pool", "get", &pool.name, "space.available"]))["value"]
+                .as_u64()
+                .unwrap(),
+        );
+    };
+    let reserve = |path| {
+        let f = File::create(path).unwrap();
+        rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, GRANT).unwrap();
+        f.sync_all().unwrap();
+        f
+    };
+    observe(&pool, false);
+    let peer = reserve(pool.mount.join("child/held"));
+    observe(&pool, true);
+    peer.set_len(0).unwrap();
+    peer.sync_all().unwrap();
+    drop(peer);
+    observe(&pool, false);
+    drop(reserve(pool.mount.join("held")));
+    observe(&pool, true);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    observe(&pool, true);
+    assert_eq!(
+        fs::metadata(pool.mount.join("held")).unwrap().blocks() * 512,
+        GRANT
+    );
+    pool.export();
+}
