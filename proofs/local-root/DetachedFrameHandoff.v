@@ -46,3 +46,27 @@ Proof.
   - unfold handoff in E. destruct (live && same_body wanted reported); discriminate.
 Qed.
 Print Assumptions stable_after_compute_requires_exact_media.
+
+(* A transport refusal happens before any rights were sent. Its retry carries
+   bytes, but does not carry the earlier predecessor check. *)
+Definition try_post (owner_live predecessor_current accepts : bool) wanted s :=
+  if predecessor_current && accepts then handoff owner_live wanted s else s.
+
+Theorem unaccepted_post_leaves_only_computed live current wanted reported :
+  try_post live current false wanted (Computed reported) = Computed reported.
+Proof. destruct current; reflexivity. Qed.
+
+Theorem no_stale_retry live current wanted reported :
+  try_post live false true wanted
+    (try_post live current false wanted (Computed reported)) <> Posted.
+Proof. rewrite unaccepted_post_leaves_only_computed. discriminate. Qed.
+
+Theorem a_new_post_requires_fresh_predecessor live current accepts wanted reported :
+  try_post live current accepts wanted (Computed reported) = Posted ->
+  current = true /\ live = true /\ wanted = reported.
+Proof.
+  destruct current, accepts; cbn; try discriminate.
+  intros H. split; [reflexivity |].
+  now apply post_from_compute_requires_exact_live_reservation in H.
+Qed.
+Print Assumptions a_new_post_requires_fresh_predecessor.
