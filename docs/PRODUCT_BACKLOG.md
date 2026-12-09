@@ -10700,11 +10700,15 @@ has already sealed and read back; the serial handoff keeps its ordering.
 `RawDeletionHandoff.v` checks the admitted-row and queue/prefix invariants,
 not the Rust implementation or persisted member I/O.
 
-**Taken — session three, singleton raw checkpoint receipt observation:**
-reuse the strict observation's exact sole receipt slot under the same Pool
-owner. On a Linux raw member verify fewer reads, unchanged damaged-receipt
-refusal and exact cold recovery of the prior root. This leaves deletion
-nomination, receipt topology, and member geometry unchanged.
+`926c90d56` reuses the strict observation's exact sole receipt slot
+under the same Pool owner during singleton raw checkpoint retirement.
+On the 64 MiB Linux loop case (`b7a0115d5`), member `pread64` calls fell
+from 431 to 408, including setup and reopen; write and flush counts were
+unchanged. A damaged receipt refused without changing member bytes. After
+restoration, retirement succeeded and cold reopen found the exact prior root.
+All 31 focused tests passed. `StrictReceiptObservation.v` checks the same-slot
+predicate under stable bytes, not the device reads. This is not a timing or
+sustained reuse result.
 
 The installed candidate (SHA-256
 `11a922edec4eeb44c14c9df7ad9d1f78db30b0f22cd82def274b2ac414f8839b`)
