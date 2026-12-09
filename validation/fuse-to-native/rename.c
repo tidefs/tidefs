@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -40,6 +41,33 @@ static void missing(const char *path)
 	MUST(lstat(path, &st) == -1 && errno == ENOENT, "missing binding");
 }
 
+static void bindings(int before)
+{
+	const char *const names[] = { "alias", "peer", "peer-link", "target", "live" };
+	size_t count = sizeof(names) / sizeof(*names) - !before;
+	unsigned seen = 0;
+	DIR *dir = opendir(".");
+	struct dirent *entry;
+
+	MUST(dir, "open directory for exact enumeration");
+	for (;;) {
+		size_t i;
+
+		errno = 0;
+		entry = readdir(dir);
+		if (!entry)
+			break;
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		for (i = 0; i < count && strcmp(entry->d_name, names[i]); i++)
+			;
+		MUST(i < count && !(seen & (1U << i)), "unexpected or duplicate binding");
+		seen |= 1U << i;
+	}
+	MUST(!errno && seen == (1U << count) - 1, "complete bindings");
+	MUST(!closedir(dir), "close directory");
+}
+
 int main(int argc, char **argv)
 {
 	static const char live[] = "published through FUSE\n";
@@ -49,6 +77,38 @@ int main(int argc, char **argv)
 	int a, b, parent, survivor;
 
 	MUST(argc == 3 && !chdir(argv[2]), "enter mount");
+	if (!strcmp(argv[1], "replace-cut")) {
+		char go[8];
+		int rc;
+
+		a = open("live", O_RDONLY);
+		b = open("target", O_RDONLY);
+		MUST(held(a, live, 2) != held(b, gone, 1), "distinct open inodes");
+		puts("M3:native-replacement-ready");
+		MUST(!fflush(stdout), "flush ready marker");
+		MUST(fgets(go, sizeof(go), stdin) && !strcmp(go, "go\n"), "await lower cut arm");
+		rc = rename("live", "target");
+		puts("M3:native-replacement-returned");
+		MUST(!fflush(stdout), "flush reply marker");
+		MUST(!rc, "replace occupied destination");
+		MUST(!close(a) && !close(b), "close pinned inodes");
+		return 0;
+	}
+	if (!strcmp(argv[1], "verify-backup") || !strcmp(argv[1], "verify-primary")) {
+		src = file("alias", live, 2);
+		peer = file("peer", swap, 2);
+		MUST(peer != src && file("peer-link", swap, 2) == peer, "untouched peer identity");
+		if (!strcmp(argv[1], "verify-backup")) {
+			dst = file("target", gone, 1);
+			MUST(file("live", live, 2) == src && dst != src && dst != peer,
+			     "exact predecessor namespace");
+		} else {
+			missing("live");
+			MUST(file("target", live, 2) == src, "exact successor namespace");
+		}
+		bindings(!strcmp(argv[1], "verify-backup"));
+		return 0;
+	}
 	if (!strcmp(argv[1], "verify")) {
 		src = file("peer-link", live, 2);
 		MUST(file("peer", live, 2) == src, "recovered source identity");

@@ -98,14 +98,16 @@ def main():
     p.add_argument('--handback', action='store_true',
                    help='repair/take over after --descriptor-cut and cut a second acknowledged write')
     opts = p.parse_args()
+    if opts.native_rename and (opts.handback or opts.native_takeover):
+        p.error('rename descriptor cuts support pinned read-only reopen, not overwrite takeover')
     if (opts.handback or opts.native_takeover) and not opts.descriptor_cut:
         p.error('--handback and --native-takeover require --descriptor-cut')
     if opts.cut_recovery and not opts.native_takeover:
         p.error('--cut-recovery requires --native-takeover')
     if opts.handback and opts.native_takeover:
         p.error('select one recovery path')
-    if sum(map(bool, (opts.native_extend, opts.native_links, opts.native_create, opts.native_append, opts.native_rename,
-                     opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
+    if sum(map(bool, (opts.native_extend, opts.native_links, opts.native_create, opts.native_append,
+                     opts.native_rename and not opts.descriptor_cut, opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
         p.error('select one native write cut profile')
     if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append or opts.native_create or opts.native_links or opts.native_extend:
         opts.native_overwrite = True
@@ -151,10 +153,12 @@ def main():
 
             argv[command_line] += ' tidefs_native_hold=1'
             target = 1 if opts.descriptor_cut == 'backup' else 2
-            before, writes = cut(argv, dst, disk, target, b'M3:native-ready-for-lower-cut')
+            ready = ('M3:native-replacement-ready' if opts.native_rename
+                     else 'M3:native-ready-for-lower-cut')
+            before, writes = cut(argv, dst, disk, target, ready.encode())
             digest = inspect(dst, disk, before, writes, target)
             argv[command_line] += f' tidefs_native_cut={opts.descriptor_cut} tidefs_expected={digest}'
-            expected += ['M3:native-ready-for-lower-cut', 'M3-host: cut before lower descriptor write']
+            expected += [ready, 'M3-host: cut before lower descriptor write']
         else:
             cut_at_ack = runpy.run_path(str(HERE.parent / 'ublk-to-native' / 'run.py'))['cut_at_ack']
             ack = 'M3:native-truncate-fsynced' if opts.native_truncate else 'M3:native-overwrite-fsynced'
@@ -174,8 +178,10 @@ def main():
         cut_log = (dst / 'write-cut.console').read_text(errors='replace')
         if any(cut_log.splitlines().count(marker) != 1 for marker in expected):
             raise SystemExit(f'native overwrite missing a marker: {expected}')
-        if opts.descriptor_cut and 'M3:native-overwrite-fsynced' in cut_log:
-            raise SystemExit('guest acknowledged the write despite the lower cut')
+        if opts.descriptor_cut and any(marker in cut_log for marker in (
+                'M3:native-overwrite-fsynced', 'M3:native-replacement-returned',
+                'M3:native-rename-fsynced')):
+            raise SystemExit('guest acknowledged a mutation despite the lower cut')
         if any(bad in cut_log for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall', 'M3:exit=')):
             raise SystemExit('kernel failure or clean exit instead of an abrupt cut')
         argv[command_line] = argv[command_line].replace('=overwrite', '=recover')
@@ -219,7 +225,9 @@ def main():
     if opts.native_extend:
         markers = ('M3:fuse-recovered-native-extend', 'M3:exit=0')
     if opts.descriptor_cut:
-        markers = ('M3:exact-root-reopened-read-only', 'M3:fuse-recovered-selected-bytes-and-hard-link', 'M3:exit=0')
+        recovered = ('M3:fuse-recovered-native-replacement' if opts.native_rename
+                     else 'M3:fuse-recovered-selected-bytes-and-hard-link')
+        markers = ('M3:exact-root-reopened-read-only', recovered, 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):

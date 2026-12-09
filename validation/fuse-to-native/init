@@ -188,6 +188,25 @@ if $bb grep -qw tidefs_native=recover /proc/cmdline; then
         exit 0
     fi
     if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
+        selected_cut
+        if [ -n "$mode" ]; then
+            [ "${#expected}" -eq 64 ] && [ "$(root_status)" = "$expected" ]
+            open_fuse "$ds" --read-only --expected-root-digest "$expected"
+            echo M3:exact-root-reopened-read-only
+            /bin/rename-probe "verify-$mode" /mnt
+            [ "$($bb stat -c %i /mnt/alias)" = "$($bb cat /work/expected-ino)" ]
+            if [ "$mode" = backup ]; then
+                [ "$($bb stat -c %i /mnt/target)" = "$($bb cat /work/target-ino)" ]
+            else
+                [ "$($bb stat -c %i /mnt/target)" = "$($bb cat /work/expected-ino)" ]
+            fi
+            [ "$($bb stat -c %i /mnt/peer)" = "$($bb cat /work/peer-ino)" ]
+            $bb umount /mnt
+            wait "$pid"
+            echo M3:fuse-recovered-native-replacement
+            $bb umount /work
+            exit 0
+        fi
         open_fuse "$ds" --read-only
         /bin/rename-probe verify /mnt
         [ "$($bb stat -c %i /mnt/peer)" = "$($bb cat /work/expected-ino)" ]
@@ -255,7 +274,9 @@ if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
     $bb sync /mnt/target
     $bb sync /mnt/peer
     $bb stat -c %i /mnt/peer > /work/peer-ino
+    $bb stat -c %i /mnt/target > /work/target-ino
     $bb sync /work/peer-ino
+    $bb sync /work/target-ino
 fi
 $bb sync /mnt
 [ "$($bb cat <&8)" = superseded ]
@@ -320,6 +341,10 @@ if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
     echo M3:native-writer-excludes-hard-link-open
     if $bb grep -qw tidefs_native_hold=1 /proc/cmdline; then
         $bb sync -f /work
+        if $bb grep -qw tidefs_native_rename=1 /proc/cmdline; then
+            /bin/rename-probe replace-cut /native
+            exit 34
+        fi
         echo M3:native-ready-for-lower-cut
         IFS= read -r go
         [ "$go" = go ]

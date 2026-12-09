@@ -55,6 +55,18 @@ replacement, checks a displaced inode both with and without a surviving
 link, and then cuts the VM after sync. Read-only FUSE checks the exact
 post-rename namespace and bytes on the same member.
 
+Combine `--native-rename` with `--descriptor-cut backup` or `primary` to
+interrupt a replacement while both source and destination descriptors are
+open. The guest waits before calling `rename`; the host arms the cut and
+kills QEMU with the descriptor write still unanswered. In both runs exactly
+five new frames reach the member. Cutting before the backup preserves the
+old source and destination; cutting before the primary selects the backup
+and recovers the moved source without its old name. Read-only FUSE must
+open the exact digest, verify the complete namespace, bytes, inode identities
+and link counts, and leave the entire member unchanged. The rename rows do
+not support `--handback` or `--native-takeover`, or simulate electrical power
+loss.
+
 Use `--native-append` to race two vectored writes through hard links and
 check each open description's offset, `RWF_APPEND`, and short writes at the
 caller and file limits and after a user-buffer fault. After the VM cut,

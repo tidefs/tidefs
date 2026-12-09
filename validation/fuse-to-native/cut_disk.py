@@ -190,8 +190,11 @@ def inspect(dst, disk, before, writes, target):
         expected[2 + gen % 2] = candidate
     if [after[at:at + BLOCK] for at in slots] != expected:
         raise ValueError('unexpected raw descriptor state after cut')
+    # Both the overwrite and a rename that displaces the last link append
+    # five frames. The first is at the predecessor's first free sector.
     frontier = int.from_bytes(candidate[200:208], 'little') - 4 * BLOCK
-    if not LABEL_AREA <= frontier < end - 4 * BLOCK:
+    if (frontier != int.from_bytes(tip[200:208], 'little') + BLOCK or
+            not LABEL_AREA <= frontier < end - 4 * BLOCK):
         raise ValueError('bad new frame range')
     changed = [at for at in range(0, len(before), BLOCK) if before[at:at + BLOCK] != after[at:at + BLOCK]]
     want = list(range(frontier, frontier + 5 * BLOCK, BLOCK))

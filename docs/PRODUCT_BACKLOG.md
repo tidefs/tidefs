@@ -6581,12 +6581,31 @@ rename and truncate with the prior CLI. No media format change.
 
 ### M3: bounded native VFS rename
 
-**Taken — release integration (b851), interrupted native rename.** Cut the
-installed flat native VFS replacement before its first descriptor write and
-again before its second write in a separate trial. Require no syscall reply,
-exact predecessor or successor bindings at the respective boundary, and
-pinned read-only FUSE on the same member. This does not claim directory-tree
-rename, detached writes, or any changes to the ordinary FUSE owner.
+**Interrupted native replacement recovers exactly one namespace.** With
+installed package `4c37c22ac8168f8228eafe6b91cc181d6275d349` and its native
+module on Linux 7.0.0, both source and destination descriptors were open
+when the guest invoked replacement. The disk endpoint held a descriptor
+write unanswered and the host killed QEMU. Neither syscall returned. Before
+the backup write, read-only FUSE recovered both original bindings from
+generation 104. Before the primary write, it recovered generation 105
+from the durable backup: the destination named the source inode, and the
+old source name was absent. Both runs checked all names, inode numbers,
+link counts and bytes against the exact selected digest. Each member had
+exactly five new frames and the expected descriptor copies, and FUSE did
+not modify any member bytes. The acknowledged rename and overwrite
+recovery controls also passed.
+
+The [fixture](../validation/fuse-to-native/README.md) needs no instrumented
+module. Rocq rechecked `NativeRename.v` and `PublishCopies.v`; these model
+binding and acknowledgment rules, not disk persistence. This is a pair of
+whole-VM cuts, not physical power loss or a directory-tree rename test.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Four-row carrier log | `0badd19d92e633f9ee0f2b9ffef74d5fef0e86381b1456aeab4aa29ffa9773e1` |
+| Installed binaries and fixture input manifest | `1f3cb58188a214792a533a3d4185a066f5469063c3b92f78d13e9c9a2a6d5cff` |
+| Raw member and console manifest index | `f01e32554055413b38b1da5f505d0705b1fe014af4428a89843780e309a71ca4` |
+| Rocq compile and check log | `bfbfbee00fbe9d994be5750da0ff6f1c36970018fad7b042b98ff021bff20ffe` |
 
 The installed `74131ca6df5d442d023052ad1270ff39e628be06` candidate passed `--native-rename` on the
 pinned Linux 7.0.0 kernel with built-in ublk. The native mount moved into
