@@ -8449,6 +8449,11 @@ The detach report counts the bypass even after recovery. This verifies
 recovery under an external ext4 limit, not a TideFS quota option, physical
 NVMe performance, or cluster-wide accounting.
 
+**Taken — Pool cache delivery, concurrent commit during auxiliary quota refusal:**
+keep a newer canonical ublk root eligible for a pack when it commits before
+the previous plan returns `EDQUOT`. Release only this worker's stale copy;
+check an independent ext4 project on the same tier. No quota policy change.
+
 On anonymous `EDQUOT`, the follow worker withdraws its stale installed
 copy if the refused root is still current. The ordinary retirement checks
 still apply; the worker does not infer that unlink freed space. In two
