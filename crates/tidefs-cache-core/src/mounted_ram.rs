@@ -7,7 +7,7 @@ use std::path::Path;
 
 use nix::fcntl::{fcntl, FcntlArg};
 use nix::libc;
-use rustix::fs::{flock, open, openat, openat2, FlockOperation, Mode, OFlags, ResolveFlags};
+use rustix::fs::{flock, open, openat2, FlockOperation, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 pub(super) enum Admission {
@@ -55,7 +55,13 @@ fn policy_and_slots(parent: &Path, access: OFlags) -> io::Result<Option<(File, F
         Err(error) => return Err(error.into()),
     };
     trusted(&parent, false)?;
-    let policy = match openat(&parent, "cache-ram", flags | OFlags::DIRECTORY, Mode::empty()) {
+    let policy = match openat2(
+        &parent,
+        "cache-ram",
+        flags | OFlags::DIRECTORY,
+        Mode::empty(),
+        ResolveFlags::NO_XDEV,
+    ) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
