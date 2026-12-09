@@ -315,7 +315,7 @@ class Lab:
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-reply-cut', 'read-fragment-recall',
-                                    'handoff-fragment', 'read-same-dataset-ram')
+                                    'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -405,7 +405,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 8 if self.opts.issue_cut else 7
+        successor = 5 if self.opts.writer_handoff else 8 if self.opts.issue_cut else 7
         if slot == successor and dest <= 3 and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -585,7 +585,7 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
+                            if (self.opts.writer_handoff or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -670,6 +670,26 @@ def check_successor(lab, slot, mode, blocks):
             if next_marker is None:
                 return
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
+
+
+def writer_handoff(lab):
+    lab.spawn(4, 'write-recall')
+    lab.wait('exact old writer guard and retained Linux opener',
+             lambda: lab.has(4, 'CUT-OLD-WRITER-PINNED'), 90)
+    lab.spawn(5, 'write-successor')
+    lab.wait('old writer observed quorum recall and successor is ready to check',
+             lambda: lab.has(4, 'CUT-OLD-WRITER-RECALLED') and lab.has(5, 'CUT-SUCCESSOR-ARM'), 30)
+    with lab.vm[5].stdin as commands:
+        commands.write(b'CHECK-WRITER-WAITING\n')
+    lab.wait('successor has a queue ticket but no device', lambda: lab.has(5, 'CUT-SUCCESSOR-WAITING'), 12)
+    require(not lab.successor_write_calls and not lab.has(4, 'CUT-OLD-WRITER-RETURNED'),
+            'a writer advanced before the old opener was released')
+    with lab.vm[4].stdin as commands:
+        commands.write(b'CLOSE-OPENER\n')
+    lab.wait('both writer devices retire', lambda: 4 not in lab.vm and 5 not in lab.vm, 120, holders=(4, 5))
+    require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
+    check_successor(lab, 5, 'write-successor', lab.opts.blocks)
+    print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
 
 
 def same_dataset_peer_ram(lab, source):
@@ -767,6 +787,9 @@ def run(opts, tmp):
         original_leader = leader()
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
+            return
+        if opts.writer_handoff:
+            writer_handoff(lab)
             return
         writer_mode = 'write-leader-cut' if opts.writer_leader_cut else 'write'
         lab.spawn(4, writer_mode)
@@ -1472,6 +1495,7 @@ def main():
     parser.add_argument('--fragment-recall', action='store_true',
                         help='queue a writer between RXE fragments of one direct read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
+    parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
     parser.add_argument('--idle-reader-return', action='store_true',
@@ -1587,7 +1611,12 @@ def main():
             opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
-    opts.guests = (5 if opts.minority_write else 8 if opts.issue_cut else
+    if opts.writer_handoff:
+        conflicting = {name for name, value in vars(opts).items()
+                       if type(value) is bool and value and name != 'writer_handoff'}
+        require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
+                opts.reader_cache_frames is None, '--writer-handoff requires --blocks 2 without other scenarios')
+    opts.guests = (5 if opts.minority_write or opts.writer_handoff else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

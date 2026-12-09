@@ -138,7 +138,7 @@ create|reopen|reopen-minority|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-leader-cut|write-minority|write-recall|write-successor|probe|probe-busy|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ] || [ "$mode" = probe-busy ]; then
@@ -200,7 +200,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-FRAGMENT-WRITER-ARM'
         IFS= read -r action </dev/ttyS0 && [ "$action" = QUEUE-WRITER ] || fail 'missing fragment writer command'
     fi
-    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ]; then
+    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = write-successor ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 60 >/holder.log 2>&1 &
     elif [ "$source" = 0 ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
@@ -261,6 +261,20 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         [ ! -e /sys/class/block/ublkb0 ] && ! grep -Fq 'managed block endpoint serving' /holder.log ||
             { cat /holder.log; fail 'fragment writer attached before reader drain'; }
         echo 'CUT-FRAGMENT-WRITER-QUEUED'
+    fi
+    if [ "$mode" = write-successor ]; then
+        echo 'CUT-SUCCESSOR-ARM'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = CHECK-WRITER-WAITING ] || fail 'missing waiting check'
+        i=0
+        until grep -Fq 'queued writer ticket' /holder.log; do
+            if ! kill -0 "$pid" || [ "$i" = 100 ]; then cat /holder.log; fail 'successor did not queue'; fi
+            i=$((i+1))
+            sleep 0.1
+        done
+        kill -0 "$pid" && [ ! -e /dev/ublkb0 ] &&
+            ! grep -Eq 'ublk carrier: serving|managed block endpoint serving' /holder.log ||
+            { cat /holder.log; fail 'successor served while old opener was held'; }
+        echo 'CUT-SUCCESSOR-WAITING'
     fi
     i=0
     until grep -q 'managed block endpoint serving' /holder.log; do
@@ -334,6 +348,28 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
             esac
         done
         fail 'missing same-dataset RAM command'
+    fi
+    if [ "$mode" = write-recall ]; then
+        consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before writer recall'; }
+        exec 3</dev/ublkb0
+        echo 'CUT-OLD-WRITER-PINNED'
+        i=0
+        until grep -Fq 'delegated block device: quorum recall observed' /holder.log; do
+            if ! kill -0 "$pid" || [ "$i" = 200 ]; then cat /holder.log; fail 'old writer did not observe recall'; fi
+            i=$((i+1))
+            sleep 0.1
+        done
+        echo 'CUT-OLD-WRITER-RECALLED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = CLOSE-OPENER ] || fail 'missing writer opener release'
+        kill -0 "$pid" && [ -b /dev/ublkb0 ] && ! grep -Fq 'writer grant returned' /holder.log ||
+            { cat /holder.log; fail 'old writer did not retain the device and grant while pinned'; }
+        exec 3<&-
+        wait "$pid" || { cat /holder.log; fail 'recalled writer did not retire'; }
+        cat /holder.log
+        grep -Fq 'writer grant returned at committed index' /holder.log || fail 'no committed old writer return'
+        [ ! -S "$socket" ] && [ ! -e /dev/ublkb0 ] || fail 'old writer left its endpoint or disk'
+        echo 'CUT-OLD-WRITER-RETURNED'
+        poweroff -f
     fi
     if [ "$mode" = write-minority ]; then
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before minority'; }
@@ -613,7 +649,7 @@ write|write-leader-cut|write-minority|probe|probe-busy|read|read-cut|read-source
         echo 'CUT-SINK-DONE'
         poweroff -f
     fi
-    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ] || [ "$mode" = after-idle-reader ]; then
+    if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = after-issue-cut ] || [ "$mode" = after-idle-reader ] || [ "$mode" = write-successor ]; then
         if [ "$successor_probe" = 1 ]; then
             consumer successor-read-probe /dev/ublkb0 "$count" </dev/ttyS0 ||
                 { cat /holder.log; fail 'exact direct successor read after voter probe cut'; }

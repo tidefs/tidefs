@@ -336,9 +336,12 @@ drain; a timeout alone does not release its pin.
   OpenRaft's [`ensure_linearizable`](https://docs.rs/openraft/0.9.24/openraft/raft/struct.Raft.html#method.ensure_linearizable).
   The two-second timeout includes waiting for the lane. Each admitted call
   checks leadership at a fresh majority and waits for apply; there is no
-  reusable result. Control credits prevent data from occupying its slots,
-  but do not give recall priority on the shared lane. The lane is not the
-  `Machine` mutex: the checked local block copy comes afterward. Slow apply
+  reusable result. An insufficient canonical round keeps its admission
+  credit but releases the lane before the next fresh check; the pause and
+  lane reacquisition spend the original deadline. Control credits prevent
+  data from occupying its slots but do not give recall priority on the
+  shared lane. The lane is not the `Machine` mutex: the checked local block
+  copy comes afterward. Slow apply
   can still delay both classes through the applied floor or the machine
   mutex. This shows a shared wait, not proven indefinite starvation.
 - **Return is a protocol, not a local unlock.** The device has an independent

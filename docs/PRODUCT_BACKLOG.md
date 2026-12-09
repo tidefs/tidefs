@@ -13697,11 +13697,37 @@ comparison proves two failed checks. Console and TCP archive SHA-256
 This verifies software RXE, not physical RNICs, and does not explain every
 earlier uncut EIO.
 
-**Taken — session nine (within #2735):** verify writer-to-writer recall on
-the installed Linux device. A queued successor must not serve while an
-opener pins the recalled writer, and must verify and extend its committed
-data after device retirement and grant return. Scope: `clustered-ublk-cut`
-runner and operator reproduction; no unrelated carrier changes.
+The installed Linux package from `f11a6e9c7` passed all 17 clustered ublk
+runs. The uncut canonical 64 MiB volume accepted and flushed all 1,024
+blocks; the original writer verified every block, then a fresh reader
+verified all 1,024 over software RXE after the three voter kernels were
+restarted. The fault runs covered live writer and reader leader loss,
+minority refusal, interrupted write routes, ambiguous write, grant issuance
+and return, and peer partition with no payload fallback. An unsettled SEND
+kept its grant and barred a competing writer; a retained reader opener
+forced a queued writer to withdraw. Loss of READY produced a confirmed
+receive flush before return. Recall between fragments returned no bytes
+and the successor waited for drain and both grant returns. The focused
+cluster-delegation Rocq checks also passed on `f11a6e9c7`.
+
+CLI SHA-256 `caaabc26c4a40ec6474077f5f5338b5067e131473789f24619b4444adf0fdd2e`;
+`block-integrated-evidence.tar.gz` SHA-256
+`48a5b78bb0caae638a4966876aeefba1c46ed33fc540aa471c63bc5dc1fafff1`.
+Reproduce with `validation/clustered-ublk-cut/README.md`. These were
+separate Linux guest kernels on one host, not physical RNICs or a hardware
+power-cut qualification. No performance comparison was run.
+
+The same installed package passed the separate `--writer-handoff` check.
+With a real Linux opener on the recalled writer, ticket 5 was waiting and
+the successor had no block device. After the opener closed, the old
+device retired and returned its grant at index 6. The separately enrolled
+successor verified both old blocks, performed one write RPC, flushed the
+third block, verified all three, and retired and returned at index 10.
+The first attempt ended in the runner before sending the opener command
+because the new guest modes lacked serial input. The verified runner fixes
+that harness error; no product binary change or I/O retry was involved.
+`block-live-handoff-v2-evidence.tar.gz` SHA-256
+`2d3075dbaacd799bd71e5c8fca5ad41893c3f3f8f3a312db0da09cacb75b52f0`.
 
 The canonical Linux ublk and clustered guest writers now share the bounded
 saved-write path. The old Linux writer returned EIO after all three initial
