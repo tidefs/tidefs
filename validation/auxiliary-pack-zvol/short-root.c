@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Shorten only the combined backup slot read on the disposable member.
+// Inject faults only in the selected reads of disposable fixture files.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -14,11 +14,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
 {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     const char *member = getenv("TIDEFS_SHORT_ROOT");
+    const char *binding_at = getenv("TIDEFS_SHORT_BINDING_AT");
     const char *packs = getenv("TIDEFS_FAIL_PACK_SPAN");
     struct stat st;
-    int short_root = member && count == 8192 && fstat(fd, &st) == 0 &&
+    int short_root = member && !binding_at && count == 8192 && fstat(fd, &st) == 0 &&
         at == st.st_size - (1 << 20) + 4096;
-    if (short_root || (packs && count > 4096 && at > 0)) {
+    int short_binding = member && binding_at && count == 8192 && at == strtoll(binding_at, NULL, 10);
+    if (short_root || short_binding || (packs && count > 4096 && at > 0)) {
         char link[64], path[PATH_MAX];
         snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
         ssize_t len = readlink(link, path, sizeof path - 1);
@@ -26,6 +28,11 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
             path[len] = '\0';
             if (short_root && strcmp(path, member) == 0)
                 count = 4096;
+            if (short_binding && strcmp(path, member) == 0) {
+                static const char message[] = "injected short binding read\n";
+                (void)write(STDERR_FILENO, message, sizeof message - 1);
+                count = 4096;
+            }
             if (packs) {
                 size_t prefix = strlen(packs);
                 if (strncmp(path, packs, prefix) == 0 && path[prefix] == '/') {
