@@ -296,6 +296,12 @@ original descriptor must then sync successfully. Both carriers are read back
 live and after clean export and a fresh guest boot, including the held page,
 acknowledged overwrite prefixes, guards, holes and geometry.
 
+Run `--mixed-hold-pressure catalog` to add a live volume rename while the
+accepted FUSE write still awaits sync. A rename with available credit must
+succeed. At the low-space boundary, a refusal must write no member sectors
+and preserve the last selected name. The pending FUSE write must still sync,
+and the name, data and geometry must survive export and a fresh guest boot.
+
 ## Local import after PID reuse
 
 Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged

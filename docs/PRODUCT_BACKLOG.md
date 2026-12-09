@@ -7600,18 +7600,27 @@ handles open and booting a fresh guest recovered the live volume, clone,
 original snapshot, and file exactly. Only the plain span rollover was
 selected; no compacted inventory or new allocation was observed.
 
-**Taken — session six, ordinary live catalog append admission.** On the
-installed `b0b2b2640` package, an ordinary FUSE write was accepted; ublk then
-hit write-time `ENOSPC` after 801 synced overwrites. An idle sibling volume
-renamed back and forth 378 times; the next rename reported uncertain
-publication with `ENOSPC`, and the accepted FUSE write then failed `fsync`
-with `EIO`. The successful data-only pressure checks below did not exercise
-catalog publication. Protect admitted writes and recovery bytes before the
-ordinary singleton catalog-only rename (and initial dataset creation if it
-uses the same exact append path). Excludes VFS file rename, deletion and
-reclaim, snapshot rollback and externally leased/catalog authority changes.
-Baseline console SHA-256:
-`a6cccb157578ccf5fc6be7e1c498fa8ac4500eb451b75916ac16b257c0571ef8`.
+**Ordinary live catalog rename under pressure.** On the installed baseline
+`b0b2b2640`, ublk hit write-time `ENOSPC` while a FUSE write was pending. An
+idle sibling volume then renamed back and forth 378 times; the next rename
+reported uncertain publication with `ENOSPC`, and the FUSE write failed
+`fsync` with `EIO`. The data-only pressure checks did not cover this path.
+`3ae226d07` admits a catalog-only rename through the same exact protected
+append plan as resize, leaving pending write credit and the recovery reserve
+untouched. No format change.
+
+The installed `e776d62aa6cace507dfa4e573d96b77f7485df9f` package (CLI SHA-256
+`485db9c0a823ca3c95b15622dfa140abed248dcabcf86ab6991a4516ead7cf15`)
+passed `--mixed-hold-pressure catalog` on Linux `7.0.0-44-generic`. The same
+live owner renamed the idle volume with credit. After 801 synced ublk
+writes and its next write-time `ENOSPC`, rename refused without writing any
+member sectors. The already accepted FUSE write still synced, export was
+clean, and a fresh guest recovered the unchanged name and exact data on both
+carriers. The same package passed `--mixed-resize-pressure` and
+`--mixed-export`. Catalog gate log SHA-256:
+`6369dbbffcb02ded69f69a780e01a8c4677a986607f27ba2208c8ea801056cc9`.
+This covers ordinary raw singleton rename, not dataset creation, reclaim,
+rollback, or externally leased catalog changes.
 
 **An accepted write can still sync under sibling pressure.** The installed
 `b0b2b2640` package passed both `--mixed-hold-pressure` arms on a fresh
