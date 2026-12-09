@@ -2911,9 +2911,16 @@ live and uncommitted, and the retained snapshot still read the old receipt
 after reopen. The test drives the existing owner and read paths directly;
 it adds no mounted command, worker, or reclaim behavior.
 
-**Taken — snajpagent, signed rebake header admission:** test a
-strict receipt-derived body budget and split header read on a staged
-signed root. Disposable diagnostic; no production API or loader change.
+Two Linux traces (`tidefs/tidefs@341de0143`) exercised a test-only split
+reader on a staged signed root. With 191 bytes of body credit, it read
+only the receipt (493 returned member bytes). Bad header magic added a
+96-byte header read but no body. With the header restored and 192 bytes
+of credit, the reader returned the exact root and receipt, then refused
+another body read without replenishing credit. The ordinary signed control
+selected and reopened the successor. This tests one admitted object,
+not a whole-attempt or physical-I/O bound. No production change. Trace
+summary SHA-256:
+`7fda348977866af5f1c3c5142c9702b41fc2c5367ff1b4cb27d6fb46977da1b8`.
 
 In two Linux raw-singleton runs (`tidefs/tidefs@5e38f8f0c`), the exact
 member reader returned the staged typed root (192 bytes) and its receipt.

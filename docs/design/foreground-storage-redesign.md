@@ -714,18 +714,28 @@ against the admitted record and size before reading the body. The existing
 reader can combine the header and body for a small record; that path also
 checks the compression tag only after reading the stored body. Do not use
 it where the trial must refuse a bad header or transform before body I/O.
-Refuse unsupported transforms,
-newer unreceipted bodies, or any case requiring a history search. The ordinary
-strict reader can attempt recovery in those cases; the optional bounded
+Refuse unsupported transforms, newer unreceipted bodies, or any case
+requiring a history search. The ordinary strict reader can attempt
+recovery in those cases; the optional bounded
 path must not fall through to it. Do not expose a bare length as a permit
 or add a second receipt lookup just to find it.
+
+A test-only split reader on a staged signed root refused a 191-byte body
+allowance after one receipt read. With enough allowance but damaged header
+magic, it read the 96-byte header and no body. The restored control read
+the 192-byte body once, rechecked the receipt, and consumed the allowance.
+The next request still read a receipt before refusing. These are member
+syscall observations, not a total-work bound or a power-cut result.
 
 Keep the remaining counts and bytes in a single attempt budget shared by
 the metadata reader, content reader, and publisher. Debit one read and its
 admitted logical length immediately before submitting each body, including
 repeated reads and zero-length bodies. Verify the exact payload and
 re-observe the current receipt before returning bytes. Charge
-receipt and header I/O separately, including that final observation. A
+receipt and header I/O separately, including that final observation. Refuse
+an exhausted read count before probing the receipt, and bound the whole
+control-phase cost of an admitted operation, not just each receipt's size.
+Reserve enough for the final receipt check before issuing a body. A
 refusal before body submission does not spend body credit. A short read,
 stale receipt, failed check, cancellation, or discarded result does not
 refund issued work. An optional retry requires a fresh maintenance grant
