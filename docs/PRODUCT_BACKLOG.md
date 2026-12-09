@@ -3016,6 +3016,11 @@ runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
 
+**Taken — snajpagent, detached body frame preparation:** move the
+private mounted first-chunk route's raw framing and checksum work off FUSE
+ingress into a shared host compute lane. Keep positioned write and root
+selection separate; test held preparation and cold reopen on Linux.
+
 **Detached FUSE body saturation, private candidate:** Linux FUSE on
 `583574108` held the first write's receipt while a second body reached a
 disjoint range. An eligible third writer waited without touching media.
