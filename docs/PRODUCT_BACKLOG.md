@@ -3131,9 +3131,15 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake read custody:** exercise a detached
-member read whose requester stops before collection. Diagnostic only;
-no host executor, kernel cancellation, or selector changes.
+Two Linux singleton runs (`tidefs/tidefs@20f577797` plus a scratch patch)
+held the existing detached member read pin in a one-result test slot after
+the requester dropped its reply receiver. An unrelated read succeeded.
+The conflicting exclusive read refused before worker execution and after
+completion while the result was uncollected. Collecting and discarding the
+result released the pin; the exclusive retry returned the exact bytes.
+This was a read-side fixture, not a shared executor or kernel cancellation
+test. No runtime change. Test log SHA-256:
+`ccf833abc7044ddef26ab55b0f8d844b9b8a8aa220067d538df6f4611af735c7`.
 
 Two Linux singleton sweeps (`tidefs/tidefs@ebeadc588` plus a scratch patch)
 killed the existing signed publisher at three boundaries. Cuts before the

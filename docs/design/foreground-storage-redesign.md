@@ -1112,9 +1112,18 @@ successor. Two fresh read-only opens per case checked the signed root and
 file bytes without modifying the member. This was process loss, not power
 loss or a test of the bounded executor.
 
-The bounded executor still needs cuts at these boundaries and a held
-request test: cancel a request, verify that its range and completion
-credit stay reserved until terminal collection, and reopen the exact
+In two Linux singleton runs, a scratch fixture moved an existing detached
+member read pin into a one-result slot. Dropping the requester's reply
+receiver did not release the pin. The Pool continued to serve an unrelated
+read, but refused a conflicting exclusive read both before the worker ran
+and after it returned. Only after the fixture collected the exact result,
+discarded the reply, and dropped the pin did the exclusive read succeed.
+This verifies the read-side handoff with the real member pin; it does not
+exercise a shared executor, kernel cancellation, or write-range custody.
+
+The bounded executor still needs the same process cuts and a held write
+test. Keep its exact range and completion slot reserved after cancellation
+until the original operation reaches terminal collection. Reopen the exact
 successor after a fully funded control. Keep ordinary Store sync and
 selector repair unchanged.
 
