@@ -511,6 +511,10 @@ distinguishes held and poisoned locks; those statements do not prove
 Linux scheduling latency. Status gate log SHA-256:
 `c5d14d01e4230cca78dd4c130abb3c43dabdb585c3345776c589d348d3c9ed2c`.
 
+**Taken — local operator delivery:** remove the debug-build index scans that
+starve mounted `pool status` during ongoing ordinary FUSE writes. Keep exact
+live-object accounting and the existing refusal for a truly held owner.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
