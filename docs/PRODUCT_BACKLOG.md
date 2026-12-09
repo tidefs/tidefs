@@ -8979,6 +8979,21 @@ witness was made durable. An unchanged old record cannot distinguish those
 histories. This does not rule out a qualified atomic operation or separately
 durable freshness evidence. No recovery rule or carrier changed.
 
+The existing standalone canonical replayable carrier is not a substitute
+for the ordinary named ublk path. On Linux `7.0.0-44-generic`, the
+`848af0d0e` CLI completed a new direct 4 KiB ublk overwrite. A VM kill
+before the next checkpoint recovered the write exactly on an intact image
+and on a separate copy with one intent mirror erased. In a third cold
+boot, deliberately erasing both mirrors of that final intent left no
+prefix gap with a later valid record. The attach succeeded and read the
+previous bytes; a separate guard and a hole were unchanged in all boots.
+The base root stayed valid and gave no independent evidence of that later
+acknowledgment. This is post-acknowledgment media damage on a test copy,
+not lost data on the unmodified VM cut. Do not use this recovery rule
+for the ordinary named path, which refuses when neither fixed selecting
+record authenticates. Output manifest SHA-256:
+`a25fbdbb8a6412536e2f2cd90f2423064c8fab3e0d673e0d71c9a9ccf4d27011`.
+
 On December 8, 2026 the unshipped integrated candidate `4453e0a8c`
 fixed a false `ENOSPC` during an ext4 journal sync at a raw span
 boundary. Both timed `generic/263` and `generic/647` passed in both
