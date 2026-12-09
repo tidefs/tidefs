@@ -5030,6 +5030,12 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — snajpagent, standalone named ublk read isolation:** check whether a
+held 4 KiB payload read on one standalone volume prevents a sibling volume
+from making progress under the same Pool owner. If it does, reuse the
+verified member pin for eligible reads without adding a second map lookup
+on the guarded fallback. Keep mounted and clustered paths unchanged.
+
 The split-allocation candidate retained one extra verified allocation of
 at most 64 KiB within a single leaf read. For one exact 64 KiB Linux ublk
 request spanning an overwrite, the same old allocation was read once
