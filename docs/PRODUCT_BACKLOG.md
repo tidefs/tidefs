@@ -3015,6 +3015,10 @@ stale decision even if the receipt is unchanged. The model assumes exact
 identities and complete protection evidence for the old stripe. No
 runtime repair, compaction, or reuse behavior changed.
 
+**Taken — snajpagent, raw EC shard pin clearance:** check whether a
+member's logical shard pin holds multiple old births and when release
+can authorize queue drain. File-backed Pool diagnostic only.
+
 In two Linux raw `2+1` runs (`tidefs/tidefs@ffbea035d`), a diagnostic
 deliberately queued all three old shard records, then rewrote one and
 published a higher-generation receipt for the same targets. With the
