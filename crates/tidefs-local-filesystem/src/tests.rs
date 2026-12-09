@@ -92,9 +92,12 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let start = 192 << 10;
     let mut bytes = vec![0; 384 << 10];
     let prefix = 160 << 10;
-    bytes[..prefix].fill(0x24);
+    let first = 32 << 10;
+    bytes[..first].fill(0x23);
+    bytes[2 * first..prefix].fill(0x24);
     bytes[start..].fill(0x31);
-    fs.write_file_by_inode(inode, 0, &bytes[..prefix]).unwrap();
+    fs.write_file_by_inode(inode, 0, &bytes[..first]).unwrap();
+    fs.write_file_by_inode(inode, (2 * first) as u64, &bytes[2 * first..prefix]).unwrap();
     fs.write_file_by_inode(inode, start as u64, &bytes[start..]).unwrap();
     let image = fs.pin_new_file(inode).unwrap();
     let _prepared = PreparedNewFile::encode(&image.record, &image.extents, &image.policy).unwrap();
@@ -103,7 +106,7 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let replacement = [0x42; 4096];
     fs.write_file_by_inode(inode, start as u64 + 4096, &replacement).unwrap();
     assert!(!fs.new_file_image_is_current(inode, &image));
-    let (offset, pinned) = image.extents.segments().nth(1).unwrap();
+    let (offset, pinned) = image.extents.segments().nth(2).unwrap();
     assert_eq!(offset, start as u64);
     assert_eq!(&pinned[4096..8192], &[0x31; 4096]);
     fs.flush_write_buffer(inode).unwrap();

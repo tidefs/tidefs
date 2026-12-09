@@ -169,3 +169,57 @@ Proof.
       try (apply Nat.ltb_ge in G; apply Nat.ltb_lt in J; lia).
     f_equal. lia.
 Qed.
+
+(* Slices are disjoint and ordered, so traversing the chunks changes only
+   coordinates, not precedence. Bytes with no covering slice stay zero. *)
+Record sparse_extent := Extent {
+  extent_start : nat;
+  extent_end : nat;
+  extent_payload : nat -> nat;
+}.
+
+Definition slice_byte (e : sparse_extent) (offset : nat) : option nat :=
+  if (extent_start e <=? offset) && (offset <? extent_end e)
+  then Some (extent_payload e (offset - extent_start e)) else None.
+
+Definition clip_to_chunk (base : nat) (e : sparse_extent) : sparse_extent :=
+  Extent (extent_start e - base) (extent_end e - base)
+    (fun local => extent_payload e (local + (base - extent_start e))).
+
+Lemma clipped_extent_recovers_exact_byte base e offset :
+  slice_byte (clip_to_chunk base e) offset = slice_byte e (base + offset).
+Proof.
+  destruct e as [start stop bytes]. unfold slice_byte, clip_to_chunk; cbn.
+  assert (A : (start - base <=? offset) = (start <=? base + offset)).
+  { destruct (start - base <=? offset) eqn:E, (start <=? base + offset) eqn:F;
+      try reflexivity; apply Nat.leb_le in E || apply Nat.leb_gt in E;
+      apply Nat.leb_le in F || apply Nat.leb_gt in F; lia. }
+  assert (B : (offset <? stop - base) = (base + offset <? stop)).
+  { destruct (offset <? stop - base) eqn:E, (base + offset <? stop) eqn:F;
+      try reflexivity; apply Nat.ltb_lt in E || apply Nat.ltb_ge in E;
+      apply Nat.ltb_lt in F || apply Nat.ltb_ge in F; lia. }
+  change ((if (start - base <=? offset) && (offset <? stop - base)
+    then Some (bytes (offset - (start - base) + (base - start))) else None) =
+    (if (start <=? base + offset) && (base + offset <? stop)
+    then Some (bytes (base + offset - start)) else None)).
+  rewrite A, B. destruct ((start <=? base + offset) && (base + offset <? stop)) eqn:H;
+    try reflexivity. apply andb_true_iff in H as [H _]. apply Nat.leb_le in H.
+  f_equal. f_equal. lia.
+Qed.
+
+Fixpoint sparse_image_byte (extents : list sparse_extent) (offset : nat) : nat :=
+  match extents with
+  | nil => 0
+  | cons e rest => match slice_byte e offset with
+    | Some b => b
+    | None => sparse_image_byte rest offset
+    end
+  end.
+
+Theorem fragmented_sparse_chunk_matches_image base extents offset :
+  sparse_image_byte (map (clip_to_chunk base) extents) offset =
+  sparse_image_byte extents (base + offset).
+Proof.
+  induction extents as [|e rest IH]; cbn; [reflexivity|].
+  now rewrite clipped_extent_recovers_exact_byte, IH.
+Qed.

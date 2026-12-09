@@ -11114,14 +11114,14 @@ impl PoolDatasetOwner {
             return None;
         }
         self.filesystem.write_buffers.get(&inode)?
-            .can_pin_new_file_extents(record.size, u64::from(content_chunk_size()))
+            .can_pin_new_file_extents(record.size)
             .then_some(record.size)
     }
 
     fn pin_new_file(&mut self, inode: InodeId) -> Option<NewFileImage> {
         let size = self.new_file_image_size(inode)?;
         let extents = self.filesystem.write_buffers.get_mut(&inode)?
-            .pin_new_file_extents(size, u64::from(content_chunk_size()))?;
+            .pin_new_file_extents(size)?;
         Some(NewFileImage {
             base_version: self.filesystem.buffered_write_base_records.get(&inode)?.data_version,
             record: self.filesystem.state.inodes.get(&inode)?.clone(),

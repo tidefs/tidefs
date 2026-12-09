@@ -2468,46 +2468,41 @@ impl PreparedNewFile {
         extents: &PinnedNewFileExtents,
         policy: &ContentCompressionPolicy,
     ) -> Result<Self> {
-        let chunk_size = content_chunk_size() as usize;
+        let grain = content_chunk_size();
+        let chunk_size = u64::from(grain);
         let mut batch = Vec::new();
         let mut descriptors = Vec::new();
-        let mut add = |index, chunk: &[u8]| -> Result<()> {
-            if let Some((payload, descriptor)) =
-                prepare_complete_sparse_chunk(record, index, chunk, policy)?
-            {
+        let mut extents = extents.segments().peekable();
+        let mut scratch = Vec::new();
+        let mut index = 0;
+        while let Some(&(start, bytes)) = extents.peek() {
+            // Jump directly over holes. For a partially covered chunk,
+            // overlay every intersecting slice on the empty predecessor.
+            index = index.max(start / chunk_size);
+            let chunk_start = index * chunk_size;
+            let chunk_len = content_chunk_len(grain, record.size, index)? as usize;
+            let chunk_end = chunk_start + chunk_len as u64;
+            let complete = chunk_start.checked_sub(start).and_then(|offset| {
+                let offset = offset as usize;
+                bytes.get(offset..offset + chunk_len)
+            });
+            let chunk = if let Some(complete) = complete {
+                complete
+            } else {
+                scratch.clear();
+                scratch.resize(chunk_len, 0);
+                for (offset, bytes) in extents.clone().take_while(|(offset, _)| *offset < chunk_end) {
+                    overlay_chunk_bytes(grain, index, offset, bytes, &mut scratch)?;
+                }
+                &scratch
+            };
+            if let Some((payload, descriptor)) = prepare_complete_sparse_chunk(record, index, chunk, policy)? {
                 batch.push(payload);
                 descriptors.push(descriptor);
             }
-            Ok(())
-        };
-        // Skip whole holes and borrow complete chunks. When both extents
-        // touch one chunk, defer the first extent's tail to the second pass.
-        let mut extents = extents.segments().peekable();
-        let mut shared_prefix = &[][..];
-        while let Some((start, mut bytes)) = extents.next() {
-            let mut index = start / chunk_size as u64;
-            let prefix = (start % chunk_size as u64) as usize;
-            if prefix != 0 {
-                let count = bytes.len().min(chunk_size - prefix);
-                let mut first = vec![0; prefix + count];
-                debug_assert!(shared_prefix.is_empty() || shared_prefix.len() < prefix);
-                first[..shared_prefix.len()].copy_from_slice(shared_prefix);
-                first[prefix..].copy_from_slice(&bytes[..count]);
-                add(index, &first)?;
-                index += 1;
-                bytes = &bytes[count..];
+            while extents.next_if(|(offset, bytes)| offset + bytes.len() as u64 <= chunk_end).is_some() {
             }
-            if let Some(&(next_start, _)) = extents.peek() {
-                // Eligibility requires a non-final partial chunk to be shared.
-                let tail = bytes.len() % chunk_size;
-                if tail != 0 {
-                    debug_assert_eq!(next_start / chunk_size as u64, index + (bytes.len() / chunk_size) as u64);
-                    (bytes, shared_prefix) = bytes.split_at(bytes.len() - tail);
-                }
-            }
-            for (index, chunk) in (index..).zip(bytes.chunks(chunk_size)) {
-                add(index, chunk)?;
-            }
+            index += 1;
         }
         Ok(Self { batch, descriptors })
     }

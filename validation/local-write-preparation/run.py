@@ -15,10 +15,12 @@ import time
 
 CHILD = hashlib.shake_256(b"child complete dirty image").digest(384 << 10)
 SPARSE_START = 160 << 10
-TWO_EXTENTS = {
-    "split": (128 << 10, 288 << 10),
-    "shared-chunk": (160 << 10, 192 << 10),
-    "partial-separated": (160 << 10, 288 << 10),
+EXTENTS_KIB = {
+    "split": [(0, 128), (288, 384)],
+    "shared-chunk": [(0, 160), (192, 384)],
+    "partial-separated": [(0, 160), (288, 384)],
+    "four": [(16, 48), (64, 96), (272, 320), (352, 384)],
+    "five": [(16, 48), (64, 96), (104, 112), (272, 320), (352, 384)],
 }
 ROOT = hashlib.shake_256(b"root must cross its durability boundary").digest(4096)
 NEW_ROOT = hashlib.shake_256(b"a second complete image").digest(len(CHILD))
@@ -29,15 +31,18 @@ NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-ne
              "peer-new": PEER}
 
 
-def actor(kind, path, child_sync, sparse, two_extents):
+def ranges(shape):
+    return [(start << 10, stop << 10) for start, stop in EXTENTS_KIB[shape]]
+
+
+def actor(kind, path, child_sync, sparse, shape):
     flags = os.O_WRONLY
     if kind in NEW_FILES:
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
-    if kind == "child" and two_extents:
-        first_end, second_start = TWO_EXTENTS[two_extents]
-        assert os.pwrite(fd, CHILD[:first_end], 0) == first_end
-        assert os.pwrite(fd, CHILD[second_start:], second_start) == len(CHILD) - second_start
+    if kind == "child" and shape:
+        for start, stop in ranges(shape):
+            assert os.pwrite(fd, CHILD[start:stop], start) == stop - start
     elif kind == "child" and sparse:
         assert os.pwrite(fd, CHILD[SPARSE_START:], SPARSE_START) == len(CHILD) - SPARSE_START
     elif kind in NEW_FILES:
@@ -60,7 +65,7 @@ def actor(kind, path, child_sync, sparse, two_extents):
     print("done", flush=True)
 
 
-def scenario(cli, work, mode, child_sync, sparse, two_extents):
+def scenario(cli, work, mode, child_sync, sparse, shape):
     with tempfile.TemporaryDirectory(prefix="tidefs-preparation-", dir=work) as row:
         row = Path(row)
         mnt = row / "mnt"
@@ -96,8 +101,9 @@ def scenario(cli, work, mode, child_sync, sparse, two_extents):
         def mount(phase, instrument):
             with (row / f"{phase}.log").open("xb") as log:
                 mounted_env = dict(env, TIDEFS_QA_PREP_CUT=row) if instrument else env
-                if instrument and two_extents == "shared-chunk":
-                    mounted_env["TIDEFS_QA_PREP_CHUNK"] = "1"
+                gate_chunk = {"shared-chunk": "1", "four": "2", "five": "2"}.get(shape)
+                if instrument and gate_chunk:
+                    mounted_env["TIDEFS_QA_PREP_CHUNK"] = gate_chunk
                 process = sp.Popen([cli, "pool", "mount", name, mnt, "--devices", member],
                                    env=mounted_env,
                                    stdout=log, stderr=sp.STDOUT)
@@ -113,7 +119,7 @@ def scenario(cli, work, mode, child_sync, sparse, two_extents):
 
         def start(kind, path):
             return sp.Popen([sys.executable, __file__, "actor", kind, path, child_sync,
-                             str(int(sparse)), two_extents or ""],
+                             str(int(sparse)), shape or ""],
                             stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
 
         def expect(process, token, timeout=8):
@@ -288,13 +294,18 @@ def scenario(cli, work, mode, child_sync, sparse, two_extents):
             ok("pool", "export", name)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             owner = mount("reopen", False)
-            if two_extents:
-                first_end, second_start = TWO_EXTENTS[two_extents]
+            if shape:
+                expected = bytearray(len(CHILD))
+                extents = ranges(shape)
+                for start, stop in extents:
+                    expected[start:stop] = CHILD[start:stop]
                 with child_path.open("rb", buffering=0) as f:
-                    assert f.read() == CHILD[:first_end] + bytes(second_start - first_end) + CHILD[second_start:]
-                    if two_extents == "split":
-                        assert os.lseek(f.fileno(), first_end, os.SEEK_HOLE) == first_end
-                        assert 256 << 10 <= os.lseek(f.fileno(), first_end, os.SEEK_DATA) <= second_start
+                    assert f.read() == expected
+                    if shape in ("split", "four", "five"):
+                        hole_start = 128 << 10
+                        next_start = next(start for start, _ in extents if start >= hole_start)
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
+                        assert 256 << 10 <= os.lseek(f.fileno(), hole_start, os.SEEK_DATA) <= next_start
             elif sparse:
                 with child_path.open("rb", buffering=0) as f:
                     assert f.read() == bytes(SPARSE_START) + CHILD[SPARSE_START:]
@@ -336,10 +347,10 @@ if __name__ == "__main__":
         parser.add_argument("--child-sync", choices=("close", "fsync", "fdatasync"), default="close")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
-        geometry.add_argument("--two-extents", choices=TWO_EXTENTS,
-                              help="write separated extents in distinct chunks or across the same chunk")
+        geometry.add_argument("--extents", choices=EXTENTS_KIB,
+                              help="write a particular sparse extent layout")
         args = parser.parse_args()
-        if (args.child_sync != "close" or args.sparse or args.two_extents) and args.mode not in ("plain", "serial", "overlap"):
-            parser.error("--child-sync, --sparse and --two-extents apply to plain, serial, and overlap")
+        if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
+            parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.child_sync, args.sparse, args.two_extents)
+                 args.child_sync, args.sparse, args.extents)

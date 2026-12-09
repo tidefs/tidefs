@@ -34,14 +34,12 @@ offset 160 KiB rather than zero. After reopening, the fixture checks the
 zero prefix, the exact nonzero data and the leading hole via `SEEK_HOLE` and
 `SEEK_DATA`.
 
-Run `serial --two-extents split` on the baseline and `overlap --two-extents
-split` on the candidate. A whole-chunk prefix and a later extent share no
-chunk. The root must sync before the held child encoder is released only
-on the candidate. Use `--two-extents shared-chunk` with `serial` on the
-baseline and `overlap` on the candidate to hold the encoder on the shared
-chunk itself. `serial --two-extents partial-separated` checks that a partial
-first chunk separated from the second extent by a chunk boundary still uses
-the guarded path. Reopen checks both files, including the split case's hole.
+Run `serial --extents four` on the baseline and `overlap --extents four` on
+the candidate. Both hold the encoder on a chunk shared by two extents. Only
+the candidate lets the root sync before release. `serial --extents five`
+checks that five extents still use the guarded path. Reopen checks both
+files, including the full-chunk hole. The `split`, `shared-chunk`, and
+`partial-separated` layouts exercise two extents under `--extents`.
 
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
