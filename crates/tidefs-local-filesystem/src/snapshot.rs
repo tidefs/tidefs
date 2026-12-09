@@ -1725,8 +1725,18 @@ mod tests {
         fs.write_file("/released", 0, &bytes(2)).unwrap();
         fs.sync_all().unwrap();
 
-        let record = fs.snapshot_summary("release").unwrap().source_root;
         let keyspace = fs.object_keyspace();
+        let descriptor = |name| {
+            let id = snapshot_record_dataset_id_for_dataset(
+                fs.state.snapshots.get(&snapshot_name_bytes(name).unwrap()).unwrap(),
+                keyspace.dataset_id(),
+            );
+            *fs.store.dataset_root(id).unwrap()
+        };
+        let kept = descriptor("keep");
+        let old_descriptors = [descriptor("release"), descriptor("last")];
+        let kept_bytes = fs.store.load_dataset_root(kept.dataset_id, tidefs_pool_runtime::DatasetRootKind::Snapshot).unwrap();
+        let record = fs.snapshot_summary("release").unwrap().source_root;
         let root = crate::root_commit_from_summary(&record);
         let (_, manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
             fs.store.pool(), &root, RootAuthenticationKey::demo_key(), keyspace,
@@ -1786,6 +1796,10 @@ mod tests {
         // Each candidate still has its exact raw placement and receipt on the
         // predecessor; the real mounted worker must select their omission.
         assert!(keys.iter().all(|&key| pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_some()));
+        for old in old_descriptors {
+            assert!(pool.get_with_current_receipt(DeviceIoClass::Data, old.object_key).unwrap().is_some());
+        }
+
         for _ in 0..128 {
             fs.idle_reclaim_slice(1024, 1024, std::time::Duration::from_secs(1)).unwrap();
             if keys.iter().all(|&key| fs.store.pool().raw_primary_store().version_locations_of(key).is_empty()) {
@@ -1800,6 +1814,14 @@ mod tests {
             assert!(raw.version_locations_of(key).is_empty(), "released birth still selected: {key:?}");
             assert!(fs.store.pool().placement_receipt_for_key(DeviceIoClass::Data, key).unwrap().is_none());
         }
+        for old in old_descriptors {
+            let pool = fs.store.pool();
+            assert!(pool.raw_primary_store().version_locations_of(old.object_key).is_empty(),
+                "obsolete snapshot descriptor remains selected: {:?}", old.object_key);
+            assert!(pool.placement_receipt_for_key(DeviceIoClass::Data, old.object_key).unwrap().is_none());
+        }
+        assert_eq!(fs.store.dataset_root(kept.dataset_id), Some(&kept));
+        assert_eq!(fs.store.load_dataset_root(kept.dataset_id, tidefs_pool_runtime::DatasetRootKind::Snapshot).unwrap(), kept_bytes);
         assert_eq!(fs.read_file("/released").unwrap(), bytes(2));
         assert_eq!(fs.extract_snapshot_file_from_open_pool("keep", "/guard").unwrap(), b"surviving guard");
     }
