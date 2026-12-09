@@ -6804,10 +6804,15 @@ impl PoolDatasetOwner {
     /// intentionally retain their raw repair-store scope until #2377.
     #[cfg(feature = "replication-io")]
     pub(crate) fn recovery_audit_pool_authority(&mut self) -> Result<RecoveryAuditReport> {
-        audit_recovery_pool(
-            self.store.pool_mut(),
+        let id = DatasetId::from_bytes(self.mounted_dataset_id());
+        let mut report = audit_recovery_canonical_dataset(
+            &mut self.store,
+            id,
             self.filesystem.root_authentication_key,
-        )
+        )?;
+        report.valid_committed_roots =
+            roots_with_snapshot_roots(report.valid_committed_roots, &self.filesystem.state);
+        Ok(report)
     }
 
     pub fn online_verifier_report(&mut self) -> Result<OnlineVerifierReport> {

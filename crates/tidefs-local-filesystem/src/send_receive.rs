@@ -10,6 +10,7 @@ use tidefs_local_object_store::{
     checksum64, IntegrityDigest64, LocalObjectStore, ObjectKey, StoreError, StoreOptions,
     StoredObject,
 };
+use tidefs_pool_runtime::PoolRuntime;
 use tidefs_receive_stream::receive_persistence::{
     validate_receive_contract, BaseRootPinLookup, ReceiveContract, ReceivePersistenceError,
 };
@@ -28,7 +29,6 @@ use crate::fs_io_error;
 use crate::object_keys::*;
 use crate::persist_received_transaction_objects;
 use crate::persistence::get_pool_transaction_manifest_payload;
-use crate::receive_merge_planner::{locate_common_ancestor, ReceiveMergeStreamLineageManifest};
 use crate::receive_persistence::should_import_object;
 use crate::records::*;
 use crate::root_commit_from_summary;
@@ -294,22 +294,17 @@ pub(crate) fn export_changed_record_root(
     }];
     let mut canonical_dedup_keys: BTreeSet<ObjectKey> = BTreeSet::new();
     for entry in manifest.entries {
-        let payload = if matches!(
-            entry.role,
-            TransactionManifestObjectRole::VersionedContent
-                | TransactionManifestObjectRole::VersionedContentChunk
-        ) {
-            pool.get_with_current_receipt(
-                tidefs_local_object_store::DeviceIoClass::Data,
-                entry.object_key,
-            )?
-            .map(|(payload, _receipt)| payload)
+        let class = if manifest_role_is_content(entry.role) {
+            tidefs_local_object_store::DeviceIoClass::Data
         } else {
-            pool.raw_primary_store().get(entry.object_key)?
-        }
-        .ok_or(FileSystemError::CorruptState {
-            reason: "send/receive export manifest references a missing object",
-        })?;
+            tidefs_local_object_store::DeviceIoClass::Metadata
+        };
+        let payload = pool
+            .get_with_current_receipt(class, entry.object_key)?
+            .map(|(payload, _)| payload)
+            .ok_or(FileSystemError::CorruptState {
+                reason: "send/receive export manifest references a missing object",
+            })?;
         if checksum64(&payload) != entry.checksum {
             return Err(FileSystemError::CorruptState {
                 reason: "send/receive export object checksum does not match manifest",
@@ -738,6 +733,16 @@ impl BaseRootPinLookup for LocalReceiveBaseRootPinLookup<'_> {
 }
 
 fn receive_contract_error(error: ReceivePersistenceError) -> FileSystemError {
+    if let ReceivePersistenceError::ReceiveGenerationReplayed {
+        receive_generation,
+        completed_generation,
+    } = error
+    {
+        return FileSystemError::ReceiveGenerationReplayed {
+            receive_generation,
+            completed_generation,
+        };
+    }
     if matches!(error, ReceivePersistenceError::Store(_)) {
         return FileSystemError::CorruptState {
             reason: "receive contract validation unexpectedly reached object-store persistence",
@@ -776,6 +781,55 @@ fn validate_local_incremental_receive_contract(
         receive_generation: export.current_root.transaction_id,
     };
     validate_receive_contract(contract, &pin_lookup).map_err(receive_contract_error)
+}
+
+/// Diagnose an unpinned, previously prepared source without giving it any
+/// selection authority. Receipt-backed transaction objects are not enough:
+/// the matching destination-signed semantic object must also still exist.
+fn has_unpinned_receive_source(
+    existing: &LocalFileSystem,
+    source: &CommittedRootSummary,
+) -> Result<bool> {
+    use tidefs_local_object_store::DeviceIoClass;
+    use tidefs_pool_runtime::{DatasetRootKind, ROOT_DATASET_ID as ID};
+    let pool = existing.store.pool();
+    let tx = source.transaction_id;
+    let Some((superblock, _)) = pool.get_with_current_receipt(
+        DeviceIoClass::Metadata,
+        transaction_superblock_object_key(tx),
+    )?
+    else {
+        return Ok(false);
+    };
+    if Some(root_authentication_digest(
+        ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN,
+        &superblock,
+    )) != source.superblock_digest
+    {
+        return Ok(false);
+    }
+    let mut local = root_commit_from_summary(source);
+    let Some(manifest) =
+        get_pool_transaction_manifest_payload(pool, transaction_manifest_object_key(tx), &local)?
+    else {
+        return Ok(false);
+    };
+    local.manifest_checksum = checksum64(&manifest);
+    local.root_authentication = Some(root_authentication_record_for_bytes(
+        &superblock,
+        Some(&manifest),
+    ));
+    let signed = sign_root_commit(&local, existing.root_authentication_key)?;
+    let bytes = encode_root_commit(&signed);
+    let reference = PoolRuntime::dataset_root_reference(
+        ID,
+        DatasetRootKind::Filesystem,
+        signed.generation,
+        &bytes,
+    );
+    Ok(pool
+        .get_with_payload_digest(DeviceIoClass::Data, reference.object_key)?
+        .is_some_and(|(body, digest)| digest == reference.digest && body == bytes))
 }
 
 fn verify_incremental_base_root_authority(
@@ -1514,7 +1568,7 @@ fn validate_omitted_incremental_content_manifest(
 fn validate_incremental_content_objects(
     pool: &Pool,
     prepared: &PreparedChangedRecordExport,
-    omitted_only: bool,
+    normalized: Option<&BTreeSet<(RootIdentity, ObjectKey)>>,
 ) -> Result<()> {
     for root in &prepared.roots {
         let manifest_key = transaction_manifest_object_key(root.source_root.transaction_id);
@@ -1534,7 +1588,15 @@ fn validate_incremental_content_objects(
         {
             let stream_carries_entry = root.records.contains_key(&entry.object_key);
             if stream_carries_entry {
-                if omitted_only {
+                // After a cut, an already normalized local layout may carry
+                // different placement generations. Only skip the sender-wire
+                // checksum for a key proved in both complete, equal graphs.
+                if normalized.is_none_or(|keys| {
+                    keys.contains(&(
+                        RootIdentity::from_summary(&root.source_root),
+                        entry.object_key,
+                    ))
+                }) {
                     continue;
                 }
                 validate_incremental_content_entry_payload(
@@ -1563,47 +1625,6 @@ fn validate_incremental_content_objects(
         }
     }
     Ok(())
-}
-
-fn validate_incremental_target_content_objects(
-    pool: &Pool,
-    prepared: &PreparedChangedRecordExport,
-) -> Result<()> {
-    validate_incremental_content_objects(pool, prepared, false)
-}
-
-fn validate_incremental_omitted_content_objects(
-    pool: &Pool,
-    prepared: &PreparedChangedRecordExport,
-) -> Result<()> {
-    validate_incremental_content_objects(pool, prepared, true)
-}
-
-fn target_has_incremental_base_root_slot(
-    store: &LocalObjectStore,
-    from_root: &CommittedRootSummary,
-) -> Result<bool> {
-    for slot in 0..FILESYSTEM_ROOT_SLOT_COUNT {
-        let slot_key = root_slot_object_key(slot);
-        for location in store.version_locations_of(slot_key).into_iter().rev() {
-            let bytes = match store.get_at_location(location) {
-                Ok(bytes) => bytes,
-                Err(err) if crate::is_skippable_store_error(&err) => continue,
-                Err(err) => return Err(FileSystemError::from(err)),
-            };
-            let root = match decode_root_commit(&bytes) {
-                Ok(root) => root,
-                Err(_) => continue,
-            };
-            if root.slot != slot {
-                continue;
-            }
-            if committed_root_incremental_base_identity_matches(&root.summary(), from_root) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 fn incremental_receive_placement_verified_stable(
@@ -1698,6 +1719,173 @@ pub(crate) fn receive_changed_records_into_empty_root(
             Err(e)
         }
     }
+}
+
+/// Prepare all received transaction objects first. Only the single Pool root
+/// below can make the new filesystem, its snapshots and its grants reachable.
+fn publish_received_roots(
+    runtime: &mut PoolRuntime,
+    roots: Vec<PreparedChangedRecordRoot>,
+    current: RootIdentity,
+    auth: RootAuthenticationKey,
+) -> Result<(CommittedRootSummary, usize)> {
+    use crate::snapshot::{
+        reconcile_snapshot_record_catalog_entry, remove_snapshot_record_catalog_entry,
+        snapshot_record_dataset_id, snapshot_record_retains_data,
+        snapshot_record_typed_root_for_dataset,
+    };
+    use tidefs_pool_runtime::{DatasetRootKind, DatasetRootUpdate, ROOT_DATASET_ID as ID};
+    let mut imported = BTreeMap::new();
+    let mut selected = None;
+    for incoming in roots {
+        let identity = RootIdentity::from_summary(&incoming.source_root);
+        let mut state = incoming.state;
+        rewrite_snapshot_roots_for_import(&mut state, &imported, identity == current)?;
+        let unsigned = persist_received_transaction_objects(
+            runtime.pool_mut(),
+            &state,
+            &incoming.source_root,
+        )?;
+        let signed = sign_root_commit(&unsigned, auth)?;
+        // Resolve every staged graph through the same receipt and root checks
+        // as a cold mount, before changing any selected catalog entry.
+        crate::recovery::load_state_from_transaction_pool_for_dataset(
+            runtime.pool(),
+            ID,
+            &signed,
+            auth,
+        )?;
+        if identity == current {
+            selected = Some((signed.clone(), state));
+        } else {
+            runtime.prepare_snapshot_source_root(
+                ID,
+                DatasetRootKind::Filesystem,
+                signed.generation,
+                &encode_root_commit(&signed),
+            )?;
+        }
+        imported.insert(identity, signed.summary());
+    }
+    let (signed, state) = selected.ok_or(FileSystemError::CorruptState {
+        reason: "receive has no current filesystem root",
+    })?;
+    let reserved = {
+        let mut bytes = 0u64;
+        for map in state
+            .extent_maps
+            .lock()
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "received extent-map lock poisoned",
+            })?
+            .values()
+        {
+            for extent in
+                map.lookup_range(0, u64::MAX)
+                    .map_err(|_| FileSystemError::CorruptState {
+                        reason: "received extent map cannot be enumerated",
+                    })?
+            {
+                if extent.is_unwritten() {
+                    bytes =
+                        bytes
+                            .checked_add(extent.length)
+                            .ok_or(FileSystemError::SizeOverflow {
+                                requested: u64::MAX,
+                            })?;
+                }
+            }
+        }
+        bytes
+    };
+    let held = runtime.filesystem_reserved_bytes(ID);
+    if reserved > held {
+        runtime.check_unwritten_growth(ID, held, reserved - held, std::iter::empty())?;
+    }
+    if runtime.dataset_root(ID).is_some() {
+        let (previous, _) =
+            crate::recovery::load_canonical_committed_state_for_dataset(runtime, ID, auth)?;
+        for (name, record) in &previous.snapshots {
+            if !state
+                .snapshots
+                .get(name)
+                .is_some_and(snapshot_record_retains_data)
+            {
+                remove_snapshot_record_catalog_entry(
+                    runtime.dataset_catalog_mut()?,
+                    record,
+                    "root",
+                )?;
+            }
+        }
+    } else {
+        runtime
+            .dataset_catalog_mut()?
+            .create(
+                "root",
+                ID,
+                crate::DatasetType::Filesystem,
+                signed.generation,
+                Vec::new(),
+                crate::DatasetFlags::NONE,
+                crate::SyncGuarantee::default(),
+            )
+            .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
+    }
+    let mut snapshots = Vec::new();
+    for record in state
+        .snapshots
+        .values()
+        .filter(|r| snapshot_record_retains_data(r))
+    {
+        let root = snapshot_record_typed_root_for_dataset(record, ID)?;
+        runtime.load_root_reference(root.source_reference)?;
+        reconcile_snapshot_record_catalog_entry(
+            runtime.dataset_catalog_mut()?,
+            record,
+            "root",
+            ID,
+        )?;
+        snapshots.push((
+            snapshot_record_dataset_id(record),
+            root.snapshot_generation,
+            root.encode(),
+        ));
+    }
+    let live_bytes = encode_root_commit(&signed);
+    let mut updates = vec![DatasetRootUpdate {
+        dataset_id: ID,
+        kind: DatasetRootKind::Filesystem,
+        semantic_generation: signed.generation,
+        bytes: &live_bytes,
+        unwritten_bytes: reserved,
+    }];
+    updates.extend(
+        snapshots
+            .iter()
+            .map(|(id, generation, bytes)| DatasetRootUpdate {
+                dataset_id: *id,
+                kind: DatasetRootKind::Snapshot,
+                semantic_generation: *generation,
+                bytes,
+                unwritten_bytes: 0,
+            }),
+    );
+    crate::crash_hooks::check_crash_hook(
+        tidefs_local_object_store::CrashInjectionPoint::CommitGroupBeforeCommit,
+    );
+    runtime.publish_metadata_with_roots(&updates)?;
+    crate::crash_hooks::check_crash_hook(
+        tidefs_local_object_store::CrashInjectionPoint::CommitGroupAfterCommit,
+    );
+    let (_, reopened) =
+        crate::recovery::load_canonical_committed_state_for_dataset(runtime, ID, auth)?;
+    if reopened != signed {
+        return Err(FileSystemError::CorruptState {
+            reason: "Pool did not select the received filesystem root",
+        });
+    }
+    Ok((signed.summary(), state.snapshots.len()))
 }
 
 pub(crate) fn rewrite_snapshot_roots_for_import(
@@ -1882,6 +2070,10 @@ fn logically_completed_received_content_keys(
                 continue;
             }
 
+            let Some((staged_content, staged_graph)) = staged_content_graph_if_valid(pool, inode)?
+            else {
+                continue;
+            };
             let sender_layout =
                 read_content_layout_from_changed_records(&root.records, inode.inode_id, inode)?;
             let sender_content =
@@ -1895,10 +2087,6 @@ fn logically_completed_received_content_keys(
                 continue;
             }
 
-            let Some((staged_content, staged_graph)) = staged_content_graph_if_valid(pool, inode)?
-            else {
-                continue;
-            };
             if staged_content != sender_content {
                 continue;
             }
@@ -1993,6 +2181,19 @@ fn received_content_candidate_keys(
         }
     }
     Ok(candidates)
+}
+
+fn protected_received_target_keys(
+    runtime: &mut PoolRuntime,
+    auth: RootAuthenticationKey,
+) -> Result<BTreeSet<ObjectKey>> {
+    let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+    if runtime.dataset_root(id).is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let bytes = runtime.load_dataset_root(id, tidefs_pool_runtime::DatasetRootKind::Filesystem)?;
+    let selected = decode_root_commit(&bytes)?.summary();
+    protected_committed_content_keys(runtime.pool_mut(), &[selected], auth)
 }
 
 fn protected_committed_content_keys(
@@ -2388,84 +2589,52 @@ pub(crate) fn receive_incremental_changed_records(
         authorization,
     )?;
 
-    let preflight_pool = LocalFileSystem::default_development_pool(root, &options, None, None)?;
-    if target_has_incremental_base_root_slot(preflight_pool.raw_primary_store(), from_root)? {
-        validate_incremental_omitted_content_objects(&preflight_pool, &prepared)?;
-    }
-    drop(preflight_pool);
-
-    // Determine whether the merge plan relaxes the fail-closed gate
-    // (`docs/RECEIVE_STREAM_MERGE_POLICY.md` §1.3).  When a merge plan is
-    // present, the receive proceeds with per-object decisions instead of
-    // requiring a pinned base root on the target.
-    let (authorized_base, placement_verified_stable) = if merge_plan.is_some() {
-        // Gate relaxed: use the merge plan's common-ancestor identity.
-        // The receive does not require the base root to be pinned on the
-        // target; per-object decisions from the merge plan govern which
-        // stream objects are imported.
-        let existing = LocalFileSystem::open_with_root_authentication_key(
-            root,
-            options.clone(),
-            root_authentication_key,
-        )?;
-        let placement_verified_stable = incremental_receive_placement_verified_stable(
-            existing.placement_epoch,
-            export.placement_epoch,
-        )?;
-        drop(existing);
-        // Use from_root from the export as the nominal base.  When the base
-        // root does not exist on the target, the import skips base-state
-        // validation and proceeds with merge-plan object-level control.
-        (from_root.clone(), placement_verified_stable)
-    } else {
-        // Fail-closed gate: verify the base root exists in the target
-        // filesystem and is protected by the local snapshot/catalog/
-        // lifecycle-pin authority.
-        let mut existing = LocalFileSystem::open_with_root_authentication_key(
-            root,
-            options.clone(),
-            root_authentication_key,
-        )?;
+    // Keep the Pool owner that authorized the receive until its publication.
+    // Quiesce mounted mutation and Drop before replacing that owner's state.
+    let mut existing =
+        LocalFileSystem::open_with_root_authentication_key(root, options, root_authentication_key)?;
+    existing.close_mounted()?;
+    let placement_verified_stable = incremental_receive_placement_verified_stable(
+        existing.placement_epoch,
+        export.placement_epoch,
+    )?;
+    if merge_plan.is_none() {
         let audit = existing.recovery_audit_pool_authority()?;
-        let stream_lineage = ReceiveMergeStreamLineageManifest::from_changed_record_export(export);
-        let _common_ancestor = locate_common_ancestor(&stream_lineage, &audit)?;
+        let lineage = crate::receive_merge_planner::ReceiveMergeStreamLineageManifest::from_changed_record_export(export);
+        if let Err(no_ancestor) =
+            crate::receive_merge_planner::locate_common_ancestor(&lineage, &audit)
+        {
+            if has_unpinned_receive_source(&existing, from_root)? {
+                return Err(FileSystemError::IncrementalReceiveBaseRootConflict {
+                    from_root: IncrementalReceiveBaseRootIdentity::from_summary(from_root),
+                    found_in_recovery_audit: true,
+                    protected_by_data_retaining_snapshot_or_clone: false,
+                    operator_action_guidance:
+                        INCREMENTAL_RECEIVE_BASE_ROOT_CONFLICT_OPERATOR_ACTIONS,
+                });
+            }
+            return Err(no_ancestor.into());
+        }
         let authorized_base = verify_incremental_base_root_authority(&existing, &audit, from_root)?;
+        validate_incremental_content_objects(existing.store.pool(), &prepared, None)?;
         validate_local_incremental_receive_contract(&existing, &audit, &authorized_base, export)?;
-        let placement_verified_stable = incremental_receive_placement_verified_stable(
-            existing.placement_epoch,
-            export.placement_epoch,
-        )?;
-        drop(existing);
-        (authorized_base, placement_verified_stable)
-    };
-
-    // Prove base content first, then apply changed content and prove every
-    // incoming manifest content reference before publishing a new root slot.
-    let mut pool = LocalFileSystem::default_development_pool(root, &options, None, None)?;
-
-    // When the merge plan is present, the target may not hold the base root;
-    // base-state loading and omitted-content validation are skipped.  Object-
-    // level import decisions come from the merge plan instead.
-    let has_merge_plan = merge_plan.is_some();
-    if !has_merge_plan {
-        let base_root = root_commit_from_summary(&authorized_base);
-        let _base_state = crate::recovery::load_state_from_transaction_pool(
-            &mut pool,
-            &base_root,
+        crate::recovery::load_state_from_transaction_pool(
+            existing.store.pool_mut(),
+            &root_commit_from_summary(&authorized_base),
             root_authentication_key,
         )?;
     }
-
+    let runtime = &mut existing.store;
     let candidate_keys = received_content_candidate_keys(&prepared)?;
-    let audit_roots = crate::recovery::audit_recovery_pool(&mut pool, root_authentication_key)?
-        .valid_committed_roots;
-    let protected_keys =
-        protected_committed_content_keys(&mut pool, &audit_roots, root_authentication_key)?;
+    let protected_keys = protected_received_target_keys(runtime, root_authentication_key)?;
+    let pool = runtime.pool_mut();
     let replaceable_keys: BTreeSet<ObjectKey> = candidate_keys
         .difference(&protected_keys)
         .copied()
         .collect();
+    let normalized = logically_completed_received_content_keys(pool, &prepared, &candidate_keys)?;
     for root_rec in &prepared.roots {
+        let identity = RootIdentity::from_summary(&root_rec.source_root);
         for record in root_rec.records.values() {
             if !matches!(
                 record.role,
@@ -2477,26 +2646,27 @@ pub(crate) fn receive_incremental_changed_records(
             // When a merge plan is present, consult it for per-object import
             // decisions. Existing same-key content must match byte-for-byte;
             // receive never raw-overwrites committed deterministic keys.
-            if !should_import_object(merge_plan, &record.object_key) {
+            if !should_import_object(merge_plan, &record.object_key)
+                || normalized.contains(&(identity, record.object_key))
+            {
                 continue;
             }
-            let _newly_persisted =
-                stage_received_content_record(&mut pool, record, &replaceable_keys)?;
+            let _newly_persisted = stage_received_content_record(pool, record, &replaceable_keys)?;
         }
     }
-    if !has_merge_plan {
-        validate_incremental_target_content_objects(&pool, &prepared)?;
+    if merge_plan.is_none() {
+        validate_incremental_content_objects(pool, &prepared, Some(&normalized))?;
     }
 
     // Normalize every received content graph before any transaction object or
     // root slot can name it, then make that content durable on every Pool
     // device.
-    let mut roots = prepared.roots.clone();
+    let mut roots = prepared.roots;
     roots.sort_by_key(|r| r.source_root.transaction_id);
     let mut normalized_content = BTreeSet::new();
     for root_rec in &roots {
         normalize_received_content_receipts(
-            &mut pool,
+            pool,
             &root_rec.state,
             &root_rec.records,
             &mut normalized_content,
@@ -2506,53 +2676,18 @@ pub(crate) fn receive_incremental_changed_records(
     }
     pool.sync_all()?;
 
-    // Persist all roots (re-signing with the target's authentication key).
-    let mut imported_summaries = BTreeMap::new();
-    let mut selected_summary = None;
-    let mut snapshot_catalog_entries = 0_usize;
-
-    for root_rec in roots {
-        let identity = RootIdentity::from_summary(&root_rec.source_root);
-        let mut state = root_rec.state.clone();
-        rewrite_snapshot_roots_for_import(
-            &mut state,
-            &imported_summaries,
-            identity == prepared.current_identity,
-        )?;
-        let unsigned_root = persist_received_transaction_objects(
-            pool.raw_primary_store_mut(),
-            &state,
-            &root_rec.source_root,
-        )?;
-        let signed_root = sign_root_commit(&unsigned_root, root_authentication_key)?;
-        pool.raw_primary_store_mut().put(
-            root_slot_object_key(signed_root.slot),
-            &encode_root_commit(&signed_root),
-        )?;
-        let summary = signed_root.summary();
-        if identity == prepared.current_identity {
-            snapshot_catalog_entries = state.snapshots.len();
-            selected_summary = Some(summary.clone());
-        }
-        imported_summaries.insert(identity, summary);
-    }
-    pool.sync_all()?;
-    let final_audit = crate::recovery::audit_recovery_pool(&mut pool, root_authentication_key)?;
-    drop(pool);
-
-    let selected = selected_summary.ok_or(FileSystemError::CorruptState {
-        reason: "incremental receive did not publish the selected root",
-    })?;
-    if final_audit.selected_root.as_ref() != Some(&selected) {
-        return Err(FileSystemError::CorruptState {
-            reason: "incremental receive selected a root other than the received current root",
-        });
-    }
+    let imported_roots = roots.len() as u64;
+    let (selected, snapshot_catalog_entries) = publish_received_roots(
+        runtime,
+        roots,
+        prepared.current_identity,
+        root_authentication_key,
+    )?;
 
     Ok(ChangedRecordImportReport {
         spec: SEND_RECEIVE_CHANGED_RECORD_SPEC,
         target_root: root.to_path_buf(),
-        imported_roots: imported_summaries.len() as u64,
+        imported_roots,
         imported_records: prepared.total_records,
         imported_payload_bytes: prepared.payload_bytes,
         selected_generation: selected.generation,
@@ -2810,7 +2945,13 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     root_authentication_key: RootAuthenticationKey,
     skip_keys: &BTreeSet<ObjectKey>,
 ) -> Result<(ChangedRecordImportReport, BTreeSet<ObjectKey>)> {
-    let mut pool = LocalFileSystem::default_development_pool(staging_root, &options, None, None)?;
+    let mut runtime = PoolRuntime::open(LocalFileSystem::default_development_pool(
+        staging_root,
+        &options,
+        None,
+        None,
+    )?)?;
+    let pool = runtime.pool_mut();
     let export_identity = compute_export_identity_from_prepared(&prepared);
 
     // Load any existing checkpoint and merge with caller-provided skip set.
@@ -2828,16 +2969,14 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     }
 
     let candidate_keys = received_content_candidate_keys(&prepared)?;
-    let audit_roots = crate::recovery::audit_recovery_pool(&mut pool, root_authentication_key)?
-        .valid_committed_roots;
-    let protected_keys =
-        protected_committed_content_keys(&mut pool, &audit_roots, root_authentication_key)?;
+    let protected_keys = protected_received_target_keys(&mut runtime, root_authentication_key)?;
+    let pool = runtime.pool_mut();
     let replaceable_keys: BTreeSet<ObjectKey> = candidate_keys
         .difference(&protected_keys)
         .copied()
         .collect();
     let logically_completed =
-        logically_completed_received_content_keys(&pool, &prepared, &completed)?;
+        logically_completed_received_content_keys(pool, &prepared, &completed)?;
 
     // A staging key may be repaired only when no valid committed root in the
     // staging pool (including recursively retained snapshot/clone roots)
@@ -2855,12 +2994,12 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
             }
             if completed.contains(&record.object_key) {
                 if logically_completed.contains(&(root_identity, record.object_key))
-                    || receive_completed_content_record_is_valid(&pool, record)?
+                    || receive_completed_content_record_is_valid(pool, record)?
                 {
                     continue;
                 }
             }
-            if stage_received_content_record(&mut pool, record, &replaceable_keys)? {
+            if stage_received_content_record(pool, record, &replaceable_keys)? {
                 newly_persisted.insert(record.object_key);
             }
             completed.insert(record.object_key);
@@ -2881,12 +3020,12 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     // Normalize every received content graph before any transaction object or
     // root slot can name it, then make that content durable on every Pool
     // device.
-    let mut roots = prepared.roots.clone();
+    let mut roots = prepared.roots;
     roots.sort_by_key(|r| r.source_root.transaction_id);
     let mut normalized_content = BTreeSet::new();
     for root in &roots {
         normalize_received_content_receipts(
-            &mut pool,
+            pool,
             &root.state,
             &root.records,
             &mut normalized_content,
@@ -2896,54 +3035,15 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     }
     pool.sync_all()?;
 
-    // Phase 2: persist transaction objects and roots.
-    let mut imported_summaries = BTreeMap::new();
-    let mut selected_summary = None;
-    let mut snapshot_catalog_entries = 0_usize;
-
-    for root in roots {
-        let identity = RootIdentity::from_summary(&root.source_root);
-        let mut state = root.state.clone();
-        rewrite_snapshot_roots_for_import(
-            &mut state,
-            &imported_summaries,
-            identity == prepared.current_identity,
-        )?;
-        let unsigned_root = persist_received_transaction_objects(
-            pool.raw_primary_store_mut(),
-            &state,
-            &root.source_root,
-        )?;
-        let signed_root = sign_root_commit(&unsigned_root, root_authentication_key)?;
-        pool.raw_primary_store_mut().put(
-            root_slot_object_key(signed_root.slot),
-            &encode_root_commit(&signed_root),
-        )?;
-        let summary = signed_root.summary();
-        if identity == prepared.current_identity {
-            snapshot_catalog_entries = state.snapshots.len();
-            selected_summary = Some(summary.clone());
-        }
-        imported_summaries.insert(identity, summary);
-    }
-
-    // Remove the checkpoint now that all roots are persisted.
-    pool.sync_all()?;
-    {
-        let store = pool.raw_primary_store_mut();
-        let _ = remove_receive_checkpoint(store);
-    }
-    let audit = crate::recovery::audit_recovery_pool(&mut pool, root_authentication_key)?;
-    drop(pool);
-
-    let selected = selected_summary.ok_or(FileSystemError::CorruptState {
-        reason: "send/receive import did not publish the selected root",
-    })?;
-    if audit.selected_root.as_ref() != Some(&selected) {
-        return Err(FileSystemError::CorruptState {
-            reason: "send/receive import selected a root other than the received current root",
-        });
-    }
+    let imported_roots = roots.len() as u64;
+    let (selected, snapshot_catalog_entries) = publish_received_roots(
+        &mut runtime,
+        roots,
+        prepared.current_identity,
+        root_authentication_key,
+    )?;
+    remove_receive_checkpoint(runtime.pool_mut().raw_primary_store_mut())?;
+    drop(runtime);
 
     if target_root.exists() {
         return Err(FileSystemError::Unsupported {
@@ -2959,7 +3059,7 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
         ChangedRecordImportReport {
             spec: SEND_RECEIVE_CHANGED_RECORD_SPEC,
             target_root: target_root.to_path_buf(),
-            imported_roots: imported_summaries.len() as u64,
+            imported_roots,
             imported_records: prepared.total_records,
             imported_payload_bytes: prepared.payload_bytes,
             selected_generation: selected.generation,

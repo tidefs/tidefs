@@ -249,6 +249,11 @@ pub enum FileSystemError {
     /// Distributed snapshot receive was refused/deferred with a stable
     /// receiver-side reason that maps to the scheduler admission policy.
     #[cfg(feature = "replication-io")]
+    ReceiveGenerationReplayed {
+        receive_generation: u64,
+        completed_generation: u64,
+    },
+    #[cfg(feature = "replication-io")]
     ReceiveStreamRefused {
         reason: ReceiverRefusalReason,
     },
@@ -472,6 +477,9 @@ impl fmt::Display for FileSystemError {
                 write!(f, "stale sender generation: {reason}")
             }
             #[cfg(feature = "replication-io")]
+            Self::ReceiveGenerationReplayed {receive_generation, completed_generation} => write!(f,
+                "receive contract generation was already completed: received {receive_generation}, completed {completed_generation}"),
+            #[cfg(feature = "replication-io")]
             Self::ReceiveStreamRefused { reason } => write!(
                 f,
                 "receive stream refused: {} (suggested action: {:?})",
@@ -527,6 +535,7 @@ impl FileSystemError {
     #[cfg(feature = "replication-io")]
     pub const fn receiver_refusal_reason(&self) -> Option<ReceiverRefusalReason> {
         match self {
+            Self::ReceiveGenerationReplayed { .. } => Some(ReceiverRefusalReason::ResumeCheckpointInvalid),
             Self::ReceiveStreamRefused { reason } => Some(*reason),
             Self::IncrementalReceiveBaseRootConflict { .. } => {
                 Some(ReceiverRefusalReason::ReceiverMissingBase)

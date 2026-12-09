@@ -14,18 +14,18 @@ use tidefs_types_vfs_core::InodeId;
 use crate::constants::*;
 use crate::content::{MountedContentReadAuthority, PublicationChunkEvidence};
 use crate::decode_content_layout;
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(test)]
 use crate::dedup::DedupIndex;
 use crate::encoding::*;
 use crate::error::FileSystemError;
 use crate::object_keys::*;
 use crate::read_content_chunk_from_store;
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(test)]
 use crate::read_content_from_store;
 use crate::records::*;
 use crate::types::*;
 use crate::validate_content_layout;
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(test)]
 use crate::write_chunked_content;
 use crate::FileSystemState;
 use crate::Result;
@@ -1093,7 +1093,7 @@ const fn test_sync_failure_boundary_code(boundary: FilesystemCommitBoundary) -> 
     }
 }
 
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(test)]
 pub(crate) fn ensure_versioned_content_object(
     store: &mut LocalObjectStore,
     inode: &InodeRecord,
@@ -1349,14 +1349,27 @@ pub(crate) fn persist_transaction_objects(
 /// exact immutable extent identities used by a later incremental base.
 #[cfg(feature = "replication-io")]
 pub(crate) fn persist_received_transaction_objects(
-    store: &mut LocalObjectStore,
+    pool: &mut Pool,
     state: &FileSystemState,
     source: &CommittedRootSummary,
 ) -> Result<RootCommitRecord> {
-    persist_raw_transaction_objects(store, state, source.transaction_id, true)
+    let content = pool_content_manifest_entries_for_state(pool, state, None, None)?;
+    let mut batch = PoolTransactionMetadataBatch::new(pool);
+    let root = persist_transaction_objects_impl(
+        &mut batch,
+        state,
+        source.transaction_id,
+        &content,
+        FilesystemObjectKeyspace::new(state.dataset_id()),
+        None,
+        true,
+        &mut Vec::new(),
+    )?;
+    batch.finish()?;
+    Ok(root)
 }
 
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(test)]
 fn persist_raw_transaction_objects(
     store: &mut LocalObjectStore,
     state: &FileSystemState,
@@ -1376,7 +1389,7 @@ fn persist_raw_transaction_objects(
     )
 }
 
-#[cfg(any(test, feature = "replication-io"))]
+#[cfg(test)]
 fn raw_content_manifest_entries_for_state(
     store: &mut LocalObjectStore,
     state: &FileSystemState,
