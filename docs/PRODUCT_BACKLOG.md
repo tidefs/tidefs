@@ -67,6 +67,13 @@ restored the earlier snapshot. Two fresh mounts matched the original bytes;
 the first also checked inode numbers, hole boundaries, and the absence of a
 file added after the snapshot. This is not a cut during rollback.
 
+**Taken — session four, offline filesystem rollback cuts:** interrupt the
+installed `snapshot rollback --devices` command on an exported local Pool,
+then mount it fresh. Check the exact old live files before root publication
+and the exact restored files after publication, including holes and retained
+snapshot access. This covers owner termination during restore, not stream
+receive, mounted rollback, volume rollback, or power loss.
+
 The same package's `tidefs-storage-node` client reached its server over TCP
 and reported health. Receive on that connection refused before sending the
 root-authentication key, and the target did not appear. This checks refusal
