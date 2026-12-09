@@ -5170,8 +5170,21 @@ mount.
 | Media after acknowledgement cut | `ff089ba1dcc2f8773666ae9a9e5a70e65c0f5609b2825e13d91d314384988149` |
 | Media after interrupted recovery | `49cab7fbfa522cac09e39a957544a4811d47ef5f316b444adb94845c359b347d` |
 
-This rerun did not recheck circuit correspondence or remove physical
-power. Both remain distinct from the installed VM result.
+A separate check from the same package source revision passed the disk
+rotation and acknowledgement-floor proofs, including the Verus negative
+controls. The checked producer, batch, receipt and software Join blocks
+matched the Rust includes. The frame suite passed 186 RTL frame-check
+cases (3,424 beats), 24 frame hashes, the 2,189-edge clock comparison, and
+scheduled Kôika replay against file-backed receipts. Coq 8.20.1 checked
+closed assumptions for the four audited frame and circuit theorems.
+The circuit was simulated, not run on hardware.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Proof and correspondence log | `b79534b0287d36dd90bfeed468529001935ead94f3091cd3a0e75dc3a0631fa5` |
+| Canonical Rust frame vectors | `b61ba84234731af7103bc5d60d5ae572f69ede2f713574e3373c02aa50290afa` |
+
+Physical power interruption and on-board FPGA acceptance remain open.
 
 ### M2/M3: interrupt native recovery before the primary descriptor reaches media
 
