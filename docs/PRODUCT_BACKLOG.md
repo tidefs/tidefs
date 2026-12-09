@@ -11420,7 +11420,9 @@ failure details SHA-256
 transport phase and correlate them with writer and cold-source read refusals
 on the installed Linux carrier. Use a diagnostic build without any authority,
 deadline, or retry changes. Does not cover witness member execution or the
-separate writer-election wait.
+separate writer-election wait. Include test-only observation of
+unplanned switch drops and guest request/reply timing; leave injected cuts
+and qualification checks unchanged.
 
 The phase-only Linux build at `29706262a` passed both clean handoffs,
 the live writer leader cut, and the 1,024-block restart case. Its
