@@ -47,6 +47,22 @@ Theorem prepare_receipt_requires_sync_and_check owned synced checked n :
   owned = true /\ synced = true /\ checked = true.
 Proof. destruct owned, synced, checked; simpl; intuition discriminate. Qed.
 
+(* Linux can abandon an anonymous preparation on quota refusal. This is
+   not a retry of an uncertain name or of one-shot output. An abandoned
+   root stays bypassed; the caller must select a new exact root to stage. *)
+Definition quota_bypass follow anonymous quota := follow && anonymous && quota.
+Definition quota_stage (refused : option nat) root :=
+  match refused with None => true | Some prior => negb (prior =? root) end.
+
+Theorem quota_bypass_requires_anonymous_follow follow anonymous quota :
+  quota_bypass follow anonymous quota = true ->
+  follow = true /\ anonymous = true /\ quota = true.
+Proof. destruct follow, anonymous, quota; simpl; intuition discriminate. Qed.
+
+Theorem quota_bypass_waits_for_new_root prior root :
+  quota_stage (Some prior) root = true <-> prior <> root.
+Proof. unfold quota_stage. now rewrite negb_true_iff, Nat.eqb_neq. Qed.
+
 (* The online worker may advance past a confirmed retirement, but must
    not keep writing after losing proof of custody or durability. *)
 Inductive retire_result := NoCandidate | Confirmed | MissingName | Conflict | FailedSync.

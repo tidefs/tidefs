@@ -13,7 +13,7 @@ use tidefs_background_scheduler::{
 };
 const INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
-use crate::{PackDirectory, PackTarget, VolumePackPlan};
+use crate::{PackDirectory, PackTarget, RootStamp, VolumePackPlan};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Weak,
@@ -33,6 +33,7 @@ pub struct PackProgress {
     pub retired_packs: u64,
     pub retired_bytes: u64,
     pub refused_retirements: u64,
+    pub quota_bypasses: u64,
     pub detach_retirement_error: Option<String>,
     pub stale_passes: u64,
     pub installed: bool,
@@ -144,6 +145,7 @@ struct CopyService {
     repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
+    quota_refused_root: Option<RootStamp>,
     target: PackTarget,
     stop: Arc<AtomicBool>,
     progress: Arc<Mutex<PackProgress>>,
@@ -193,6 +195,9 @@ impl CopyService {
                     return Err(Error::WriterFenced);
                 }
                 let current = o.pack_current_root()?;
+                if self.quota_refused_root == Some(current) {
+                    return Ok(r);
+                }
                 if o.packed_root() == Some(current) {
                     drop(o);
                     return self.retry_one(&shared, limit);
@@ -211,7 +216,21 @@ impl CopyService {
         };
         if let Some(b) = batch {
             let count = b.len() as u64;
-            let receipt = b.seal()?;
+            let receipt = match b.seal() {
+                Err(error @ Error::AnonymousPackQuota(_)) if self.follow => {
+                    self.quota_refused_root = Some(plan.stamp());
+                    // Dropping the abandoned plan retires only its exact
+                    // staged candidates, not the last installed copy.
+                    self.plan = None;
+                    let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                    p.quota_bypasses += 1;
+                    p.error = Some(error.to_string());
+                    r.items_consumed = count;
+                    r.bytes_consumed = (3 * count + 2) * BLOCK;
+                    return Ok(r);
+                }
+                other => other?,
+            };
             let remote = self.mirror.as_ref().map(|m| receipt.mirror(&self.store, m));
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
             if let Some(res) = &remote {
@@ -246,10 +265,10 @@ impl CopyService {
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
             o.install_pack_copy(copy)?;
-            self.progress
-                .lock()
-                .map_err(|_| Error::WriterFenced)?
-                .installed = true;
+            self.quota_refused_root = None;
+            let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+            p.installed = true;
+            p.error = None;
             if !self.follow {
                 self.stop.store(true, Ordering::Release);
             }
@@ -335,6 +354,7 @@ impl PackWorker {
         let svc = CopyService {
             owner: Arc::downgrade(owner),
             plan: Some(plan),
+            quota_refused_root: None,
             store,
             mirror,
             repairs: Repairs::default(),

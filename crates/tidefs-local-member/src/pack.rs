@@ -64,6 +64,15 @@ pub struct PackDirectory {
     reaper: Mutex<()>,
     pid: u32,
 }
+
+fn prepare_error(error: io::Error) -> Error {
+    // Only the Linux temporary file is anonymous. A failure at or after
+    // link must retain the existing terminal/custody behavior.
+    if cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EDQUOT) {
+        return Error::AnonymousPackQuota(error);
+    }
+    error.into()
+}
 /// Keep one verified pack header and descriptor for the current range.
 /// The receipt pin remains live until the descriptor is dropped.
 pub(super) struct PackRead<'a> {
@@ -169,7 +178,7 @@ impl PackDirectory {
                 OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
                 Mode::from_raw_mode(0o600),
             )
-            .map_err(io::Error::from)?,
+            .map_err(|e| prepare_error(e.into()))?,
         );
         #[cfg(not(target_os = "linux"))]
         let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;
@@ -183,11 +192,12 @@ impl PackDirectory {
             match part {
                 Part::Body => {
                     for (i, (_, b)) in frames.iter().enumerate() {
-                        f.write_all_at(b, (i as u64 + 1) * BLOCK)?;
+                        f.write_all_at(b, (i as u64 + 1) * BLOCK)
+                            .map_err(prepare_error)?;
                     }
                 }
-                Part::Header => f.write_all_at(&h, 0)?,
-                Part::Sync => f.sync_all()?,
+                Part::Header => f.write_all_at(&h, 0).map_err(prepare_error)?,
+                Part::Sync => f.sync_all().map_err(prepare_error)?,
                 Part::Link => {
                     #[cfg(target_os = "linux")]
                     {
