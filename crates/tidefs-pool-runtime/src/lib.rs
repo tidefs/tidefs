@@ -8712,6 +8712,91 @@ mod tests {
     }
 
     #[test]
+    fn raw_volume_release_preserves_held_sibling_and_defers_handoff() {
+        let singleton = tempfile::tempdir().unwrap();
+        let mirror = tempfile::tempdir().unwrap();
+        let images = [mirror.path().join("member-a.img"), mirror.path().join("member-b.img")];
+        for (image, size) in images.iter().zip([16, 20]) {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(size << 20).unwrap();
+        }
+        let replicated = PoolRuntime::open_block_devices(
+            mirror.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        assert!(replicated.pool().has_complete_raw_protection_mirror());
+        let mut defects = Vec::new();
+        for mut owner in [runtime(singleton.path()), replicated] {
+            let released = create_volume(&mut owner, "released", 11);
+            let source = create_volume(&mut owner, "source", 12);
+            let sibling = create_volume(&mut owner, "held", 13);
+            for (name, value) in [("released", 0x31), ("source", 0x53)] {
+                let mut volume = owner.open_volume(name).unwrap();
+                volume.write_blocks(&owner, 0, &[value; 4096]).unwrap();
+                volume.flush(&mut owner).unwrap();
+            }
+            let snapshot = owner.create_volume_snapshot("source@kept").unwrap();
+            let clone = owner.create_volume_clone("clone", "source@kept").unwrap();
+            let other = owner.create_volume_snapshot("source@other").unwrap();
+            let mut held = owner.open_volume("held").unwrap();
+            let payload = [0x52; 4096];
+            held.write_blocks(&owner, 0, &payload).unwrap();
+            let claim = held.claim.reserved_bytes();
+            assert!(claim > 0);
+            let release = |owner: &mut PoolRuntime, name| match name {
+                "released" => owner.destroy_volume(name).map(|result| result.reclaim),
+                "clone" => owner.destroy_volume_clone(name).map(|result| result.reclaim),
+                _ => owner.destroy_volume_snapshot(name).map(|result| result.reclaim),
+            };
+            // Use an independent snapshot here: the retained clone must
+            // block removal of its own origin regardless of append space.
+            let before = owner.root.clone();
+            let free = owner.pool().pool_stats().available_bytes;
+            let births = owner.pool().raw_member_next_records();
+            owner.pool_mut().set_low_watermark_bytes(free - claim);
+            for name in ["released", "clone", "source@other"] {
+                let result = release(&mut owner, name);
+                let after = owner.pool().raw_member_next_records();
+                if !matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))) || after != births {
+                    defects.push(format!("{} copies, {name}: {result:?}; before={births:?}, after={after:?}", births.len()));
+                    break;
+                }
+                assert_eq!(owner.generation(), before.generation);
+                assert_eq!(owner.root.dataset_roots, before.dataset_roots);
+                assert!(owner.dataset_catalog().lookup(name).is_ok());
+                assert!(!owner.publication_requires_reopen());
+                assert_eq!(owner.pending_payload.total(), claim);
+            }
+            if defects.iter().any(|defect| defect.starts_with(&format!("{} copies", births.len()))) {
+                continue;
+            }
+            owner.pool_mut().set_low_watermark_bytes(0);
+            for name in ["released", "clone", "source@other"] {
+                let outcome = release(&mut owner, name).unwrap();
+                assert!(outcome.candidate_objects > 0 && outcome.pending_objects > 0);
+                assert_eq!(outcome.handed_off_objects, 0);
+                assert!(outcome.handoff_error.is_none());
+                assert!(owner.dataset_catalog().lookup(name).is_err());
+                assert_eq!(owner.pending_payload.total(), claim);
+            }
+            held.flush(&mut owner).unwrap();
+            drop(held);
+            let owner = reopen(owner);
+            assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+            assert!(!owner.publication_requires_reopen());
+            for id in [released, clone.clone_id, other.snapshot_id] {
+                assert!(owner.dataset_root(id).is_none());
+            }
+            assert!(owner.dataset_root(source).is_some());
+            assert!(owner.dataset_root(sibling).is_some());
+            assert_eq!(owner.list_volume_snapshots().unwrap(), vec![snapshot]);
+            assert_eq!(owner.open_volume("source").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x53; 4096]);
+            assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(), payload);
+        }
+        assert!(defects.is_empty(), "{}", defects.join("\n"));
+    }
+
+    #[test]
     fn raw_volume_snapshot_refuses_without_spending_an_admitted_write() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
