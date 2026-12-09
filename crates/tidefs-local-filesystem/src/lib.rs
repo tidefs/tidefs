@@ -2647,16 +2647,6 @@ impl SharedPoolDatasetOwner {
         Ok(Some(record))
     }
 
-    fn plan_member_read(
-        owner: &PoolDatasetOwner,
-        inode: InodeId,
-        offset: u64,
-        len: usize,
-    ) -> Result<Option<MemberReadPlan>> {
-        let Some(record) = Self::member_read_record(owner, inode)? else { return Ok(None); };
-        MemberReadPlan::prepare(&owner.mounted_content_reader(), inode, &record, offset, len)
-    }
-
     // Remember at most one inode per admitted dataset, never a byte range,
     // chunk location or payload. Select those after pinning the generation.
     fn publish_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
@@ -2905,9 +2895,23 @@ impl SharedPoolDatasetOwner {
         }
         let prepared = {
             let owner = self.borrow();
-            match Self::plan_member_read(&owner, inode_id, offset, len)? {
+            let Some(record) = Self::member_read_record(&owner, inode_id)? else {
+                return owner.read_file_range_by_inode(inode_id, offset, len);
+            };
+            let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
+            if clipped < 256 * 1024 {
+                return owner.read_file_range_by_inode(inode_id, offset, len);
+            }
+            let reader = owner.mounted_content_reader();
+            let layout = reader.read_layout(inode_id, &record)?;
+            match MemberReadPlan::prepare(&reader, &layout, inode_id, &record, offset, len)? {
                 Some(plan) => plan,
-                None => return owner.read_file_range_by_inode(inode_id, offset, len),
+                // The exact committed layout and the clean inode were checked
+                // under this guard. Do not retain them across an unlock.
+                None if offset == 0 && len as u64 >= record.size => {
+                    return reader.read_all_from_layout(layout, record.size);
+                }
+                None => return reader.read_range(&layout, offset, clipped),
             }
         };
         if let Some(bytes) = self.read_admitted_member_plan(prepared)? {

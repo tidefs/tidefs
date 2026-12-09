@@ -864,10 +864,14 @@ impl<'a> MountedContentReadAuthority<'a> {
 
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
         let layout = self.read_layout(inode_id, record)?;
+        self.read_all_from_layout(layout, record.size)
+    }
+
+    pub(crate) fn read_all_from_layout(&self, layout: ContentLayout, size: u64) -> Result<Vec<u8>> {
         match layout {
             ContentLayout::Inline(content) => Ok(content.bytes),
             ContentLayout::Chunked(manifest) => {
-                read_chunked_content_with(&manifest, record.size, |inode_id, chunk_ref| {
+                read_chunked_content_with(&manifest, size, |inode_id, chunk_ref| {
                     self.read_chunk(inode_id, chunk_ref)
                 })
             }
@@ -962,6 +966,7 @@ pub(crate) struct MemberReadPlan {
 impl MemberReadPlan {
     pub(crate) fn prepare(
         reader: &MountedContentReadAuthority<'_>,
+        layout: &ContentLayout,
         inode_id: InodeId,
         record: &InodeRecord,
         offset: u64,
@@ -972,7 +977,7 @@ impl MemberReadPlan {
             return Ok(None);
         }
         Self::prepare_layout(
-            reader.read_layout(inode_id, record)?,
+            layout,
             reader.keyspace,
             inode_id,
             offset,
@@ -1004,14 +1009,14 @@ impl MemberReadPlan {
     }
 
     fn prepare_layout(
-        layout: ContentLayout,
+        layout: &ContentLayout,
         keyspace: FilesystemObjectKeyspace,
         inode_id: InodeId,
         offset: u64,
         len: usize,
         prepare: impl FnOnce(&[(ObjectKey, u64, u64)]) -> tidefs_local_object_store::Result<Option<tidefs_local_object_store::pool::PreparedMemberReads>>,
     ) -> Result<Option<Self>> {
-        let ContentLayout::Chunked(mut manifest) = layout else {
+        let ContentLayout::Chunked(manifest) = layout else {
             return Ok(None);
         };
         let size = u64::from(manifest.chunk_size);
@@ -1022,7 +1027,7 @@ impl MemberReadPlan {
         }
         let range = manifest.chunks.partition_point(|c| c.chunk_index < first)
             ..manifest.chunks.partition_point(|c| c.chunk_index <= last);
-        manifest.chunks = manifest.chunks[range].to_vec();
+        let manifest = ContentManifestObject { chunks: manifest.chunks[range].to_vec(), ..*manifest };
         Self::prepare_window(manifest, keyspace, inode_id, offset, len, prepare)
     }
 

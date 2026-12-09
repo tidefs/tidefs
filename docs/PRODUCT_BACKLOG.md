@@ -1845,9 +1845,14 @@ held. A rewritten inode took the existing guarded fallback and returned
 only the replacement bytes. This bounds decoded preparation memory, not
 manifest I/O or latency. No disk format or read authority changed.
 
-**Taken — adaptive storage, guarded manifest reuse:** remove a duplicate
-manifest fetch when attached direct-read preparation declines under an
-unchanged owner guard. No retained cache, detached-read, or format changes.
+Attached direct reads reuse the verified layout when preparation declines
+under the same Pool owner guard. If the read releases the guard, fallback
+still resolves the current layout from scratch. On a file-backed Linux
+singleton, a 512 KiB aligned direct read inside one 1 MiB chunk went from
+three manifest-bearing member `pread`s to two in matched release builds.
+Both builds returned the exact range and reopened with the full image intact.
+The rewrite test returned only the replacement bytes. This removes one
+fetch on that path, not physical I/O or a measured latency claim.
 
 **Whole-file manifest work grows even for a fixed read window.** The
 instrumented `tidefs/tidefs@80926ecb1` build repeated the same 8 MiB read
