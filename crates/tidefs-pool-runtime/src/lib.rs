@@ -8080,6 +8080,73 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_named_volume_administration_preserves_admitted_credit() {
+        let mut defects = Vec::new();
+        for op in ["snapshot", "create", "clone", "resize"] {
+            let dir = tempfile::tempdir().unwrap();
+            let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+            for (image, size) in images.iter().zip([16, 20]) {
+                OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                    .set_len(size << 20).unwrap();
+            }
+            let mut owner = PoolRuntime::open_block_devices(
+                dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+                &StoreOptions::default(),
+            ).unwrap();
+            assert!(owner.pool().has_complete_raw_protection_mirror());
+            let id = create_volume(&mut owner, "source", 11);
+            create_volume(&mut owner, "held", 12);
+            let mut source = owner.open_volume("source").unwrap();
+            source.write_blocks(&owner, 0, &[0x31; 4096]).unwrap();
+            source.write_blocks(&owner, 257, &[0x53; 4096]).unwrap();
+            source.flush(&mut owner).unwrap();
+            let geometry = source.geometry();
+            drop(source);
+            let kept = owner.create_volume_snapshot("source@kept").unwrap();
+            let selected = *owner.dataset_root(id).unwrap();
+            let generation = owner.generation();
+            let mut held = owner.open_volume("held").unwrap();
+            held.write_blocks(&owner, 0, &[0x52; 4096]).unwrap();
+            let claim = held.claim.reserved_bytes();
+            assert!(claim > 0);
+            let free = owner.pool().pool_stats().available_bytes;
+            let births = owner.pool().raw_member_next_records();
+            assert_eq!(births.len(), 2);
+            owner.pool_mut().set_low_watermark_bytes(free - claim);
+            let result = match op {
+                "snapshot" => owner.create_volume_snapshot("source@refused").map(|_| ()),
+                "create" => owner.create_volume("refused", DatasetId::from_bytes([13; 16]),
+                    4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).map(|_| ()),
+                "clone" => owner.create_volume_clone("refused", "source@kept").map(|_| ()),
+                "resize" => owner.resize_volume("source", 1024 * 1024 + 4096).map(|_| ()),
+                _ => unreachable!(),
+            };
+            let after = owner.pool().raw_member_next_records();
+            if !matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))) || after != births {
+                defects.push(format!("{op}: {result:?}; before={births:?}, after={after:?}"));
+                continue;
+            }
+            assert_eq!(owner.generation(), generation, "{op}");
+            assert!(!owner.publication_requires_reopen(), "{op}");
+            assert_eq!(owner.pending_payload.total(), claim, "{op}");
+            owner.pool_mut().set_low_watermark_bytes(0);
+            held.flush(&mut owner).unwrap();
+            drop(held);
+            let owner = reopen(owner);
+            assert!(!owner.dataset_catalog().contains("refused"), "{op}");
+            assert_eq!(owner.list_volume_snapshots().unwrap(), vec![kept], "{op}");
+            assert_eq!(*owner.dataset_root(id).unwrap(), selected, "{op}");
+            let source = owner.open_volume("source").unwrap();
+            assert_eq!(source.geometry(), geometry, "{op}");
+            assert_eq!(source.read_blocks(&owner, 0, 1).unwrap(), [0x31; 4096], "{op}");
+            assert_eq!(source.read_blocks(&owner, 257, 1).unwrap(), [0x53; 4096], "{op}");
+            assert_eq!(owner.open_volume("held").unwrap().read_blocks(&owner, 0, 1).unwrap(),
+                [0x52; 4096], "{op}");
+        }
+        assert!(defects.is_empty(), "{}", defects.join("\n"));
+    }
+
+    #[test]
     fn full_raw_volume_resize_refuses_before_map_append() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
