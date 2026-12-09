@@ -160,7 +160,11 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     if (catalog) {
         const char *action = getenv("M2_CATALOG_ACTION");
         if (!action) fail("missing catalog pressure action");
-        const char *command = !strcmp(action, "create") ? "/catalog-pressure create" : "/catalog-pressure rename";
+        const char *command;
+        if (!strcmp(action, "create")) command = "/catalog-pressure create";
+        else if (!strcmp(action, "rename")) command = "/catalog-pressure rename";
+        else if (!strcmp(action, "snapshot")) command = "/catalog-pressure snapshot";
+        else fail("invalid catalog pressure action");
         if (system(command) != 0) fail("catalog pressure");
     }
     barrier(held);

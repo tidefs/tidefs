@@ -302,6 +302,13 @@ succeed. At the low-space boundary, a refusal must write no member sectors
 and preserve the last selected name. The pending FUSE write must still sync,
 and the name, data and geometry must survive export and a fresh guest boot.
 
+Run `--mixed-hold-pressure snapshot` to create a named volume snapshot before
+pressure, then attempt more snapshots with the FUSE write held. The first
+refusal must return `ENOSPC` without writing any member sectors. The held
+write must still sync on its original descriptor. Both carriers and the
+snapshot inventory must match after clean export and fresh import; the
+refused snapshot must not exist.
+
 ## Local import after PID reuse
 
 Run `--import-pid-reuse fuse` and `--import-pid-reuse ublk` with the packaged

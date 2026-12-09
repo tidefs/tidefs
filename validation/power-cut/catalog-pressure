@@ -39,7 +39,51 @@ verify_filesystems() {
         END { if (count != stop || control != 1) exit 1 }
     ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
 }
+verify_snapshots() {
+    stopped=$1
+    attempts=0
+    until tidefsctl snapshot list "$pool" >/snapshot-list.log 2>&1; do
+        $bb grep -Fq 'live Pool owner busy' /snapshot-list.log || {
+            $bb cat /snapshot-list.log; return 1;
+        }
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 40 ] || { $bb cat /snapshot-list.log; return 1; }
+        $bb sleep 0.05
+    done
+    $bb awk -F"'" -v stop="$stopped" '
+        $1 == "volume snapshot " && $2 == "spare@kept" { kept++; next }
+        $1 == "volume snapshot " && index($2, "spare@new") == 1 {
+            n = substr($2, 10)
+            if (n !~ /^(0|[1-9][0-9]*)$/ || n >= stop || seen[n]++) exit 1
+            count++
+        }
+        END { if (kept != 1 || count != stop) exit 1 }
+    ' /snapshot-list.log || { $bb cat /snapshot-list.log; return 1; }
+}
 case "$1" in
+snapshot)
+    i=0
+    while [ "$i" -lt 256 ]; do
+        $bb sync /dev/vda
+        before=$($bb awk '{print $7}' /sys/block/vda/stat)
+        rc=0
+        tidefsctl snapshot create "$pool/spare@new$i" > /snapshot.log 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then
+            i=$((i + 1))
+            continue
+        fi
+        after=$($bb awk '{print $7}' /sys/block/vda/stat)
+        $bb cat /snapshot.log
+        [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /snapshot.log
+        if $bb grep -Fiq 'uncertain' /snapshot.log || [ "$before" != "$after" ]; then
+            echo "M2:mixed-snapshot-refused-with-writes $i $before $after"; exit 1
+        fi
+        verify_snapshots "$i"
+        echo "M2:mixed-snapshot-refused-without-writes $i"
+        exit 0
+    done
+    echo 'M2:mixed-snapshot-no-refusal'; exit 1
+    ;;
 create)
     i=0
     while [ "$i" -lt 256 ]; do
@@ -91,6 +135,7 @@ rename)
     ;;
 verify)
     case "$2" in
+    snap-*) verify_snapshots "${2#snap-}";;
     fs-*)
         count=${2#fs-}
         verify_filesystems "$count"
