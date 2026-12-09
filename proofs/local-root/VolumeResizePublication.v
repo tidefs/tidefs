@@ -111,3 +111,44 @@ Proof. apply prepared_plan_leaves_predecessor. Qed.
 
 Print Assumptions refused_initial_filesystem_leaves_tail_and_name.
 Print Assumptions initial_metadata_not_visible_before_checkpoint.
+
+(* The source may have needed its own earlier durability barrier. Here it is
+   already selected and quiescent. The new name, its typed root, the successor
+   transaction and any new reclaim-queue pages are one administrative plan.
+   The Pool must quote all records including receipt and selector effects;
+   the filesystem may not publish a mutable queue or run maintenance first.
+   Before selection, immutable staged objects, including nominations, are
+   unreachable. This models known space refusals, not failure of device I/O. *)
+Definition mounted_snapshot credit protected transaction queue typed selector :=
+  step credit protected (transaction + queue) typed selector true.
+
+Lemma unfunded_mounted_snapshot_leaves_tail_and_name
+    credit protected transaction queue typed selector old new selected :
+  credit < protected + transaction + queue + typed + selector ->
+  let create := mounted_snapshot credit protected transaction queue typed selector selected in
+  appended create = false /\ visible create old new = old.
+Proof.
+  intro H. simpl. unfold mounted_snapshot, step, admission.
+  replace (protected + (transaction + queue) + typed + selector)
+    with (protected + transaction + queue + typed + selector) by lia.
+  now rewrite (proj2 (Nat.leb_gt _ _) H).
+Qed.
+
+Lemma prepared_mounted_snapshot_preserves_selected_name
+    credit protected transaction queue typed selector old new :
+  visible (mounted_snapshot credit protected transaction queue typed selector false) old new = old.
+Proof. apply prepared_plan_leaves_predecessor. Qed.
+
+Lemma mounted_snapshot_leaves_held_payload_credit
+    credit protected transaction queue typed selector :
+  mounted_snapshot credit protected transaction queue typed selector true = Selected ->
+  protected <= credit - (transaction + queue + typed + selector).
+Proof.
+  unfold mounted_snapshot, step.
+  destruct (admission credit protected (transaction + queue) typed selector) eqn:H;
+    [intros _; now apply admitted_footprint_leaves_protected_bytes in H| discriminate].
+Qed.
+
+Print Assumptions unfunded_mounted_snapshot_leaves_tail_and_name.
+Print Assumptions prepared_mounted_snapshot_preserves_selected_name.
+Print Assumptions mounted_snapshot_leaves_held_payload_credit.
