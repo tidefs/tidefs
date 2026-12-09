@@ -9139,6 +9139,27 @@ for the ordinary named path, which refuses when neither fixed selecting
 record authenticates. Output manifest SHA-256:
 `a25fbdbb8a6412536e2f2cd90f2423064c8fab3e0d673e0d71c9a9ccf4d27011`.
 
+The matched check after the shared receipt-ceiling change (`2fa4e2480`)
+completed two uninstrumented, alternating 96-write rounds with the earlier
+TideFS runtime (`848af0d0e`) and OpenZFS. Every arm reopened exactly. Both
+TideFS builds still issued 288 backing flushes and wrote 4,288 sectors per
+round, versus 96 flushes and 1,544 sectors on the zvol. TideFS remained
+below OpenZFS in both rounds. Storage pressure varied during the run, so
+the timings do not establish the size of the gap or a gain from the ceiling
+change alone. A prior attempt did not finish its fresh-owner read because
+the ublk node existed before open was ready; the repeat used a bounded retry
+and checked geometry and every page after open.
+
+In a separate instrumented round on `2fa4e2480`, all 96 operations crossed
+one prepare barrier and two selector barriers. The median wall time in the
+three `fdatasync` calls summed to 18.31 ms per overwrite, versus 0.17 ms in
+all member reads during the client's sync. Time outside the traced owner
+write and flush helpers was 1.25 ms median. These wall times include guest
+scheduling and instrumentation: they do not measure CPU time. In this
+run, eliminating the remaining positional reads alone was not a route to
+parity. Matched and trace output manifest SHA-256:
+`4b4c98c457f26d6d8b592b67ecd84a3739ef43f4504330cb3c3dd04520c84238`.
+
 On December 8, 2026 the unshipped integrated candidate `4453e0a8c`
 fixed a false `ENOSPC` during an ext4 journal sync at a raw span
 boundary. Both timed `generic/263` and `generic/647` passed in both
