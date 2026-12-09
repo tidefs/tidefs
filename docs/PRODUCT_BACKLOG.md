@@ -8175,6 +8175,17 @@ and unchanged retained records on read-only reopen. No selected record was
 moved. The unchanged 256 MiB mounted companion still wrote zero bytes on
 copy two in both profiles. This fixes a geometry loss, not mounted refill.
 
+`d5524bcf2` adds selected reclaim indexes and their page references to the
+Pool checkpoint's existing authenticated retirement walk. It does not
+queue the queue's own pages or change the on-disk format. Against the
+old code, `c4ce95166` found superseded pages still receipt-readable after
+checkpoint and read-only reopen on a 64 MiB Linux loop member. The fix
+removed the obsolete index and its old-only page while keeping the exact
+selected queue, its reused page, a new page, and an independent object.
+This removes a source of retained bytes; it does not demonstrate mounted
+refill, does not fund a replacement, and does not cover old histories that
+lack authenticated nominations.
+
 Descriptor placement alone is not sufficient. In the captured sequence
 4684 projection, even 143 nominated omissions left 259,852,783 bytes of
 framed records. Subtracting the inventory and the fixed prefix left at
