@@ -4229,14 +4229,29 @@ outstanding.
 
 ### M3: durable mutations through the canonical native VFS
 
-**Taken — release integration agent:** qualify a native overwrite of an
-existing canonical file as the first writable VFS operation. Reopen the
-same FUSE-created inode natively, hold linked aliases across the write,
-check the lower-file writer fence, and reopen through FUSE after a Linux
-VM cut. Native must use the shared canonical graph, append preparation,
-and mirrored root receipt rather than legacy VFS write dispatch. Keep
-existing read-only mount admission and corruption checks. A flat bounded
-overwrite fixture will not qualify the rest of the native POSIX profile.
+The Nix install from `9e8aeb8a83e76fdb04acae5296a5295530a11a03` on the pinned Linux 7.0.0
+kernel mounted the existing FUSE-created inode with
+`pool mount-native --overwrite-existing`. A positioned write through one
+hard link was visible on the existing descriptor through the other. The
+native owner excluded a second TideFS writer through a hard link to its
+backing file. The VM was killed after the native `fsync`; FUSE opened the
+same member on the next boot and recovered the exact bytes, inode and link
+count. The default read-only handoff, selected and neighboring corruption
+refusals, native block/ublk regressions, Rocq and focused Rust checks passed.
+
+This mode is limited to same-size overwrites on a clean private append-only
+ext4 file member. It does not publish rename, create, append or truncate,
+recover a dirty suffix natively, or qualify physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `a956c8b3e07c6ea9cfe9c4e27b8a710dfbaa6691f1694029ab0e73a25f23e12c` |
+| Native VFS module | `96ef0a38b8218d61c98308aca727f8645287950295fdcf6f73c780c2ab603c9f` |
+| Native block module | `2cbb579294b8443f850e50ebff82e25bfe181b5f092837d13db58c5bb42d2b5b` |
+| Guest kernel | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| Native VFS profiles | `b3246a657b3f6f0655620edb3b0be256b06fe2036f14447d2e9b500d5bc5a84d` |
+| Native block scenarios | `98877b0351e5710644984265545c5c3bbfda575784349dbf59a6a72a52d6f3de` |
+| Proofs and Rust | `c1d1cdd97706d3fc55eac08b789cd203ce15a253b2ff406972afb735a4e30693` |
 
 Installed control `eb010a3c1a06fb6566a790b405dc6a146ca3666a` on the pinned Linux 7.0.0
 kernel completed the FUSE-to-native readback with hard links and indexed
