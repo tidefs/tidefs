@@ -2475,6 +2475,11 @@ This does not qualify the verified read path or justify a size threshold.
 No runtime or format change. Log SHA-256:
 `25400fbce59aa03691457623cd6bbaf36a329369e35a81fa109ad1cc1add8f28`.
 
+**Taken — snajpagent, exact raw batch readback:** compare the ordinary
+prepublication readback with the original encoded append before repeating its
+integrity digests. Preserve checksum and framing checks, physical error order,
+barriers and selectors. No change to close batching or allocation.
+
 **Ordinary mounted physical placement still serializes.** The
 [placement probe](../validation/local-read-progress/README.md#independent-member-placement)
 held A before a member write containing its payload marker. On Linux
