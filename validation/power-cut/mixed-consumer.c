@@ -139,8 +139,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     const char *action = catalog ? getenv("M2_CATALOG_ACTION") : NULL;
     if (catalog && !action) fail("missing catalog pressure action");
     const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
-    const int mirror_snapshot = fs_snapshot && getenv("M2_MIXED_PRESSURE_MIRROR");
-    const unsigned warm = mirror_snapshot ? 128 : 544;
+    const int mirror_catalog = catalog && getenv("M2_MIXED_PRESSURE_MIRROR");
+    const unsigned warm = mirror_catalog ? 128 : 544;
     while (*volumes < warm) {
         const char *stopped = pressure_op(v, *volumes);
         if (stopped) {
@@ -156,7 +156,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     // this same descriptor. Snapshot attempts, not thousands of FUSE fsyncs,
     // then drive the mixed owner to its first administrative refusal.
     if (fs_snapshot) {
-        const unsigned prefill = mirror_snapshot ? warm : 1648;
+        const unsigned prefill = mirror_catalog ? warm : 1648;
         while (*volumes < prefill) {
             if (pressure_op(v, *volumes)) fail("pressure before held volume write");
             ++*volumes;
@@ -170,7 +170,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     put(held, hold_volume ? 300 : 5, 37251);
     puts("M2:mixed-held-write-accepted"); fflush(stdout);
     const char *stopped = NULL;
-    while (!fs_snapshot && *count < limit) {
+    while (!mirror_catalog && !fs_snapshot && *count < limit) {
         stopped = pressure_op(sibling, *count);
         if (stopped) break;
         ++*count;
@@ -192,7 +192,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     barrier(held);
     printf("M2:mixed-held-write-synced %s %u %u %s\n",
            hold_volume ? "ublk" : "fuse", *volumes, *files,
-           fs_snapshot ? "snapshot-refused" : stopped ? "write-refused" : "limit");
+           fs_snapshot ? "snapshot-refused" : mirror_catalog ? "catalog-refused" :
+           stopped ? "write-refused" : "limit");
 }
 
 static int mixed_pressure(int writing, const char *prefix, int held, int catalog) {

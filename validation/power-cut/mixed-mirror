@@ -266,13 +266,13 @@ elif [ "$pressure_seed" = yes ]; then
         $bb dd if=/expected-snapshot of=/mnt/retained conv=fsync 2>/dev/null
         tidefsctl snapshot create "$pool@kept"
     fi
+    if [ "$redundancy" = replicated=2 ]; then export M2_MIXED_PRESSURE_MIRROR=1; fi
     case "$mode" in
     pressure-hold-catalog) M2_CATALOG_ACTION=rename m2-consumer "$mode" "$order";;
     pressure-hold-create) M2_CATALOG_ACTION=create m2-consumer pressure-hold-catalog "$order";;
     pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone)
         M2_CATALOG_ACTION=${mode#pressure-hold-} m2-consumer pressure-hold-catalog "$order";;
     pressure-hold-filesystem-snapshot)
-        if [ "$redundancy" = replicated=2 ]; then export M2_MIXED_PRESSURE_MIRROR=1; fi
         M2_CATALOG_ACTION=filesystem-snapshot m2-consumer "$mode" "$order";;
     pressure-resize) m2-consumer pressure-fill "$order";;
     *) m2-consumer "$mode" "$order";;

@@ -117,7 +117,10 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + (220 if opts.ordinary_fuse_pressure or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure else 55)
+        pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
+                    opts.mixed_resize_pressure or opts.mixed_hold_pressure)
+        seconds = 420 if opts.mixed_pressure_mirror else 220 if pressure else 55
+        deadline = time.monotonic() + seconds
         pending = b''
         try:
             while (remaining := deadline - time.monotonic()) > 0:
@@ -373,7 +376,7 @@ def main():
                    help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     p.add_argument('--mixed-pressure-mirror', action='store_true',
-                   help='run mounted snapshot pressure against a two-member raw mirror')
+                   help='run snapshot or named volume provisioning pressure against a two-member raw mirror')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
@@ -439,8 +442,8 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
-    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure != 'filesystem-snapshot':
-        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure filesystem-snapshot')
+    if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('filesystem-snapshot', 'snapshot', 'volume', 'clone'):
+        p.error('--mixed-pressure-mirror requires --mixed-hold-pressure filesystem-snapshot, snapshot, volume, or clone')
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
@@ -560,9 +563,10 @@ def main():
                 markers += (f'M2:mixed-{held}-refused-without-writes ',)
             elif held in ('volume', 'clone'):
                 markers += (f'M2:mixed-provision-refused-without-writes {held} ',)
+        member_mib = (12 if held == 'filesystem-snapshot' else 10) if members else 16
         for member in (disk, *members):
             with member.open('xb') as image:
-                image.truncate((12 if members else 16) << 20)
+                image.truncate(member_mib << 20)
         mode = f'pressure-hold-{held}' if held else 'pressure-resize' if resize else 'pressure-fill'
         seen = boot(opts, f'mixed-{mode}:volume-first', disk,
                     members=members,
@@ -582,6 +586,9 @@ def main():
                 enough = (synced[2:4] == [volumes, files]
                           and (v, f) == ((128, 16) if members else (1648, 68))
                           and synced[4:] == ['snapshot-refused'])
+            if members and held in ('snapshot', 'volume', 'clone'):
+                enough = (synced[2:4] == [volumes, files]
+                          and (v, f) == (128, 16) and synced[4:] == ['catalog-refused'])
             boundary = synced
         else:
             boundary = [line.split()[1:] for line in seen if line.startswith('M2:mixed-pressure-refused ')]
@@ -609,8 +616,9 @@ def main():
             cmdline += f' tidefs_catalog=fs-{count}'
             markers += (f'M2:mixed-catalog-cold-exact fs-{count}',)
         elif held == 'snapshot':
+            expected_stop = 'catalog-refused' if members else 'write-refused'
             count = int(next(line.split()[1] for line in seen if line.startswith('M2:mixed-snapshot-refused-without-writes ')))
-            if not (0 <= count < 256) or synced[4:] != ['write-refused']:
+            if not (0 <= count < 256) or synced[4:] != [expected_stop]:
                 raise RuntimeError(f'invalid snapshot pressure boundary: {count}, {synced}')
             cmdline += f' tidefs_catalog=snap-{count}'
             markers += (f'M2:mixed-catalog-cold-exact snap-{count}',)
@@ -622,9 +630,10 @@ def main():
             cmdline += f' tidefs_catalog=fs-snap-{count}'
             markers += (f'M2:mixed-catalog-cold-exact fs-snap-{count}',)
         elif held in ('volume', 'clone'):
+            expected_stop = 'catalog-refused' if members else 'write-refused'
             prefix = f'M2:mixed-provision-refused-without-writes {held} '
             count = int(next(line.split()[2] for line in seen if line.startswith(prefix)))
-            if not (0 <= count < 256) or synced[4:] != ['write-refused']:
+            if not (0 <= count < 256) or synced[4:] != [expected_stop]:
                 raise RuntimeError(f'invalid {held} pressure boundary: {count}, {synced}')
             cmdline += f' tidefs_catalog=provision-{count}'
             markers += (f'M2:mixed-catalog-cold-exact provision-{count}',)
