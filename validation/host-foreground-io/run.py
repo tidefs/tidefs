@@ -162,13 +162,14 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-receipt-saturation-provider-loss',
                     'detached-file-frame', 'detached-file-frame-single',
                     'detached-file-frame-cross-pool', 'detached-file-frame-provider-loss',
-                    'detached-file-frame-owner-loss')
+                    'detached-file-frame-owner-loss', 'detached-file-frame-predecessor')
 detached_file = scenario.startswith('detached-file')
 frame_compute = scenario.startswith('detached-file-frame')
 frame_cross_pool = scenario.endswith('-frame-cross-pool')
 frame_single = scenario.endswith('-frame-single')
 frame_provider_loss = scenario.endswith('-frame-provider-loss')
 frame_owner_loss = scenario.endswith('-frame-owner-loss')
+frame_predecessor = scenario.endswith('-frame-predecessor')
 receipt_media_cut = {'detached-file-receipt-prefix-cut': 'prefix',
                      'detached-file-receipt-pair-cut': 'pair'}.get(scenario)
 receipt_hold = scenario.startswith('detached-file-receipt')
@@ -548,6 +549,14 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                     assert first.stat().st_size == 0 and not select([held.stdout], [], [], .08)[0]
                     with a.member.open('rb') as member, mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_READ) as media:
                         assert media.find(held_payload[:64]) < 0, 'held frame reached media'
+                    if frame_predecessor:
+                        # SETXATTR can change the inode while Linux holds the
+                        # direct-WRITE inode lock. Truncate/chmod may wait for it.
+                        changed = sp.run([sys.executable, '-c',
+                                          'import os,sys; os.setxattr(sys.argv[1], b"user.epoch", b"new predecessor")',
+                                          first], capture_output=True, timeout=4)
+                        assert changed.returncode == 0, changed.stderr
+                        assert os.getxattr(first, b'user.epoch') == b'new predecessor'
                     if frame_provider_loss:
                         worker.kill()
                         assert worker.wait(timeout=10) == -signal.SIGKILL
@@ -581,6 +590,8 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                         pool.start('--read-only')
                         pool.exact()
                     assert first.read_bytes() == (b'' if frame_provider_loss or frame_owner_loss else held_payload)
+                    if frame_predecessor:
+                        assert os.getxattr(first, b'user.epoch') == b'new predecessor'
                     assert other.read_bytes() == other_payload
                     for pool in pools:
                         pool.export()
