@@ -9327,6 +9327,10 @@ not flush host caches. Both read passes in all six runs returned exact
 bytes. This does not isolate the receipt-read changes, qualify independent
 member failure or power-loss recovery, or replace timed xfstests.
 
+**Taken — snajpagent, current mounted checkpoint fan-in comparison:** rerun
+serial and eight-file sync against same-guest OpenZFS RAIDZ1, with exact
+read-only reopen on both. No executor, write-path, or parity changes.
+
 On `tidefs/tidefs@c9563fc79`, eight independent files with writes staged
 before concurrent `fsync` shortened TideFS's median 8 MiB checkpoint from
 33.52 to 9.15 s. Matched OpenZFS RAIDZ1 went from 2.44 to 0.40 s. Median
