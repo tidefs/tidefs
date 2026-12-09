@@ -1030,6 +1030,14 @@ EOF and seek. Before the fix a nested `..` named the directory itself.
 The held-reply test forced plain `READDIR` at negotiation; it is not a
 `READDIRPLUS` performance or namespace mutation concurrency result.
 
+**Taken — session three, mounted manifest construction:** remove the
+per-inode content map and duplicate clean inode encoding inside filesystem
+transaction staging. Keep the same canonical manifest bytes, predecessor
+and receipt checks, and refusal to select incomplete metadata. No changes
+to the prepared-successor interface, Runtime/Pool publication, or the disk
+format. Compare mounted `fsyncdir` and exact owner-cut recovery on the
+same 150,000 + 8,192 name and 1 GiB loop workload.
+
 The manifest is still rebuilt as a whole at commit. `READDIRPLUS` needs
 an ordering boundary before it can leave ingress. Unrelated directory
 edits still need separate admission, and cross-directory rename must
