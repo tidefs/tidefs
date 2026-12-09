@@ -28366,6 +28366,59 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_retries_when_retirement_candidates_change_without_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "geometry", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let candidate = ObjectKey::from_name(b"maybe obsolete");
+        pool.put(IoClass::Data, root, b"prior canonical").unwrap();
+        pool.put(IoClass::Data, candidate, b"candidate").unwrap();
+        let mut obsolete = Vec::new();
+        for i in 0..12 {
+            let key = ObjectKey::from_name([i]);
+            pool.put(IoClass::Data, key, &vec![i; 3 << 20]).unwrap();
+            obsolete.push(key);
+        }
+        let retired = ObjectKey::from_name(b"tiny obsolete tail");
+        pool.put(IoClass::Data, retired, b"old").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.delete_unreachable_data(retired).unwrap());
+        assert!(pool.has_raw_online_checkpoint_work());
+        let latest = pool.plan_raw_pool_checkpoint_projection(root).unwrap().unwrap();
+        let receipt = placement_receipt_object_key(candidate);
+        // The current prefix is contiguous, so an intact short pair near
+        // its start cannot improve the tail even if it is proposed for removal.
+        assert!(pool.raw_primary_store().plan_raw_checkpoint(
+            &[], true, &[latest], &[(candidate, receipt)],
+        ).unwrap().is_none());
+        let before = std::fs::read(&config.devices[0].path).unwrap();
+        let births = pool.raw_member_next_records();
+        assert_eq!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[candidate], |_, _| {
+            panic!("a no-fit request must not read its tentative omissions")
+        }).unwrap(), (0, Vec::new()));
+        assert_eq!(std::fs::read(&config.devices[0].path).unwrap(), before);
+        assert_eq!(pool.raw_member_next_records(), births);
+        let (bytes, mut removed) = pool.checkpoint_one_raw_member_online_with_retirement(
+            None, &obsolete, |_, _| true,
+        ).unwrap();
+        assert!(bytes > 0, "a different verified batch must not inherit the geometry miss");
+        removed.sort_unstable();
+        obsolete.sort_unstable();
+        assert_eq!(removed, obsolete);
+        assert_eq!(pool.raw_member_next_records(), births);
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior canonical"[..]));
+        assert_eq!(cold.get(IoClass::Data, candidate).unwrap().as_deref(), Some(&b"candidate"[..]));
+        for key in obsolete {
+            assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn raw_checkpoint_checks_each_selected_omission_before_geometry_install() {
         use std::os::unix::fs::FileExt;
 

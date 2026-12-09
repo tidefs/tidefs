@@ -15096,9 +15096,19 @@ mod block_device_open_tests {
         store.delete_and_retire_raw_current(discarded).unwrap();
         store.sync_strict_pool_authority().unwrap();
 
+        let request = [0; 32];
+        assert!(store.begin_raw_online_checkpoint(Some(request)));
+        for _ in 0..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER {
+            assert!(!store.begin_raw_online_checkpoint(Some(request)));
+        }
+        for request in 1..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER as u8 {
+            assert!(store.begin_raw_online_checkpoint(Some([request; 32])));
+        }
+        assert!(!store.raw_retirement_checkpoint_due());
+        assert!(!store.begin_raw_online_checkpoint(Some([255; 32])));
+
         let frontier = (store.current_offset, store.next_sequence);
         let epoch = store.raw_span.unwrap().epoch();
-        assert!(store.begin_raw_online_checkpoint(None));
         let plan = store.plan_raw_checkpoint(&[], true, &[], &[]).unwrap().unwrap();
         // Force the ordering where a detached read pins after the initial
         // eligibility check. It still owns the original record addresses.
