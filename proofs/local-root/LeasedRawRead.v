@@ -71,12 +71,12 @@ Proof.
 Qed.
 
 (* A volume plan binds the root's expected digest and the complete span
-   length before selecting one address. Dirty, unsupported or unpinned reads
+   length before selecting one address. Edited, unsupported or unpinned reads
    still use the owner, even when a cached mapping exists. *)
-Definition admit_volume_span (clean single pinned digest length : bool) :=
-  andb clean (andb single (andb pinned (andb digest length))).
+Definition admit_volume_span (unedited single pinned digest length : bool) :=
+  andb unedited (andb single (andb pinned (andb digest length))).
 
-Theorem volume_span_requires_clean_exact_lease clean single pinned digest length :
-  admit_volume_span clean single pinned digest length = true ->
-  clean = true /\ single = true /\ pinned = true /\ digest = true /\ length = true.
+Theorem volume_span_requires_unedited_exact_lease unedited single pinned digest length :
+  admit_volume_span unedited single pinned digest length = true ->
+  unedited = true /\ single = true /\ pinned = true /\ digest = true /\ length = true.
 Proof. unfold admit_volume_span; now repeat rewrite Bool.andb_true_iff. Qed.

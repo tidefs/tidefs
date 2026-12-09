@@ -126,3 +126,16 @@ Theorem classified_volume_block_uses_live_base bytes base :
   stage_classified_block (classify_volume_block bytes) base =
     (if classify_volume_block bytes then true else base).
 Proof. unfold stage_classified_block. now destruct (classify_volume_block bytes). Qed.
+
+(* Both an overwrite and a tombstone count as edits. Only the requested
+   blocks must be unedited; the borrowed export keeps the edits fixed. *)
+Theorem unedited_volume_read_matches_overlay {Block : Type}
+    (base : nat -> Block) (edit : nat -> option Block) blocks :
+  forallb (fun block => match edit block with None => true | Some _ => false end) blocks = true ->
+  map (fun block => match edit block with None => base block | Some data => data end) blocks =
+    map base blocks.
+Proof.
+  induction blocks as [|block rest IH]; [reflexivity|].
+  simpl. destruct (edit block); [discriminate|].
+  intro H. now rewrite (IH H).
+Qed.

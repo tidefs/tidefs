@@ -44,15 +44,19 @@ def block_io(fd, offset, data, write=False):
 
 
 def actor(kind, path):
-    if kind in ('read-volume', 'read-dirty-volume'):
-        dirty = kind == 'read-dirty-volume'
+    if kind in ('read-volume', 'read-dirty-volume', 'read-zero-volume', 'read-disjoint-volume'):
+        dirty = kind != 'read-volume'
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
         try:
             if dirty:
-                block_io(fd, 3 * BLOCK, DIRTY_BLOCK, write=True)
+                edit_offset = 7 if kind == 'read-disjoint-volume' else 3
+                data = bytes(BLOCK) if kind == 'read-zero-volume' else DIRTY_BLOCK
+                block_io(fd, edit_offset * BLOCK, data, write=True)
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
-            expected = (DIRTY_BLOCK if dirty else SPAN[BLOCK:2 * BLOCK]) + SPAN[2 * BLOCK:5 * BLOCK]
+            expected = SPAN[BLOCK:5 * BLOCK]
+            if dirty and edit_offset == 3:
+                expected = data + expected[BLOCK:]
             block_io(fd, 3 * BLOCK, expected)
             print('done', flush=True)
             if dirty:
@@ -106,6 +110,8 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     dirty_read = mode == 'block-read-dirty'
+    zero_read = mode == 'block-read-zero'
+    disjoint_read = mode.startswith('block-read-disjoint-')
     cross = mode.startswith('cross-')
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
@@ -272,7 +278,12 @@ def scenario(cli, work, mode):
             if dual:
                 second = start('sibling', disks['sibling'])
             if block_read:
-                block = start('read-dirty-volume' if dirty_read else 'read-volume', disks['volume'])
+                kind = 'read-dirty-volume' if dirty_read else 'read-volume'
+                if zero_read:
+                    kind = 'read-zero-volume'
+                if disjoint_read:
+                    kind = 'read-disjoint-volume'
+                block = start(kind, disks['volume'])
             elif cross:
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif copy:
@@ -342,7 +353,11 @@ def scenario(cli, work, mode):
             mount('reopen')
             for volume, disk in disks.items():
                 if block_read:
-                    payload = SPAN if not dirty_read else SPAN[:BLOCK] + DIRTY_BLOCK + SPAN[2 * BLOCK:]
+                    payload = SPAN
+                    if dirty_read or zero_read or disjoint_read:
+                        index = 5 if disjoint_read else 1
+                        data = bytes(BLOCK) if zero_read else DIRTY_BLOCK
+                        payload = SPAN[:index * BLOCK] + data + SPAN[(index + 1) * BLOCK:]
                 elif scan:
                     payload = SCAN_PAYLOAD + DIRTY_BLOCK if large_scan else SCAN_PAYLOAD
                 else:
@@ -393,6 +408,8 @@ if __name__ == '__main__':
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
+                                             'block-read-zero', 'block-read-disjoint-serial',
+                                             'block-read-disjoint-overlap',
                                              'mixed-read-serial', 'mixed-read-overlap',
                                              'cross-serial', 'cross-overlap', 'cross-guarded',
                                              'copy-serial', 'copy-overlap',

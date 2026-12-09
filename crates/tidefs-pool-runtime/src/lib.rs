@@ -2921,7 +2921,7 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Select only the payload of a single committed span on a local export.
+    /// Select one committed payload for an unedited range on a local export.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -2934,7 +2934,6 @@ impl PoolVolume {
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         let within = offset % VOLUME_CHUNK_SIZE;
         if self.export_pin.is_none()
-            || !self.dirty_ranges.is_empty()
             || len == 0
             || len > PAYLOAD_BLOCKS * BLOCK
             || within + len > VOLUME_CHUNK_SIZE
@@ -2943,10 +2942,23 @@ impl PoolVolume {
         }
         let pool = runtime.pool();
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
-        let Some(leaf) = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), chunk)? else {
-            return Ok(None);
+        let committed;
+        let spans = if let Some(dirty) = self.dirty_ranges.get(&chunk) {
+            let start = (within / BLOCK) as u16;
+            let end = ((within + len) / BLOCK) as u16;
+            if dirty.edits.range(start..end).next().is_some() {
+                return Ok(None);
+            }
+            // The guarded reader already uses this authenticated base. The
+            // export borrow keeps its overlay fixed while the payload is read.
+            dirty.base.as_slice()
+        } else {
+            let Some(leaf) = lookup_volume_map(pool, self.root.map_root, self.root.geometry.map_level(), chunk)? else {
+                return Ok(None);
+            };
+            committed = volume_leaf_spans(pool, leaf)?;
+            committed.as_slice()
         };
-        let spans = volume_leaf_spans(pool, leaf)?;
         let Some(span) = spans.iter().find(|span| {
             usize::from(span.start) * BLOCK <= within
                 && within + len <= usize::from(span.end()) * BLOCK
@@ -6878,6 +6890,32 @@ mod tests {
         assert_eq!(resumed.pending_objects, 0);
         assert_eq!(resumed.pending_plans, 0);
         assert!(resumed.handoff_error.is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_checks_only_requested_blocks() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let second = u64::from(BLOCKS);
+        let data = [1; 8 * BLOCK];
+        volume.write_blocks(&pool, 0, &data).unwrap();
+        volume.write_blocks(&pool, second, &data).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.write_blocks(&pool, 4, &[2; BLOCK]).unwrap();
+        volume.zero_blocks(&pool, 0, 1).unwrap();
+
+        for start in [1, second] {
+            let plan = volume.prepare_local_export_read(&pool, start, 3).unwrap().unwrap();
+            assert_eq!(plan.read().unwrap().unwrap(), data[..3 * BLOCK]);
+        }
+        for start in [0, 2] {
+            assert!(volume.prepare_local_export_read(&pool, start, 3).unwrap().is_none());
+        }
+        assert_eq!(volume.read_blocks(&pool, 0, 1).unwrap(), [0; BLOCK]);
+        assert_eq!(volume.read_blocks(&pool, 4, 1).unwrap(), [2; BLOCK]);
     }
 
     #[test]

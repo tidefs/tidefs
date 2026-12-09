@@ -49,6 +49,15 @@ the volume must return its pending overwrite and the adjacent committed bytes,
 but the FUSE sync still waits. All three rows verify the two carriers after
 reopen.
 
+Run `block-read-disjoint-serial` on the baseline and
+`block-read-disjoint-overlap` on the candidate. A pending overwrite starts
+immediately after the read, within the same committed allocation. On the
+candidate, FUSE `fsync` must finish while the member read is held.
+`block-read-dirty` and `block-read-zero` put the edit inside the request;
+FUSE must still wait, and the block read must return the pending data or
+zero alongside the committed bytes. All rows check the final volume after
+reopen.
+
 Run `mixed-read-serial` on the baseline and `mixed-read-overlap` on the
 candidate. Hold the ublk payload read, then hold a primary writer at its
 member sync. A cold read on the child must return the exact 1 MiB range at
