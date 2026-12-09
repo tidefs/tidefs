@@ -8225,6 +8225,11 @@ sectors with 2 flushes. In the cut arms, native throughput/p95 were
 SHA-256 `a706c0f5e582d555bd90e5063315bb1ccabe93452744a7a2fac7c128e8f6d5e2`.
 The throughput gate still fails. This is not physical-power evidence.
 
+**Taken — release integration (b851), packaged native block on `014b91962`.**
+Use the module built alongside the held-inode package to check the native
+block matrix and the existing 48-write replayable cut and clean checkpoint
+histories without a timed comparator or changes to the product.
+
 ### M3/M7: run the bounded native replay workload from the installed package
 
 Locked archive `b7d24338f` built the default Nix package and both native
