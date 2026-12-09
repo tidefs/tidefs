@@ -2947,9 +2947,17 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake canonical commit I/O:** count the
-existing Pool publisher's reads, writes, and barriers separately from the
-typed-root reread. Raw singleton fixture only; no sync or selector changes.
+Two Linux raw-singleton traces (`tidefs/tidefs@f12606615`) separated the
+signed rebake publisher's final typed-root reread from its canonical Pool
+commit. The reread made three member reads (1,402 bytes). After it, the
+commit made 19 reads (6,732 bytes), four writes (1,788 bytes), three
+`fdatasync` calls, and two `fsync` calls. Planning issued a 96-byte write
+and one of the `fsync` calls before the root write was marked started.
+The stale capture returned without member I/O; the successful arm reopened
+the exact signed successor. These counts describe the fixture, not a
+physical-I/O bound. No sync or selector behavior changed. Trace summary
+SHA-256:
+`880073a81e76bba5e7a6cfa010660135f7fa04a2df803fc9ed9a50fd6e7f35c3`.
 
 In two Linux raw-singleton runs (`tidefs/tidefs@3b0c2c8dd`), one diagnostic
 ledger covered the existing signed loader and publisher's typed-root

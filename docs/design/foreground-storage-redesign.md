@@ -919,11 +919,26 @@ canonical Pool commit's own authority checks, append, and barriers.
 For a production candidate, make the shared ledger an explicit argument at
 the signed validation and typed-root verification boundaries. Do not copy
 the diagnostic's thread-local hook or reset the budget between those steps.
-Keep the canonical predecessor check and existing publication fence. Budget
-and measure the commit work separately; do not treat it as free once
-validation succeeds. Measure owner hold, foreground sync p95, validated
-bytes and refusals on the mounted carrier at equal durability and
-protection before comparing with OpenZFS or Ceph.
+Keep the canonical predecessor check and existing publication fence.
+
+Two traces of the existing raw-singleton publisher separated its typed-root
+reread from the canonical Pool commit. After the reread, the commit made
+19 member reads (6,732 bytes), four writes (1,788 bytes), and five sync
+calls. Planning alone issued a 96-byte write and a sync before the root
+write was marked started. The stale capture returned without member I/O.
+The successful arm reopened the signed successor. These are syscall counts
+for this fixture, not an upper bound or a count of physical flushes.
+
+Reserve canonical commit work separately, before entering the planner;
+`root_write_started` is not a no-I/O or no-mutation boundary. The grant
+must cover predecessor checks, planning and reservation effects, the
+selector, and final readback and barriers. Refuse an optional commit if
+that work cannot be bounded without borrowing foreground or recovery
+credit. Keep a single ordered selector, but run its I/O outside the owner
+turn as described in [Wait on the dependency](#wait-on-the-dependency-not-in-the-owner).
+Measure owner hold, foreground sync p95, validated bytes and refusals on
+the mounted carrier at equal durability and protection before comparing
+with OpenZFS or Ceph.
 
 #### Count reuse only after a fresh allocation
 
