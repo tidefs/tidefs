@@ -3054,6 +3054,10 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
+**Taken — snajpagent, signed rebake canonical read envelope:** test
+one bounded exact predecessor read and dirty-seal refusal. Diagnostic
+only; no changes to publication, accounting, or authority repair.
+
 In two Linux singleton traces (`tidefs/tidefs@1ede178aa` plus a scratch
 patch), exact-location verification of the clean canonical predecessor
 took three reads (1,436 bytes). A newer unselected 256 KiB canonical
