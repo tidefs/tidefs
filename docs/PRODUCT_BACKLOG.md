@@ -10254,6 +10254,13 @@ The ordinary named ublk pre-selection guest cut and busy-export checks also
 passed on the same package. This does not qualify other layouts, physical
 power loss, or OpenZFS-class performance.
 
+**Taken — session six, named volume administrative admission on a raw mirror.**
+Check the ordinary named-volume snapshot, sparse create, clone, and resize
+paths on two healthy raw replicas under mixed FUSE/ublk pressure. Before an
+unfunded operation changes either member, it must refuse and leave already
+accepted writes syncable; reopen must preserve selected names and geometry.
+This does not own file payload admission, the raw allocator or ublk intent.
+
 `9055ba90` fixes that rollback refusal on an ordinary single-copy raw Pool.
 Rollback uses the existing checkpoint reservation for its fixed-size semantic
 root, which points to the map the snapshot already retains. Data writes still
