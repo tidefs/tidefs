@@ -4887,11 +4887,24 @@ took 0.027 s. These are elapsed request and phase totals, not CPU time;
 they do not establish a causal speedup across revisions. Copy publication
 remains with session four; shared reclaim remains with session three.
 
-**Taken — session four, copy destination key formatting:** remove temporary
-heap strings from the filesystem content-key builders so that the mirror
-vacancy probe does not add allocations when it returns to the serial path.
-Keep the exact manifest and leaf key bytes, including dataset scoping.
-This changes neither Pool admission nor record and selector ordering.
+**Batch bounded whole-file copies on raw mirrors.** A whole-file FUSE copy
+with at most eight source leaves and 1 MiB can stage vacant destination
+leaves and their manifest together. Occupied keys, insufficient append
+credit, and copies outside the bound keep the serial route. Fixed-width key
+encoding preserves the existing manifest and leaf names for root and named
+filesystems; it does not change the on-disk format.
+
+The installed `016840ef` candidate preserved the predecessor on an injected
+member error and recovered exact sparse bytes after retry and owner loss.
+The paired `57a9b70b` reference and candidate used fewer Rust allocations and
+dynamic copies for one, two, and eight leaves; the unchanged nine-leaf serial
+route dropped from 27,358 to 27,102 dynamic copy calls. Combined FUSE and ublk
+VM cuts at checkpoint prepare and selection recovered exact bytes in both
+carrier orders. Damaged prepares refused without writing either member.
+
+Session four still owns the installed post-integration `generic/001` recheck.
+The bounded copy result does not establish whole-workload performance or
+physical power-loss recovery.
 
 Paired log SHA-256: `340cb97d188aa173d295ad2853c02b5dcce9580f87158a973cf7f40f66c63115`.
 Barrier probe SHA-256: `386860f5386ec4a34ebb8031aeb2da06ee672723d37077f99d19473f9a940d4c`.
