@@ -10631,6 +10631,12 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
+**Taken — Pool cache delivery, canonical ublk mirror service failure:**
+use the existing short member preference after a signed range GET returns
+HTTP 503. Keep exact remote rescue when member data fails verification.
+Check on one open ublk device with a signed loopback endpoint. No transport,
+admission, or cluster change.
+
 The optional canonical pack mirror retains at most eight failed receipts
 for retry per worker. The initial uploads and local pack installation still
 run when the queue is full. Detach diagnostics report omitted retries. In
