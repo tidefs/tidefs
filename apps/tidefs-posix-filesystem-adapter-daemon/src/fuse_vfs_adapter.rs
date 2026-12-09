@@ -11259,45 +11259,36 @@ mod tests {
 
     struct AdapterFixture {
         adapter: FuseVfsAdapter,
-        root: PathBuf,
-    }
-
-    impl Drop for AdapterFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
+        // Fields drop in order: keep the store until the adapter has closed it.
+        _root: tempfile::TempDir,
     }
 
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
     fn adapter_fixture() -> AdapterFixture {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-")
+            .tempdir()
+            .expect("create temp root");
         let local_fs = LocalFileSystem::open_with_root_authentication_key(
-            &root,
+            root.path(),
             StoreOptions::test_fast(),
             RootAuthenticationKey::demo_key(),
         )
         .expect("open local filesystem");
         let engine = VfsLocalFileSystem::new(local_fs);
         let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create adapter");
-        AdapterFixture { adapter, root }
+        AdapterFixture { adapter, _root: root }
     }
 
     fn adapter_fixture_with_content_capacity(content_capacity_bytes: u64) -> AdapterFixture {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-cap-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-cap-")
+            .tempdir()
+            .expect("create temp root");
         let default_policy = LocalStorageAllocatorPolicy::default();
         let local_fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
-            &root,
+            root.path(),
             LocalFileSystemOpenConfig {
                 options: StoreOptions::test_fast(),
                 allocator_policy: LocalStorageAllocatorPolicy::new(
@@ -11315,7 +11306,7 @@ mod tests {
         .expect("open local filesystem");
         let engine = VfsLocalFileSystem::new(local_fs);
         let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create adapter");
-        AdapterFixture { adapter, root }
+        AdapterFixture { adapter, _root: root }
     }
 
     fn writable_test_parent(fixture: &AdapterFixture, name: &[u8]) -> InodeId {
@@ -11328,9 +11319,7 @@ mod tests {
             .inode_id
     }
 
-    /// Create a standalone adapter for builder-ordering tests without the
-    /// AdapterFixture Drop wrapper (consuming builder methods can't move
-    /// out of structs that implement Drop).
+    /// Create a standalone adapter for builder-ordering tests.
     fn fresh_test_adapter() -> FuseVfsAdapter {
         let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
@@ -30777,14 +30766,12 @@ mod tests {
 
     #[test]
     fn dispatch_readdir_resumes_engine_pages() {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let fixture_root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-bulk-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&fixture_root).expect("create temp root");
+        let fixture_root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-bulk-")
+            .tempdir()
+            .expect("create temp root");
         let mut local_fs = LocalFileSystem::open_with_root_authentication_key(
-            &fixture_root,
+            fixture_root.path(),
             StoreOptions::test_fast(),
             RootAuthenticationKey::demo_key(),
         )
@@ -30807,7 +30794,7 @@ mod tests {
         let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create adapter");
         let mut fixture = AdapterFixture {
             adapter,
-            root: fixture_root,
+            _root: fixture_root,
         };
         let ctx = root_ctx();
 
@@ -40043,14 +40030,12 @@ mod tests {
         AdapterFixture,
         Arc<Mutex<tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker>>,
     ) {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-wb-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-wb-")
+            .tempdir()
+            .expect("create temp root");
         let local_fs = LocalFileSystem::open_with_root_authentication_key(
-            &root,
+            root.path(),
             StoreOptions::default(),
             RootAuthenticationKey::demo_key(),
         )
@@ -40063,7 +40048,7 @@ mod tests {
             .expect("create adapter")
             .with_writeback_cache_enabled()
             .with_writeback_range_tracker(Arc::clone(&tracker));
-        let fixture = AdapterFixture { adapter, root };
+        let fixture = AdapterFixture { adapter, _root: root };
         (fixture, tracker)
     }
 
@@ -41424,14 +41409,12 @@ mod tests {
     // ── WritebackCacheStats tests ────────────────────────────────────────
 
     fn adapter_fixture_with_writeback_cache() -> AdapterFixture {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-wb-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-wb-")
+            .tempdir()
+            .expect("create temp root");
         let local_fs = LocalFileSystem::open_with_root_authentication_key(
-            &root,
+            root.path(),
             StoreOptions::test_fast(),
             RootAuthenticationKey::demo_key(),
         )
@@ -41440,18 +41423,16 @@ mod tests {
         let adapter = FuseVfsAdapter::new(Box::new(engine))
             .expect("create adapter")
             .with_writeback_cache_enabled();
-        AdapterFixture { adapter, root }
+        AdapterFixture { adapter, _root: root }
     }
 
     fn adapter_fixture_with_writeback_cache_strict_atime() -> AdapterFixture {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-wb-atime-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-wb-atime-")
+            .tempdir()
+            .expect("create temp root");
         let local_fs = LocalFileSystem::open_with_root_authentication_key(
-            &root,
+            root.path(),
             StoreOptions::test_fast(),
             RootAuthenticationKey::demo_key(),
         )
@@ -41463,18 +41444,16 @@ mod tests {
             .expect("create adapter")
             .with_writeback_cache_enabled();
         adapter.timestamp_policy = TimestampPolicy::StrictAtime;
-        AdapterFixture { adapter, root }
+        AdapterFixture { adapter, _root: root }
     }
 
     fn adapter_fixture_with_writeback_cache_deferred_commit() -> AdapterFixture {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-wb-deferred-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-wb-deferred-")
+            .tempdir()
+            .expect("create temp root");
         let mut local_fs = LocalFileSystem::open_with_root_authentication_key(
-            &root,
+            root.path(),
             StoreOptions::test_fast(),
             RootAuthenticationKey::demo_key(),
         )
@@ -41490,21 +41469,19 @@ mod tests {
             .expect("create adapter")
             .with_writeback_cache_enabled();
         adapter.timestamp_policy = TimestampPolicy::StrictAtime;
-        AdapterFixture { adapter, root }
+        AdapterFixture { adapter, _root: root }
     }
 
     fn adapter_fixture_with_writeback_cache_deferred_commit_and_content_capacity(
         content_capacity_bytes: u64,
     ) -> AdapterFixture {
-        let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tidefs-vfs-adapter-wb-deferred-cap-{}-{temp_id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create temp root");
+        let root = tempfile::Builder::new()
+            .prefix("tidefs-vfs-adapter-wb-deferred-cap-")
+            .tempdir()
+            .expect("create temp root");
         let default_policy = LocalStorageAllocatorPolicy::default();
         let mut local_fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
-            &root,
+            root.path(),
             LocalFileSystemOpenConfig {
                 options: StoreOptions::test_fast(),
                 allocator_policy: LocalStorageAllocatorPolicy::new(
@@ -41530,7 +41507,7 @@ mod tests {
         let adapter = FuseVfsAdapter::new(Box::new(engine))
             .expect("create adapter")
             .with_writeback_cache_enabled();
-        AdapterFixture { adapter, root }
+        AdapterFixture { adapter, _root: root }
     }
 
     #[test]
