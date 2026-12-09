@@ -8725,13 +8725,27 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — release integration agent, raw clustered filesystem slot reuse:**
-cut a reclaimable raw follower between the staged reused dependency writes
-and the backup root, then again between backup and primary during replay.
-Verify that the retained state survives, the committed edit is selected
-exactly once, and the original FUSE descriptor and replacement holder
-read the same result. This concerns the clustered voter, not ordinary
-Pool reclaim scheduling or real powered media certification.
+**Raw reclaimable filesystem voter VM cuts:** the installed
+candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
+below the previous allocator frontier before the first SIGKILL of the
+follower VM. Both prior root pairs were unchanged and the retained
+graph verified on a read-only block device. A second SIGKILL during cold
+replay left the new root only in the backup slot. The next boot changed
+only the missing 4 KiB primary root sector. The original FUSE descriptor
+and a replacement holder read the same fsynced bytes and returned their
+grants. All three member/journal pairs verified the same eight committed
+records. The append-only full-window and lost rename reply regressions,
+Rocq and the focused Rust checks passed on the same candidate.
+
+This qualification cuts Linux VMs. It does not cover independently
+powered member media or the FPGA path.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI staged in the boot image | `746890b30dbb2cdebe41f7c3a8f7489638662a71140ae622087b128c587b31ff` |
+| Reclaimable double cut | `d14f3124b964ea4aa6673bd4b9da6750e3e781c6b14d9f0962e4228495023296` |
+| Append-only full-window double cut | `b8eb977db51ee6e0d94a06823afdfcd854c27cedc16820a88ec7d2d4282b2dbf` |
+| Raw rename after lost reply | `40ffbf4ea0f4ac1cac8855d0c5b56c802a5e83ab84eab80f6ad4e9c9d6a68b02` |
 
 **Installed reclaimable clustered filesystem voter:** the append-only
 control `c2645bdb822ee96c79e2728c15a52283dee2e123` acknowledged and synced
@@ -8752,8 +8766,9 @@ the sealed append window. Rocq, focused Rust tests, append-only ENOSPC
 and raw append-only full-window recovery also passed.
 
 This test does not convert an existing append-only member, cover a
-follower whose live set cannot fit, or qualify a cut during raw prefix
-reuse. An append-only follower can still be stranded by capacity skew.
+follower whose live set cannot fit. An append-only follower can still
+be stranded by capacity skew. The separate raw cut check above covers
+reused slots in independent Linux VMs.
 
 | Artifact | SHA-256 |
 | --- | --- |
