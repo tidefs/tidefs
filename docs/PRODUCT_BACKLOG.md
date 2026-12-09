@@ -2686,6 +2686,34 @@ receipt bindings, or destination visibility on failure. Trace summary
 SHA-256:
 `3ed1f8798521d2b4b6558eb7766ddbf7b68585facecdd27e0f10f1cd11d0cc87`.
 
+**Bounded copy batch: recovery passed, performance gate missed.** On an
+installed candidate and its exact parent (`tidefs/tidefs@eb7926ad`), the
+pinned `generic/001` row, independent copy witness and clean close passed
+on two fresh 1 GiB members for every run. Both TideFS builds separately
+verified kernel forwarding of `syncfs` and exact reopen after owner loss
+on Linux `7.4.0-070400rc6-generic`.
+
+| Installed path | Row plus drain, seconds (run order) | Median |
+| --- | --- | ---: |
+| ext4 RAID1 | 7.787 / 6.589 / 6.514 | 6.589 |
+| TideFS parent | 579.644 / 435.980 / 204.196 | 435.980 |
+| TideFS copy candidate | 213.358 / 201.384 / 130.855 | 201.384 |
+
+The candidate median was **30.56×** ext4, above the **1.25×** limit.
+The large timing spread precludes a precise speedup claim. Series log
+SHA-256: `3b43eb120bdfbf6100b699b2b3edef5d78f33cdf745dc4c1c5f0a55976a670ef`.
+
+A separate test on Linux `7.0.0-44-generic` injected one member-barrier
+`EIO` into a mounted sparse copy. The destination stayed empty after
+owner loss and fresh import. A retry through a fresh owner and a separate
+no-fault copy both recovered exact bytes and holes after destination
+`fsync` and owner loss. This was not a physical power cut. Recovery log
+SHA-256: `4cf293b8d28ed940592b367c2e1f0a18457b85fa7d028988ce429fe38c30902c`.
+
+The candidate has not landed. On a preappend key conflict, it falls back
+to the serial copy after staging the encoded leaves in memory, repeating
+work that the serial path does only once. Session four owns this retry
+path and the mounted copy comparison. Reclaim remains a separate change.
 
 **Batch exact mirrored reclaim.** `727f633af` commits both handoff copies
 before retiring payloads and receipts, and verifies both retirements before
