@@ -508,6 +508,12 @@ and returned replacement bytes, and the other child still overlapped. There
 is at most one view per dataset. Reclaim and other unscoped mutations
 still withdraw both views.
 
+**Taken — bounded second cold FUSE file view per dataset (snajpagent):**
+admit two distinct inodes on an attached dataset without spending the last
+Pool-wide slot needed by a sibling. Keep withdrawal dataset-wide for writes
+and Pool-wide for reclaim. Verify the extra file and the sibling during a
+real writer barrier, and verify exact bytes after rewrite and reopen.
+
 **Concurrent detached raw reads:** in the [two-gate Linux FUSE regression](../validation/local-read-progress/README.md),
 the second child returned its exact 1 MiB range while the first child's
 payload read and the primary writer's member sync were both paused.
