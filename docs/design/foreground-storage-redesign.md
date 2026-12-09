@@ -825,13 +825,26 @@ staging coverage from validation admission and checks that every issued read
 fits the cumulative count and byte limits, even when its result is refused.
 The model assumes exact issue costs; it does not prove framing, provider
 release, I/O latency, or selective validation on the carrier.
-On the real carrier, test a candidate whose new writes fit but whose
-inherited bodies put validation over budget. Require refusal before reading
-past the budget or issuing a root append, and recover the exact predecessor.
-An in-budget control must select and reopen the signed successor. Measure
-owner hold, foreground sync p95, validated bytes and refusals. Charge this
-work through selection at equal durability and protection before comparing
-with OpenZFS or Ceph.
+
+A Linux singleton diagnostic ran the existing signed loader and the
+publisher's typed-root reread under one ledger. The loader used eight
+metadata reads (1,422 body bytes) and three content reads (262,364 body
+bytes). One byte less content credit stopped validation. A grant that fit
+validation exactly but left no metadata read for the final typed-root
+check stopped publication. Neither refusal changed the selected root or
+append frontiers. With one additional metadata read and 192 body bytes,
+the signed successor selected and reopened. Both typed-root observations
+were charged. The diagnostic covered the validation reads, not the
+canonical Pool commit's own authority checks, append, and barriers.
+
+For a production candidate, make the shared ledger an explicit argument at
+the signed validation and typed-root verification boundaries. Do not copy
+the diagnostic's thread-local hook or reset the budget between those steps.
+Keep the canonical predecessor check and existing publication fence. Budget
+and measure the commit work separately; do not treat it as free once
+validation succeeds. Measure owner hold, foreground sync p95, validated
+bytes and refusals on the mounted carrier at equal durability and
+protection before comparing with OpenZFS or Ceph.
 
 #### Count reuse only after a fresh allocation
 

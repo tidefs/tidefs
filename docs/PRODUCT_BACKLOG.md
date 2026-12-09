@@ -2935,9 +2935,18 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake shared validation attempt:** exercise
-one bounded transaction and typed-root read budget through the existing
-loader and selector on the raw singleton fixture. Diagnostic only.
+In two Linux raw-singleton runs (`tidefs/tidefs@3b0c2c8dd`), one diagnostic
+ledger covered the existing signed loader and publisher's typed-root
+reread. The loader used eight metadata reads (1,422 body bytes) and three
+content reads (262,364 body bytes). One byte less content credit stopped
+validation. Credit for the loader but not the final root reread stopped
+publication. Both refusals left the predecessor and append frontiers
+unchanged. One extra metadata read and 192 body bytes let the signed
+successor select and reopen. The ledger reserved 36 control submissions
+and 14,520 control bytes on the successful arm. These are ledger charges,
+not total member I/O: the canonical Pool commit was outside this budget.
+No production change. Log SHA-256:
+`ac15074174e54301c5a7d215e3883e159477a31d39039a660c643e9478eb90f9`.
 
 A Linux diagnostic (`tidefs/tidefs@4325ca4e9`) exercised a one-shot
 positioned reader on a staged signed root. Exhausted body count and
