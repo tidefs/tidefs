@@ -7805,6 +7805,12 @@ The [same-host zvol comparison](../validation/auxiliary-pack-zvol/README.md#firs
 remains below the performance gate; this is a syscall reduction, not a
 latency or tier qualification.
 
+**Taken — Pool cache delivery, adjacent member root reads:** coalesce
+the two adjacent non-redo descriptor slots on each side of the member.
+Keep the existing per-pair selection and exact-read fallback, and check
+the successful call count and failure behavior on canonical ublk. No
+format or replayable-root change.
+
 Linux auxiliary pack preparation now writes and syncs an anonymous file
 before linking its final name without replacement. In the canonical ublk
 test, a second-frame write error left one named partial pack on the control
