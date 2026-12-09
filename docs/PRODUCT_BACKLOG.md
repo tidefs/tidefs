@@ -12,12 +12,6 @@ The [README product contract](../README.md#product-contract) defines the product
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session six, local filesystem destroy admission:** a destroy of a
-detached leaf filesystem must either select exactly its removal or refuse
-before consuming a mounted sibling's admitted write credit. Check both raw
-rosters, the ordinary live CLI, and exact cold reopen. Volume reclaim,
-recursive destruction, and mounted write admission are separate work.
-
 ## Operator acceptance
 
 The table tracks evidence and remaining work for the four README modes. A
@@ -9468,6 +9462,31 @@ initialized filesystem root; the selector change does not remove that dependency
 | #2761 | Complete mounted reclaim batches with one compact B+tree rebuild |
 | #2764 | The mounted filesystem owner now handles `snapshot hold`, `holds` and `release`. The FUSE acceptance test checks two owner stops, read-only inspection, and refusal to destroy until the last hold is released. This covers the mounted filesystem catalog, not volume snapshots. |
 | #2777 | Receipt-backed mounted reclaim landed in `fce0ae59`/`ad008cbc`. The landed tests removed an obsolete receipt while preserving the live and retained off-primary data; ordinary two-member FUSE also preserved live and snapshot bytes across export and read-only reopen. Keep both checks in the local filesystem journey. |
+
+**Filesystem destroy preserves admitted sibling writes.** `365f324ce` uses
+the protected catalog publisher for an unmounted leaf filesystem. It prices
+selection before writes and holds back the existing pending claims and file
+reservation floor; the old singleton control destroyed all 12 targets.
+The [installed pressure gate](../validation/power-cut/README.md#refused-filesystem-destroy-with-a-held-sibling-write)
+on exact `29c33f174` (CLI SHA-256
+`f5385d67858eaf7801987fd758d440983f7242355aae86ba7441ee09c35c02c9`)
+accepted the funded control, then returned `ENOSPC` with unchanged written
+sector counts at the refused destroy, on one raw member and on both mirror
+members. The original FUSE descriptor still synced. Clean export and a
+fresh Linux `7.0.0-44-generic` VM import recovered both exact data prefixes
+and the exact surviving names; the first refused filesystem mounted
+read-only. The singleton completed four pressured destroys, then refused
+at 1,502 ublk and 68 FUSE prefix syncs; the mirror refused the first at
+464 and 16. Logs (singleton, mirror) SHA-256
+`3e49ce8996aea04223fd3abb78286c86a4500efc78b1aa56897ddd874ce0377c`,
+`a89b98e326038ccc60beb5ac8ccda4bdb18675ca08442ac8b3224965093296a6`.
+The 80 landed Pool runtime tests also passed. Rocq 9.3.0 and `coqchk`
+rechecked `unfunded_catalog_edit_leaves_credit_and_catalog` and
+`catalog_edits_preserve_pending_claim` in
+[`VolumeResizePublication.v`](../proofs/local-root/VolumeResizePublication.v).
+The model assumes exact append pricing and ordered selection; the carrier
+run is a clean-reopen check, not a power cut or a filesystem space-reuse
+result. Volume destroy and its reclaim plan are unchanged.
 
 ### Local block volume and shared transaction owner
 
