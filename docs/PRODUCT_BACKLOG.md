@@ -3310,9 +3310,16 @@ without submitting also returned a slot. This does not test cancellation
 or the canonical append path. No runtime change. Test log SHA-256:
 `2b190644307a2b61b9a217eabd9daabc7e38d5965ce832157a0b370be300fb43`.
 
-**Taken — snajpagent, canonical rebake prefix ticket:** bind the shared
-encoded prefix to its exact member and frontier, and exercise stale and
-underfunded refusal. No allocator, executor, or selector changes.
+Two Linux singleton sweeps (`tidefs/tidefs@da784fa11` plus a scratch patch)
+checked the encoded prefix against the live owner, exact selected receipt,
+and append frontier. The fixture refused a foreign owner, 1,531 bytes of
+buffer credit for a 1,532-byte prefix, and a stale ticket after an unrelated
+append moved the frontier without changing the selector. No stale attempt
+wrote the canonical prefix or acknowledged. Fresh read-only open recovered
+the signed predecessor; uncut controls reopened the successor. This was
+revalidation only, not a reservation or provider post. No runtime change.
+Result log SHA-256:
+`cc2a7d51059d3a30383c931247a33cc7d3612a17d953c34b5ec328002b9f57be`.
 
 Store append and inventory relocation now use one frame encoder. The
 encoder borrows the payload and supplies the same header, footer, and
