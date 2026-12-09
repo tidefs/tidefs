@@ -2788,10 +2788,18 @@ reads. Its refusal is test logic, not production admission. No runtime
 change. Log SHA-256:
 `dbcdfeec9716390af3afce63161c88c185e3d68854e4ff3b1c05eec4bb8bea43`.
 
-**Taken — snajpagent, raw history read budget diagnostic:** compare ordinary
-strict reads with exact-record planning after a larger unreceipted same-key
-append on the file-backed singleton. Count touched member payload ranges;
-no allocator, recovery, or runtime change.
+An ordinary strict Pool read can touch a larger unreceipted body before
+returning the exact predecessor. On a Linux file-backed singleton
+(`tidefs/tidefs@f3e05023b`), two traced runs of the raw replacement fixture
+read the newer 256 KiB same-key body before recovering the exact 4 KiB
+predecessor under its unchanged receipt. The existing exact-record planner
+refused after one member read (493 bytes) with no overlap with either
+payload. Before the append, its control admitted the predecessor and the
+prepared read returned the exact 4 KiB. Both runs also reopened the later
+successful replacement with its new receipt. Counts are returned member
+syscall bytes, not physical I/O. The planner is not the proposed rebake
+limiter; ordinary recovery remains unchanged. Trace summary SHA-256:
+`bb1da36ddccd5080865ca7726bbc08dee4b5156b3f2e3b42b8b3ce228a68cc64`.
 
 For bounded rebake validation, admit payload bytes inside the strict Pool
 read. A best-available receipt lookup is not strict current authority, and

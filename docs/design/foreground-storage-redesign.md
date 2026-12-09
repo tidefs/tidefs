@@ -694,9 +694,12 @@ refund I/O already issued. A clean refusal before body I/O does not spend
 body credit; account for receipt and header work that still took place.
 For a real candidate, trace member offsets: zero body reads on refusal,
 no unbounded retry after a stale observation, and exact signed recovery
-for the control. Also test a larger same-key unreceipted append to ensure
-that the small receipt cannot fund reading its body. Leave ordinary reads
-and recovery unchanged. This design adds no standalone Pool method without
+for the control. The Linux raw-singleton control illustrates why: an ordinary strict read
+fetched the newer unreceipted 256 KiB body before returning the selected
+4 KiB predecessor. The existing exact-record planner declined after receipt
+I/O and touched neither payload. Keep both behaviors in their respective
+paths; the planner result does not qualify the signed rebake validator.
+This design adds no standalone Pool method without
 a bounded publication caller. On a small host, reuse the current strict
 observations rather than adding a separate receipt probe. At checkpoint
 scale, keep this admission local to the Pool and defer work that needs a
