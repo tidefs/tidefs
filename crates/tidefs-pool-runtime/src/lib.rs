@@ -3303,12 +3303,22 @@ enum StagedReadEdit<'a> {
     Replace {
         first: StagedReplacement<'a>,
         second: Option<StagedReplacement<'a>>,
+        third: Option<StagedReplacement<'a>>,
     },
 }
 
 struct StagedReplacement<'a> {
     offset: usize,
     block: StagedReadBlock<'a>,
+}
+
+impl<'a> StagedReplacement<'a> {
+    fn from_edit(start: u16, (&block, data): (&u16, &'a Option<Box<[u8]>>)) -> Self {
+        Self {
+            offset: usize::from(block - start) * volume_ranges::BLOCK,
+            block: data.into(),
+        }
+    }
 }
 
 enum StagedReadBlock<'a> {
@@ -3356,8 +3366,8 @@ impl PreparedLocalVolumeRead<'_> {
                 bytes.extend_from_slice(&payload);
                 Ok(Some(bytes))
             }
-            Some(StagedReadEdit::Replace { first, second }) => {
-                for edit in std::iter::once(first).chain(second) {
+            Some(StagedReadEdit::Replace { first, second, third }) => {
+                for edit in std::iter::once(first).chain(second).chain(third) {
                     edit.block.copy_to(&mut payload[edit.offset..edit.offset + BLOCK]);
                 }
                 Ok(Some(payload))
@@ -3532,7 +3542,7 @@ impl PoolVolume {
     /// Select up to two committed payloads in an unedited range. A read may
     /// cross one leaf boundary with one allocation on each side and at most
     /// one hole block between them.
-    /// Up to two edits can replace blocks in a single allocation. A lone
+    /// Up to three edits can replace blocks in a single allocation. A lone
     /// leading edit can also supply a block before an allocation in that leaf.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
@@ -3554,24 +3564,22 @@ impl PoolVolume {
             let end = ((within + len) / BLOCK) as u16;
             if let Some(dirty) = self.dirty_ranges.get(&chunk) {
                 let mut edits = dirty.edits.range(block..end);
-                if let Some((&edited, data)) = edits.next() {
+                if let Some((edited, data)) = edits.next() {
                     let second = edits.next();
+                    let third = edits.next();
+                    let edit_count = 1 + usize::from(second.is_some()) + usize::from(third.is_some());
                     // A read supplied entirely by pending edits needs no payload I/O.
-                    if edits.next().is_some() || (second.is_some() && len == 2 * BLOCK) {
+                    if edits.next().is_some() || len == edit_count * BLOCK {
                         return Ok(None);
                     }
-                    let (edit, start, read_len) = if edited == block && second.is_none() {
+                    let (edit, start, read_len) = if *edited == block && second.is_none() {
                         (StagedReadEdit::Prefix(data.into()), within + BLOCK, len - BLOCK)
                     } else {
-                        let first = StagedReplacement {
-                            offset: usize::from(edited - block) * BLOCK,
-                            block: data.into(),
-                        };
-                        let second = second.map(|(&edited, data)| StagedReplacement {
-                            offset: usize::from(edited - block) * BLOCK,
-                            block: data.into(),
-                        });
-                        (StagedReadEdit::Replace { first, second }, within, len)
+                        let replacement = |edit| StagedReplacement::from_edit(block, edit);
+                        (StagedReadEdit::Replace {
+                            first: replacement((edited, data)),
+                            second: second.map(replacement), third: third.map(replacement),
+                        }, within, len)
                     };
                     let read = Self::prepare_read_spans(
                         runtime.pool(), &dirty.base, start, read_len, false,
@@ -8493,9 +8501,11 @@ mod tests {
         let interior_zero = volume.prepare_local_export_read(&pool, 3, 3).unwrap().unwrap();
         assert_eq!(interior_zero.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [1; BLOCK]].concat());
         volume.write_blocks(&pool, 2, &[3; BLOCK]).unwrap();
-        assert!(volume.prepare_local_export_read(&pool, 0, 5).unwrap().is_none());
+        let triple = volume.prepare_local_export_read(&pool, 0, 5).unwrap().unwrap();
+        assert_eq!(triple.read().unwrap().unwrap(), [[0; BLOCK], [1; BLOCK], [3; BLOCK], [1; BLOCK], [0; BLOCK]].concat());
         volume.write_blocks(&pool, 3, &[4; BLOCK]).unwrap();
-        assert!(volume.prepare_local_export_read(&pool, 2, 2).unwrap().is_none());
+        assert!(volume.prepare_local_export_read(&pool, 0, 5).unwrap().is_none());
+        assert!(volume.prepare_local_export_read(&pool, 2, 3).unwrap().is_none());
     }
 
     #[test]

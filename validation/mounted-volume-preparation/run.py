@@ -58,6 +58,7 @@ READ_EDITS = {
     'read-two-edits-volume': ((4, DIRTY_BLOCK), (6, bytes(BLOCK))),
     'read-three-edits-volume': ((4, DIRTY_BLOCK), (5, b'Y' * BLOCK), (6, bytes(BLOCK))),
 }
+READ_EDITS['read-four-edits-volume'] = READ_EDITS['read-three-edits-volume'] + ((7, b'X' * BLOCK),)
 
 
 def leaf_writes(count):
@@ -113,9 +114,10 @@ def actor(kind, path):
                 block_io(fd, edit_offset * BLOCK, data, write=True)
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
-            expected = bytearray(SPAN[BLOCK:5 * BLOCK])
+            end = 8 if kind == 'read-four-edits-volume' else 7
+            expected = bytearray(SPAN[BLOCK:(end - 2) * BLOCK])
             for edit_offset, data in edits:
-                if 3 <= edit_offset < 7:
+                if 3 <= edit_offset < end:
                     at = (edit_offset - 3) * BLOCK
                     expected[at:at + BLOCK] = data
             block_io(fd, 3 * BLOCK, expected)
@@ -251,7 +253,8 @@ def scenario(cli, work, mode):
                  else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
                  else 'read-trailing-zero-volume' if trailing_zero
                  else 'read-two-edits-volume' if mode.startswith('block-read-two-edits')
-                 else 'read-three-edits-volume' if mode == 'block-read-three-edits'
+                 else 'read-three-edits-volume' if mode.startswith('block-read-three-edits')
+                 else 'read-four-edits-volume' if mode == 'block-read-four-edits'
                  else 'read-volume')
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
@@ -644,6 +647,8 @@ if __name__ == '__main__':
                                              'block-read-trailing-zero', 'block-read-trailing-zero-overlap',
                                              'block-read-two-edits', 'block-read-two-edits-overlap',
                                              'block-read-two-edits-plain', 'block-read-three-edits',
+                                             'block-read-three-edits-overlap', 'block-read-three-edits-plain',
+                                             'block-read-four-edits',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',

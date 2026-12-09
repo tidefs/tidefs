@@ -207,3 +207,24 @@ Proof.
   intro H. injection H as <-. exists base. repeat split; auto.
   rewrite !length_app, !length_firstn, !length_skipn, X, Y. lia.
 Qed.
+
+Definition replace_read_block {Block : Type} (slot : nat) (block : Block)
+    (base : nat -> Block) (index : nat) :=
+  if index =? slot then block else base index.
+
+Theorem three_staged_blocks_keep_exact_unedited_bytes {Block : Type}
+    (base : nat -> Block) first second third (a b c : Block) :
+  first < second -> second < third ->
+  let result := replace_read_block third c
+    (replace_read_block second b (replace_read_block first a base)) in
+  result first = a /\ result second = b /\ result third = c /\
+  (forall i, i <> first -> i <> second -> i <> third -> result i = base i).
+Proof.
+  intros AB BC. cbn. unfold replace_read_block.
+  assert (AC : first <> third) by lia.
+  assert (NAB : first <> second) by lia.
+  assert (NBC : second <> third) by lia.
+  apply Nat.eqb_neq in AC, NAB, NBC.
+  rewrite AC, NAB, NBC, !Nat.eqb_refl. repeat split.
+  intros i X Y Z. apply Nat.eqb_neq in X, Y, Z. now rewrite X, Y, Z.
+Qed.

@@ -90,10 +90,8 @@ the exact file and volume images after a final reopen.
 Use `block-read-serial` on the baseline and `block-read-overlap` on the
 candidate with uninstrumented builds. The gate holds the member payload
 read for a direct, nonzero-offset read within one committed allocation.
-FUSE `fsync` must finish before release on the candidate. In `block-read-three-edits`,
-the volume must return its pending overwrite and the adjacent committed bytes,
-but the FUSE sync still waits. All three rows verify the two carriers after
-reopen.
+FUSE `fsync` must finish before release on the candidate. Both rows verify
+the two carriers after reopen.
 
 Run `block-read-disjoint-serial` on the baseline and
 `block-read-disjoint-overlap` on the candidate. A pending overwrite starts
@@ -116,8 +114,14 @@ All rows check the pending bytes before flush and the final volume after reopen.
 Run `block-read-two-edits` on the baseline and `block-read-two-edits-overlap`
 on the candidate. An overwrite and a zero replace two blocks of one verified
 allocation. FUSE must sync while the read is held only on the candidate.
-`block-read-three-edits` must still wait. `block-read-two-edits-plain` checks
-the two edits without the interposer, before flush and after reopen.
+`block-read-two-edits-plain` checks the two edits without the interposer,
+before flush and after reopen.
+
+Use `block-read-three-edits` on the baseline and `block-read-three-edits-overlap`
+on the candidate. The read combines two overwrites, a tombstone, and one
+committed block. `block-read-four-edits` still waits; it reads five blocks
+so that one committed block still needs actual member I/O.
+`block-read-three-edits-plain` checks the exact bytes without the interposer.
 
 Run `block-read-pair-serial` on the baseline and `block-read-pair-overlap`
 on the candidate. A nonzero-offset read spans two adjacent committed
