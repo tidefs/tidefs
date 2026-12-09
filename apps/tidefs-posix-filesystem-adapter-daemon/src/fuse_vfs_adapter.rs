@@ -678,7 +678,11 @@ impl DentryInvalidationState {
         self.observed_inodes.insert(ino);
     }
 
-    fn observe_directory_entries(&mut self, parent_inode: u64, entries: &[DirEntry]) {
+    fn observe_directory_entries<'a>(
+        &mut self,
+        parent_inode: u64,
+        entries: impl Iterator<Item = &'a DirEntry>,
+    ) {
         self.observe_inode(parent_inode);
         for entry in entries {
             self.observe_inode(entry.inode_id.get());
@@ -8411,25 +8415,37 @@ impl FuseVfsAdapter {
         offset: u64,
     ) -> Result<(Vec<DirEntry>, bool), Errno> {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
-        let entries = self.dispatch_readdir_via_engine(ctx, ino, fh, offset)?;
+        let page = {
+            let engine = self.engine.lock().unwrap();
+            self.enumerate_directory_page(&**engine, ctx, ino, fh, offset)?
+        };
+        self.observe_directory_page(ctx, ino, page.0.iter());
+        Ok(page)
+    }
+
+    fn observe_directory_page<'a>(
+        &self,
+        ctx: &RequestCtx,
+        ino: u64,
+        entries: impl Iterator<Item = &'a DirEntry>,
+    ) {
         self.dentry_invalidations
             .lock()
             .unwrap()
-            .observe_directory_entries(ino, &entries.0);
+            .observe_directory_entries(ino, entries);
         self.maybe_update_dir_read_atime(ctx, ino);
-        Ok(entries)
     }
 
     /// Enumerate the mounted engine directory and add adapter-owned entries.
-    fn dispatch_readdir_via_engine(
+    fn enumerate_directory_page(
         &self,
+        engine: &(dyn VfsEngineStatFs + Send),
         ctx: &RequestCtx,
         ino: u64,
         fh: u64,
         offset: u64,
     ) -> Result<(Vec<DirEntry>, bool), Errno> {
-        let e = self.engine.lock().unwrap();
-        let handle = self.resolve_dir_handle(ino, fh, ctx, &**e)?;
+        let handle = self.resolve_dir_handle(ino, fh, ctx, engine)?;
         let synthetic_cookie_count = 2;
 
         let mut entries: Vec<DirEntry> = Vec::new();
@@ -8447,7 +8463,7 @@ impl FuseVfsAdapter {
 
         // Emit `..` entry
         if offset <= 1 {
-            let parent_ino = e
+            let parent_ino = engine
                 .lookup(InodeId::new(ino), b"..", ctx)
                 .map(|attr| attr.inode_id.get())
                 .unwrap_or(ino);
@@ -8466,7 +8482,7 @@ impl FuseVfsAdapter {
         } else {
             offset.saturating_sub(synthetic_cookie_count)
         };
-        let (engine_entries, has_more) = e.readdir(&handle.dh, engine_offset, ctx)?;
+        let (engine_entries, has_more) = engine.readdir(&handle.dh, engine_offset, ctx)?;
 
         // Shift opaque engine cookies after the adapter-owned synthetic entries.
         for engine_entry in engine_entries {
@@ -8488,7 +8504,7 @@ impl FuseVfsAdapter {
     /// Uses the same enumeration logic as [`dispatch_readdir`] and resolves
     /// [`InodeAttr`] for each returned entry so the FUSE `readdirplus`
     /// reply can carry full attributes without a per-entry `lookup`.
-    /// Entries whose attributes cannot be resolved are silently skipped.
+    /// An attribute failure refuses the page rather than hiding an entry.
     pub fn dispatch_readdirplus(
         &self,
         ctx: &RequestCtx,
@@ -8496,15 +8512,19 @@ impl FuseVfsAdapter {
         fh: u64,
         offset: u64,
     ) -> Result<(Vec<(DirEntry, InodeAttr)>, bool), Errno> {
-        let (candidate_entries, has_more) = self.dispatch_readdir(ctx, ino, fh, offset)?;
-        let mut pairs: Vec<(DirEntry, InodeAttr)> = Vec::with_capacity(candidate_entries.len());
-
-        let e = self.engine.lock().unwrap();
-        for entry in candidate_entries {
-            if let Ok(attr) = e.getattr(entry.inode_id, None, ctx) {
+        let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
+        let (pairs, has_more) = {
+            let engine = self.engine.lock().unwrap();
+            let (entries, has_more) =
+                self.enumerate_directory_page(&**engine, ctx, ino, fh, offset)?;
+            let mut pairs = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let attr = engine.getattr(entry.inode_id, None, ctx)?;
                 pairs.push((entry, attr));
             }
-        }
+            (pairs, has_more)
+        };
+        self.observe_directory_page(ctx, ino, pairs.iter().map(|(entry, _)| entry));
         Ok((pairs, has_more))
     }
 
@@ -30994,6 +31014,115 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_readdirplus_preserves_a_child_attribute_error() {
+        let entries = [
+            DirEntry::new(
+                b"first".to_vec(),
+                InodeId::new(72),
+                NodeKind::File,
+                Generation::new(1),
+                1,
+            ),
+            DirEntry::new(
+                b"second".to_vec(),
+                InodeId::new(73),
+                NodeKind::File,
+                Generation::new(1),
+                2,
+            ),
+        ];
+        for (index, errno) in [(0, Errno::EIO), (1, Errno::ESTALE)] {
+            let mut engine = AclMockEngine::new().with_root(1).with_attr_kind(
+                0,
+                0,
+                libc::S_IFDIR | 0o755,
+                NodeKind::Dir,
+            );
+            engine.dir_entries = Some((entries.to_vec(), index == 0));
+            engine.attr_refusal = Some((entries[index].inode_id, errno));
+            let adapter = make_adapter(engine);
+            let dh = EngineDirHandle::new(InodeId::new(1), DirHandleId::new(7));
+            adapter.dir_handles.lock().unwrap().insert(dh);
+            let ctx = root_ctx();
+            assert_eq!(
+                adapter.dispatch_readdirplus(&ctx, 1, dh.dh_id.get(), 2),
+                Err(errno)
+            );
+            let (names, more) = adapter
+                .dispatch_readdir(&ctx, 1, dh.dh_id.get(), 2)
+                .unwrap();
+            assert_eq!(more, index == 0);
+            assert_eq!(names.len(), entries.len());
+            for (name, entry) in names.iter().zip(&entries) {
+                assert_eq!(name.name, entry.name);
+                assert_eq!(name.cookie, entry.cookie + 2);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_readdirplus_refuses_attribute_error() {
+        let scratch = tempfile::tempdir().expect("temporary mountpoint");
+        for fault in [true, false] {
+            let mut engine = AclMockEngine::new().with_root(1).with_attr_kind(
+                0,
+                0,
+                libc::S_IFDIR | 0o755,
+                NodeKind::Dir,
+            );
+            let child = InodeId::new(73);
+            engine.dir_entries = Some((
+                vec![
+                    DirEntry::new(
+                        b"first".to_vec(),
+                        InodeId::new(72),
+                        NodeKind::File,
+                        Generation::new(1),
+                        1,
+                    ),
+                    DirEntry::new(
+                        b"second".to_vec(),
+                        child,
+                        NodeKind::File,
+                        Generation::new(1),
+                        2,
+                    ),
+                ],
+                false,
+            ));
+            engine.attr_refusal = fault.then_some((child, Errno::EIO));
+            let refusals = Arc::clone(&engine.attr_refusals_seen);
+            let adapter = make_adapter(engine).with_suppress_dir_atime(true);
+            let session = fuser::spawn_mount2(adapter, scratch.path(), &[fuser::MountOption::RO])
+                .expect("mount production FUSE adapter over controlled engine");
+            assert!(session
+                .wait_until_initialized(Duration::from_secs(5))
+                .unwrap());
+            let result = std::fs::read_dir(scratch.path()).and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|entry| entry.file_name()))
+                    .collect::<std::io::Result<Vec<_>>>()
+            });
+            session.join();
+            if fault {
+                assert_eq!(
+                    refusals.load(Ordering::Relaxed),
+                    1,
+                    "target child attribute was read"
+                );
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    ["first", "second"].map(std::ffi::OsString::from)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dispatch_readdirplus_file_inode_returns_enotdir() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
@@ -36797,6 +36926,9 @@ mod tests {
     struct AclMockEngine {
         root_inode: Result<InodeId, Errno>,
         attr: Result<InodeAttr, Errno>,
+        attr_refusal: Option<(InodeId, Errno)>,
+        attr_refusals_seen: Arc<AtomicU64>,
+        dir_entries: Option<(Vec<DirEntry>, bool)>,
         lookup_result: Result<InodeAttr, Errno>,
         acl_xattr: Result<Vec<u8>, Errno>,
         open_result: Result<EngineFileHandle, Errno>,
@@ -36815,6 +36947,9 @@ mod tests {
             Self {
                 root_inode: Err(Errno::ENOSYS),
                 attr: Err(Errno::ENOSYS),
+                attr_refusal: None,
+                attr_refusals_seen: Arc::new(AtomicU64::new(0)),
+                dir_entries: None,
                 lookup_result: Err(Errno::ENOSYS),
                 acl_xattr: Err(Errno::ENOSYS),
                 open_result: Err(Errno::ENOSYS),
@@ -36993,6 +37128,20 @@ mod tests {
             handle: Option<&EngineFileHandle>,
             ctx: &RequestCtx,
         ) -> Result<InodeAttr, Errno> {
+            if let Some((id, errno)) = self.attr_refusal {
+                if id == inode {
+                    self.attr_refusals_seen.fetch_add(1, Ordering::Relaxed);
+                    return Err(errno);
+                }
+            }
+            if self.dir_entries.is_some() && self.root_inode != Ok(inode) {
+                return self.attr.map(|mut attr| {
+                    attr.inode_id = inode;
+                    attr.kind = NodeKind::File;
+                    attr.posix.mode = libc::S_IFREG | 0o644;
+                    attr
+                });
+            }
             self.attr
         }
         fn setattr(
@@ -37146,10 +37295,14 @@ mod tests {
             Err(Errno::ENOSYS)
         }
         fn opendir(&self, inode: InodeId, ctx: &RequestCtx) -> Result<EngineDirHandle, Errno> {
-            Err(Errno::ENOSYS)
+            if self.dir_entries.is_some() && self.root_inode == Ok(inode) {
+                Ok(EngineDirHandle::new(inode, DirHandleId::new(7)))
+            } else {
+                Err(Errno::ENOSYS)
+            }
         }
         fn releasedir(&self, dh: &EngineDirHandle) -> Result<(), Errno> {
-            Err(Errno::ENOSYS)
+            self.dir_entries.as_ref().map(|_| ()).ok_or(Errno::ENOSYS)
         }
         fn readdir(
             &self,
@@ -37157,7 +37310,9 @@ mod tests {
             offset: u64,
             ctx: &RequestCtx,
         ) -> Result<(Vec<DirEntry>, bool), Errno> {
-            Err(Errno::ENOSYS)
+            let (entries, more) = self.dir_entries.as_ref().ok_or(Errno::ENOSYS)?;
+            let start = usize::try_from(offset).unwrap_or(usize::MAX);
+            Ok((entries.get(start..).unwrap_or_default().to_vec(), *more))
         }
         fn fsyncdir(
             &self,

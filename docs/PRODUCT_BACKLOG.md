@@ -1126,11 +1126,22 @@ crash or power-loss test. TideFS took 33.6–34.5 times as long through sync,
 so the performance gate fails at this scale. Do not retry the full archive
 without credible evidence that it can finish within 600 seconds.
 
-**Taken — session eight, FUSE directory enumeration errors:** preserve the
-outcome of a failed attribute read in an ordinary `READDIRPLUS` page instead
-of returning a successful listing with that name missing. Exercise the
-mounted reply, unchanged cookies on success, and a fresh exact listing.
-This does not claim the directory cache, clustered lookup, or reclaim work.
+**FUSE directory pages now preserve attribute read errors.** The adapter
+resolves the page and its attributes under one engine guard. If any
+resolution fails, it returns that error instead of sending a shorter
+successful `READDIRPLUS` page or advancing to the next cookie. Plain
+`READDIR` still returns names without requiring child attributes. The
+[directory page model](../proofs/mount-admission/DirectoryPage.v) checks
+exact row order on success and the first error on failure.
+
+On Linux FUSE, a controlled engine returned `EIO` for one child. The old
+adapter omitted the row internally while the Linux caller still got a
+successful listing. The new adapter returned `EIO` to the listing caller;
+a healthy mount returned both names. To repeat the kernel-facing probe,
+run the ignored `mounted_readdirplus_refuses_attribute_error` test in
+`tidefs-posix-filesystem-adapter-daemon` on a disposable Linux guest with
+`/dev/fuse` and mount permission. This injects an attribute error at the
+engine boundary, not a physical read fault.
 
 **Read-side profile on the 32,768-file source-tree slice.** The installed
 `79fc1a5` default build took 208.20 s through all file and directory fsyncs

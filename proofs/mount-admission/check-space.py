@@ -39,10 +39,12 @@ with tempfile.TemporaryDirectory() as work:
         (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
         output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
     sp.run(['rocqchk', '-silent', 'EmitDirectory'], cwd=w, check=True)
+    directory_claims = ('eof_exact', 'scan_exact', 'resume_exact', 'first_unfit', 'first_fits',
+                        'plus_success_preserves_every_row', 'plus_returns_first_error')
     (w / 'DirectoryAudit.v').write_text('Require Import DirectoryPage.\n' + ''.join(
-        'Print Assumptions ' + claim + '.\n' for claim in ('eof_exact', 'scan_exact', 'resume_exact', 'first_unfit', 'first_fits')))
+        'Print Assumptions ' + claim + '.\n' for claim in directory_claims))
     closed = sp.check_output(['rocq', 'compile', '-q', 'DirectoryAudit.v'], cwd=w, text=True)
-    if closed.splitlines() != ['Closed under the global context'] * 5:
+    if closed.splitlines() != ['Closed under the global context'] * len(directory_claims):
         raise ValueError(closed)
     compare(output, 'crates/tidefs-types-vfs-core/src/canonical_directory.rs')
     for name in ('DatasetSelection.v', 'EmitDataset.v'):

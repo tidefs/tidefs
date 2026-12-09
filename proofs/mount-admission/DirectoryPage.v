@@ -44,3 +44,42 @@ Proof. intro H. simpl. destruct (Nat.leb_spec (cost x) b); [lia|auto]. Qed.
 Theorem first_fits x xs b : cost x <= b -> exists tail,page (x::xs) b=x::tail.
 Proof. intro H. simpl. destruct (Nat.leb_spec (cost x) b); [eauto|lia]. Qed.
 End Rows.
+
+(* The adapter resolves attributes for a captured ordered page before encoding
+   any reply bytes. A failed resolution must not become a shorter page or EOF. *)
+Section PlusAttributes.
+Context {Row Attr Err : Type} (getattr : Row -> Attr + Err).
+
+Fixpoint resolve_plus (rows : list Row) : list (Row * Attr) + Err :=
+  match rows with
+  | [] => inl []
+  | row :: rest =>
+      match getattr row with
+      | inr err => inr err
+      | inl attr =>
+          match resolve_plus rest with
+          | inl pairs => inl ((row, attr) :: pairs)
+          | inr err => inr err
+          end
+      end
+  end.
+
+Theorem plus_success_preserves_every_row rows pairs :
+  resolve_plus rows = inl pairs -> map fst pairs = rows.
+Proof.
+  revert pairs. induction rows as [|row rest IH]; intros pairs H; simpl in H.
+  - now inversion H.
+  - destruct (getattr row) as [attr|err]; [|discriminate].
+    destruct (resolve_plus rest) as [tail|err]; [|discriminate].
+    inversion H; subst. simpl. f_equal. now apply IH.
+Qed.
+
+Theorem plus_returns_first_error prefix row rest err :
+  Forall (fun r => exists attr, getattr r = inl attr) prefix ->
+  getattr row = inr err -> resolve_plus (prefix ++ row :: rest) = inr err.
+Proof.
+  intros Prefix Failed. induction Prefix as [|r rs [attr Read] _ IH].
+  - simpl. now rewrite Failed.
+  - simpl. now rewrite Read, IH.
+Qed.
+End PlusAttributes.
