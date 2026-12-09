@@ -144,3 +144,31 @@ Proof.
   destruct clean, committed; try discriminate.
   intro H. injection H as <-. now eexists.
 Qed.
+
+(* A non-leading edit replaces exactly its own block in the authenticated
+   allocation slice. Reject a second edit or a range outside the slice. *)
+Definition read_with_staged_overlay block offset (only_edit : bool)
+    (edit : staged_read_block) (committed : option (list nat)) :=
+  match committed with
+  | Some bytes =>
+      let patch := staged_read_bytes block edit in
+      if only_edit && (length patch =? block) && (offset + block <=? length bytes)
+      then Some (firstn offset bytes ++ patch ++ skipn (offset + block) bytes)
+      else None
+  | None => None
+  end.
+
+Theorem staged_overlay_preserves_authenticated_bytes_outside_block block offset one edit committed bytes :
+  read_with_staged_overlay block offset one edit committed = Some bytes ->
+  exists base, committed = Some base /\ one = true /\
+    length bytes = length base /\
+    bytes = firstn offset base ++ staged_read_bytes block edit ++ skipn (offset + block) base.
+Proof.
+  unfold read_with_staged_overlay. destruct committed as [base|]; [|discriminate].
+  destruct (_ && _) eqn:Bound; [|discriminate].
+  apply andb_true_iff in Bound as [Check Inside].
+  apply andb_true_iff in Check as [One Len].
+  apply Nat.eqb_eq in Len. apply Nat.leb_le in Inside.
+  intro H. injection H as <-. exists base. repeat split; auto.
+  rewrite !length_app, length_firstn, length_skipn, Len. lia.
+Qed.

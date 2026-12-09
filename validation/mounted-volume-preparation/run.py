@@ -33,6 +33,14 @@ DIRTY_BLOCK = b'Z' * BLOCK
 FILE = b'F' * BLOCK
 COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
 COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
+READ_EDITS = {
+    'read-dirty-volume': ((3, DIRTY_BLOCK),),
+    'read-zero-volume': ((3, bytes(BLOCK)),),
+    'read-disjoint-volume': ((7, DIRTY_BLOCK),),
+    'read-interior-volume': ((4, DIRTY_BLOCK),),
+    'read-trailing-zero-volume': ((6, bytes(BLOCK)),),
+    'read-two-edits-volume': ((4, DIRTY_BLOCK), (6, bytes(BLOCK))),
+}
 
 
 def leaf_writes(count):
@@ -80,24 +88,22 @@ def actor(kind, path):
         finally:
             os.close(fd)
         return
-    if kind in ('read-volume', 'read-dirty-volume', 'read-zero-volume',
-                'read-disjoint-volume', 'read-interior-volume'):
-        dirty = kind != 'read-volume'
+    if kind == 'read-volume' or kind in READ_EDITS:
+        edits = READ_EDITS.get(kind, ())
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
         try:
-            if dirty:
-                edit_offset = {'read-disjoint-volume': 7, 'read-interior-volume': 4}.get(kind, 3)
-                data = bytes(BLOCK) if kind == 'read-zero-volume' else DIRTY_BLOCK
+            for edit_offset, data in edits:
                 block_io(fd, edit_offset * BLOCK, data, write=True)
             print('ready', flush=True)
             assert sys.stdin.buffer.read(1) == b'g'
-            expected = SPAN[BLOCK:5 * BLOCK]
-            if dirty and 3 <= edit_offset < 7:
-                at = (edit_offset - 3) * BLOCK
-                expected = expected[:at] + data + expected[at + BLOCK:]
+            expected = bytearray(SPAN[BLOCK:5 * BLOCK])
+            for edit_offset, data in edits:
+                if 3 <= edit_offset < 7:
+                    at = (edit_offset - 3) * BLOCK
+                    expected[at:at + BLOCK] = data
             block_io(fd, 3 * BLOCK, expected)
             print('done', flush=True)
-            if dirty:
+            if edits:
                 os.fsync(fd)
         finally:
             os.close(fd)
@@ -164,7 +170,9 @@ def scenario(cli, work, mode):
     block_read = mode.startswith('block-read-') or mixed_read
     dirty_read = mode.startswith('block-read-dirty')
     zero_read = mode.startswith('block-read-zero')
-    interior_read = mode == 'block-read-interior'
+    interior_read = mode.startswith('block-read-interior')
+    trailing_zero = mode.startswith('block-read-trailing-zero')
+    two_edits = mode == 'block-read-two-edits'
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
     leaf_read = mode.startswith('block-read-leaves-')
@@ -179,6 +187,10 @@ def scenario(cli, work, mode):
     copy = mode.startswith('copy-')
     scan = mode.startswith('scan-')
     large_scan = mode == 'scan-guarded'
+    read_kind = ('read-dirty-volume' if dirty_read else 'read-zero-volume' if zero_read
+                 else 'read-disjoint-volume' if disjoint_read else 'read-interior-volume' if interior_read
+                 else 'read-trailing-zero-volume' if trailing_zero else 'read-two-edits-volume' if two_edits
+                 else 'read-volume')
     with tempfile.TemporaryDirectory(prefix='tidefs-volume-prep-', dir=work) as row:
         row = Path(row)
         pool = 'qavprep' + secrets.token_hex(4)
@@ -357,14 +369,7 @@ def scenario(cli, work, mode):
                     len(leaf_gap), 'read-cross-leaf-dirty' if leaf_dirty else 'read-cross-leaf')
                 block = start(kind, disks['volume'])
             elif block_read:
-                kind = 'read-dirty-volume' if dirty_read else 'read-volume'
-                if zero_read:
-                    kind = 'read-zero-volume'
-                if disjoint_read:
-                    kind = 'read-disjoint-volume'
-                if interior_read:
-                    kind = 'read-interior-volume'
-                block = start(kind, disks['volume'])
+                block = start(read_kind, disks['volume'])
             elif cross:
                 block = start('cross-large' if mode == 'cross-guarded' else 'cross', disks['volume'])
             elif leaves:
@@ -442,11 +447,10 @@ def scenario(cli, work, mode):
                 elif pair_read:
                     payload = PAIR_PREFIX + gap + SPAN
                 elif block_read:
-                    payload = SPAN
-                    if dirty_read or zero_read or disjoint_read or interior_read:
-                        index = 5 if disjoint_read else 2 if interior_read else 1
-                        data = bytes(BLOCK) if zero_read else DIRTY_BLOCK
-                        payload = SPAN[:index * BLOCK] + data + SPAN[(index + 1) * BLOCK:]
+                    payload = bytearray(SPAN)
+                    for edit_offset, data in READ_EDITS.get(read_kind, ()):
+                        at = (edit_offset - 2) * BLOCK
+                        payload[at:at + BLOCK] = data
                 elif scan:
                     payload = SCAN_PAYLOAD + DIRTY_BLOCK if large_scan else SCAN_PAYLOAD
                 else:
@@ -511,6 +515,9 @@ if __name__ == '__main__':
                                              'block-read-zero', 'block-read-disjoint-serial',
                                              'block-read-dirty-overlap', 'block-read-zero-overlap',
                                              'block-read-interior', 'block-read-dirty-plain',
+                                             'block-read-interior-overlap', 'block-read-interior-plain',
+                                             'block-read-trailing-zero', 'block-read-trailing-zero-overlap',
+                                             'block-read-two-edits',
                                              'block-read-disjoint-overlap',
                                              'block-read-pair-serial', 'block-read-pair-overlap',
                                              'block-read-pair-gap', 'block-read-pair-gap-overlap',

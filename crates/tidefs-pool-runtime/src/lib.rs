@@ -3186,8 +3186,13 @@ fn volume_block_has_data(bytes: &[u8]) -> bool {
 #[must_use]
 pub struct PreparedLocalVolumeRead<'a> {
     _volume: &'a PoolVolume,
-    leading: Option<StagedReadBlock<'a>>,
+    edit: Option<StagedReadEdit<'a>>,
     read: VolumeReadPlan,
+}
+
+enum StagedReadEdit<'a> {
+    Prefix(StagedReadBlock<'a>),
+    Replace { offset: usize, block: StagedReadBlock<'a> },
 }
 
 enum StagedReadBlock<'a> {
@@ -3224,15 +3229,31 @@ fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u
 
 impl PreparedLocalVolumeRead<'_> {
     pub fn read(self) -> Result<Option<Vec<u8>>> {
-        let Some(payload) = self.read.read()? else { return Ok(None); };
-        let Some(leading) = self.leading else { return Ok(Some(payload)); };
-        let mut bytes = Vec::with_capacity(volume_ranges::BLOCK + payload.len());
-        match leading {
-            StagedReadBlock::Data(data) => bytes.extend_from_slice(data),
-            StagedReadBlock::Zero => bytes.resize(volume_ranges::BLOCK, 0),
+        use volume_ranges::BLOCK;
+        let Some(mut payload) = self.read.read()? else { return Ok(None); };
+        match self.edit {
+            None => Ok(Some(payload)),
+            Some(StagedReadEdit::Prefix(block)) => {
+                let mut bytes = Vec::with_capacity(BLOCK + payload.len());
+                bytes.resize(BLOCK, 0);
+                block.copy_to(&mut bytes);
+                bytes.extend_from_slice(&payload);
+                Ok(Some(bytes))
+            }
+            Some(StagedReadEdit::Replace { offset, block }) => {
+                block.copy_to(&mut payload[offset..offset + BLOCK]);
+                Ok(Some(payload))
+            }
         }
-        bytes.extend_from_slice(&payload);
-        Ok(Some(bytes))
+    }
+}
+
+impl StagedReadBlock<'_> {
+    fn copy_to(self, output: &mut [u8]) {
+        match self {
+            Self::Data(data) => output.copy_from_slice(data),
+            Self::Zero => output.fill(0),
+        }
     }
 }
 
@@ -3344,8 +3365,8 @@ impl PoolVolume {
     /// Select up to two committed payloads in an unedited range. A read may
     /// cross one leaf boundary with one allocation on each side and at most
     /// one hole block between them.
-    /// One leading edit can supply the first block if one allocation in the
-    /// same leaf covers the rest, with no further edits in the request.
+    /// One edit can replace its block in a single allocation, or supply a
+    /// leading block before a single allocation in the same leaf.
     /// Mapping I/O still runs under the owner; other shapes use read_blocks.
     pub fn prepare_local_export_read(
         &self,
@@ -3365,25 +3386,32 @@ impl PoolVolume {
             let block = (within / BLOCK) as u16;
             let end = ((within + len) / BLOCK) as u16;
             if let Some(dirty) = self.dirty_ranges.get(&chunk) {
-                if let Some(leading) = dirty.edits.get(&block) {
-                    if dirty.edits.range(block + 1..end).next().is_some() {
+                let mut edits = dirty.edits.range(block..end);
+                if let Some((&edited, data)) = edits.next() {
+                    if edits.next().is_some() {
                         return Ok(None);
                     }
-                    let leading = match leading.as_deref() {
+                    let staged = match data.as_deref() {
                         Some(bytes) => StagedReadBlock::Data(bytes),
                         None => StagedReadBlock::Zero,
                     };
+                    let (edit, start, read_len) = if edited == block {
+                        (StagedReadEdit::Prefix(staged), within + BLOCK, len - BLOCK)
+                    } else {
+                        let offset = usize::from(edited - block) * BLOCK;
+                        (StagedReadEdit::Replace { offset, block: staged }, within, len)
+                    };
                     let read = Self::prepare_read_spans(
-                        runtime.pool(), &dirty.base, within + BLOCK, len - BLOCK, false,
+                        runtime.pool(), &dirty.base, start, read_len, false,
                     )?;
                     return Ok(read.map(|read| PreparedLocalVolumeRead {
-                        _volume: self, leading: Some(leading), read,
+                        _volume: self, edit: Some(edit), read,
                     }));
                 }
             }
         }
         Ok(self.prepare_read_plan(runtime, offset, len)?
-            .map(|read| PreparedLocalVolumeRead { _volume: self, leading: None, read }))
+            .map(|read| PreparedLocalVolumeRead { _volume: self, edit: None, read }))
     }
 
     /// Keep a detached, clean one-block read and its exact root pin together.
@@ -7984,13 +8012,19 @@ mod tests {
         }
         let leading_zero = volume.prepare_local_export_read(&pool, 0, 3).unwrap().unwrap();
         assert_eq!(leading_zero.read().unwrap().unwrap(), [[0; BLOCK], [1; BLOCK], [1; BLOCK]].concat());
-        assert!(volume.prepare_local_export_read(&pool, 2, 3).unwrap().is_none());
+        let trailing_data = volume.prepare_local_export_read(&pool, 2, 3).unwrap().unwrap();
+        assert_eq!(trailing_data.read().unwrap().unwrap(), [[1; BLOCK], [1; BLOCK], [2; BLOCK]].concat());
+        let interior_data = volume.prepare_local_export_read(&pool, 3, 3).unwrap().unwrap();
+        assert_eq!(interior_data.read().unwrap().unwrap(), [[1; BLOCK], [2; BLOCK], [1; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 0, 5).unwrap().is_none());
         assert!(volume.prepare_local_export_read(&pool, 4, 5).unwrap().is_none());
         let leading_data = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
         assert_eq!(leading_data.read().unwrap().unwrap(), [[2; BLOCK], [1; BLOCK], [1; BLOCK]].concat());
         assert_eq!(volume.read_blocks(&pool, 0, 1).unwrap(), [0; BLOCK]);
         assert_eq!(volume.read_blocks(&pool, 4, 1).unwrap(), [2; BLOCK]);
+        volume.zero_blocks(&pool, 4, 1).unwrap();
+        let interior_zero = volume.prepare_local_export_read(&pool, 3, 3).unwrap().unwrap();
+        assert_eq!(interior_zero.read().unwrap().unwrap(), [[1; BLOCK], [0; BLOCK], [1; BLOCK]].concat());
     }
 
     #[test]
