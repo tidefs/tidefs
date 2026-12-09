@@ -3483,9 +3483,15 @@ first eviction refill, before the minority test. This is diagnostic
 evidence, not a carrier or performance pass. The instrumentation and
 the ordered RAM cap remain off master.
 
-**Taken — Pool cache delivery, warm witness timing:** measure the existing
-data barrier, selected Pool read, and witness round on exact warm direct
-reads. No changes to quorum, fingerprint verification, or source routing.
+The warm witness diagnostic (`59b7e6777`) completed 96 exact 4 KiB direct
+reads in three Linux ublk runs. Each run used host RAM without sending RXE
+payload and returned both grants. Per-run medians were 36–40 ms for the
+direct read, 30–38 ms for the witness request, 4.5–4.7 ms for the voter
+barrier, and 0.16–0.26 ms for the selected Pool read. Direct-read p95
+ranged from 66 to 164 ms. The witness request includes the barrier, so
+these are not additive. The measurement does not distinguish connection
+setup from scheduling and reply time. Keep the tracing off master. An
+optimization to the voter Pool read alone would not close this gap.
 
 The separate-kernel RBD reference (`experiment/separate-kernel-rbd`,
 `bbcb0a862`) completed 192 exact 4 KiB direct reads with Ceph 19.2.3 and
