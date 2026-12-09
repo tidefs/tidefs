@@ -2790,6 +2790,17 @@ change during publication. The fixture reserves its own body range and
 interprets its own mapping; it is not an implemented allocator, filesystem
 mapping, or executor.
 
+The private Linux release test `f3e62b98c` held A in an actual member
+`pwrite` and delegated B to the same host write lane. B completed its
+write, barrier and exact readback on the same member. The Pool appended
+only B's locator and ordinary placement receipt, then selected a test
+root before A was released. Reopen recovered B and not A; later completion
+of A did not select it. B's payload marker appeared once on media. After
+a byte flip the exact receipt read failed; there was no recovery by raw
+body order. The recovered arena stays excluded from allocation. No FUSE
+writer or format change landed. The test uses a synthetic root, not a
+mounted manifest, and does not qualify performance or retained-root reuse.
+
 The existing raw checkpoint mover now retains the digest it computed for each
 positioned install. After the same member barrier it checks the destination
 against that digest without rereading the source. It still verifies the

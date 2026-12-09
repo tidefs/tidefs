@@ -622,6 +622,23 @@ Recovery follows exact authenticated extent references; it never concludes
 that a frame was selected just because it is valid or sits next to a
 selected frame. A selected mapping with a missing or wrong extent refuses.
 
+A completed body is not enough to call mounted `fsync` independent. The
+current `sync_inode` and `fdatasync_inode` both reach `do_commit`, whose
+`flush_all_write_buffers` can pull in an unrelated file. If A is parked,
+B's publisher must either select a ready set that keeps A's predecessor
+(and compatible namespace dependencies), or wait outside the owner when
+B actually depends on A. Do not just skip A in the flush loop: the live
+inode may already name A's unsealed version, and intent replay and dirty
+tracking must retain that exact debt. An ordinary mounted test must see B
+reach the member while A is held. A second test must cover independent B
+sync and exact reopen while A remains unselected, then verify that sync-all
+still includes A once it is ready.
+
+[DetachedBodyReference.v](../../proofs/local-root/DetachedBodyReference.v)
+checks the exact-reference predicate under an already selected authority.
+It does not prove that the filesystem selects the right ready set, that
+the media honors a barrier, or that retained roots allow range reuse.
+
 Raw import can repair or append control records before the runtime opens its
 canonical mapping. One way to keep those writes safe is to recover a protected
 body region from the selected member geometry and exclude it from control
