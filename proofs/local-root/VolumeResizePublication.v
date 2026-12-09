@@ -89,3 +89,25 @@ Qed.
 
 Print Assumptions unfunded_catalog_edit_leaves_credit_and_catalog.
 Print Assumptions catalog_edits_preserve_pending_claim.
+
+(* Initial filesystem metadata is unreachable until the typed root is
+   selected by the Pool checkpoint. Price all three before appending any.
+   These costs include physical framing; the allocator and the ordered
+   selector must establish that correspondence on the real carrier. *)
+Lemma refused_initial_filesystem_leaves_tail_and_name
+    credit protected metadata semantic root old new selected :
+  credit < protected + metadata + semantic + root ->
+  let create := step credit protected metadata semantic root true selected in
+  appended create = false /\ visible create old new = old.
+Proof.
+  intro H. simpl. unfold step, admission.
+  now rewrite (proj2 (Nat.leb_gt _ _) H).
+Qed.
+
+Lemma initial_metadata_not_visible_before_checkpoint
+    credit protected metadata semantic root old new :
+  visible (step credit protected metadata semantic root true false) old new = old.
+Proof. apply prepared_plan_leaves_predecessor. Qed.
+
+Print Assumptions refused_initial_filesystem_leaves_tail_and_name.
+Print Assumptions initial_metadata_not_visible_before_checkpoint.
