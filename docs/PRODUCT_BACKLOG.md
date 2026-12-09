@@ -6028,6 +6028,12 @@ check. The baseline and two held runs passed with the focused worker build
 and earlier installed CLI; exact-package validation remains open. This
 checks synchronous drain before stop, not an injected post-stop callback.
 
+**Taken — release integration (b851), synchronous virtiofs writes.**
+Fix `O_DSYNC`/`O_SYNC` admission on the ARM64 virtiofs writer only where a
+successful write already uses the verified, durable publication path. Keep
+other flags and grants strict. Verify both flags from Linux through a cold
+reopen after a write returns but before close or explicit sync.
+
 ### M4: abrupt virtiofs worker loss before the write reply
 
 On installed `4c37c22ac8168f8228eafe6b91cc181d6275d349`, QEMU 8.2.2 and
