@@ -4890,6 +4890,19 @@ these narrow overwrite results qualifies richer native features.
 | Matched three-arm comparison | `d49fef48e6af588fb26b9722aef878410b18e5783ac12082f2aea1a64e681cd1` |
 | Ordered lower-I/O trace console | `6a01d1a5481678b576e563853176c9943cf73078e793e67f1c2c0009a1fb37b6` |
 
+### M3/M7: reuse native VFS digests of identical fresh bytes
+
+**Taken — release integration agent:** test a bounded per-edit native VFS
+memo for BLAKE3, not for authority or I/O results. Leave all reads, byte
+checks, graph checks and barriers in place. Compare with the installed
+native control and OpenZFS; keep the cache only if it earns its cost.
+The instrumented zero-initialized arm on `4e68459c2` recovered all bytes
+and reported 34 digest calls in each of admission, prediction and
+confirmation. Their median combined digest time was 648 µs across 96
+edits, including trace overhead. The three backing flushes per edit
+were unchanged. Console SHA-256
+`142ad693956890fec907d49c89b4e67d1a47f2f7ef11bb5939b135f5ad0b7de9`.
+
 ### M3/M7: measure durable overwrites on the native filesystem
 
 The [installed comparison](../validation/native-file-overwrite/README.md)
