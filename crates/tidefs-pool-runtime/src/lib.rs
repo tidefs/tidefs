@@ -5257,6 +5257,36 @@ mod tests {
     }
 
     #[test]
+    fn failed_clean_flush_closes_buffered_volume_admission() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let device = dir.path().join("device.img");
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 1);
+        let mut volume = owner.open_volume("vol").unwrap();
+
+        let mut image = OpenOptions::new().read(true).write(true).open(device).unwrap();
+        let mut bytes = Vec::new();
+        image.read_to_end(&mut bytes).unwrap();
+        let marker = bytes
+            .windows(8)
+            .rposition(|window| window == b"TFSPGH1\0")
+            .expect("raw Pool has a receipt-generation marker");
+        let checksum_tail = marker + 63;
+        image.seek(SeekFrom::Start(checksum_tail as u64)).unwrap();
+        image.write_all(&[bytes[checksum_tail] ^ 0x5a]).unwrap();
+        image.sync_all().unwrap();
+
+        assert!(matches!(volume.flush(&mut owner), Err(PoolRuntimeError::Store(_))));
+        assert!(owner.publication_requires_reopen());
+        assert!(matches!(
+            volume.write_blocks(&owner, 0, &vec![0x44; 4096]),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+    }
+
+    #[test]
     fn fragmented_volume_read_loads_each_exact_reference_once_and_preserves_holes() {
         use volume_ranges::{BLOCK, Span};
         let object_key = ObjectKey::from_bytes32([1; 32]);

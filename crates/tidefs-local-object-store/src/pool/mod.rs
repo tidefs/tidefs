@@ -29174,6 +29174,7 @@ mod tests {
         assert_eq!(pool.next_placement_receipt_generation, generation);
         assert!(pool.raw_primary_store().get(leaf).unwrap().is_none());
         assert!(!pool.raw_store_mutation_allowed.load(Ordering::Acquire));
+        assert!(pool.mutation_requires_reopen());
     }
 
     #[test]
