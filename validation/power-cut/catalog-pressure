@@ -54,6 +54,18 @@ verify_filesystems() {
         END { if (count != stop || control != 1) exit 1 }
     ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
 }
+verify_destroyed() {
+    stopped=$1
+    list_catalog filesystem
+    $bb awk -v prefix="$pool/destroy" -v stop="$stopped" '
+        index($1,prefix) == 1 {
+            name=substr($1,length(prefix)+1)
+            if (name !~ /^(0|[1-9][0-9]*)$/ || name+0 < stop+0 || name+0 >= 12 || seen[name]++) exit 1
+            count++
+        }
+        END { if (count != 12-stop) exit 1 }
+    ' /catalog-list.log || { $bb cat /catalog-list.log; return 1; }
+}
 verify_provisioned() {
     stopped=$1
     list_catalog volume
@@ -95,6 +107,32 @@ verify_snapshots() {
     ' /snapshot-list.log || { $bb cat /snapshot-list.log; return 1; }
 }
 case "$1" in
+destroy)
+    # Repeated root-only removals approach the boundary without consuming
+    # the held write. Check the exact selected prefix at refusal.
+    i=0
+    while [ "$i" -lt 12 ]; do
+        for member in $member_disks; do $bb sync "/dev/$member"; done
+        before=$(member_sectors)
+        rc=0
+        tidefsctl filesystem destroy "$pool/destroy$i" >/destroy.log 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then
+            i=$((i + 1))
+            continue
+        fi
+        after=$(member_sectors)
+        $bb cat /destroy.log
+        printf 'M2:mixed-destroy-observed %s status=%s before=[%s] after=[%s]\n' \
+            "$i" "$rc" "$(printf '%s' "$before" | $bb tr '\n' /)" \
+            "$(printf '%s' "$after" | $bb tr '\n' /)"
+        [ "$rc" = 1 ]; $bb grep -Fiq 'no space left on device' /destroy.log
+        [ "$before" = "$after" ]; ! $bb grep -Fiq 'uncertain' /destroy.log
+        verify_destroyed "$i"
+        echo "M2:mixed-destroy-refused-without-writes $i"
+        exit 0
+    done
+    echo 'M2:mixed-destroy-no-refusal'; exit 1
+    ;;
 volume|clone)
     action=$1
     i=0
@@ -269,6 +307,15 @@ verify)
         printf 'retained bytes\n' | $bb cmp - /retained
         ;;
     provision-*) verify_provisioned "${2#provision-}";;
+    destroy-*)
+        stopped=${2#destroy-}
+        verify_destroyed "$stopped"
+        $bb mkdir /newfs
+        tidefsctl pool mount "$pool/destroy$stopped" /newfs --read-only
+        $bb grep -Fq " /newfs " /proc/mounts
+        [ -z "$($bb ls -A /newfs)" ]
+        $bb umount /newfs
+        ;;
     fs-*)
         count=${2#fs-}
         verify_filesystems "$count"

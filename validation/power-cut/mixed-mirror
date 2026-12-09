@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in seed|interrupt|advance|selected|final|refuse|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$order" in file-first|volume-first) :;; *) exit 2;; esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
@@ -274,6 +274,11 @@ elif [ "$pressure_seed" = yes ]; then
     fi
     if [ "$mode" = pressure-hold-property ]; then
         tidefsctl pool set "$pool" perf.write-workers=2
+    elif [ "$mode" = pressure-hold-destroy ]; then
+        tidefsctl pool set "$pool" perf.write-workers=2
+        for i in $($bb seq 0 11); do tidefsctl filesystem create "$pool/destroy$i" --no-mount; done
+        tidefsctl filesystem create "$pool/destroy-control" --no-mount
+        tidefsctl filesystem destroy "$pool/destroy-control"
     elif [ "$mode" = pressure-hold-create ]; then
         tidefsctl filesystem create "$pool/new-control" --no-mount
     elif [ "$mode" = pressure-hold-snapshot ] || [ "$mode" = pressure-hold-volume ] || [ "$mode" = pressure-hold-clone ] || [ "$mode" = pressure-hold-resize ]; then
@@ -287,7 +292,7 @@ elif [ "$pressure_seed" = yes ]; then
     case "$mode" in
     pressure-hold-catalog) M2_CATALOG_ACTION=rename m2-consumer "$mode" "$order";;
     pressure-hold-create) M2_CATALOG_ACTION=create m2-consumer pressure-hold-catalog "$order";;
-    pressure-hold-property|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize)
+    pressure-hold-property|pressure-hold-destroy|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize)
         M2_CATALOG_ACTION=${mode#pressure-hold-} m2-consumer pressure-hold-catalog "$order";;
     pressure-hold-filesystem-snapshot)
         M2_CATALOG_ACTION=filesystem-snapshot m2-consumer "$mode" "$order";;

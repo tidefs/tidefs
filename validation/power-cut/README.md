@@ -490,6 +490,17 @@ checks all bytes again. This tests guest loss on a healthy mirror, not loss
 of a member or a physical power failure. The cut hook requires a dynamically
 linked CLI.
 
+### Refused filesystem destroy with a held sibling write
+
+Run `--mixed-hold-pressure destroy` on one raw member, then add
+`--mixed-pressure-mirror` for a two-member mirror. A funded destroy of a
+detached filesystem must succeed. After named ublk writes reach capacity
+pressure, a destroy must report `ENOSPC` without writing any member when
+it cannot leave credit for the accepted FUSE write. The original file
+descriptor must still sync, the Pool must export cleanly, and a fresh
+boot must verify both data prefixes and the retained filesystem catalog
+and root. This is a pressure and clean-reopen check, not a VM cut.
+
 ### Cut at the receipt decision
 
 Add `--mixed-receipt prepare` to stop after durable prepares on every member,

@@ -140,7 +140,8 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
     if (catalog && !action) fail("missing catalog pressure action");
     const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
     const int mirror_catalog = catalog && getenv("M2_MIXED_PRESSURE_MIRROR");
-    const int fill_with_sibling = !mirror_catalog || !strcmp(action, "rename") || !strcmp(action, "property");
+    const int fill_with_sibling = !mirror_catalog || !strcmp(action, "rename") ||
+                                    !strcmp(action, "property") || !strcmp(action, "destroy");
     const unsigned warm = mirror_catalog ? 128 : 544;
     while (*volumes < warm) {
         const char *stopped = pressure_op(v, *volumes);
@@ -184,6 +185,7 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
         if (!strcmp(action, "create")) command = "/catalog-pressure create";
         else if (!strcmp(action, "rename")) command = "/catalog-pressure rename";
         else if (!strcmp(action, "property")) command = "/catalog-pressure property";
+        else if (!strcmp(action, "destroy")) command = "/catalog-pressure destroy";
         else if (!strcmp(action, "volume")) command = "/catalog-pressure volume";
         else if (!strcmp(action, "clone")) command = "/catalog-pressure clone";
         else if (!strcmp(action, "snapshot")) command = "/catalog-pressure snapshot";
