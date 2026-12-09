@@ -615,6 +615,12 @@ the root synced while the encoder for the second extent was held; on
 The exact replacement bytes, untouched bytes, and intervening hole survived
 reopen. Placement and durable publication are unchanged.
 
+**Taken — detached aligned zero-chunk FUSE overwrites (snajpagent):**
+prepare bounded zero overwrite chunks outside the Pool owner. Use the
+authenticated predecessor at publication to preserve allocated zeros and
+omit zeros over holes. Keep partial chunks guarded and leave placement,
+retirement, and sync order unchanged.
+
 **POSIX append preserves unrelated read views:** mounted `O_APPEND` selects
 EOF and stages the write under one owner guard, without withdrawing another
 dataset's view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
