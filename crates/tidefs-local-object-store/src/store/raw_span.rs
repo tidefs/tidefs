@@ -690,6 +690,14 @@ pub(super) struct Transition {
 }
 
 impl Transition {
+    pub(super) fn avoids(&self, range: &Range<u64>) -> bool {
+        let metadata = self.next.selection.tip.offset;
+        self.next.checkpoint_metadata_end.is_some_and(|end| {
+            (end <= range.start || range.end <= metadata)
+                && (self.next.end <= range.start || range.end <= self.next.start)
+        })
+    }
+
     pub(super) fn checkpoint_bytes(&self) -> u64 {
         self.payload.len() as u64
     }
