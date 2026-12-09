@@ -7867,14 +7867,31 @@ must still sync, and cold reopen must recover both carriers and retained
 snapshots. This is snapshot admission, not ordinary shared prepare (session
 eight), raw reclaim geometry, mounted stream restore, or per-dataset intent.
 
-The installed `c1804b3ff` control instead refused its seventh distinct
-filesystem snapshot on a healthy mount, reporting corruption because the
-in-memory traversal table has six slots. It wrote no sectors on that
-refusal. Remove the mounted snapshot dependency on that table: the selected
-snapshot records and their verified typed references must protect every
-retained root on creation, deletion and cold reopen. Keep the destroy-job
-traversal limit and independent capacity checks unchanged. The separate
-append-credit question remains open.
+The installed `c1804b3ff` control refused its seventh distinct filesystem
+snapshot on a healthy mount as corruption. `b4f2896ef` uses selected,
+verified snapshot roots for mounted retention without changing the six
+slots reserved for destroy-job traversal. Coq checked the retention rule
+in `14433b663`; it assumes a complete selected-root walk and does not
+model the allocator. Fourteen filesystem snapshot integration tests passed.
+The three unchanged reclaim failures above remain open under session three.
+
+On December 9, 2026, the exact `b4f2896ef` Nix package (CLI SHA-256
+`e3084224a07b08ff8ca399737f9a495d923b63d0342db03dce28a586e3d3523f`)
+passed `--ordinary-fuse-snapshots`, `--ordinary-ublk-prefix`, and
+`--mixed-export` on Linux `7.0.0-44-generic` in KVM. The snapshot gate
+recovered eight named snapshots and the latest synced live file after a
+whole-guest cut, deleted one name, exported, then verified the seven
+survivors and the missing name on a fresh read-only boot. Snapshot gate
+log SHA-256 `5e56272cec9b8bc7153bce37d658b3c4d7bb25f4a64cca391e7a11700818492f`.
+This covers retained roots and guest cuts, not physical power loss.
+
+Append-credit admission remains open. A separate raw-member test on
+`b4f2896ef` stages a 4 KiB named-volume write, then sets the existing
+watermark to leave exactly that write's claim. Mounted snapshot creation
+still succeeded and advanced the member frontier from 98 to 122, rather
+than returning clean `ENOSPC`. The longer installed pressure probe timed
+out after accepting the held volume write, before it reached the snapshot
+attempt. Neither result demonstrates lost acknowledged bytes.
 
 `40ac65b5` checks the next raw reclaim-queue delta before staging it. A
 refused delta leaves the prior queue syncable; all 25 raw-member tests passed
