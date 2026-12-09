@@ -3076,6 +3076,18 @@ fn volume_block_has_data(bytes: &[u8]) -> bool {
 #[must_use]
 pub struct PreparedLocalVolumeRead<'a> {
     _volume: &'a PoolVolume,
+    read: VolumeReadPlan,
+}
+
+/// A read of an exact clean volume view, kept live by the owned volume
+/// handle and independent of later publications on that Pool.
+#[must_use]
+pub struct PreparedCommittedVolumeRead {
+    _volume: PoolVolume,
+    read: VolumeReadPlan,
+}
+
+struct VolumeReadPlan {
     plan: PreparedMemberReads,
     first: std::ops::Range<usize>,
     second: Option<std::ops::Range<usize>>,
@@ -3083,6 +3095,18 @@ pub struct PreparedLocalVolumeRead<'a> {
 
 impl PreparedLocalVolumeRead<'_> {
     pub fn read(self) -> Result<Option<Vec<u8>>> {
+        self.read.read()
+    }
+}
+
+impl PreparedCommittedVolumeRead {
+    pub fn read(self) -> Result<Option<Vec<u8>>> {
+        self.read.read()
+    }
+}
+
+impl VolumeReadPlan {
+    fn read(self) -> Result<Option<Vec<u8>>> {
         let Some(rows) = self.plan.read(None) else {
             return Ok(None);
         };
@@ -3187,12 +3211,40 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
-        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
+        if self.export_pin.is_none() {
+            return Ok(None);
+        }
+        Ok(self.prepare_read_plan(runtime, offset, len)?
+            .map(|read| PreparedLocalVolumeRead { _volume: self, read }))
+    }
+
+    /// Keep a detached, clean one-block read and its exact root pin together.
+    pub fn prepare_committed_block_read(
+        self,
+        runtime: &PoolRuntime,
+        block: u64,
+    ) -> Result<std::result::Result<PreparedCommittedVolumeRead, Self>> {
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        let (offset, len) = self.read_bounds(block, 1)?;
+        if self.export_pin.is_none() && self.dirty_ranges.is_empty() {
+            if let Some(read) = self.prepare_read_plan(runtime, offset, len)? {
+                return Ok(Ok(PreparedCommittedVolumeRead { _volume: self, read }));
+            }
+        }
+        Ok(Err(self))
+    }
+
+    fn prepare_read_plan(
+        &self,
+        runtime: &PoolRuntime,
+        offset: usize,
+        len: usize,
+    ) -> Result<Option<VolumeReadPlan>> {
+        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let within = offset % VOLUME_CHUNK_SIZE;
-        if self.export_pin.is_none()
-            || len == 0
+        if len == 0
             || len > PAYLOAD_BLOCKS * BLOCK
             || within + len > VOLUME_CHUNK_SIZE
         {
@@ -3261,7 +3313,7 @@ impl PoolVolume {
         let Some(plan) = pool.prepare_member_reads_by_digest(&keys[..count])? else {
             return Ok(None);
         };
-        Ok(Some(PreparedLocalVolumeRead { _volume: self, plan, first, second }))
+        Ok(Some(VolumeReadPlan { plan, first, second }))
     }
 
     fn read_bounds(&self, start_block: u64, block_count: u64) -> Result<(usize, usize)> {
@@ -7403,6 +7455,35 @@ mod tests {
         assert_eq!(read.read().unwrap().unwrap(), [[2; BLOCK], [3; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 1, 4).unwrap().is_none());
         assert!(volume.prepare_local_export_read(&pool, 3, 3).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_committed_read_keeps_its_exact_old_root() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut first = pool.open_volume_export("vol").unwrap();
+        first.write_blocks(&pool, 0, &[0x31; BLOCK]).unwrap();
+        first.flush(&mut pool).unwrap();
+        drop(first);
+
+        let volume = pool.open_volume("vol").unwrap();
+        let prepared = match volume.prepare_committed_block_read(&pool, 0).unwrap() {
+            Ok(read) => read,
+            Err(_) => panic!("singleton committed read was not detachable"),
+        };
+
+        let mut next = pool.open_volume_export("vol").unwrap();
+        next.write_blocks(&pool, 0, &[0x52; BLOCK]).unwrap();
+        next.flush(&mut pool).unwrap();
+        drop(next);
+
+        assert_eq!(prepared.read().unwrap().unwrap(), [0x31; BLOCK]);
+        assert_eq!(
+            pool.open_volume("vol").unwrap().read_blocks(&pool, 0, 1).unwrap(),
+            [0x52; BLOCK]
+        );
     }
 
     #[test]

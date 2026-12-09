@@ -170,6 +170,11 @@ pub(super) struct Volume {
     canonical: Box<crate::canonical::Canonical>,
     results: BTreeMap<Key, ([u8; 32], WriteOutcome)>,
 }
+
+pub(super) enum PreparedRead {
+    Detached(tidefs_pool_runtime::PreparedCommittedVolumeRead),
+    Complete(Vec<u8>),
+}
 impl Volume {
     pub(super) fn canonical(canonical: crate::canonical::Canonical) -> Self {
         Self {
@@ -188,6 +193,9 @@ impl Volume {
     }
     pub(super) fn read(&self, at: u64, n: usize) -> io::Result<Vec<u8>> {
         self.canonical.read(at, n)
+    }
+    pub(super) fn prepare_read(&self, at: u64, n: usize) -> io::Result<PreparedRead> {
+        self.canonical.prepare_read(at, n)
     }
     pub(super) fn receipt(
         &self,

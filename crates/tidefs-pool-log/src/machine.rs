@@ -228,11 +228,28 @@ impl Machine {
         leaf: &[u8],
     ) -> std::io::Result<[u8; tidefs_delegation_rpc::VOLUME_BLOCK_BYTES]> {
         use std::io::ErrorKind;
-        let s = self.0.lock().unwrap();
-        let vol = s.read_grant(offer, leaf)?;
-        vol.read(at, tidefs_delegation_rpc::VOLUME_BLOCK_BYTES)?
-            .try_into()
-            .map_err(|_| ErrorKind::InvalidData.into())
+        let prepared = {
+            let s = self.0.lock().unwrap();
+            s.read_grant(offer, leaf)?
+                .prepare_read(at, tidefs_delegation_rpc::VOLUME_BLOCK_BYTES)?
+        };
+        let bytes = match prepared {
+            volume::PreparedRead::Complete(bytes) => bytes,
+            volume::PreparedRead::Detached(read) => {
+                match read.read().map_err(std::io::Error::other)? {
+                    Some(bytes) => {
+                        self.0.lock().unwrap().read_grant(offer, leaf)?;
+                        bytes
+                    }
+                    None => {
+                        let s = self.0.lock().unwrap();
+                        s.read_grant(offer, leaf)?
+                            .read(at, tidefs_delegation_rpc::VOLUME_BLOCK_BYTES)?
+                    }
+                }
+            }
+        };
+        bytes.try_into().map_err(|_| ErrorKind::InvalidData.into())
     }
     pub(super) fn write_receipt(
         &self,

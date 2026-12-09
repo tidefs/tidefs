@@ -116,6 +116,29 @@ impl Canonical {
         }
     }
     pub(super) fn read(&self, at: u64, n: usize) -> io::Result<Vec<u8>> {
+        self.check_read(at, n)?;
+        self.owner
+            .open_volume(&self.path)
+            .and_then(|v| v.read_blocks(&self.owner, at / 4096, 1))
+            .map_err(io::Error::other)
+    }
+
+    pub(super) fn prepare_read(&self, at: u64, n: usize) -> io::Result<crate::volume::PreparedRead> {
+        self.check_read(at, n)?;
+        let volume = self.owner.open_volume(&self.path).map_err(io::Error::other)?;
+        match volume
+            .prepare_committed_block_read(&self.owner, at / 4096)
+            .map_err(io::Error::other)?
+        {
+            Ok(read) => Ok(crate::volume::PreparedRead::Detached(read)),
+            Err(volume) => volume
+                .read_blocks(&self.owner, at / 4096, 1)
+                .map(crate::volume::PreparedRead::Complete)
+                .map_err(io::Error::other),
+        }
+    }
+
+    fn check_read(&self, at: u64, n: usize) -> io::Result<()> {
         self.after_replay()?;
         if n != 4096
             || !at.is_multiple_of(4096)
@@ -123,9 +146,6 @@ impl Canonical {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.owner
-            .open_volume(&self.path)
-            .and_then(|v| v.read_blocks(&self.owner, at / 4096, 1))
-            .map_err(io::Error::other)
+        Ok(())
     }
 }
