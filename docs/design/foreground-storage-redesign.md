@@ -924,15 +924,24 @@ Keep the canonical predecessor check and existing publication fence.
 Two traces of the existing raw-singleton publisher separated its typed-root
 reread from the canonical Pool commit. After the reread, the commit made
 19 member reads (6,732 bytes), four writes (1,788 bytes), and five sync
-calls. Planning alone issued a 96-byte write and a sync before the root
-write was marked started. The stale capture returned without member I/O.
+calls. Before the root write was marked started, the empty dependency
+batch wrote a 96-byte zero terminator and read it back; the dependency
+seal then synced the member. The successor append started at the same
+offset. The terminator did not consume a record birth or extend the
+receipt-generation reservation. The stale capture returned without member I/O.
 The successful arm reopened the signed successor. These are syscall counts
 for this fixture, not an upper bound or a count of physical flushes.
 
 Reserve canonical commit work separately, before entering the planner;
 `root_write_started` is not a no-I/O or no-mutation boundary. The grant
 must cover predecessor checks, planning and reservation effects, the
-selector, and final readback and barriers. Refuse an optional commit if
+selector, and final readback and barriers. Quote tail work separately from
+append capacity: the member already excludes terminator space from its
+available append bytes, but writing and checking that same range still
+uses the device lane. An empty batch and an unchanged append frontier
+are not evidence that the planner did no I/O. A receipt-generation
+extension is a separate branch with its own authority writes; this trace
+does not price it. Refuse an optional commit if
 that work cannot be bounded without borrowing foreground or recovery
 credit. Keep a single ordered selector, but run its I/O outside the owner
 turn as described in [Wait on the dependency](#wait-on-the-dependency-not-in-the-owner).

@@ -2947,9 +2947,13 @@ credit to the attempt, even if no body was issued. Rocq checked the model;
 its upper bounds still need to be established on the reader. No runtime
 admission or loader change.
 
-**Taken — snajpagent, signed rebake planner tail I/O:** attribute the
-pre-append write in the existing rebake traces and identify its credit
-boundary. Trace and design only; no sync, selector, or rollover changes.
+Reanalysis of the same two signed rebake traces identified the pre-append
+write as the empty dependency batch's raw tail terminator. Each wrote
+96 zero bytes, read them back at the same offset, then synced before the
+successor append began there. Charge this I/O even though it consumes no
+new record birth. The trace did not exercise a receipt-generation rollover.
+No runtime change. Attribution summary SHA-256:
+`b8605ec4a21d66b911dc401ed151c48cadf80bac0657bc5d63b9c7a4842dc1b1`.
 
 Two Linux raw-singleton traces (`tidefs/tidefs@f12606615`) separated the
 signed rebake publisher's final typed-root reread from its canonical Pool
