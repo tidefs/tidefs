@@ -9232,11 +9232,21 @@ on pass one, then zero bytes on pass two in both modes. The `blob-055`
 metadata assertion stopped both runs before recovery. This rules out the
 staging ceiling change as a mounted refill fix for this workload.
 
-**Taken — session three, live checkpoint replay read cost:** reuse the
-existing paired PUT framing read when installing a raw checkpoint. Verify
-that the checkpoint still refuses a torn predecessor frame before selection,
-then measure exact replay and mounted overwrite under checkpoint pressure.
-This does not change import authority, allocation geometry, or FUSE admission.
+`c819b45cf` applies the import path's bounded paired PUT framing read to
+live checkpoint replay. The 64 MiB Linux loop regression `418134269`
+refused a torn predecessor footer at the old selector epoch, then recovered
+all 4,096 records and the guard after restoring the footer and selecting.
+The same fixture fell from 20,522 to 14,380 member `pread64` calls, including
+reopen and byte verification. The existing Rocq proof covers slice equality,
+fallback and bounds, not barrier or I/O delivery. All 28 focused tests passed.
+
+Three alternating strict FUSE pairs on separate 64 MiB loop members each
+synced 128 one-MiB overwrites, advanced both selectors from epoch 4 to 15,
+and recovered the exact live file, guard and snapshot after owner kill.
+Median throughput was 40.25 → 40.14 writes/s and median run p95 was
+66.11 → 66.24 ms (serial → paired). This removes replay read calls and a
+separate scan mode; it does not demonstrate a mounted speedup, whole-guest
+power loss, or OpenZFS parity.
 
 `837685ddf` charges the full rewritten raw store accounting manifest when new
 dataset IDs join, and no manifest write when membership is unchanged.
