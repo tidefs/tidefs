@@ -59,3 +59,8 @@ Use `--native-append` to race two vectored writes through hard links and
 check each open description's offset, `RWF_APPEND`, and short writes at the
 caller and file limits and after a user-buffer fault. After the VM cut,
 read-only FUSE must recover the exact pre-cut append order and bytes.
+
+Use `--native-create` to check private regular-file birth and writable
+reopen, exclusive collision refusal, and the bounded directory limit.
+The fixture replaces names while keeping displaced inodes open, then cuts
+the VM and checks the new names, inode identities, and bytes through FUSE.

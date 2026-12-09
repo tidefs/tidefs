@@ -4765,10 +4765,30 @@ establish full-member handback or physical loss.
 
 ### M3: bounded native VFS regular-file creation
 
-**Taken — release integration agent:** publish an empty regular inode and
-its name together in the private append-only native mount. Verify
-`open(O_CREAT|O_EXCL)`, writable reopen, and exact cold FUSE recovery. No
-new media format or directory-tree support in this slice.
+The installed `b6d2027a5ec8572b014fe9ac67d638fade2e57c8` candidate passed `--native-create` on
+pinned Linux 7.0.0. It created a fresh empty inode and name, appended
+through that inode, and reopened it for write. Exclusive collisions
+returned `EEXIST`; the full flat directory refused a further birth.
+Repeated replacement preserved open displaced inodes and reused their
+in-memory slots after close. Cold read-only FUSE recovered the exact
+reported inode numbers, contents, and empty files after a VM cut. The
+predecessor refused the first vacant create. The packaged append, rename,
+truncate and overwrite cut/handback gates also passed.
+
+The initial Ubuntu build overflowed a worker's kernel stack during root
+confirmation while birth staging locals were still live. The final build
+runs staging separately from confirmation and passed the Ubuntu gate.
+The mount still projects private `0600` files, refuses other create modes,
+and supports only the bounded flat directory. No media format change.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `9575e7ba8c074d173f14466518b2b646e44dfcd416111b40ad6c5f3587df3d8f` |
+| Pinned native VFS module | `dcd1ad81a72eadc44d6519b4fbe44ee0fff79c8188e874447f7914f907590bce` |
+| Pinned create and regression log | `63c631340663ff03f3538871447aa4060d1ecd543aeb50e0eb65159e77b8dd87` |
+| Ubuntu create and regression log | `ecec6fe5dc52cf43367779fa57ed333e6c36b22f98e50c2f170deeb15406e811` |
+| Prior installed negative-control log | `84b65b0e160d96a6d11b9c4903402246176940f239bba67090f33bbe535df116` |
+| Rocq, focused Rust and CLI check | `002b6f68943e0bee0caa4dc4facea787fe0bce5d9fe0bd7c3dedb729d59fcf34` |
 
 ### M3: bounded native VFS append
 
@@ -4863,9 +4883,8 @@ count. The default read-only handoff, selected and neighboring corruption
 refusals, native block/ublk regressions, Rocq and focused Rust checks passed.
 
 That initial installation only overwrote existing bytes on a clean private
-append-only ext4 file member. The later truncate, rename and append gates
-above do not add native create, dirty-suffix recovery, or physical-loss
-qualification.
+append-only ext4 file member. The later native edits above still do not
+qualify native dirty-suffix recovery or physical power loss.
 
 | Artifact | SHA-256 |
 | --- | --- |
