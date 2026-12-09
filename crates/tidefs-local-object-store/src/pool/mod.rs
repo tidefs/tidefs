@@ -6127,6 +6127,33 @@ impl Pool {
         Ok(Some(range.bind(key, birth)))
     }
 
+    /// Distinguish temporary custody from an ineligible body. A blocked
+    /// request cannot spend a range, birth, or foreground worker slot.
+    #[cfg(target_os = "linux")]
+    pub fn admit_plain_raw_body(&mut self, key: ObjectKey, len: u64) -> Result<RawBodyAdmission> {
+        self.check_detached_body_admission(len)?;
+        if !self.admits_detached_bodies() || self.devices[0].status().state != DeviceState::Online {
+            return Ok(RawBodyAdmission::Legacy);
+        }
+        if let Some(wait) = self.devices[0].store().saturated_body_slots() {
+            return Ok(RawBodyAdmission::Wait(wait));
+        }
+        if self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through {
+            if let Some(wait) = self.detached_receipt_completion()? {
+                return Ok(RawBodyAdmission::Wait(crate::BodyAdmissionWait::Receipt(wait)));
+            }
+        }
+        if let Some(body) = self.reserve_plain_raw_body(key, len)? {
+            return Ok(RawBodyAdmission::Ready(body));
+        }
+        if let Some(wait) = self.detached_receipt_completion()? {
+            // No reusable arena range remains; do not enter legacy append
+            // until the original frontier exclusion has been retired.
+            return Ok(RawBodyAdmission::Wait(crate::BodyAdmissionWait::Receipt(wait)));
+        }
+        Ok(RawBodyAdmission::Legacy)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn admits_detached_bodies(&self) -> bool {
         self.has_single_raw_checkpoint_inventory() && self.devices[0].store().admits_detached_body()
@@ -17031,6 +17058,14 @@ fn digest32(bytes: &[u8]) -> [u8; 32] {
 
 pub(crate) fn canonical_root_receipt_key() -> ObjectKey {
     placement_receipt_object_key(Pool::canonical_root_key())
+}
+
+/// The current mounted detached body admission decision.
+#[cfg(target_os = "linux")]
+pub enum RawBodyAdmission {
+    Legacy,
+    Ready(RawBodyWrite),
+    Wait(crate::BodyAdmissionWait),
 }
 
 /// An exact raw receipt append prepared by the existing Pool owner.

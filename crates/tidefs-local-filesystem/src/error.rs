@@ -76,6 +76,8 @@ pub enum FileSystemError {
     MutationRequiresReopen {
         operation: &'static str,
     },
+    /// An eligible body did not touch media and could not queue for admission.
+    DetachedBodyQueueFull,
     AdvisoryLockConflict {
         conflict: LockConflict,
     },
@@ -343,6 +345,7 @@ impl fmt::Display for FileSystemError {
                 f,
                 "cannot perform {operation} after an uncertain committed-root publication; reopen the filesystem first"
             ),
+            Self::DetachedBodyQueueFull => write!(f, "detached body admission queue is full"),
             Self::AdvisoryLockConflict { conflict } => {
                 write!(f, "advisory lock conflicts with {conflict:?}")
             }

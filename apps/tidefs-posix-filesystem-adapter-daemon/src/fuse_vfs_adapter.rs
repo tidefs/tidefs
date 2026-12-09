@@ -3079,6 +3079,7 @@ struct DeferredFuseRead {
 
 #[cfg(target_os = "linux")]
 struct DeferredFuseWrite {
+    unique: u64,
     pending: Box<dyn tidefs_vfs_engine::DeferredWrite>,
     ino: u64,
     fh: u64,
@@ -5765,8 +5766,7 @@ impl FuseVfsAdapter {
         data: &[u8], flags: WriteDispatchFlags,
     ) -> Result<Option<Box<dyn tidefs_vfs_engine::DeferredWrite>>, Errno> {
         if !self.detached_file_writes || self.read_only || offset != 0 || flags.write & !FUSE_WRITE_LOCKOWNER != 0
-            || data.is_empty() || self.deferred_writes.len() >= 2
-            || self.deferred_writes.iter().any(|entry| entry.ino == ino)
+            || data.is_empty()
             || self.block_volume.lock().unwrap().is_some()
         {
             return Ok(None);
@@ -5779,6 +5779,11 @@ impl FuseVfsAdapter {
             || data.len() as u64 % DIRECT_IO_ALIGNMENT != 0
         {
             return Ok(None);
+        }
+        if self.deferred_writes.iter().any(|entry| entry.ino == ino) {
+            // Do not let a contender for the same inode fall through to a
+            // second publisher while its predecessor is still in flight.
+            return Err(Errno::EAGAIN);
         }
         let engine = self.engine.lock().unwrap();
         let attr = engine.getattr(InodeId::new(ino), Some(&handle), ctx)?;
@@ -9811,7 +9816,7 @@ impl Filesystem for FuseVfsAdapter {
                 index += 1;
                 continue;
             };
-            let DeferredFuseWrite { pending, ino, fh, ctx, data, flags, started, reply } =
+            let DeferredFuseWrite { pending, ino, fh, ctx, data, flags, started, reply, .. } =
                 self.deferred_writes.swap_remove(index);
             drop(pending);
             let result = match result {
@@ -9878,6 +9883,14 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn interrupt_deferred(&mut self, unique: u64) -> bool {
+        if let Some(i) = self.deferred_writes.iter().position(|write| {
+            write.unique == unique && write.pending.is_waiting_for_admission()
+        }) {
+            let DeferredFuseWrite { pending, reply, .. } = self.deferred_writes.remove(i);
+            drop(pending);
+            reply.reply_errno(Errno::EINTR);
+            return true;
+        }
         let Some(i) = self.deferred_file_barriers.iter().position(|wait| wait.unique == unique) else {
             return false;
         };
@@ -10411,7 +10424,10 @@ impl Filesystem for FuseVfsAdapter {
             write: write_flags, request_open: flags as u32,
         }) {
             Ok(Some(pending)) => {
-                self.deferred_writes.push(DeferredFuseWrite { pending, ino, fh, ctx, data: data.to_vec(),
+                if diagnostic && pending.is_waiting_for_admission() {
+                    eprintln!("tidefs-diagnostic: fuse write parked unique={} ino={ino} fh={fh}", req.unique());
+                }
+                self.deferred_writes.push(DeferredFuseWrite { unique: req.unique(), pending, ino, fh, ctx, data: data.to_vec(),
                     flags: WriteDispatchFlags { write: write_flags, request_open: flags as u32 },
                     started: _start, reply });
                 return;

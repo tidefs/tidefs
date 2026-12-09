@@ -2494,7 +2494,18 @@ impl DetachedFileImage {
 }
 
 #[cfg(target_os = "linux")]
+struct ParkedBodyCredit(Arc<AtomicU64>);
+
+#[cfg(target_os = "linux")]
+impl Drop for ParkedBodyCredit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "linux")]
 enum DetachedFileWritePhase {
+    Admission(tidefs_local_object_store::BodyAdmissionWait),
     Body(tidefs_local_object_store::PendingRawBody),
     ReceiptSlot(tidefs_local_object_store::SealedRawBody, std::os::unix::net::UnixStream),
     Receipt(tidefs_local_object_store::pool::PendingBodyReceipt),
@@ -2509,6 +2520,7 @@ struct DetachedNewFileWrite {
     version: u64,
     prepared: Option<PreparedFileChunks>,
     phase: DetachedFileWritePhase,
+    credit: Option<ParkedBodyCredit>,
     bytes: Vec<u8>,
     timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
 }
@@ -2526,11 +2538,74 @@ impl DetachedNewFileWrite {
         Ok(current)
     }
 
+    fn admit_body(&mut self) -> Result<bool> {
+        use tidefs_local_object_store::pool::RawBodyAdmission;
+        let len = encoding::chunk_wire_len(self.bytes.len() as u64);
+        let shared = self.owner.clone();
+        let (target, policy, body) = {
+            let mut owner = shared.lock_selected();
+            owner.ensure_mutation_allowed("admit detached body")?;
+            if !self.current(&owner)? {
+                // Fresh dispatch must not enter the synchronous append while
+                // another receipt owns the frontier.
+                if let Some(wait) = owner.store.pool().detached_receipt_completion()? {
+                    self.park(tidefs_local_object_store::BodyAdmissionWait::Receipt(wait))?;
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+            let version = owner.filesystem.state.generation.checked_add(1).ok_or(StoreError::InvalidOptions {
+                reason: "filesystem version exhausted for detached body",
+            })?;
+            let key = owner.object_keyspace().scope(content_chunk_object_key_for_version(self.inode, version, 0));
+            let body = match owner.store.pool_mut().admit_plain_raw_body(key, len)? {
+                RawBodyAdmission::Legacy => return Ok(false),
+                RawBodyAdmission::Wait(wait) => {
+                    self.park(wait)?;
+                    return Ok(true);
+                }
+                RawBodyAdmission::Ready(body) => body,
+            };
+            self.version = owner.bump_generation();
+            let mut target = self.predecessor.clone();
+            target.size = self.bytes.len() as u64;
+            target.data_version = self.version;
+            (target, owner.filesystem.content_compression_policy.clone(), body)
+        };
+        self.credit.take();
+        let prepared = PreparedFileChunks::new_file_chunk(&target, &self.bytes, &policy)?;
+        self.phase = DetachedFileWritePhase::Body(body.submit(prepared.first_encoded_chunk())?);
+        self.prepared = Some(prepared);
+        Ok(true)
+    }
+
+    fn park(&mut self, wait: tidefs_local_object_store::BodyAdmissionWait) -> Result<()> {
+        if self.credit.is_none() {
+            // Bound queued raw inputs separately from the two active bodies.
+            // At most two first chunks of at most 256 KiB wait in this Pool.
+            let count = &self.owner.parked_body_replies;
+            count.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 2).then_some(n + 1))
+                .map_err(|_| FileSystemError::DetachedBodyQueueFull)?;
+            self.credit = Some(ParkedBodyCredit(Arc::clone(count)));
+        }
+        self.phase = DetachedFileWritePhase::Admission(wait);
+        Ok(())
+    }
+
     fn advance(&mut self) -> Result<std::task::Poll<Option<u32>>> {
         use std::task::Poll::{Pending, Ready};
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
-        use DetachedFileWritePhase::{Body, Done, Receipt, ReceiptSlot};
+        use DetachedFileWritePhase::{Admission, Body, Done, Receipt, ReceiptSlot};
         let body = match std::mem::replace(&mut self.phase, Done) {
+            Admission(wait) => {
+                if !wait.ready().map_err(|source| StoreError::Io {
+                    operation: "poll detached body admission", path: std::path::PathBuf::new(), source,
+                })? {
+                    self.phase = Admission(wait);
+                    return Ok(Pending);
+                }
+                return if self.admit_body()? { Ok(Pending) } else { Ok(Ready(None)) };
+            }
             Body(mut pending) => match pending.poll()? {
                 Some(body) => body,
                 None => { self.phase = Body(pending); return Ok(Pending); }
@@ -2583,11 +2658,16 @@ impl tidefs_vfs_engine::DeferredWrite for DetachedNewFileWrite {
     fn readiness(&self, out: &mut Vec<i32>) {
         use std::os::fd::AsRawFd;
         match &self.phase {
+            DetachedFileWritePhase::Admission(wait) => wait.readiness(out),
             DetachedFileWritePhase::Body(pending) => pending.readiness(out),
             DetachedFileWritePhase::ReceiptSlot(_, wait) => out.push(wait.as_raw_fd()),
             DetachedFileWritePhase::Receipt(pending) => pending.readiness(out),
             DetachedFileWritePhase::Done => {}
         }
+    }
+
+    fn is_waiting_for_admission(&self) -> bool {
+        matches!(self.phase, DetachedFileWritePhase::Admission(_))
     }
 
     fn poll(&mut self) -> std::task::Poll<std::result::Result<Option<u32>, tidefs_vfs_engine::Errno>> {
@@ -2676,6 +2756,8 @@ pub struct SharedPoolDatasetOwner {
     volume_preparation: Arc<PreparationCredits>,
     #[cfg(target_os = "linux")]
     mounted_barrier_replies: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    parked_body_replies: Arc<AtomicU64>,
     attached: bool,
 }
 
@@ -2714,6 +2796,8 @@ impl SharedPoolDatasetOwner {
             volume_preparation: Arc::new(PreparationCredits::new(2)),
             #[cfg(target_os = "linux")]
             mounted_barrier_replies: Arc::default(),
+            #[cfg(target_os = "linux")]
+            parked_body_replies: Arc::default(),
             attached: false,
             dataset,
         }
@@ -2881,42 +2965,25 @@ impl SharedPoolDatasetOwner {
         {
             return Ok(None);
         }
-        let (predecessor, target, policy, keyspace) = {
-            let mut owner = self.lock_selected();
+        let predecessor = {
+            let owner = self.lock_selected();
             if !owner.store.pool().admits_detached_bodies() || !owner.allows_detached_file_encoding()
                 || owner.has_buffered_file_state(inode)
                 || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
             {
                 return Ok(None);
             }
-            let predecessor = owner.inode(inode)?.clone();
+            let predecessor = owner.inode(inode)?;
             if predecessor.kind() != NodeKind::File || predecessor.size != 0 {
                 return Ok(None);
             }
-            owner.ensure_mutation_allowed("stage detached write")?;
-            let mut target = predecessor.clone();
-            target.size = bytes.len() as u64;
-            // Spend a version, not a dirty inode or an intent dependency.
-            target.data_version = owner.bump_generation();
-            (predecessor, target, owner.filesystem.content_compression_policy.clone(), owner.object_keyspace())
+            predecessor.clone()
         };
-        let prepared = PreparedFileChunks::new_file_chunk(&target, bytes, &policy)?;
-        let key = keyspace.scope(content_chunk_object_key_for_version(inode, target.data_version, 0));
-        let length = prepared.first_encoded_chunk().len() as u64;
-        let reservation = {
-            let mut owner = self.lock_selected();
-            if owner.inode(inode)? != predecessor {
-                return Ok(None);
-            }
-            owner.store.pool().check_detached_body_admission(length)?;
-            owner.store.pool_mut().reserve_plain_raw_body(key, length)?
+        let mut attempt = DetachedNewFileWrite {
+            owner: self.clone(), inode, predecessor, version: 0, prepared: None,
+            phase: DetachedFileWritePhase::Done, credit: None, bytes: bytes.to_vec(), timestamp,
         };
-        let Some(reservation) = reservation else { return Ok(None); };
-        let pending = reservation.submit(prepared.first_encoded_chunk())?;
-        Ok(Some(Box::new(DetachedNewFileWrite {
-            owner: self.clone(), inode, predecessor, version: target.data_version,
-            prepared: Some(prepared), phase: DetachedFileWritePhase::Body(pending), bytes: bytes.to_vec(), timestamp,
-        })))
+        if attempt.admit_body()? { Ok(Some(Box::new(attempt))) } else { Ok(None) }
     }
 
     fn write_open_handle(
@@ -3176,6 +3243,8 @@ impl SharedPoolDatasetOwner {
             volume_preparation: Arc::clone(&self.volume_preparation),
             #[cfg(target_os = "linux")]
             mounted_barrier_replies: Arc::clone(&self.mounted_barrier_replies),
+            #[cfg(target_os = "linux")]
+            parked_body_replies: Arc::clone(&self.parked_body_replies),
             attached: true,
             dataset,
         })

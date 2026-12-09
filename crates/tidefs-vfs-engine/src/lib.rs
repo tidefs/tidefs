@@ -1891,6 +1891,9 @@ pub trait DeferredRead: Send {
 /// A submitted write owns its input, but has not changed the live inode.
 #[cfg(target_os = "linux")]
 pub trait DeferredWrite: Send {
+    /// Only admission-stage requests can be discarded by an interrupt
+    /// without losing the result of a media operation.
+    fn is_waiting_for_admission(&self) -> bool { false }
     fn readiness(&self, out: &mut Vec<i32>);
     /// A changed predecessor asks ingress to revalidate and dispatch anew.
     fn poll(&mut self) -> core::task::Poll<Result<Option<u32>, Errno>>;

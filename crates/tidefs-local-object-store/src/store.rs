@@ -1041,7 +1041,7 @@ pub struct LocalObjectStore {
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
-    raw_body_holds: Vec<Weak<Range<u64>>>,
+    raw_body_holds: Vec<Weak<RawBodyRange>>,
     #[cfg(target_os = "linux")]
     detached_append: Option<Weak<DetachedAppendTicket>>,
     #[cfg(target_os = "linux")]
@@ -9888,6 +9888,13 @@ impl LocalObjectStore {
             && self.fault_injection_config.is_none()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn saturated_body_slots(&self) -> Option<BodyAdmissionWait> {
+        let mut live = self.raw_body_holds.iter().filter_map(Weak::upgrade);
+        let (first, second) = (live.next()?, live.next()?);
+        Some(BodyAdmissionWait::Slots([Arc::clone(&first.ticket.wait), Arc::clone(&second.ticket.wait)]))
+    }
+
     /// Admit at most two synchronous positioned writes. Retain all ranges
     /// verified at recovery; a new write is not recycled in its incarnation.
     pub(crate) fn reserve_raw_body(&mut self, payload_len: u64) -> Result<Option<RawBodyReservation>> {
@@ -9927,7 +9934,11 @@ impl LocalObjectStore {
         let Some(end) = start.checked_add(bytes).filter(|&end| end <= arena.end) else {
             return Ok(None);
         };
-        let range = Arc::new(start..end);
+        let range = Arc::new(RawBodyRange {
+            bytes: start..end,
+            #[cfg(target_os = "linux")]
+            ticket: DetachedAppendTicket::new(&self.root)?,
+        });
         let file = self.current_file.try_clone()
             .map_err(|source| io_error("retain raw body member", &self.root, source))?;
         // Until allocation ownership and retirement are in the Pool root,
@@ -12797,6 +12808,50 @@ struct CheckedRecordRange {
 // with the member's selected arena available.
 const RAW_BODY_REFERENCE_ENCODING: u8 = 0x80;
 
+struct RawBodyRange {
+    bytes: Range<u64>,
+    #[cfg(target_os = "linux")]
+    ticket: Arc<DetachedAppendTicket>,
+}
+
+impl std::ops::Deref for RawBodyRange {
+    type Target = Range<u64>;
+
+    fn deref(&self) -> &Self::Target { &self.bytes }
+}
+
+/// The wait keeps only receive ends, never a body range or append ticket.
+#[cfg(target_os = "linux")]
+pub enum BodyAdmissionWait {
+    Slots([Arc<std::os::unix::net::UnixStream>; 2]),
+    Receipt(std::os::unix::net::UnixStream),
+}
+
+#[cfg(target_os = "linux")]
+impl BodyAdmissionWait {
+    pub fn readiness(&self, out: &mut Vec<i32>) {
+        use std::os::fd::AsRawFd;
+        let mut add = |fd| { if !out.contains(&fd) { out.push(fd); } };
+        match self {
+            Self::Slots(slots) => slots.iter().for_each(|fd| add(fd.as_raw_fd())),
+            Self::Receipt(fd) => add(fd.as_raw_fd()),
+        }
+    }
+
+    pub fn ready(&self) -> io::Result<bool> {
+        use rustix::event::{poll, PollFd, PollFlags};
+        let poll_now = |fds: &mut [PollFd<'_>]| match poll(fds, Some(&rustix::event::Timespec::default())) {
+            Ok(n) => Ok(n != 0),
+            Err(rustix::io::Errno::INTR) => Ok(false),
+            Err(err) => Err(err.into()),
+        };
+        match self {
+            Self::Slots(slots) => poll_now(&mut [PollFd::new(&*slots[0], PollFlags::IN), PollFd::new(&*slots[1], PollFlags::IN)]),
+            Self::Receipt(fd) => poll_now(&mut [PollFd::new(fd, PollFlags::IN)]),
+        }
+    }
+}
+
 /// A held destination for synchronous work. The provider cannot select the
 /// frame or extend its address. An asynchronously posted operation would
 /// need to keep this token until its original completion, not just cancel.
@@ -12805,7 +12860,7 @@ pub(crate) struct RawBodyReservation {
     host: Option<crate::host_foreground_io::Client>,
     member: [u8; 16],
     file: File,
-    range: Arc<Range<u64>>,
+    range: Arc<RawBodyRange>,
     path: PathBuf,
     #[cfg(test)]
     limit: u64,
@@ -13047,7 +13102,7 @@ pub(crate) struct VerifiedReceiptAppend(DetachedReceiptAppend);
 
 /// A complete body verified against its exact reserved range after a barrier.
 pub struct SealedRawBody {
-    reserved_range: Arc<Range<u64>>,
+    reserved_range: Arc<RawBodyRange>,
     reference: RawBodyRef,
     read_checksum: ObjectDigest,
     pub(crate) logical_digest: [u8; 32],
