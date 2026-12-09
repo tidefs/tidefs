@@ -1975,6 +1975,10 @@ Investigate the payload stage first. Avoid repeating manifest work only
 under an exact live view; removing receipt checks or moving the owner lock
 alone does not address the largest measured cost. No runtime change.
 
+**Taken — snajpagent, bounded raw vectored reads:** test combining the
+plain bound-member record header and tail read for ordinary chunk-sized
+objects. Keep the existing verifier, small-object reader and split fallback.
+
 **Integrity checks dominate the measured raw chunk read.** Three runs
 instrumented release `tidefs/tidefs@eb7926ad7` and repeated the same
 singleton FUSE fixture. All six 64 MiB passes matched length, EOF, and
