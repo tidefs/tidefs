@@ -1907,9 +1907,26 @@ size. No runtime, format, or default changed. Timing log SHA-256:
 trace log SHA-256:
 `c063b076b4ae5790ecf929a0ea574b38392f39b23ed4f5345096383b7e359e57`.
 
-**Taken — snajpagent, verified plain range copy:** test borrowing a plain
-chunk payload through mounted range extraction, without a second full chunk
-copy. Keep all existing receipt, checksum, transform, and clipping checks.
+**Removing the decoded chunk copy did not consistently improve buffered reads.**
+Matched Linux FUSE release builds from `tidefs/tidefs@ba62adb48` repeated
+three alternating pairs per chunk size. The candidate copied the requested
+range directly from the verified plain chunk buffer. It kept the whole-chunk
+read, checksum, and receipt checks. All 24 first and repeat passes matched
+length, EOF and SHA-256 after clean read-only reopen. The focused range test
+also refused a stale receipt and a checksum mismatch outside the requested
+range.
+
+| Chunk size | First MiB/s, base / candidate | Repeat MiB/s, base / candidate | First p95, base / candidate | Repeat p95, base / candidate |
+| --- | ---: | ---: | ---: | ---: |
+| 128 KiB | 59.22 / 50.25 | 40.09 / 46.84 | 50.07 / 56.24 ms | 69.99 / 58.52 ms |
+| 1 MiB | 11.02 / 9.37 | 10.29 / 9.56 | 172.53 / 237.24 ms | 197.22 / 249.25 ms |
+
+These are medians across the three untraced pairs; guest CPU steal ranged
+from 20% to 35%. The repeat-pass improvement at 128 KiB did not carry over
+to the first pass or the larger layout. Keep the candidate unmerged. This
+experiment removed a copy, not whole-chunk verification or member traffic,
+and did not rerun OpenZFS. Timing log SHA-256:
+`805680b68f0c7902ed850c5b3ad6012a6c12dd43956d76e3c3c110c1d175aaf3`.
 
 **Aligned direct reads avoid the buffered whole-chunk amplification.**
 The `tidefs/tidefs@d7974619a` Linux FUSE build read the same 64 MiB file
